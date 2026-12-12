@@ -1,0 +1,15 @@
+[package]
+name = "tsuba-github"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Sin tsuba-term ni iced: un plugin es un proceso aparte que solo habla el protocolo.
+[dependencies]
+tsuba-plugin = { path = "../tsuba-plugin" }
+serde_json.workspace = true
+# `localtime_r` para la hora en que vuelve la cuota («vuelve 10:40», R-9).
+libc.workspace = true
+# G1: HTTPS bloqueante con rustls, sin tokio; el plugin ya trabaja con hilos.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }

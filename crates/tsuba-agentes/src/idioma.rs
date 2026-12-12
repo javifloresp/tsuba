@@ -1,0 +1,378 @@
+//! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
+//! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
+//! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. Los demás textos del plugin
+//! todavía van solo en español.
+
+/// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
+/// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres.
+const CATALOGO: &[(&str, &str, &str)] = &[
+    // El estado del agente, en el pie.
+    ("trabajando", "Trabajando", "Working"),
+    ("pide-permiso", "Pide permiso", "Needs permission"),
+    (
+        "espera-respuesta",
+        "Espera tu respuesta",
+        "Waiting for your answer",
+    ),
+    (
+        "espera-sesion",
+        "Espera que inicies sesión",
+        "Waiting for you to sign in",
+    ),
+    ("listo", "Listo", "Done"),
+    ("error", "Error", "Error"),
+    ("en-reposo", "En reposo", "Idle"),
+    (
+        "raccoon",
+        "Raccoon también pregunta",
+        "Raccoon is asking too",
+    ),
+    // El uso, en el panel del proyecto.
+    ("uso", "Uso", "Usage"),
+    ("hoy", "Hoy", "Today"),
+    ("semana-titulo", "Semana", "Week"),
+    ("costo", "Costo", "Cost"),
+    ("tokens", "Tokens", "Tokens"),
+    (
+        "tiempo-con-agentes",
+        "Tiempo con agentes",
+        "Time with agents",
+    ),
+    ("commits", "Commits", "Commits"),
+    (
+        "sin-agentes",
+        "Ningún agente ha trabajado aquí esta semana.",
+        "No agent has worked here this week.",
+    ),
+    // La cuenta y sus límites.
+    ("cuenta-y-limites", "Cuenta y límites", "Account and limits"),
+    ("leido", "leído {t}", "read {t}"),
+    ("ultimo-rollout", "último rollout {t}", "last rollout {t}"),
+    (
+        "sub-claude",
+        "Tu cuenta y tus límites, sin preguntarle a nadie.",
+        "Your account and your limits, without asking anyone.",
+    ),
+    (
+        "sub-codex",
+        "Tus límites de Codex, de sus propios archivos.",
+        "Your Codex limits, from its own files.",
+    ),
+    (
+        "leyendo-locales",
+        "Leyendo archivos locales",
+        "Reading local files",
+    ),
+    ("leyendo", "Leyendo {dir}", "Reading {dir}"),
+    ("sin-red", "SIN RED", "NO NETWORK"),
+    // Los límites.
+    ("limites", "Límites", "Limits"),
+    ("sin-datos", "sin datos aún", "no data yet"),
+    ("limite-de", "Límite de {v}", "{v} limit"),
+    ("esta-semana", "Esta semana", "This week"),
+    ("por-ciento", "{n} %", "{n}%"),
+    ("se-reinicia", "se reinicia {t}", "resets {t}"),
+    ("se-reinicio", "se reinició {t}", "reset {t}"),
+    // Los renglones.
+    ("cuenta", "Cuenta", "Account"),
+    ("sin-nombre", "sin nombre", "no name"),
+    (
+        "sin-sesion-claude",
+        "sin sesión de Claude",
+        "no Claude session",
+    ),
+    ("llave", "llave de API", "API key"),
+    ("modelo", "Modelo", "Model"),
+    ("se-lee-de", "Se lee de", "Read from"),
+    ("consulta", "Consulta en línea", "Online lookup"),
+    ("nunca", "nunca", "never"),
+    (
+        "otras-cuentas",
+        "Otras cuentas · lo último que se leyó",
+        "Other accounts · last read",
+    ),
+    ("semana", "semana {n} %", "week {n}%"),
+    ("y-mas", "y {n} más", "and {n} more"),
+    // Los botones.
+    ("abrir", "Abrir {dir}", "Open {dir}"),
+    ("sin-carpeta", "No existe {dir}", "{dir} doesn't exist"),
+    ("releer", "Volver a leer", "Read again"),
+    // La sección Agentes. En la caja del cambio caben 49 letras por renglón.
+    ("agentes", "Agentes", "Agents"),
+    (
+        "permisos-agentes",
+        "Permisos de los agentes",
+        "Agent permissions",
+    ),
+    (
+        "sub-permisos",
+        "Contestar sin dejar lo que estás viendo.",
+        "Answer without leaving what you're looking at.",
+    ),
+    (
+        "contesta",
+        "Tsuba contesta los permisos",
+        "Tsuba answers the permissions",
+    ),
+    (
+        "se-contestan",
+        "Se contestan en la terminal",
+        "Answered in the terminal",
+    ),
+    (
+        "hook-falta",
+        "El hook apunta a un archivo que no está",
+        "The hook points to a missing file",
+    ),
+    (
+        "hook-falta-nota",
+        "Ya no está ahí: quítalo y vuelve a instalarlo.",
+        "It's gone: remove it and install it again.",
+    ),
+    (
+        "ajeno",
+        "Tsuba no puede cambiar este archivo",
+        "Tsuba can't change this file",
+    ),
+    (
+        "hook-cambio",
+        "El hook ya no es el de Tsuba: no toqué nada",
+        "The hook isn't Tsuba's anymore: nothing changed",
+    ),
+    (
+        "hook-no-pude",
+        "No pude cambiar el archivo: sigue igual",
+        "Couldn't change the file: it's still the same",
+    ),
+    (
+        "hooks-apagados",
+        "Claude Code tiene los hooks apagados",
+        "Claude Code has hooks turned off",
+    ),
+    (
+        "queda-linea",
+        "Quité el hook; la línea de estado la cambiaste tú",
+        "Hook removed; you changed the status line",
+    ),
+    ("espera", "Espera", "Wait"),
+    (
+        "espera-nota",
+        "luego pregunta en la terminal",
+        "then it asks in the terminal",
+    ),
+    ("siempre", "«Siempre»", "“Always”"),
+    (
+        "siempre-una",
+        "regla desde que abriste Tsuba",
+        "rule since you opened Tsuba",
+    ),
+    (
+        "siempre-nota",
+        "reglas desde que abriste Tsuba",
+        "rules since you opened Tsuba",
+    ),
+    (
+        "siempre-vieja",
+        "la copia vieja no las cuenta",
+        "the older copy doesn't count them",
+    ),
+    (
+        "siempre-titulo",
+        "«Siempre» desde que abriste Tsuba",
+        "“Always” since you opened Tsuba",
+    ),
+    ("quitar", "Quitar de Claude Code", "Remove from Claude Code"),
+    (
+        "quitar-nota",
+        "deja el settings.json como estaba",
+        "leaves settings.json as it was",
+    ),
+    (
+        "instalar",
+        "Instalar en Claude Code",
+        "Install in Claude Code",
+    ),
+    ("instalar-nota", "«Quitar» lo deshace", "“Remove” undoes it"),
+    ("copiar", "Copiar el comando", "Copy the command"),
+    ("hook", "Hook", "Hook"),
+    ("linea", "Línea de estado", "Status line"),
+    ("linea-tsuba", "la lee Tsuba", "read by Tsuba"),
+    ("linea-claude", "la de Claude Code", "Claude Code's own"),
+    ("raccoon-pregunta", "también pregunta", "asks too"),
+    (
+        "raccoon-nota",
+        "Si los dos preguntan, contesta en cualquiera.",
+        "If both ask, answer in either one.",
+    ),
+    (
+        "raccoon-dos",
+        "ya pregunta · serían dos",
+        "already asks · there'd be two",
+    ),
+    ("fuera", "Fuera de Tsuba", "Outside Tsuba"),
+    ("al-instante", "pasa al instante", "passes right through"),
+    ("permisos", "Permisos", "Permissions"),
+    ("en-terminal", "en la terminal", "in the terminal"),
+    (
+        "cambio-respalda",
+        "// {f} · se respalda antes",
+        "// {f} · backed up first",
+    ),
+    (
+        "cambio-crea",
+        "// {f} · no existe: se crea",
+        "// {f} · will be created",
+    ),
+    (
+        "cambio-resto",
+        "// lo demás queda igual, byte por byte",
+        "// the rest stays the same, byte for byte",
+    ),
+    (
+        "cambio-fragil",
+        "// ojo: esa ruta se puede borrar (cargo clean)",
+        "// careful: that path can go away (cargo clean)",
+    ),
+    (
+        "copia-vieja",
+        "// el hook usa una copia más vieja; actualízala:",
+        "// the hook runs an older copy; update it:",
+    ),
+    (
+        "ajeno-corre",
+        "// este comando dice por qué:",
+        "// this command says why:",
+    ),
+    // La antigüedad.
+    ("hace-s", "hace {n} s", "{n}s ago"),
+    ("hace-min", "hace {n} min", "{n} min ago"),
+    ("hace-h", "hace {n} h", "{n}h ago"),
+    ("hace-dia", "hace 1 día", "1 day ago"),
+    ("hace-dias", "hace {n} días", "{n} days ago"),
+    // Cuándo se reinicia un límite.
+    ("a-las", "a las {t}", "at {t}"),
+    ("el-dia", "el {dia}", "on {dia}"),
+    ("el-fecha", "el {n} de {mes}", "on {mes} {n}"),
+    ("el-fecha-corta", "el {n} {mes}", "on {mes} {n}"),
+    ("domingo", "domingo", "Sunday"),
+    ("lunes", "lunes", "Monday"),
+    ("martes", "martes", "Tuesday"),
+    ("miercoles", "miércoles", "Wednesday"),
+    ("jueves", "jueves", "Thursday"),
+    ("viernes", "viernes", "Friday"),
+    ("sabado", "sábado", "Saturday"),
+    ("enero", "enero", "January"),
+    ("febrero", "febrero", "February"),
+    ("marzo", "marzo", "March"),
+    ("abril", "abril", "April"),
+    ("mayo", "mayo", "May"),
+    ("junio", "junio", "June"),
+    ("julio", "julio", "July"),
+    ("agosto", "agosto", "August"),
+    ("septiembre", "septiembre", "September"),
+    ("octubre", "octubre", "October"),
+    ("noviembre", "noviembre", "November"),
+    ("diciembre", "diciembre", "December"),
+];
+
+/// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.
+pub const DIAS: [&str; 7] = [
+    "domingo",
+    "lunes",
+    "martes",
+    "miercoles",
+    "jueves",
+    "viernes",
+    "sabado",
+];
+pub const MESES: [&str; 12] = [
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+];
+
+/// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,
+/// pero no tumba nada: sale la clave cruda, que se ve en la interfaz (R-32).
+pub fn t(lang: &str, clave: &'static str) -> &'static str {
+    match CATALOGO.iter().find(|(k, _, _)| *k == clave) {
+        Some((_, es, _)) if lang == "es" => es,
+        Some((_, _, en)) => en,
+        None => clave,
+    }
+}
+
+/// El idioma del `lang` del `hello`: `"es"` para cualquier `es*`, `"en"` para lo demás.
+pub fn del_hello(lang: &str) -> &'static str {
+    if lang.starts_with("es") { "es" } else { "en" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_has_both_languages() {
+        let mut vistas = std::collections::HashSet::new();
+        let llaves = |s: &str| {
+            let mut v: Vec<String> = s
+                .split('{')
+                .skip(1)
+                .filter_map(|r| r.split_once('}').map(|(k, _)| k.to_owned()))
+                .collect();
+            v.sort();
+            v
+        };
+        for &(clave, es, en) in CATALOGO {
+            assert!(vistas.insert(clave), "«{clave}» está dos veces");
+            assert!(!es.trim().is_empty() && !en.trim().is_empty(), "«{clave}»");
+            assert_eq!(t("es", clave), es);
+            assert_eq!(t("en", clave), en);
+            // Lo que va entre llaves va en los dos.
+            assert_eq!(llaves(es), llaves(en), "«{clave}»");
+        }
+        for clave in DIAS.iter().chain(&MESES) {
+            assert!(vistas.contains(clave), "«{clave}» no está");
+        }
+    }
+
+    #[test]
+    fn kanji_and_ghost_words_do_not_translate() {
+        let es_kanji = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}');
+        for &(clave, es, en) in CATALOGO {
+            for s in [clave, es, en] {
+                assert!(
+                    !["LOGOS", "SIGNUM", "LICENTIA"]
+                        .iter()
+                        .any(|p| s.contains(p)),
+                    "{s}"
+                );
+                assert!(!s.chars().any(es_kanji), "{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_hello_decides() {
+        assert_eq!(del_hello("es"), "es");
+        assert_eq!(del_hello("es-MX"), "es");
+        assert_eq!(del_hello("en"), "en");
+        assert_eq!(del_hello("fr"), "en");
+        assert_eq!(t("fr", "releer"), "Read again");
+    }
+
+    #[test]
+    fn a_missing_key_is_a_bug() {
+        // Sin pánico: la clave cruda, en los dos idiomas.
+        assert_eq!(t("es", "no-existe"), "no-existe");
+        assert_eq!(t("en", "no-existe"), "no-existe");
+    }
+}

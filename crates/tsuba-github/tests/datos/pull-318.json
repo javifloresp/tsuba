@@ -1,0 +1,6 @@
+{"number": 318, "title": "Recibos por vendedor", "user": {"login": "luis"}, "created_at": "2026-12-11T06:00:00Z",
+ "body": "Cada vendedor ve solo los recibos de su zona.\nCierra #301.\n\nNotas para quien revisa: la zona sale del turno.",
+ "head": {"ref": "feat/vendedor-recibos", "sha": "aaa318", "repo": {"full_name": "o/r"}},
+ "base": {"ref": "main", "repo": {"full_name": "o/r"}},
+ "additions": 340, "deletions": 58, "commits": 6, "mergeable_state": "clean",
+ "requested_reviewers": [{"login": "javier"}]}

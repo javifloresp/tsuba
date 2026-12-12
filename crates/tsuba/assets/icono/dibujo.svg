@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024">
+  <rect x="104" y="104" width="816" height="816" rx="184" fill="#0d0b0a" stroke="#cdc4ba" stroke-opacity="0.3" stroke-width="8"/>
+  <g transform="translate(191 186) scale(6.42)">
+    <g id="mitad">
+      <path fill="#cdc4ba" d="M50 31C43 29 39 21 37 9L31 6Q29 12 24 5L5 1C17 12 18 27 30 35Q39 39 50 39Z"/>
+      <path fill="#cdc4ba" d="M50 45Q34 45 21 50L4 43L2 62L14 66L12 86L24 82L23 59Q36 53 50 53Z"/>
+      <path fill="#ce5e32" d="M50 57Q38 57 28 61L29 80Q34 94 50 99Z"/>
+      <path fill="#0d0b0a" d="M30 63L47 71L44 77Q32 76 30 63Z"/>
+      <path fill="#0d0b0a" d="M50 84Q41 84 33 80Q36 94 50 94Z"/>
+      <path fill="#cdc4ba" d="M36 81L40 92L45 84Z"/>
+    </g>
+    <use xlink:href="#mitad" transform="matrix(-1 0 0 1 100 0)"/>
+  </g>
+</svg>

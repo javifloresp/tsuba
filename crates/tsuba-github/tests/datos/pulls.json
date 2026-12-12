@@ -1,0 +1,6 @@
+[
+  {"number": 318, "title": "Recibos por vendedor", "user": {"login": "luis"}, "created_at": "2026-12-11T06:00:00Z", "draft": false,
+   "body": "Cada vendedor ve solo los recibos de su zona. Cierra #301.", "head": {"ref": "feat/vendedor-recibos", "sha": "aaa318"}, "base": {"ref": "main"}},
+  {"number": 316, "title": "Cortes de caja por turno", "user": {"login": "marina"}, "created_at": "2026-12-10T08:00:00Z", "draft": false,
+   "body": "Fixes #290", "head": {"ref": "issue/287-qr-android", "sha": "bbb316"}, "base": {"ref": "main"}}
+]

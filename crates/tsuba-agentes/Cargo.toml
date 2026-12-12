@@ -1,0 +1,17 @@
+[package]
+name = "tsuba-agentes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Sin tsuba-term ni iced: un plugin es un proceso aparte que solo habla el protocolo.
+[dependencies]
+tsuba-plugin = { path = "../tsuba-plugin" }
+# `derive`: el rollout de Codex se lee con structs que nombran solo las claves que hacen falta; lo demás (el texto de
+# los mensajes) se salta sin guardarse.
+serde.workspace = true
+serde_json.workspace = true
+# `localtime_r` para la hora del evento del pie (como el reloj de la app, status.rs) y `fcntl` para darle al original
+# su stdin por un tubo sin bloquear (lineas.rs). Ya está en el lock por tsuba-term y tsuba.
+libc.workspace = true

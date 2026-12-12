@@ -1,0 +1,1860 @@
+//! El protocolo de plugins de Tsuba: un plugin es un proceso aparte que habla con la app por líneas JSON en
+//! stdin y stdout. Cada línea es un mensaje con su tipo en `"t"`. Lo explica `docs/plugins.md`.
+//!
+//! Los nombres en JSON van en `snake_case`: los tipos de mensaje (`"t"`), `RunState`, `BlockedKind`, `Anchor`,
+//! `Tone`, `Slot`, `Load` y `Block`.
+
+use std::path::PathBuf;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// La versión del protocolo. Va en el primer mensaje de cada lado (`Hello`); si no coincide, la app apaga el plugin.
+pub const VERSION: u32 = 1;
+
+/// Una línea de más de 1 MiB (sin contar el fin de línea) se descarta.
+pub const MAX_LINE: usize = 1 << 20;
+
+/// De un `Block::Md`, la app dibuja hasta 64 KiB; lo demás lo corta.
+pub const MAX_MD: usize = 64 * 1024;
+
+/// El panel, como lo ve el plugin: el `TSUBA_PANE` de su entorno. Texto opaco que no se repite.
+pub type PaneRef = String;
+/// El id de una capa, que elige el plugin. `"footer"` está reservado: es el del pie (ver `ToPlugin::Clicked`).
+pub type LayerId = String;
+/// El id de un botón, que elige el plugin y vuelve en `ToPlugin::Clicked`.
+pub type ButtonId = String;
+
+/// El estado de un programa en un panel (OSC 7501). En JSON: `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+/// Qué espera un programa en `Blocked` (OSC 7501). En JSON: `"none"`, `"permission"`, `"question"`, `"auth"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedKind {
+    #[default]
+    None,
+    Permission,
+    Question,
+    Auth,
+}
+
+/// Lo que la app le manda al plugin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToPlugin {
+    /// El primer mensaje. `state_dir` es la carpeta de estado de Tsuba y `lang`, el idioma de la app (`"es"`,
+    /// `"en"`). Una app de antes de `lang` no lo manda: es español.
+    Hello {
+        version: u32,
+        state_dir: PathBuf,
+        #[serde(default = "spanish")]
+        lang: String,
+    },
+    PaneOpened {
+        pane: PaneRef,
+        cwd: Option<PathBuf>,
+    },
+    PaneClosed {
+        pane: PaneRef,
+    },
+    Cwd {
+        pane: PaneRef,
+        cwd: PathBuf,
+    },
+    Foreground {
+        pane: PaneRef,
+        program: Option<String>,
+    },
+    /// El panel con foco cambió.
+    Focus {
+        pane: PaneRef,
+    },
+    /// OSC 7501. `app` es el programa que lo manda, como `"claude-code"`.
+    ProgramStatus {
+        pane: PaneRef,
+        id: String,
+        app: String,
+        state: RunState,
+        kind: BlockedKind,
+        progress: Option<u8>,
+        title: String,
+        message: String,
+    },
+    ProgramStatusClear {
+        pane: PaneRef,
+        id: String,
+    },
+    /// OSC 9 y OSC 777.
+    Notify {
+        pane: PaneRef,
+        title: String,
+        body: String,
+    },
+    /// OSC 133;D.
+    CommandEnd {
+        pane: PaneRef,
+        exit: Option<i32>,
+    },
+    /// Un atajo de la app: `"agent-panel"` (⌘J), `"usage"` (⌘⇧U), `"github-prs"` (Ctrl+⌘P) o `"github-issues"`
+    /// (Ctrl+⌘I).
+    Shortcut {
+        name: String,
+    },
+    /// Un clic en un botón. Los del pie llegan con `layer: "footer"`.
+    Clicked {
+        layer: LayerId,
+        button: ButtonId,
+    },
+    /// La capa dejó de estar abierta sin que el plugin lo pidiera: Esc, un clic fuera u otra capa encima. Nunca
+    /// tras un `CloseLayer` o un `Layer` del mismo plugin.
+    LayerClosed {
+        layer: LayerId,
+    },
+    /// La app se va a cerrar.
+    Bye,
+    /// Se abrió el panel del proyecto de `root`. `dirs` son la raíz y sus worktrees vivos. `pinned`: el panel está
+    /// fijado; mientras siga así, la app lo vuelve a mandar cada 30 s. Una app de antes de `pinned` no lo manda.
+    ProjectOpened {
+        root: PathBuf,
+        dirs: Vec<PathBuf>,
+        #[serde(default)]
+        pinned: bool,
+    },
+    /// La sección `id` de la ventana de ajustes se mostró: el plugin manda su `SettingsSection` fresca.
+    SettingsOpened {
+        id: String,
+    },
+    /// Lo que la persona escribió en el campo `field` de la capa, al confirmarlo con Enter. Nunca letra por letra.
+    Typed {
+        layer: LayerId,
+        field: String,
+        text: String,
+    },
+}
+
+/// El idioma de un `hello` que no trae `lang`: el español, el único de la app de antes.
+fn spanish() -> String {
+    "es".into()
+}
+
+/// Lo que el plugin le manda a la app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FromPlugin {
+    /// El primer mensaje. `shortcuts` son los atajos que el plugin atiende.
+    Hello {
+        version: u32,
+        name: String,
+        shortcuts: Vec<String>,
+    },
+    /// La ranura de la ficha del panel; `None` la deja vacía.
+    Badge {
+        pane: PaneRef,
+        state: Option<RunState>,
+    },
+    /// Los campos del pie cuando ese panel tiene el foco. Una lista vacía quita los de este plugin; los de otro plugin
+    /// para el mismo panel se quedan, junto a estos.
+    Status {
+        pane: PaneRef,
+        fields: Vec<Field>,
+    },
+    /// Abre la capa o reemplaza la que tiene ese id.
+    Layer {
+        id: LayerId,
+        anchor: Anchor,
+        sheet: Sheet,
+    },
+    CloseLayer {
+        id: LayerId,
+    },
+    /// Abre la vista previa de un archivo.
+    Preview {
+        path: PathBuf,
+        line: Option<u32>,
+    },
+    OpenUrl {
+        url: String,
+    },
+    OpenTab {
+        cwd: Option<PathBuf>,
+    },
+    /// Una línea para el registro del plugin.
+    Log {
+        text: String,
+    },
+    /// Una sección del panel del proyecto de `root`. Otra con el mismo `id` del mismo plugin la reemplaza.
+    ProjectSection {
+        root: PathBuf,
+        id: String,
+        slot: Slot,
+        title: String,
+        /// Su renglón en el resumen.
+        #[serde(default)]
+        summary: Option<Summary>,
+        #[serde(default)]
+        rows: Vec<Row>,
+        /// Lo que se puede hacer con la sección entera, `(texto, botón)`, en la línea de su título: «Ver todos». Su
+        /// clic llega como el de un renglón.
+        #[serde(default)]
+        action: Option<(String, ButtonId)>,
+    },
+    /// Cómo se relanza el programa del panel; `None` borra la que había.
+    Relaunch {
+        pane: PaneRef,
+        command: Option<String>,
+    },
+    /// Pone `text` en el portapapeles.
+    Copy {
+        text: String,
+    },
+    /// La sección `id` de la ventana de ajustes (`"github"`, `"claude"`, `"codex"`). Otra con el mismo `id` la
+    /// reemplaza. `ghost` es la palabra grande del fondo y `kanji`, el de su encabezado. El `dossier` va en una caja,
+    /// como `Sheet::split`.
+    SettingsSection {
+        id: String,
+        ghost: String,
+        kanji: char,
+        title: String,
+        dossier: Box<Dossier>,
+    },
+    /// Una marca por worktree en el panel del proyecto de `root`: `(carpeta, texto, tono)`, como «PR #321 · CI pasa».
+    /// Otra con la misma `root` reemplaza a esta entera.
+    WorktreeBadges {
+        root: PathBuf,
+        badges: Vec<(PathBuf, String, Tone)>,
+    },
+    /// El plan que corre el agente de un panel, o el de su carpeta; `None` lo quita. En una caja: así no agranda cada
+    /// `FromPlugin`.
+    PlanCard {
+        pane: PaneRef,
+        card: Option<Box<PlanCard>>,
+    },
+}
+
+/// Un plan y en qué va. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con su propio reloj.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanCard {
+    /// El mismo en todos los paneles donde sale: esconderlo o cerrarlo es para todos.
+    pub id: String,
+    /// «7», «6c».
+    #[serde(default)]
+    pub number: Option<String>,
+    pub name: String,
+    pub branch: String,
+    #[serde(default)]
+    pub started: Option<u64>,
+    /// Cuándo cambió por última vez.
+    pub updated: u64,
+    /// Cuántas tareas tiene.
+    pub total: u32,
+    /// La que corre.
+    #[serde(default)]
+    pub current: Option<PlanTask>,
+    /// Las que ya se hicieron y las que volvieron a arreglarse mientras corre otra, en el orden del plan.
+    #[serde(default)]
+    pub finished: Vec<PlanDone>,
+    /// El panel de su agente: ahí va el clic en la tarea.
+    #[serde(default)]
+    pub agent: Option<PaneRef>,
+    /// Si su agente trabaja.
+    #[serde(default)]
+    pub working: bool,
+    /// Por qué está parado.
+    #[serde(default)]
+    pub stuck: Option<Stuck>,
+}
+
+/// La tarea que corre de un plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanTask {
+    pub n: u32,
+    pub title: String,
+    #[serde(default)]
+    pub started: Option<u64>,
+}
+
+/// Una tarea hecha, o que hay que arreglar (`failed`), y los segundos que tardó, si se sabe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanDone {
+    pub title: String,
+    #[serde(default)]
+    pub secs: Option<u64>,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+/// Por qué está parado un plan. En JSON: `{"t":"waiting",…}`, `{"t":"note",…}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Stuck {
+    /// Su agente espera algo de la persona desde `since`.
+    Waiting { kind: BlockedKind, since: u64 },
+    /// La tarea que corre está detenida, y por qué.
+    Note { text: String },
+}
+
+/// Dónde va una sección en el panel del proyecto. En JSON: `"middle"`, `"bottom"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    /// Tras Worktrees.
+    Middle,
+    /// Tras las de en medio, antes de la Mesa.
+    Bottom,
+}
+
+/// El renglón de una sección en el resumen del proyecto: un texto y su nota a la derecha.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Summary {
+    pub text: String,
+    pub note: String,
+    pub tone: Tone,
+}
+
+/// Dónde va una capa.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    Footer,
+    Pane(PaneRef),
+    Center,
+}
+
+/// Un color de la app, por lo que dice. Uno que no se conoce se lee como `Ink`: la línea no se pierde.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    /// Lo secundario.
+    Dim,
+    /// El acento: lo que corre ahora.
+    Accent,
+    /// Lo que falló.
+    Rust,
+    /// Lo que espera o pide atención.
+    Amber,
+    /// Lo que salió bien.
+    Green,
+    /// El texto. Va al final porque `serde(other)` solo se puede poner en la última variante.
+    #[serde(other)]
+    Ink,
+}
+
+/// Un campo del pie. `ratio` va de 0 a 1. Los que tienen valor por omisión se pueden omitir: un plugin de antes se lee
+/// igual.
+///
+/// `keep` dice cuánto se queda un campo cuando falta lugar: se va antes el menor. Sin él, 0: el primero en irse. La
+/// carpeta, que es de la app, cuenta como 5. `tip` es lo que se ve al pasar el puntero; vacío, nada.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Field {
+    Meter {
+        label: String,
+        ratio: f32,
+        text: String,
+        /// Si lleva su barrita entre la etiqueta y el texto. Sin él, sí.
+        #[serde(default = "si")]
+        bar: bool,
+        #[serde(default)]
+        tip: String,
+        #[serde(default)]
+        keep: u8,
+    },
+    Text {
+        text: String,
+        tone: Tone,
+        /// En una pastilla, como el modelo de un agente.
+        #[serde(default)]
+        pill: bool,
+        /// El ícono de antes del texto: el nombre de uno de los que trae la app.
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        keep: u8,
+    },
+    Ring {
+        ratio: f32,
+        before: String,
+        after: String,
+        #[serde(default)]
+        tip: String,
+        #[serde(default)]
+        keep: u8,
+    },
+    /// Un botón: su clic llega como `Clicked { layer: "footer", button }`.
+    Event {
+        state: Option<RunState>,
+        text: String,
+        time: String,
+        button: ButtonId,
+        /// El agente del que habla: `"claude"`, `"codex"`. Vacío si no es de un agente.
+        #[serde(default)]
+        agent: String,
+        /// Cuándo empezó (la época, UTC, en segundos). Con él, la app dice «2 min» con su propio reloj, sin que el
+        /// plugin reenvíe el pie cada minuto.
+        #[serde(default)]
+        since: Option<u64>,
+        /// Qué espera en `Blocked`: solo un permiso lleva fondo.
+        #[serde(default)]
+        kind: BlockedKind,
+    },
+}
+
+/// El valor por omisión de `Field::Meter::bar`.
+fn si() -> bool {
+    true
+}
+
+/// Una capa descrita. Las listas vacías se pueden omitir.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub label: String,
+    pub title: String,
+    #[serde(default)]
+    pub ticks: Vec<Tick>,
+    #[serde(default)]
+    pub chips: Vec<Chip>,
+    #[serde(default)]
+    pub rows: Vec<Row>,
+    pub max_h: f32,
+    /// La capa partida: con ella, la app la dibuja y deja de lado `ticks`, `chips`, `rows` y `card`. En una caja:
+    /// inline haría de cada `FromPlugin` un mensaje de cientos de bytes.
+    #[serde(default)]
+    pub split: Option<Box<Split>>,
+    /// La ficha del agente, a la izquierda de la capa. Una hoja sin ella (la de un plugin de antes) se lee con `None`.
+    /// En una caja: así no agranda cada `FromPlugin`.
+    #[serde(default)]
+    pub card: Option<Box<Card>>,
+}
+
+/// Una capa partida: el encabezado del proyecto con sus pestañas, la lista a la izquierda y el detalle a la derecha.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Split {
+    /// El kanji del encabezado.
+    pub face: Option<char>,
+    pub owner: String,
+    pub name: String,
+    pub conn: Conn,
+    pub tabs: Vec<Tab>,
+    pub list: Half,
+    pub detail: Half,
+    pub art: Art,
+}
+
+/// El punto y la frase de cuándo se leyó lo que se ve, como «en vivo · hace 4 s».
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Conn {
+    pub text: String,
+    pub tone: Tone,
+    pub hollow: bool,
+    /// La época (UTC, en segundos) de la última lectura. Con ella, la app agrega «· hace N s» con su propio reloj, sin
+    /// que el plugin reenvíe la capa cada segundo.
+    #[serde(default)]
+    pub since: Option<u64>,
+}
+
+/// Una pestaña del encabezado, con su número.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: String,
+    pub icon: String,
+    pub text: String,
+    pub count: u32,
+    pub active: bool,
+    pub button: ButtonId,
+}
+
+/// Una mitad de la capa partida. La lista usa `filters` e `items`; el detalle, `top`, `blocks`, `foot` y `buttons`.
+/// `blocks` se desplaza si no cabe y `foot` se queda fijo sobre los botones. Las listas vacías se pueden omitir.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Half {
+    pub state: Load,
+    #[serde(default)]
+    pub filters: Vec<Chip>,
+    #[serde(default)]
+    pub items: Vec<Item>,
+    pub top: Option<Top>,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub foot: Vec<Block>,
+    #[serde(default)]
+    pub buttons: Vec<Button>,
+}
+
+/// Si una mitad ya tiene qué mostrar. Con `Loading` la app dibuja el esqueleto; con `Failed`, el error y su botón
+/// «Reintentar». En JSON: `"ready"`, `"loading"`, `{"failed":{"retry":"<botón>"}}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Load {
+    Ready,
+    Loading,
+    Failed { retry: ButtonId },
+}
+
+/// Un renglón de la lista. `badge` es la marca de la derecha, con su tono.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub number: String,
+    pub title: String,
+    pub meta: String,
+    pub badge: Option<(String, Tone)>,
+    pub selected: bool,
+    pub button: ButtonId,
+}
+
+/// El encabezado del detalle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Top {
+    pub meta: Vec<String>,
+    pub chips: Vec<String>,
+    pub number: String,
+    pub title: String,
+}
+
+/// Un bloque del detalle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Block {
+    Section {
+        title: String,
+    },
+    /// Texto a los dos lados; `mono` lo pone en la letra de la terminal.
+    Row {
+        left: String,
+        right: String,
+        tone: Tone,
+        mono: bool,
+    },
+    /// Un párrafo.
+    Say {
+        text: String,
+    },
+    /// Una etiqueta y su valor.
+    Data {
+        label: String,
+        value: String,
+    },
+    /// Markdown, a todo lo ancho. `repo` (`"dueño/nombre"`) dice de qué repositorio de GitHub es un `#123`; sin él, o
+    /// si no tiene esa forma, se queda como texto.
+    Md {
+        text: String,
+        #[serde(default)]
+        repo: Option<String>,
+    },
+}
+
+/// Un botón del detalle o de un dossier. `off` dice por qué está apagado; `menu`, si lo trae, se abre con su clic.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    pub text: String,
+    pub icon: String,
+    pub button: ButtonId,
+    pub primary: bool,
+    pub off: Option<String>,
+    #[serde(default)]
+    pub menu: Vec<MenuItem>,
+}
+
+/// Una opción del menú de un botón. `checked` la marca (o deja el lugar sin marca con `Some(false)`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MenuItem {
+    pub text: String,
+    pub button: ButtonId,
+    pub checked: Option<bool>,
+    pub danger: bool,
+}
+
+/// El arte del fondo de la capa partida. `image` es el nombre de un grabado de la app (`"crisipo"`, `"casco"`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Art {
+    pub kanji: Option<char>,
+    pub ring: bool,
+    pub image: Option<String>,
+}
+
+/// Lo que muestra una sección de ajustes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dossier {
+    pub label: String,
+    pub status: String,
+    pub sub: String,
+    pub live: Option<(String, Tone)>,
+    /// `(etiqueta, valor grande, nota)`.
+    pub data: Vec<(String, String, String)>,
+    pub buttons: Vec<Button>,
+    /// `(etiqueta, valor)`. Uno con el valor vacío es un título.
+    pub rows: Vec<(String, String)>,
+    /// La fracción que queda, de 0 a 1.
+    pub wave: Option<f32>,
+    pub barcode: Option<String>,
+    pub pulse: Option<String>,
+    /// El nombre de un grabado de la app, como en `Art`.
+    pub image: Option<String>,
+    /// El `pulse` es una línea plana: no late.
+    #[serde(default)]
+    pub still: bool,
+    /// Las líneas de una caja de código, entre los botones y los renglones. La que empieza con `"- "` va tachada y sin
+    /// ese principio.
+    #[serde(default)]
+    pub code: Vec<(String, Tone)>,
+    /// La nota a la derecha de los botones; si no cabe, va abajo. Es de una línea: lo que pasa de unas 53 letras se
+    /// corta.
+    #[serde(default)]
+    pub hint: String,
+    /// `(lugar del renglón en rows, nota, tono)`: la nota va debajo del renglón y el tono tiñe también su valor. Vacía,
+    /// solo lo tiñe. Hay una por renglón, de una línea que se corta como `hint`.
+    #[serde(default)]
+    pub notes: Vec<(usize, String, Tone)>,
+    /// Las cifras de `data` van lado a lado, sin sus líneas al grabado.
+    #[serde(default)]
+    pub abreast: bool,
+}
+
+/// La ficha del agente (boceto `.agente`): dice en grande lo que el pie dice en chico. Cada campo se puede omitir y va
+/// vacío (Ruling R15): una ficha incompleta no tira la capa entera.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Card {
+    /// El kanji del rótulo, que también va grande y tenue al fondo.
+    pub kanji: Option<char>,
+    /// El rótulo: «言 · Agente».
+    pub label: String,
+    /// El agente, en grande: «claude».
+    pub title: String,
+    /// Su proyecto y su modelo: «notas · Opus 5.5».
+    pub sub: String,
+    /// El dato grande: lo que lleva el turno.
+    pub big: Option<Big>,
+    /// El nombre de la sección de `rows`: «Contexto».
+    pub section: String,
+    /// Cada renglón: su nombre, su valor y el tono del valor.
+    pub rows: Vec<(String, String, Tone)>,
+    /// La hora del primer paso que se ve: el extremo izquierdo de la línea de tiempo.
+    pub since: String,
+    /// El nombre de un grabado de la app, en minúsculas (`"estoico"`). Uno que no existe no dibuja nada.
+    pub art: Option<String>,
+}
+
+/// El dato grande de la ficha: «Trabajando», «2 min» y «5 pasos · desde las 17:50». Como la ficha, cada campo se puede
+/// omitir.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Big {
+    pub label: String,
+    pub value: String,
+    pub note: String,
+}
+
+/// Una marca de la línea de tiempo del encabezado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tick {
+    pub width: f32,
+    pub tone: Tone,
+    pub hollow: bool,
+    pub button: Option<ButtonId>,
+}
+
+/// Un filtro del encabezado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chip {
+    pub text: String,
+    pub pressed: bool,
+    pub button: ButtonId,
+}
+
+/// Un renglón de una capa.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Row {
+    Turn {
+        who: String,
+        text: String,
+        meta: String,
+    },
+    Step {
+        mark: String,
+        tone: Tone,
+        what: String,
+        file: Option<(String, ButtonId)>,
+        note: String,
+        when: String,
+        button: Option<ButtonId>,
+        marked: bool,
+    },
+    /// Un permiso: «Sí · Siempre · No». `detail` es lo que se aprueba, un renglón por línea: va en la misma fila, entre
+    /// la pregunta y los botones, y los botones solo responden si la fila se ve entera y ninguna línea se cortó. Con
+    /// `done`, ya se contestó y no lleva botones.
+    Ask {
+        text: String,
+        buttons: Vec<(String, ButtonId)>,
+        done: Option<String>,
+        #[serde(default)]
+        detail: Vec<String>,
+    },
+    /// Cada línea con su marca: `'+'`, `'-'` o `' '`.
+    Diff {
+        lines: Vec<(char, String)>,
+    },
+    /// Una fila de tabla. En el panel del proyecto, si una sección empieza con una, esa es su encabezado y va en lugar
+    /// del título.
+    Cells {
+        cells: Vec<(String, Tone)>,
+    },
+    Note {
+        text: String,
+        tone: Tone,
+    },
+    /// Un número con su etiqueta. Con `button`, el renglón del panel del proyecto responde al clic: le llega al plugin
+    /// como `clicked` con `layer` igual al id de la sección (R-39).
+    Metric {
+        value: String,
+        label: String,
+        tone: Tone,
+        #[serde(default)]
+        button: Option<ButtonId>,
+    },
+    /// Un renglón con su ícono (el nombre de uno de los que trae la app), su texto y, a la derecha, su nota. `tone` es
+    /// el de la nota: el texto va siempre en tinta. Con `button`, el renglón entero responde al clic, como un `Metric`.
+    Item {
+        icon: String,
+        text: String,
+        note: String,
+        tone: Tone,
+        #[serde(default)]
+        button: Option<ButtonId>,
+    },
+}
+
+/// Una línea que no se pudo leer.
+#[derive(Debug, PartialEq)]
+pub enum Bad {
+    TooLong,
+    Json(String),
+}
+
+/// El mensaje como una sola línea JSON terminada en `'\n'`.
+///
+/// # Panics
+///
+/// Si `T` no se puede escribir como JSON. No pasa con los mensajes de este crate.
+pub fn encode<T: Serialize>(msg: &T) -> String {
+    // serde_json escapa los saltos de línea dentro de los textos: el único '\n' crudo es el del final.
+    let mut line =
+        serde_json::to_string(msg).expect("un mensaje del protocolo siempre se escribe como JSON");
+    line.push('\n');
+    line
+}
+
+/// Lee una línea, con o sin su `"\n"` o `"\r\n"`.
+pub fn decode<T: DeserializeOwned>(line: &str) -> Result<T, Bad> {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.len() > MAX_LINE {
+        return Err(Bad::TooLong);
+    }
+    serde_json::from_str(line).map_err(|e| Bad::Json(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    const DOCS: &str = include_str!("../../../docs/plugins.md");
+
+    fn pane() -> PaneRef {
+        "4127-3".into()
+    }
+
+    /// Un ejemplo de cada variante. El `match` sin comodín obliga a agregar aquí la variante nueva.
+    fn to_plugin() -> Vec<ToPlugin> {
+        let all = vec![
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: "/Users/ana/.local/state/tsuba".into(),
+                lang: "en".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: pane(),
+                cwd: Some("/Users/ana/Sites/tsuba".into()),
+            },
+            ToPlugin::PaneClosed { pane: pane() },
+            ToPlugin::Cwd {
+                pane: pane(),
+                cwd: "/Users/ana/Sites/tsuba/docs".into(),
+            },
+            ToPlugin::Foreground {
+                pane: pane(),
+                program: Some("claude".into()),
+            },
+            ToPlugin::Focus { pane: pane() },
+            ToPlugin::ProgramStatus {
+                pane: pane(),
+                id: "s1".into(),
+                app: "claude-code".into(),
+                state: RunState::Blocked,
+                kind: BlockedKind::Permission,
+                progress: Some(40),
+                title: "Bash".into(),
+                message: "cargo test".into(),
+            },
+            ToPlugin::ProgramStatusClear {
+                pane: pane(),
+                id: "s1".into(),
+            },
+            ToPlugin::Notify {
+                pane: pane(),
+                title: "Claude Code".into(),
+                body: "Listo".into(),
+            },
+            ToPlugin::CommandEnd {
+                pane: pane(),
+                exit: Some(2),
+            },
+            ToPlugin::Shortcut {
+                name: "agent-panel".into(),
+            },
+            ToPlugin::Clicked {
+                layer: "footer".into(),
+                button: "ev-1".into(),
+            },
+            ToPlugin::LayerClosed {
+                layer: "agente".into(),
+            },
+            ToPlugin::ProjectOpened {
+                root: "/Users/ana/Sites/tsuba".into(),
+                dirs: vec![
+                    "/Users/ana/Sites/tsuba".into(),
+                    "/Users/ana/Sites/tsuba-panel".into(),
+                ],
+                pinned: true,
+            },
+            ToPlugin::SettingsOpened {
+                id: "github".into(),
+            },
+            ToPlugin::Typed {
+                layer: "github".into(),
+                field: "token".into(),
+                text: "ghp_ejemplo".into(),
+            },
+            ToPlugin::Bye,
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|m| match m {
+                ToPlugin::Hello { .. } => 0,
+                ToPlugin::PaneOpened { .. } => 1,
+                ToPlugin::PaneClosed { .. } => 2,
+                ToPlugin::Cwd { .. } => 3,
+                ToPlugin::Foreground { .. } => 4,
+                ToPlugin::Focus { .. } => 5,
+                ToPlugin::ProgramStatus { .. } => 6,
+                ToPlugin::ProgramStatusClear { .. } => 7,
+                ToPlugin::Notify { .. } => 8,
+                ToPlugin::CommandEnd { .. } => 9,
+                ToPlugin::Shortcut { .. } => 10,
+                ToPlugin::Clicked { .. } => 11,
+                ToPlugin::LayerClosed { .. } => 12,
+                ToPlugin::Bye => 13,
+                ToPlugin::ProjectOpened { .. } => 14,
+                ToPlugin::SettingsOpened { .. } => 15,
+                ToPlugin::Typed { .. } => 16,
+            })
+            .collect();
+        assert_eq!(seen, (0..17).collect(), "falta un ejemplo de ToPlugin");
+        all
+    }
+
+    fn fields() -> Vec<Field> {
+        let all = vec![
+            Field::Meter {
+                label: "5 h".into(),
+                ratio: 0.55,
+                text: "55 %".into(),
+                bar: false,
+                tip: "se reinicia a las 18:40".into(),
+                keep: 3,
+            },
+            Field::Text {
+                text: "CI pasa".into(),
+                tone: Tone::Green,
+                pill: true,
+                icon: Some("check-circle".into()),
+                keep: 4,
+            },
+            Field::Ring {
+                ratio: 0.3,
+                before: "7 d".into(),
+                after: "30 %".into(),
+                tip: "se reinicia el lunes".into(),
+                keep: 2,
+            },
+            Field::Event {
+                state: Some(RunState::Blocked),
+                text: "Pide permiso".into(),
+                time: "14:02".into(),
+                button: "ev-1".into(),
+                agent: "claude".into(),
+                since: Some(1_765_450_800),
+                kind: BlockedKind::Permission,
+            },
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|f| match f {
+                Field::Meter { .. } => 0,
+                Field::Text { .. } => 1,
+                Field::Ring { .. } => 2,
+                Field::Event { .. } => 3,
+            })
+            .collect();
+        assert_eq!(seen, (0..4).collect(), "falta un ejemplo de Field");
+        all
+    }
+
+    fn rows() -> Vec<Row> {
+        let all = vec![
+            Row::Turn {
+                who: "TÚ".into(),
+                text: "corre las pruebas".into(),
+                meta: "14:01".into(),
+            },
+            Row::Step {
+                mark: "✓".into(),
+                tone: Tone::Green,
+                what: "Editó".into(),
+                file: Some(("src/lib.rs".into(), "f-1".into())),
+                note: "+12 −3".into(),
+                when: "14:01".into(),
+                button: Some("p-1".into()),
+                marked: true,
+            },
+            Row::Ask {
+                text: "¿Correr cargo test?".into(),
+                buttons: vec![
+                    ("Sí".into(), "si".into()),
+                    ("Siempre".into(), "siempre".into()),
+                    ("No".into(), "no".into()),
+                ],
+                done: None,
+                detail: vec!["cargo test".into()],
+            },
+            Row::Diff {
+                lines: vec![
+                    ('-', "let a = 1;".into()),
+                    ('+', "let a = 2;".into()),
+                    (' ', "}".into()),
+                ],
+            },
+            Row::Cells {
+                cells: vec![("Opus".into(), Tone::Ink), ("1.2 M".into(), Tone::Dim)],
+            },
+            Row::Note {
+                text: "Sin sesiones".into(),
+                tone: Tone::Dim,
+            },
+            Row::Metric {
+                value: "12".into(),
+                label: "commits".into(),
+                tone: Tone::Ink,
+                button: Some("github-prs".into()),
+            },
+            Row::Item {
+                icon: "git-pull-request".into(),
+                text: "#1551 El lineup muestra los retratos".into(),
+                note: "CI falla".into(),
+                tone: Tone::Rust,
+                button: Some("ver:ana/tsuba:f:prs:1551".into()),
+            },
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|r| match r {
+                Row::Turn { .. } => 0,
+                Row::Step { .. } => 1,
+                Row::Ask { .. } => 2,
+                Row::Diff { .. } => 3,
+                Row::Cells { .. } => 4,
+                Row::Note { .. } => 5,
+                Row::Metric { .. } => 6,
+                Row::Item { .. } => 7,
+            })
+            .collect();
+        assert_eq!(seen, (0..8).collect(), "falta un ejemplo de Row");
+        all
+    }
+
+    fn blocks() -> Vec<Block> {
+        let all = vec![
+            Block::Section {
+                title: "Revisión".into(),
+            },
+            Block::Row {
+                left: "CI".into(),
+                right: "pasa".into(),
+                tone: Tone::Green,
+                mono: false,
+            },
+            Block::Say {
+                text: "Arregla el pie cuando no hay red.".into(),
+            },
+            Block::Data {
+                label: "Rama".into(),
+                value: "pie-sin-red".into(),
+            },
+            Block::Md {
+                text: "## Qué cambia\n\n- El pie lo dice (#318).".into(),
+                repo: Some("ana/tsuba".into()),
+            },
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|b| match b {
+                Block::Section { .. } => 0,
+                Block::Row { .. } => 1,
+                Block::Say { .. } => 2,
+                Block::Data { .. } => 3,
+                Block::Md { .. } => 4,
+            })
+            .collect();
+        assert_eq!(seen, (0..5).collect(), "falta un ejemplo de Block");
+        all
+    }
+
+    fn button(text: &str, id: &str) -> Button {
+        Button {
+            text: text.into(),
+            icon: "check".into(),
+            button: id.into(),
+            primary: false,
+            off: None,
+            menu: Vec::new(),
+        }
+    }
+
+    /// Una capa partida completa: dos pestañas, la lista pidiendo y el detalle con los cinco `Block`, también al pie.
+    fn split() -> Split {
+        Split {
+            face: Some('柱'),
+            owner: "ana".into(),
+            name: "tsuba".into(),
+            conn: Conn {
+                text: "en vivo".into(),
+                tone: Tone::Green,
+                hollow: false,
+                since: Some(1_765_450_800),
+            },
+            tabs: vec![
+                Tab {
+                    id: "prs".into(),
+                    icon: "git-pull-request".into(),
+                    text: "PR".into(),
+                    count: 3,
+                    active: true,
+                    button: "tab:prs".into(),
+                },
+                Tab {
+                    id: "issues".into(),
+                    icon: "record".into(),
+                    text: "Issues".into(),
+                    count: 12,
+                    active: false,
+                    button: "tab:issues".into(),
+                },
+            ],
+            list: Half {
+                state: Load::Loading,
+                filters: vec![Chip {
+                    text: "Esperan tu revisión".into(),
+                    pressed: true,
+                    button: "f:revision".into(),
+                }],
+                items: vec![Item {
+                    number: "#321".into(),
+                    title: "El pie sin red".into(),
+                    meta: "ana · hace 2 h".into(),
+                    badge: Some(("CI pasa".into(), Tone::Green)),
+                    selected: true,
+                    button: "pr:321".into(),
+                }],
+                top: None,
+                blocks: Vec::new(),
+                foot: Vec::new(),
+                buttons: Vec::new(),
+            },
+            detail: Half {
+                state: Load::Failed {
+                    retry: "retry".into(),
+                },
+                filters: Vec::new(),
+                items: Vec::new(),
+                top: Some(Top {
+                    meta: vec!["ana".into(), "hace 2 h".into()],
+                    chips: vec!["bug".into()],
+                    number: "#321".into(),
+                    title: "El pie sin red".into(),
+                }),
+                blocks: blocks(),
+                foot: blocks(),
+                buttons: vec![
+                    button("Aprobar", "approve"),
+                    Button {
+                        icon: "git-merge".into(),
+                        primary: true,
+                        off: Some("La CI no pasó".into()),
+                        menu: vec![MenuItem {
+                            text: "Squash".into(),
+                            button: "merge:squash".into(),
+                            checked: Some(true),
+                            danger: false,
+                        }],
+                        ..button("Fusionar", "merge")
+                    },
+                ],
+            },
+            art: Art {
+                kanji: Some('柱'),
+                ring: true,
+                image: Some("crisipo".into()),
+            },
+        }
+    }
+
+    fn dossier() -> Dossier {
+        Dossier {
+            label: "GITHUB".into(),
+            status: "Vinculado".into(),
+            sub: "como ana".into(),
+            live: Some(("en vivo".into(), Tone::Green)),
+            data: vec![("Límite".into(), "4 812".into(), "de 5 000".into())],
+            buttons: vec![Button {
+                icon: "sign-out".into(),
+                ..button("Desvincular", "unlink")
+            }],
+            rows: vec![("Permisos".into(), "repo read:org".into())],
+            wave: Some(0.4),
+            barcode: Some("ABCD-1234".into()),
+            pulse: Some("hace 4 s".into()),
+            image: Some("casco".into()),
+            ..Dossier::default()
+        }
+    }
+
+    fn from_plugin() -> Vec<FromPlugin> {
+        let sheet = Sheet {
+            label: "AGENTE".into(),
+            title: "tsuba · claude".into(),
+            ticks: vec![Tick {
+                width: 12.0,
+                tone: Tone::Rust,
+                hollow: false,
+                button: Some("p-1".into()),
+            }],
+            chips: vec![Chip {
+                text: "Todo".into(),
+                pressed: true,
+                button: "c-todo".into(),
+            }],
+            rows: rows(),
+            max_h: 390.0,
+            split: None,
+            card: None,
+        };
+        let all = vec![
+            FromPlugin::Hello {
+                version: VERSION,
+                name: "agentes".into(),
+                shortcuts: vec!["agent-panel".into(), "usage".into()],
+            },
+            FromPlugin::Badge {
+                pane: pane(),
+                state: Some(RunState::Working),
+            },
+            FromPlugin::Status {
+                pane: pane(),
+                fields: fields(),
+            },
+            FromPlugin::Layer {
+                id: "agente".into(),
+                anchor: Anchor::Footer,
+                sheet: sheet.clone(),
+            },
+            FromPlugin::Layer {
+                id: "otra".into(),
+                anchor: Anchor::Pane(pane()),
+                sheet,
+            },
+            FromPlugin::CloseLayer {
+                id: "agente".into(),
+            },
+            FromPlugin::Preview {
+                path: "/Users/ana/Sites/tsuba/src/lib.rs".into(),
+                line: Some(12),
+            },
+            FromPlugin::OpenUrl {
+                url: "https://docs.anthropic.com".into(),
+            },
+            FromPlugin::OpenTab {
+                cwd: Some("/Users/ana/Sites/tsuba".into()),
+            },
+            FromPlugin::Log {
+                text: "leí 3 sesiones".into(),
+            },
+            FromPlugin::ProjectSection {
+                root: "/Users/ana/Sites/tsuba".into(),
+                id: "hoy".into(),
+                slot: Slot::Bottom,
+                title: "Uso".into(),
+                summary: Some(Summary {
+                    text: "3 sesiones hoy".into(),
+                    note: "12 commits".into(),
+                    tone: Tone::Green,
+                }),
+                rows: rows(),
+                action: Some(("Ver todos".into(), "ver:todos".into())),
+            },
+            FromPlugin::Relaunch {
+                pane: pane(),
+                command: Some("claude --resume s-1".into()),
+            },
+            FromPlugin::Layer {
+                id: "github".into(),
+                anchor: Anchor::Center,
+                sheet: Sheet {
+                    label: "GITHUB".into(),
+                    title: "ana/tsuba".into(),
+                    max_h: 560.0,
+                    split: Some(Box::new(split())),
+                    ..Sheet::default()
+                },
+            },
+            FromPlugin::Copy {
+                text: "WDJB-MJHT".into(),
+            },
+            FromPlugin::SettingsSection {
+                id: "github".into(),
+                ghost: "GITHUB".into(),
+                kanji: '柱',
+                title: "GitHub".into(),
+                dossier: Box::new(dossier()),
+            },
+            FromPlugin::WorktreeBadges {
+                root: "/Users/ana/Sites/tsuba".into(),
+                badges: vec![(
+                    "/Users/ana/Sites/tsuba-panel".into(),
+                    "PR #321 · CI pasa".into(),
+                    Tone::Green,
+                )],
+            },
+            FromPlugin::PlanCard {
+                pane: pane(),
+                card: Some(Box::new(plan())),
+            },
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|m| match m {
+                FromPlugin::Hello { .. } => 0,
+                FromPlugin::Badge { .. } => 1,
+                FromPlugin::Status { .. } => 2,
+                FromPlugin::Layer { .. } => 3,
+                FromPlugin::CloseLayer { .. } => 4,
+                FromPlugin::Preview { .. } => 5,
+                FromPlugin::OpenUrl { .. } => 6,
+                FromPlugin::OpenTab { .. } => 7,
+                FromPlugin::Log { .. } => 8,
+                FromPlugin::ProjectSection { .. } => 9,
+                FromPlugin::Relaunch { .. } => 10,
+                FromPlugin::Copy { .. } => 11,
+                FromPlugin::SettingsSection { .. } => 12,
+                FromPlugin::WorktreeBadges { .. } => 13,
+                FromPlugin::PlanCard { .. } => 14,
+            })
+            .collect();
+        assert_eq!(seen, (0..15).collect(), "falta un ejemplo de FromPlugin");
+        all
+    }
+
+    fn plan() -> PlanCard {
+        PlanCard {
+            id: "raccoon:2026-12-11-tsuba-7-github/GitHub, nativo".into(),
+            number: Some("7".into()),
+            name: "GitHub, nativo".into(),
+            branch: "plan-7-github".into(),
+            started: Some(1_796_994_255),
+            updated: 1_797_001_200,
+            total: 11,
+            current: Some(PlanTask {
+                n: 8,
+                title: "La ventana de ajustes".into(),
+                started: Some(1_797_001_200),
+            }),
+            finished: vec![PlanDone {
+                title: "El protocolo crece".into(),
+                secs: Some(624),
+                failed: false,
+            }],
+            agent: Some(pane()),
+            working: false,
+            stuck: Some(Stuck::Waiting {
+                kind: BlockedKind::Permission,
+                since: 1_797_001_380,
+            }),
+        }
+    }
+
+    #[test]
+    fn plan_card_round_trips() {
+        let quita = FromPlugin::PlanCard {
+            pane: pane(),
+            card: None,
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&quita)), Ok(quita));
+        let mut con_nota = plan();
+        con_nota.stuck = Some(Stuck::Note {
+            text: "¿quitar el marcador?".into(),
+        });
+        let m = FromPlugin::PlanCard {
+            pane: pane(),
+            card: Some(Box::new(con_nota)),
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+        // Lo que no se sabe se puede omitir.
+        let corta = r#"{"t":"plan_card","pane":"4127-3","card":{"id":"x","name":"Uno","branch":"","updated":1,"total":2}}"#;
+        let Ok(FromPlugin::PlanCard {
+            card: Some(card), ..
+        }) = decode(corta)
+        else {
+            panic!("no se lee");
+        };
+        assert_eq!(
+            (card.current, card.stuck, card.working),
+            (None, None, false)
+        );
+    }
+
+    /// El valor de `"t"` del mensaje, leído de su JSON.
+    fn tag<T: Serialize>(msg: &T) -> String {
+        let v: serde_json::Value = serde_json::from_str(&encode(msg)).unwrap();
+        v["t"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        for m in to_plugin() {
+            assert_eq!(decode::<ToPlugin>(&encode(&m)), Ok(m));
+        }
+        for m in from_plugin() {
+            assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+        }
+        let anchors = [Anchor::Footer, Anchor::Pane(pane()), Anchor::Center];
+        for a in anchors {
+            assert_eq!(
+                serde_json::from_str::<Anchor>(&serde_json::to_string(&a).unwrap()).unwrap(),
+                a
+            );
+        }
+    }
+
+    #[test]
+    fn json_names_are_snake_case() {
+        assert_eq!(encode(&ToPlugin::Bye), "{\"t\":\"bye\"}\n");
+        let m = FromPlugin::Badge {
+            pane: "a".into(),
+            state: Some(RunState::Working),
+        };
+        assert_eq!(
+            encode(&m),
+            "{\"t\":\"badge\",\"pane\":\"a\",\"state\":\"working\"}\n"
+        );
+        assert_eq!(
+            serde_json::to_string(&BlockedKind::Permission).unwrap(),
+            "\"permission\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Anchor::Pane("a".into())).unwrap(),
+            "{\"pane\":\"a\"}"
+        );
+        assert_eq!(serde_json::to_string(&Tone::Amber).unwrap(), "\"amber\"");
+        assert_eq!(serde_json::to_string(&Slot::Middle).unwrap(), "\"middle\"");
+    }
+
+    #[test]
+    fn every_tone_has_its_wire_name() {
+        // Uno mal escrito no da error: se lee como `Ink`.
+        for (tone, name) in [
+            (Tone::Ink, "ink"),
+            (Tone::Dim, "dim"),
+            (Tone::Accent, "accent"),
+            (Tone::Rust, "rust"),
+            (Tone::Amber, "amber"),
+            (Tone::Green, "green"),
+        ] {
+            let json = format!("\"{name}\"");
+            assert_eq!(serde_json::to_string(&tone).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Tone>(&json).unwrap(), tone);
+        }
+    }
+
+    #[test]
+    fn an_unknown_tone_reads_as_ink() {
+        let line = concat!(
+            r#"{"t":"layer","id":"a","anchor":"footer","sheet":{"label":"A","title":"b","max_h":390.0,"#,
+            r#""ticks":[{"width":4.0,"tone":"violet","hollow":false,"button":null}],"#,
+            r#""rows":[{"t":"note","text":"uno","tone":"violet"},"#,
+            r#"{"t":"cells","cells":[["dos","violet"],["tres","green"]]}]}}"#,
+        );
+        assert_eq!(
+            decode::<FromPlugin>(line),
+            Ok(FromPlugin::Layer {
+                id: "a".into(),
+                anchor: Anchor::Footer,
+                sheet: Sheet {
+                    label: "A".into(),
+                    title: "b".into(),
+                    ticks: vec![Tick {
+                        width: 4.0,
+                        tone: Tone::Ink,
+                        hollow: false,
+                        button: None,
+                    }],
+                    rows: vec![
+                        Row::Note {
+                            text: "uno".into(),
+                            tone: Tone::Ink,
+                        },
+                        Row::Cells {
+                            cells: vec![("dos".into(), Tone::Ink), ("tres".into(), Tone::Green)],
+                        },
+                    ],
+                    max_h: 390.0,
+                    ..Sheet::default()
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn old_fields_still_read() {
+        // Un plugin de antes del plan 12 no manda los campos nuevos: los suyos se leen igual, cada uno con su valor por
+        // omisión.
+        let line = r#"{"t":"status","pane":"4127-3","fields":[{"t":"meter","label":"5 h","ratio":0.55,"text":"55 %"},{"t":"text","text":"Opus","tone":"dim"},{"t":"ring","ratio":0.3,"before":"contexto","after":"30 %"},{"t":"event","state":"blocked","text":"Pide permiso","time":"14:02","button":"ev-1"}]}"#;
+        assert_eq!(
+            decode::<FromPlugin>(line),
+            Ok(FromPlugin::Status {
+                pane: pane(),
+                fields: vec![
+                    Field::Meter {
+                        label: "5 h".into(),
+                        ratio: 0.55,
+                        text: "55 %".into(),
+                        bar: true,
+                        tip: String::new(),
+                        keep: 0,
+                    },
+                    Field::Text {
+                        text: "Opus".into(),
+                        tone: Tone::Dim,
+                        pill: false,
+                        icon: None,
+                        keep: 0,
+                    },
+                    Field::Ring {
+                        ratio: 0.3,
+                        before: "contexto".into(),
+                        after: "30 %".into(),
+                        tip: String::new(),
+                        keep: 0,
+                    },
+                    Field::Event {
+                        state: Some(RunState::Blocked),
+                        text: "Pide permiso".into(),
+                        time: "14:02".into(),
+                        button: "ev-1".into(),
+                        agent: String::new(),
+                        since: None,
+                        kind: BlockedKind::None,
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_section_may_omit_summary_rows_and_action() {
+        let line =
+            r#"{"t":"project_section","root":"/r","id":"hoy","slot":"bottom","title":"Hoy"}"#;
+        assert_eq!(
+            decode::<FromPlugin>(line),
+            Ok(FromPlugin::ProjectSection {
+                root: "/r".into(),
+                id: "hoy".into(),
+                slot: Slot::Bottom,
+                title: "Hoy".into(),
+                summary: None,
+                rows: Vec::new(),
+                action: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_sheet_may_omit_empty_lists() {
+        let line = r#"{"t":"layer","id":"x","anchor":"center","sheet":{"label":"A","title":"B","max_h":200}}"#;
+        let sheet = Sheet {
+            label: "A".into(),
+            title: "B".into(),
+            max_h: 200.0,
+            ..Sheet::default()
+        };
+        assert_eq!(
+            decode::<FromPlugin>(line),
+            Ok(FromPlugin::Layer {
+                id: "x".into(),
+                anchor: Anchor::Center,
+                sheet
+            })
+        );
+    }
+
+    /// La ficha del boceto `.agente`.
+    fn card() -> Card {
+        Card {
+            kanji: Some('言'),
+            label: "言 · Agente".into(),
+            title: "claude".into(),
+            sub: "notas · Opus 5.5".into(),
+            big: Some(Big {
+                label: "Trabajando".into(),
+                value: "2 min".into(),
+                note: "5 pasos · desde las 17:50".into(),
+            }),
+            section: "Contexto".into(),
+            rows: vec![
+                ("usado".into(), "55 %".into(), Tone::Dim),
+                ("7 días".into(), "62 % · $9.90".into(), Tone::Dim),
+            ],
+            since: "17:50".into(),
+            art: Some("estoico".into()),
+        }
+    }
+
+    #[test]
+    fn card_round_trips() {
+        let m = FromPlugin::Layer {
+            id: "agente".into(),
+            anchor: Anchor::Footer,
+            sheet: Sheet {
+                label: "AGENTE".into(),
+                title: "tsuba · claude".into(),
+                max_h: 390.0,
+                card: Some(Box::new(card())),
+                ..Sheet::default()
+            },
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+        // Sin `big` ni grabado también.
+        let bare = Card {
+            kanji: None,
+            big: None,
+            rows: Vec::new(),
+            art: None,
+            ..card()
+        };
+        let json = serde_json::to_string(&bare).unwrap();
+        assert_eq!(serde_json::from_str::<Card>(&json).unwrap(), bare);
+    }
+
+    #[test]
+    fn an_incomplete_card_still_reads() {
+        // Ruling R15: una ficha a la que le falta un campo no tira la capa entera; lo que falta va vacío.
+        let line = r#"{"t":"layer","id":"agente","anchor":"footer","sheet":{"label":"AGENTE","title":"","max_h":390,"card":{"title":"claude","big":{"value":"2 min"}}}}"#;
+        let Ok(FromPlugin::Layer { sheet, .. }) = decode::<FromPlugin>(line) else {
+            panic!("no se leyó: {line}");
+        };
+        let card = sheet.card.expect("con ficha");
+        assert_eq!(
+            *card,
+            Card {
+                title: "claude".into(),
+                big: Some(Big {
+                    value: "2 min".into(),
+                    ..Big::default()
+                }),
+                ..Card::default()
+            }
+        );
+        assert_eq!((card.since.as_str(), card.rows.len()), ("", 0));
+    }
+
+    #[test]
+    fn an_old_sheet_still_reads() {
+        // La hoja de un plugin del plan 4, sin `split` ni `card`: se lee igual, sin capa partida ni ficha.
+        let line = r#"{"t":"layer","id":"agente","anchor":"footer","sheet":{"label":"AGENTE","title":"tsuba · claude","ticks":[{"width":12.0,"tone":"rust","hollow":false,"button":"p-1"}],"chips":[{"text":"Todo","pressed":true,"button":"c-todo"}],"rows":[{"t":"note","text":"Sin sesiones","tone":"dim"}],"max_h":390.0}}"#;
+        let Ok(FromPlugin::Layer { sheet, .. }) = decode::<FromPlugin>(line) else {
+            panic!("no se leyó: {line}");
+        };
+        assert_eq!((&sheet.split, &sheet.card), (&None, &None));
+        assert_eq!(
+            (sheet.ticks.len(), sheet.chips.len(), sheet.rows.len()),
+            (1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn split_round_trips() {
+        let m = FromPlugin::Layer {
+            id: "github".into(),
+            anchor: Anchor::Center,
+            sheet: Sheet {
+                label: "GITHUB".into(),
+                title: "ana/tsuba".into(),
+                max_h: 560.0,
+                split: Some(Box::new(split())),
+                ..Sheet::default()
+            },
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+        for load in [
+            Load::Ready,
+            Load::Loading,
+            Load::Failed {
+                retry: "retry".into(),
+            },
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Load>(&serde_json::to_string(&load).unwrap()).unwrap(),
+                load
+            );
+        }
+    }
+
+    #[test]
+    fn hello_without_lang_is_spanish() {
+        let line = r#"{"t":"hello","version":1,"state_dir":"/s"}"#;
+        assert_eq!(
+            decode::<ToPlugin>(line),
+            Ok(ToPlugin::Hello {
+                version: 1,
+                state_dir: "/s".into(),
+                lang: "es".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn settings_section_round_trips() {
+        let m = FromPlugin::SettingsSection {
+            id: "github".into(),
+            ghost: "GITHUB".into(),
+            kanji: '柱',
+            title: "GitHub".into(),
+            dossier: Box::new(dossier()),
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+    }
+
+    #[test]
+    fn a_dossier_may_omit_still() {
+        // El de un plugin de antes de `still` late, como siempre.
+        let mut v = serde_json::to_value(dossier()).unwrap();
+        v.as_object_mut().unwrap().remove("still").unwrap();
+        assert_eq!(serde_json::from_value::<Dossier>(v).unwrap(), dossier());
+    }
+
+    #[test]
+    fn code_round_trips() {
+        let d = Dossier {
+            code: vec![
+                ("\"statusLine\":".into(), Tone::Ink),
+                ("- \"~/bin/mi-linea\"".into(), Tone::Dim),
+                ("\"tsuba-agentes linea\"".into(), Tone::Green),
+            ],
+            hint: "deja el settings.json como estaba".into(),
+            notes: vec![(0, "Si los dos preguntan…".into(), Tone::Amber)],
+            abreast: true,
+            ..dossier()
+        };
+        let mut v = serde_json::to_value(&d).unwrap();
+        assert_eq!(serde_json::from_value::<Dossier>(v.clone()).unwrap(), d);
+        // El de un plugin de antes de estos campos se lee igual, sin ellos.
+        for campo in ["code", "hint", "notes", "abreast"] {
+            v.as_object_mut().unwrap().remove(campo).unwrap();
+        }
+        assert_eq!(serde_json::from_value::<Dossier>(v).unwrap(), dossier());
+    }
+
+    #[test]
+    fn an_ask_may_omit_its_detail() {
+        // Un plugin de antes de `detail` sigue entendiéndose: la versión no cambia.
+        let line = r#"{"t":"ask","text":"¿Sí?","buttons":[["Sí","si"]],"done":null}"#;
+        assert_eq!(
+            serde_json::from_str::<Row>(line).unwrap(),
+            Row::Ask {
+                text: "¿Sí?".into(),
+                buttons: vec![("Sí".into(), "si".into())],
+                done: None,
+                detail: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_metric_may_carry_a_button() {
+        // R-39: con botón, de ida y vuelta; sin él (un plugin de antes), se sigue leyendo, sin botón.
+        let con = Row::Metric {
+            value: "3".into(),
+            label: "PR abiertos".into(),
+            tone: Tone::Ink,
+            button: Some("github-prs".into()),
+        };
+        let line = serde_json::to_string(&con).unwrap();
+        assert!(line.contains(r#""button":"github-prs""#), "{line}");
+        assert_eq!(serde_json::from_str::<Row>(&line).unwrap(), con);
+        let vieja = r#"{"t":"metric","value":"12","label":"commits","tone":"ink"}"#;
+        assert_eq!(
+            serde_json::from_str::<Row>(vieja).unwrap(),
+            Row::Metric {
+                value: "12".into(),
+                label: "commits".into(),
+                tone: Tone::Ink,
+                button: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_item_may_omit_its_button() {
+        let line =
+            r##"{"t":"item","icon":"record","text":"#12 Un issue","note":"tuyo","tone":"dim"}"##;
+        assert_eq!(
+            serde_json::from_str::<Row>(line).unwrap(),
+            Row::Item {
+                icon: "record".into(),
+                text: "#12 Un issue".into(),
+                note: "tuyo".into(),
+                tone: Tone::Dim,
+                button: None,
+            }
+        );
+    }
+
+    #[test]
+    fn lines_are_one_line() {
+        let m = ToPlugin::Notify {
+            pane: pane(),
+            title: "dos\nlíneas".into(),
+            body: "y\r\notra\n".into(),
+        };
+        let line = encode(&m);
+        assert!(line.ends_with('\n'));
+        assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+        assert!(!line.contains('\r'));
+        assert_eq!(decode::<ToPlugin>(&line), Ok(m.clone()));
+        let crlf = format!("{}\r\n", line.trim_end());
+        assert_eq!(decode::<ToPlugin>(&crlf), Ok(m.clone()));
+        assert_eq!(decode::<ToPlugin>(line.trim_end()), Ok(m));
+    }
+
+    #[test]
+    fn too_long_and_broken_lines_are_refused() {
+        let long = "x".repeat(MAX_LINE + 1);
+        assert_eq!(decode::<ToPlugin>(&long), Err(Bad::TooLong));
+        // Justo en el tope no es demasiado larga: solo es JSON roto.
+        assert!(matches!(decode::<ToPlugin>(&long[1..]), Err(Bad::Json(_))));
+        assert!(matches!(decode::<ToPlugin>("{"), Err(Bad::Json(_))));
+        assert!(matches!(
+            decode::<ToPlugin>(r#"{"t":"nuevo"}"#),
+            Err(Bad::Json(_))
+        ));
+        // Dos mensajes en una línea no son un mensaje.
+        assert!(matches!(
+            decode::<ToPlugin>("{\"t\":\"bye\"}{\"t\":\"bye\"}"),
+            Err(Bad::Json(_))
+        ));
+    }
+
+    #[test]
+    fn project_opened_without_pinned_reads() {
+        let line = r#"{"t":"project_opened","root":"/r","dirs":["/r"]}"#;
+        assert_eq!(
+            decode::<ToPlugin>(line),
+            Ok(ToPlugin::ProjectOpened {
+                root: "/r".into(),
+                dirs: vec!["/r".into()],
+                pinned: false,
+            })
+        );
+    }
+
+    #[test]
+    fn the_docs_show_every_message() {
+        // Cada línea de ejemplo de la doc se lee como un mensaje de algún lado.
+        let mut to = BTreeSet::new();
+        let mut from = BTreeSet::new();
+        let mut card = false;
+        for line in DOCS.lines().filter(|l| l.starts_with("{\"t\":")) {
+            match (decode::<ToPlugin>(line), decode::<FromPlugin>(line)) {
+                (Ok(m), _) => _ = to.insert(tag(&m)),
+                (_, Ok(m)) => {
+                    card |= matches!(&m, FromPlugin::Layer { sheet, .. } if sheet.card.is_some());
+                    from.insert(tag(&m));
+                }
+                (Err(a), Err(b)) => {
+                    panic!("la doc tiene un ejemplo que no se lee: {line}\n{a:?}\n{b:?}")
+                }
+            }
+        }
+        for m in to_plugin() {
+            assert!(
+                to.contains(&tag(&m)),
+                "la doc no muestra ToPlugin {:?}",
+                tag(&m)
+            );
+        }
+        for m in from_plugin() {
+            assert!(
+                from.contains(&tag(&m)),
+                "la doc no muestra FromPlugin {:?}",
+                tag(&m)
+            );
+        }
+        assert!(card, "la doc no muestra una capa con `card`");
+        // Los campos del pie, los renglones y los bloques del detalle van dentro de `status` y `layer`.
+        for t in fields()
+            .iter()
+            .map(tag)
+            .chain(rows().iter().map(tag))
+            .chain(blocks().iter().map(tag))
+        {
+            assert!(
+                DOCS.contains(&format!("{{\"t\":\"{t}\"")),
+                "la doc no muestra {t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_detail_still_reads() {
+        // Como lo manda un plugin de antes de `foot`, y un `md` sin `repo`.
+        let linea =
+            r#"{"state":"ready","top":null,"blocks":[{"t":"md","text":"hola"}],"buttons":[]}"#;
+        let detalle: Half = decode(linea).expect("se lee");
+        assert_eq!(detalle.foot, []);
+        let md = Block::Md {
+            text: "hola".into(),
+            repo: None,
+        };
+        assert_eq!(detalle.blocks, [md]);
+    }
+}

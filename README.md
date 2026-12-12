@@ -1,0 +1,151 @@
+<div align="center">
+
+<img src="docs/media/cover.png" alt="Tsuba. The guard between your hand and the blade. A samurai in a horned helmet and mask, engraved in bone on black" width="100%" />
+
+<br />
+
+**English** &middot; [Español](README.es.md)
+
+**鍔** &middot; The *tsuba* is the guard of a katana: it keeps the hand off the blade.<br />
+This one is a terminal for working with agents without losing sight of them.
+
+<kbd>[Install](#-install-on-a-mac)</kbd> &middot; <kbd>[Shortcuts](#-shortcuts)</kbd> &middot; <kbd>[Claude Code](#-claude-code)</kbd> &middot; <kbd>[Build](#-build)</kbd> &middot; <kbd>[Plugins](docs/plugins.md)</kbd>
+
+</div>
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/proyecto.png" alt="A project's panel: its running agents, its worktrees, today's usage and its commands" width="100%" /><br /><sub><b>The project.</b> Its agents, its worktrees, today's usage and the repo's commands.</sub></td>
+    <td width="33%" valign="top"><img src="docs/media/cajon.png" alt="The drawer: projects and their worktrees, with a search field" width="100%" /><br /><sub><b>The drawer.</b> From one project to another, or to a worktree, without leaving the keyboard.</sub></td>
+    <td width="33%" valign="top"><img src="docs/media/plan.png" alt="The plan card: the task in progress, the finished ones and how long each took" width="100%" /><br /><sub><b>The agent's plan.</b> Which task it is on, what is done, and whether it is waiting for you.</sub></td>
+  </tr>
+</table>
+
+<div align="center"><sub>Drawn by the app itself, in Spanish and with sample data.</sub></div>
+
+## // What it is
+
+Tsuba is black, bone and rust. The terminal takes up almost everything, and the rest shows up when you ask for it: a
+project, a permission, a pull request. Each project has its kanji on the rail, its motto and its engraving.
+
+Underneath is a full terminal, written in Rust on Iced and libghostty.
+
+- **Agents in sight.** Each tab says whether Claude Code or Codex is working, done or waiting for you. Claude Code's
+  permissions are answered from its panel.
+- **Terminals stay alive.** They run in a separate process: close Tsuba, open it again, and everything is where you left
+  it.
+- **GitHub without the browser.** The project's pull requests and issues, with their CI and reviews.
+- **English and Spanish.** The Mac app comes in both; built from source, it follows the system language. Parts of the
+  interface are still only in Spanish.
+
+| | Status |
+|---|---|
+| **Mac** with Apple silicon | In daily use |
+| **Linux** with Hyprland | It compiles; not yet tried on a real machine |
+
+## // Install on a Mac
+
+For Macs with Apple silicon (M1 or later).
+
+1. Download `Tsuba-<version>-mac-arm64-en.zip` from [Releases](../../releases/latest) and open it. The one ending in
+   `-es` is the app in Spanish.
+2. Drag `Tsuba.app` to Applications and open it. macOS will say it could not verify it, because it is not signed with an
+   Apple certificate yet: choose “Done”, not “Move to Trash”.
+3. In System Settings → Privacy & Security, scroll down to the notice about Tsuba and choose “Open Anyway”. You do this
+   once per version.
+
+## // Shortcuts
+
+| | Mac | Linux |
+|---|---|---|
+| Find anything | `⌘K` | `Ctrl+Shift+P` |
+| Go to a project or worktree | `⌘P` | `Ctrl+Shift+O` |
+| Project panel | `⌘⇧G` | `Ctrl+Shift+G` |
+| Agent panel | `⌘J` | `Ctrl+Shift+J` |
+| Agent plan | `⌘⇧E` | `Ctrl+Shift+E` |
+| Agent usage | `⌘⇧U` | `Ctrl+Shift+U` |
+| Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
+| New tab · close pane | `⌘T` · `⌘W` | `Ctrl+Shift+T` · `Ctrl+Shift+W` |
+| Split right · down | `⌥↩` · `⌥⇧↩` | `Alt+Enter` · `Alt+Shift+Enter` |
+| Move focus | `⌥H J K L` | `Alt+H J K L` |
+| Settings | `⌘,` | `Ctrl+,` |
+| All shortcuts | `⌘/` | `Ctrl+/` |
+
+## // Claude Code
+
+`tsuba-agentes` connects two things from Claude Code to Tsuba: its status line, which is where usage comes from, and its
+permissions, which you answer in the agent panel. The command shows the change to `settings.json` and asks before writing
+it:
+
+```sh
+mkdir -p ~/.local/bin
+cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
+~/.local/bin/tsuba-agentes instalar      # “desinstalar” undoes it
+```
+
+To have an agent report where its plan stands, copy the skill: `cp -R skills/tsuba-avance ~/.claude/skills/`. See
+[`docs/plugins.md`](docs/plugins.md), under «El avance de un plan» (in Spanish).
+
+## // GitHub
+
+In Settings → GitHub. If you are already signed in with `gh` (2.81 or later), pick your account there; otherwise, paste a
+token. It is kept in the system keychain (on Linux, with `secret-tool`), and unlinking removes it from there.
+
+- A classic token needs `repo` and `read:org`.
+- A fine-grained one needs, on the repos you want to see: Pull requests and Contents (read and write), Issues, Checks and
+  Metadata (read).
+
+Signing in through the browser is off until Tsuba is registered as a GitHub app. A project is recognized by its
+`github.com` `origin`, over SSH or HTTPS; an alias from `~/.ssh/config` is not.
+
+## // Settings
+
+Almost everything can be changed in Settings (`⌘,`). It is saved in `~/.config/tsuba/tsuba.toml`:
+
+```toml
+[font]
+family = "JetBrains Mono"
+size = 13.5         # 6 to 72
+
+[look]
+theme = "hueso"     # the built-in one, or one from ~/.config/raccoon/themes
+opacity = 0.86      # 0.55 to 1
+```
+
+Plugins to start go in `[plugins]`; without that section, `tsuba-agentes` and `tsuba-github`.
+
+## // Build
+
+You need Rust and Zig 0.16.
+
+```sh
+scripts/vt.sh mac                           # or linux: builds libghostty-vt
+cargo build --release --workspace           # the app and its three companions, in target/release/
+target/release/tsuba
+
+scripts/mac/instalar.sh en_US.UTF-8         # puts it in /Applications
+scripts/mac/empaquetar.sh en_US.UTF-8       # the .zip to hand out
+```
+
+All four binaries have to come from the same build: otherwise terminals are not kept when you quit. For Linux from a Mac:
+`scripts/vt.sh linux` and `cargo zigbuild --release --target x86_64-unknown-linux-gnu --workspace`. The Hyprland rules are
+in [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
+
+| Crate | What it does |
+|---|---|
+| `tsuba` | The app: the window, tabs, panes and shortcuts |
+| `tsuba-term` | libghostty-vt and each pane, on its own thread. Does not depend on Iced |
+| `tsuba-sesion` | The process that keeps terminals alive ([how](docs/sesiones.md)) |
+| `tsuba-plugin` | The plugin protocol: versioned JSON lines ([how](docs/plugins.md)) |
+| `tsuba-agentes` | The Claude Code and Codex plugin |
+| `tsuba-github` | The GitHub plugin |
+
+The code's comments and the two guides in `docs/` are in Spanish.
+
+## // Art and license
+
+The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and five from
+our own images, generated with Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) lists where each one comes from.
+The typefaces are Fraunces, Space Grotesk and Space Mono, under the OFL.
+
+The ink-and-paper feel owes a lot to [Ryoku](https://ryoku.dev).

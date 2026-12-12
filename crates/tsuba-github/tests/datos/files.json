@@ -1,0 +1,6 @@
+[
+  {"filename": "src/Pedido/Actions/AsignarVendedor.php", "additions": 182, "deletions": 12},
+  {"filename": "tests/Feature/VendedorTest.php", "additions": 120, "deletions": 0},
+  {"filename": "src/Pedido/Zona.php", "additions": 20, "deletions": 30},
+  {"filename": "README.md", "additions": 18, "deletions": 16}
+]

@@ -1,0 +1,10 @@
+/target
+/crates/*/target
+/vendor/
+/.superpowers/
+/medir.csv
+*.log
+# Los papeles de trabajo (planes, specs, bitácoras) no se publican.
+/docs/superpowers/
+/docs/fase-0*
+/docs/v1-*

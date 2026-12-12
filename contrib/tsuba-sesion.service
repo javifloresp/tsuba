@@ -1,0 +1,11 @@
+# Servicio de usuario de systemd para tsuba-sesion (opcional). Cómo instalarlo: docs/sesiones.md, «Ciclo de vida».
+[Unit]
+Description=Tsuba: las terminales que sobreviven a cerrar la ventana
+
+[Service]
+Type=simple
+# --primer-plano: no se desprende ni termina solo; su vida la maneja systemd.
+ExecStart=%h/.local/bin/tsuba-sesion --primer-plano
+
+[Install]
+WantedBy=default.target

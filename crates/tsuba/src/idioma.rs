@@ -1,0 +1,463 @@
+//! El idioma de la interfaz (spec principal 6.10) y «reducir movimiento» (G9).
+//!
+//! La interfaz sigue al sistema: español si está en español, inglés si no. Gana `LC_ALL`, luego `LC_MESSAGES`, luego
+//! `LANG` y, en la Mac, `AppleLanguages`; sin ninguno, inglés. Leer `AppleLanguages` y «reducir movimiento» es correr
+//! `defaults`: pasa una vez, en un hilo (`del_sistema`, `reducir_movimiento`), nunca en el de la interfaz. Mientras
+//! tanto la interfaz usa lo que dicen las variables (`de_las_variables`).
+//!
+//! Los textos de la interfaz nueva (la capa partida, la ventana de ajustes, la barra de abajo y el panel del proyecto)
+//! van en `CATALOGO`. Los kanji, las virtudes y las palabras fantasma no se traducen y no entran. Los textos de antes
+//! siguen fijos: pasarlos al catálogo es otro plan.
+
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+/// `(clave, español, inglés)`. `{n}` es un número, `{tema}` el nombre de un tema, `{err}` el motivo de un error,
+/// `{teclas}` un atajo, `{os}` el sistema y `{q}` lo que se buscó, que pone quien lo usa.
+const CATALOGO: &[(&str, &str, &str)] = &[
+    // La ventana de ajustes: su título, el tooltip de la celda del riel y su acción en la paleta.
+    ("ajustes", "Ajustes", "Settings"),
+    // Las acciones de la paleta que agregó el plan 7.
+    ("pr-del-proyecto", "PR del proyecto", "Project PRs"),
+    (
+        "issues-del-proyecto",
+        "Issues del proyecto",
+        "Project issues",
+    ),
+    // Los grupos y las secciones de la columna.
+    ("cuentas", "Cuentas", "Accounts"),
+    ("permisos", "Permisos", "Permissions"),
+    ("aspecto", "Aspecto", "Appearance"),
+    ("teclado", "Teclado", "Keyboard"),
+    ("agentes", "Agentes", "Agents"),
+    ("temas", "Temas", "Themes"),
+    ("fuente", "Fuente", "Font"),
+    ("atajos", "Atajos", "Shortcuts"),
+    ("buscar-ajustes", "Buscar ajustes…", "Search settings…"),
+    ("arte", "Arte", "Art"),
+    ("calma", "Calma", "Calm"),
+    ("rico", "Rico", "Rich"),
+    ("avanzado", "Avanzado", "Advanced"),
+    ("estado", "Estado", "Status"),
+    ("llega-mas-adelante", "Llega más adelante", "Coming later"),
+    (
+        "pega-el-token",
+        "Pega el token y Enter",
+        "Paste the token and press Enter",
+    ),
+    // La sección Temas.
+    (
+        "cuantos-temas",
+        "{n} de ~/.config/raccoon/themes + hueso de fábrica",
+        "{n} from ~/.config/raccoon/themes + built-in hueso",
+    ),
+    (
+        "solo-hueso",
+        "hueso de fábrica · ~/.config/raccoon/themes no tiene temas",
+        "built-in hueso · no themes in ~/.config/raccoon/themes",
+    ),
+    ("oscuros", "Oscuros", "Dark"),
+    ("claros", "Claros", "Light"),
+    ("no-se-pudo-leer", "no se pudo leer", "couldn't be read"),
+    ("opacidad", "Opacidad", "Opacity"),
+    ("desenfoque", "Desenfoque", "Blur"),
+    (
+        "desenfoque-de-atras",
+        "de lo que se ve detrás",
+        "of what shows behind",
+    ),
+    ("por-ciento", "{n} %", "{n}%"),
+    (
+        "opacidad-de-la-placa",
+        "de la placa · el texto no cambia",
+        "of the plate · text stays solid",
+    ),
+    (
+        "opacidad-en-claros",
+        "en temas claros, mín. {n} %",
+        "min. {n}% in light themes",
+    ),
+    (
+        "un-color-ajustado",
+        "1 color de este tema se acercó a la tinta para leerse",
+        "1 color in this theme moved toward the ink to be readable",
+    ),
+    (
+        "colores-ajustados",
+        "{n} colores de este tema se acercaron a la tinta para leerse",
+        "{n} colors in this theme moved toward the ink to be readable",
+    ),
+    (
+        "de-la-rejilla",
+        "la de la rejilla · se guarda en tsuba.toml",
+        "the grid's own · saved in tsuba.toml",
+    ),
+    ("tamano", "Tamaño", "Size"),
+    (
+        "no-se-guardo",
+        "no se pudo guardar en tsuba.toml · {err}",
+        "couldn't save to tsuba.toml · {err}",
+    ),
+    // La sección Atajos: los grupos, los nombres (`bindings::tabla`) y lo demás (`ajustes/atajos.rs`).
+    ("pestanas", "Pestañas", "Tabs"),
+    ("paneles", "Paneles", "Panes"),
+    ("proyecto", "Proyecto", "Project"),
+    ("github", "GitHub", "GitHub"),
+    ("app", "App", "App"),
+    (
+        "prefijo",
+        "Prefijo {teclas}, luego",
+        "Prefix {teclas}, then",
+    ),
+    ("nueva", "Nueva", "New"),
+    ("ir-a-la", "Ir a la 1–9", "Go to 1–9"),
+    ("siguiente", "Siguiente", "Next"),
+    ("anterior", "Anterior", "Previous"),
+    ("cerrar-el-panel", "Cerrar el panel", "Close the pane"),
+    (
+        "dividir-a-la-derecha",
+        "Dividir a la derecha",
+        "Split right",
+    ),
+    ("dividir-abajo", "Dividir abajo", "Split down"),
+    ("mover-el-foco", "Mover el foco", "Move focus"),
+    (
+        "limpiar-lo-que-paso",
+        "Limpiar lo que pasó",
+        "Clear scrollback",
+    ),
+    ("copiar", "Copiar", "Copy"),
+    ("pegar", "Pegar", "Paste"),
+    (
+        "seleccionar-el-panel",
+        "Seleccionar el panel",
+        "Select the pane",
+    ),
+    ("cajon", "Cajón", "Drawer"),
+    ("panel-del-proyecto", "Panel del proyecto", "Project panel"),
+    ("worktrees", "Worktrees", "Worktrees"),
+    ("panel-del-agente", "Panel del agente", "Agent panel"),
+    ("uso-de-los-agentes", "Uso de los agentes", "Agent usage"),
+    ("plan-del-agente", "Plan del agente", "Agent plan"),
+    (
+        "buscar-cualquier-cosa",
+        "Buscar cualquier cosa",
+        "Search anything",
+    ),
+    ("salir", "Salir", "Quit"),
+    ("zoom", "Zoom", "Zoom"),
+    ("cerrar", "Cerrar", "Close"),
+    ("nombrar-la-pestana", "Nombrar la pestaña", "Rename the tab"),
+    (
+        "tambien-dividen",
+        "% y \" también dividen, como en tmux",
+        "% and \" also split, as in tmux",
+    ),
+    (
+        "los-de-raccoon",
+        "{os} · los de Raccoon · {teclas} abre esta sección",
+        "{os} · same as Raccoon · {teclas} opens this section",
+    ),
+    ("filtrar-atajos", "Filtrar atajos…", "Filter shortcuts…"),
+    (
+        "ningun-atajo",
+        "Ningún atajo con «{q}»",
+        "No shortcut matches “{q}”",
+    ),
+    // La barra de abajo (`status.rs`). `{t}` es cuánto, como «2 min».
+    ("ahora", "ahora", "now"),
+    ("hace", "hace {t}", "{t} ago"),
+    ("listo", "Listo", "Done"),
+    // La tarjeta del plan del agente.
+    ("plan", "Plan", "Plan"),
+    ("empezo-hace", "empezó hace {t}", "started {t} ago"),
+    ("empezo-ahora", "empezó ahora", "started now"),
+    ("desde-hace", "desde hace {t}", "for {t}"),
+    ("desde-ahora", "desde ahora", "since now"),
+    ("sin-avance", "sin avance hace {t}", "no progress for {t}"),
+    ("permiso", "permiso", "permission"),
+    ("respuesta", "respuesta", "answer"),
+    ("sesion", "sesión", "sign-in"),
+    ("hechas", "Hechas", "Done"),
+    ("y-mas", "y {n} más", "and {n} more"),
+    (
+        "solo-la-actual",
+        "Solo la tarea actual",
+        "Current task only",
+    ),
+    ("ver-las-hechas", "Ver las {n} hechas", "Show the {n} done"),
+    (
+        "mientras-no-estabas",
+        "mientras no estabas",
+        "while you were away",
+    ),
+    // El panel fijo del proyecto (`panel_vista.rs`). `{agente}` es su nombre y `{rama}`, la de su worktree.
+    ("agente-en", "{agente} en {rama}", "{agente} in {rama}"),
+    ("nuevo", "Nuevo", "New"),
+    ("rama", "Rama", "Branch"),
+    ("aqui", "aquí", "here"),
+    ("leyendo", "leyendo…", "reading…"),
+    ("limpio", "limpio", "clean"),
+    ("un-cambio", "1 cambio", "1 change"),
+    ("n-cambios", "{n} cambios", "{n} changes"),
+    ("mesa", "Mesa", "Workspace"),
+    ("abrir-mesa", "Abrir la mesa", "Open the desk"),
+    ("guardar-mesa", "Guardar como está", "Save as is"),
+    ("todo-abierto", "todo abierto", "all open"),
+    ("falta-una", "falta 1", "1 missing"),
+    ("faltan-n", "faltan {n}", "{n} missing"),
+    (
+        "sin-mesa",
+        "Se guarda al dejar el proyecto.",
+        "Saved when you leave the project.",
+    ),
+    ("comandos", "Comandos", "Commands"),
+    (
+        "leyendo-comandos",
+        "Leyendo los comandos…",
+        "Reading the commands…",
+    ),
+    (
+        "sin-comandos",
+        "Salen del README, de package.json, de composer.json o de Cargo.toml cuando existan.",
+        "They come from the README, package.json, composer.json or Cargo.toml when they exist.",
+    ),
+    // La capa partida.
+    (
+        "no-contesto",
+        "GitHub no contestó.",
+        "GitHub didn't respond.",
+    ),
+    ("reintentar", "Reintentar", "Retry"),
+    // Lo que falta del cuerpo de un issue o de un PR.
+    ("sigue-en-github", "Sigue en GitHub.", "More on GitHub."),
+    ("hace-s", "hace {n} s", "{n}s ago"),
+    ("hace-min", "hace {n} min", "{n} min ago"),
+    ("hace-h", "hace {n} h", "{n}h ago"),
+    // El tema de `[look] theme` que no se pudo poner al arrancar (`temas::Fallo`).
+    (
+        "tema-sin-nombre",
+        "[look] theme no es el nombre de un tema · uso hueso",
+        "[look] theme is not a theme name · using hueso",
+    ),
+    (
+        "tema-no-esta",
+        "el tema «{tema}» no está · uso hueso",
+        "theme “{tema}” not found · using hueso",
+    ),
+    (
+        "tema-no-se-lee",
+        "el tema «{tema}» no se pudo leer · uso hueso",
+        "couldn't read theme “{tema}” · using hueso",
+    ),
+];
+
+/// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,
+/// pero no tumba nada: sale la clave cruda, que se ve en la interfaz (R-32).
+pub fn t(lang: &str, clave: &'static str) -> &'static str {
+    match CATALOGO.iter().find(|(k, _, _)| *k == clave) {
+        Some((_, es, _)) if lang == "es" => es,
+        Some((_, _, en)) => en,
+        None => clave,
+    }
+}
+
+/// El idioma de la interfaz, `"es"` o `"en"`. Gana el primero que haya de `LC_ALL`, `LC_MESSAGES` y `LANG` (uno vacío
+/// es como si no estuviera, como en POSIX) y, si ninguno, el primero de `AppleLanguages` (`apple` es lo que imprime
+/// `defaults read -g AppleLanguages`). Cualquier `es*` es español; lo demás, inglés.
+pub fn del_entorno(
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+    apple: Option<&str>,
+) -> &'static str {
+    let elegido = [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .or_else(|| apple.and_then(primero_de_apple));
+    match elegido {
+        Some(v) if v.starts_with("es") => "es",
+        _ => "en",
+    }
+}
+
+/// El primer idioma de la lista que imprime `defaults`: `(\n    "es-MX",\n    "en-MX"\n)` da `es-MX`.
+fn primero_de_apple(salida: &str) -> Option<&str> {
+    salida
+        .split([',', '\n'])
+        .map(|s| s.trim().trim_matches(['(', ')', '"']).trim())
+        .find(|s| !s.is_empty())
+}
+
+/// Lo que dicen las variables, sin `AppleLanguages`: no corre nada, así que sirve en el hilo de la interfaz mientras
+/// llega `del_sistema`.
+pub fn de_las_variables() -> &'static str {
+    let var = |k| std::env::var(k).ok();
+    del_entorno(
+        var("LC_ALL").as_deref(),
+        var("LC_MESSAGES").as_deref(),
+        var("LANG").as_deref(),
+        None,
+    )
+}
+
+/// El idioma del sistema, con `AppleLanguages` en la Mac. Corre `defaults` (solo si las variables no deciden) la
+/// primera vez y lo recuerda: lo llaman el hilo de arranque de la app y el vigía de cada plugin, y sale el mismo para
+/// todos. Bloquea: nunca en el hilo de la interfaz.
+pub fn del_sistema() -> &'static str {
+    static IDIOMA: OnceLock<&'static str> = OnceLock::new();
+    IDIOMA.get_or_init(|| {
+        let var = |k| std::env::var(k).ok();
+        let (lc_all, lc_messages, lang) = (var("LC_ALL"), var("LC_MESSAGES"), var("LANG"));
+        let deciden = [&lc_all, &lc_messages, &lang]
+            .iter()
+            .any(|v| v.as_deref().is_some_and(|v| !v.trim().is_empty()));
+        let apple = (cfg!(target_os = "macos") && !deciden)
+            .then(|| defaults(&["read", "-g", "AppleLanguages"]))
+            .flatten();
+        del_entorno(
+            lc_all.as_deref(),
+            lc_messages.as_deref(),
+            lang.as_deref(),
+            apple.as_deref(),
+        )
+    })
+}
+
+/// «Reducir movimiento» de la Mac (G9): `defaults read com.apple.universalaccess reduceMotion`. Sin la llave (nunca se
+/// tocó) es que no. En Linux, `false`: ahí lo dice `[look] reduce_motion`. Bloquea: nunca en el hilo de la interfaz.
+pub fn reducir_movimiento() -> bool {
+    cfg!(target_os = "macos")
+        && reducir_de(defaults(&["read", "com.apple.universalaccess", "reduceMotion"]).as_deref())
+}
+
+/// Lo que imprime `defaults` de un booleano: `1` es que sí.
+fn reducir_de(salida: Option<&str>) -> bool {
+    salida.is_some_and(|s| s.trim() == "1")
+}
+
+/// Lo que imprime `defaults` con `args`, si terminó bien.
+fn defaults(args: &[&str]) -> Option<String> {
+    let out = Command::new("defaults")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Solo `LANG`.
+    fn con_lang(lang: &str) -> &'static str {
+        del_entorno(None, None, Some(lang), None)
+    }
+
+    #[test]
+    fn spanish_variants_are_es() {
+        for v in ["es_MX.UTF-8", "es-419", "es", "es_ES@euro"] {
+            assert_eq!(con_lang(v), "es", "{v}");
+        }
+        // Y en `AppleLanguages`, como la imprime `defaults`.
+        let apple = "(\n    \"es-419\",\n    \"en-MX\"\n)\n";
+        assert_eq!(del_entorno(None, None, None, Some(apple)), "es");
+    }
+
+    #[test]
+    fn everything_else_is_en() {
+        for v in [
+            "en_US.UTF-8",
+            "C",
+            "POSIX",
+            "fr_FR.UTF-8",
+            "pt_BR",
+            "C.UTF-8",
+        ] {
+            assert_eq!(con_lang(v), "en", "{v}");
+        }
+        // Sin nada, inglés; una variable vacía es como si no estuviera.
+        assert_eq!(del_entorno(None, None, None, None), "en");
+        assert_eq!(del_entorno(Some(""), Some(" "), Some(""), None), "en");
+        // `AppleLanguages` con inglés primero, aunque traiga español después.
+        let apple = "(\n    \"en-MX\",\n    \"es-MX\"\n)\n";
+        assert_eq!(del_entorno(None, None, None, Some(apple)), "en");
+        assert_eq!(del_entorno(None, None, None, Some("()")), "en");
+    }
+
+    #[test]
+    fn lc_all_wins() {
+        assert_eq!(
+            del_entorno(Some("en_US.UTF-8"), Some("es_MX"), Some("es_MX"), None),
+            "en"
+        );
+        assert_eq!(
+            del_entorno(Some("es_MX.UTF-8"), Some("en_US"), Some("en_US"), None),
+            "es"
+        );
+        // Luego `LC_MESSAGES`, luego `LANG`, luego `AppleLanguages`.
+        assert_eq!(del_entorno(None, Some("es_MX"), Some("en_US"), None), "es");
+        assert_eq!(
+            del_entorno(Some(""), Some("en_US"), Some("es_MX"), None),
+            "en"
+        );
+        assert_eq!(
+            del_entorno(None, None, Some("en_US"), Some("(\"es-MX\")")),
+            "en"
+        );
+        assert_eq!(del_entorno(None, None, Some(""), Some("(\"es-MX\")")), "es");
+    }
+
+    #[test]
+    fn every_key_has_both_languages() {
+        let mut vistas = std::collections::HashSet::new();
+        for &(clave, es, en) in CATALOGO {
+            assert!(vistas.insert(clave), "«{clave}» está dos veces");
+            assert!(!es.trim().is_empty() && !en.trim().is_empty(), "«{clave}»");
+            assert_eq!(t("es", clave), es);
+            assert_eq!(t("en", clave), en);
+            // Lo que no es «es» es inglés.
+            assert_eq!(t("fr", clave), en);
+            // Lo que se llena va en los dos o en ninguno.
+            for hueco in [
+                "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
+            ] {
+                assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
+            }
+        }
+    }
+
+    #[test]
+    fn kanji_and_ghost_words_do_not_translate() {
+        let es_kanji = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}');
+        for &(clave, es, en) in CATALOGO {
+            for s in [clave, es, en] {
+                for palabra in ["NEXUS", "LOGOS", "CHROMA", "CLAVIS"] {
+                    assert!(!s.contains(palabra), "{s}");
+                }
+                assert!(!s.chars().any(es_kanji), "{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_key_is_a_bug() {
+        // Sin pánico: la clave cruda, en los dos idiomas.
+        assert_eq!(t("es", "no-existe"), "no-existe");
+        assert_eq!(t("en", "no-existe"), "no-existe");
+    }
+
+    #[test]
+    fn reduced_motion_is_a_one() {
+        assert!(reducir_de(Some("1\n")));
+        assert!(!reducir_de(Some("0\n")));
+        // Sin la llave, `defaults` falla: no.
+        assert!(!reducir_de(None));
+    }
+}

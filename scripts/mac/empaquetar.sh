@@ -1,0 +1,51 @@
+#!/bin/sh
+# Compila Tsuba y deja `target/Tsuba.app` y su .zip para repartirla. Solo para Macs con chip de Apple.
+#
+#     scripts/mac/empaquetar.sh [idioma]      # es_MX.UTF-8, en_US.UTF-8 (de fábrica)…
+#
+# El idioma queda fijo en la app y en el nombre del .zip. Va como `LANG` porque el Dock no da ninguno: sin él, las
+# terminales no sabrían que todo va en UTF-8. La firma es local (ad hoc): en otra Mac hay que permitirla la primera vez
+# (README, «Instalar en la Mac»).
+set -eu
+cd "$(dirname "$0")/../.."
+lang=${1:-en_US.UTF-8}
+
+# En su propia carpeta y sin las rutas de esta Mac dentro de los binarios.
+CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/app RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --workspace
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+app=target/Tsuba.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licencias"
+for b in tsuba tsuba-sesion tsuba-agentes tsuba-github; do
+    cp "target/app/release/$b" "$app/Contents/MacOS/"
+done
+cp crates/tsuba/assets/icono/Tsuba.icns "$app/Contents/Resources/"
+cp LICENSE crates/tsuba/assets/fonts/OFL*.txt "$app/Contents/Resources/licencias/"
+cp crates/tsuba/assets/icons/LICENSE "$app/Contents/Resources/licencias/LICENSE-iconos"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>mx.tsuba.tsuba</string>
+    <key>CFBundleName</key><string>Tsuba</string>
+    <key>CFBundleExecutable</key><string>tsuba</string>
+    <key>CFBundleIconFile</key><string>Tsuba</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$(git rev-list --count HEAD)</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSEnvironment</key><dict><key>LANG</key><string>$lang</string></dict>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$app/Contents/Info.plist"
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+zip="target/Tsuba-$version-mac-arm64-${lang%%_*}.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+echo "Tsuba $version quedó en $app y en $zip"

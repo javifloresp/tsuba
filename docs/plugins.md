@@ -1,0 +1,677 @@
+# Plugins de Tsuba · protocolo, versión 1
+
+Un plugin es un **proceso aparte** que habla con Tsuba por líneas JSON. La app le cuenta lo que pasa en cada panel y
+el plugin le contesta con el estado de las fichas, los campos del pie y capas descritas, que la app dibuja con sus
+propias animaciones (spec 4.2 y 4.3).
+
+Los tipos y el códec están en el crate `tsuba-plugin` (`crates/tsuba-plugin/src/lib.rs`). Un plugin en Rust lo usa
+tal cual; uno en otro lenguaje solo tiene que leer y escribir las líneas de este documento.
+
+## Qué puede y qué no puede hacer un plugin
+
+Puede:
+- mostrar una marca de estado en la ficha de cada panel y campos en el pie;
+- mostrar capas con botones y recibir un mensaje cuando se pulsa uno;
+- pedirle a la app que abra una URL, una pestaña nueva o la vista previa de un archivo;
+- llenar secciones del panel del proyecto, marcar sus worktrees y decirle a la app cómo relanzar el programa de un
+  panel;
+- llenar su sección de la ventana de ajustes y poner un texto en el portapapeles.
+
+**No puede escribir en la terminal ni lanzar comandos en un panel.** El protocolo no tiene ningún mensaje para eso:
+`relaunch` no ejecuta nada, solo dice qué texto escribir, sin Enter, si la persona relanza ese panel.
+
+## Transporte
+
+- La app arranca el plugin como proceso hijo, con stdin y stdout en tubos, en su propio grupo de procesos: al apagarlo
+  se terminan también los procesos que abrió.
+  - La app escribe en el **stdin** del plugin; el plugin escribe en su **stdout**. Si su stdin se cierra, la app se
+    fue: el plugin debe salir.
+  - El **stderr** del plugin va a su registro, `plugins/<nombre>.log` en la carpeta de estado de Tsuba (abajo, «La
+    carpeta de estado»). El registro se vacía en cada arranque de la app; ahí también anota la app lo que descarta de
+    ese plugin y sus mensajes `log`.
+- **Un mensaje es una línea:** un objeto JSON en UTF-8 terminado en `\n` (también se acepta `\r\n`). Los saltos de
+  línea dentro de un texto van escapados, como siempre en JSON.
+- **El tipo del mensaje va en `"t"`.** Todos los nombres van en `snake_case`: los de `"t"` y los valores de
+  `RunState`, `BlockedKind`, `Anchor`, `Tone`, `Slot` y `Load`.
+- **Una línea que no se entiende se descarta**, se anota en el registro del plugin y la conversación sigue: JSON roto,
+  un `"t"` que no existe o un campo que falta. Los campos que sobran se ignoran, y un `Tone` que la app no conoce se
+  lee como `ink` (abajo, «Valores»).
+- **Del otro lado, igual:** un plugin que recibe un `"t"` que no conoce debe ignorar la línea. La versión 1 crece con
+  mensajes nuevos sin cambiar de número, y un plugin de antes no los conoce. `tsuba-agentes` ya lo hace.
+- Un campo `Option` se puede mandar como `null`. Las rutas van como texto.
+
+## Saludo y versión
+
+1. La app manda primero `hello`, con la versión del protocolo (`1`), la carpeta de estado de Tsuba (abajo) y su idioma
+   (`lang`). El plugin guarda ahí lo suyo, en una carpeta con su nombre: el plugin «agentes» usa `agentes/`.
+2. El plugin contesta con su propio `hello`: la versión que habla, su nombre y los atajos que atiende.
+3. **Si la versión no coincide, la app apaga el plugin** y lo avisa en el pie.
+4. Si el plugin se reinició, tras su `hello` la app le vuelve a mandar un `pane_opened` por cada panel abierto y el
+   `focus` del que tiene el foco. Un plugin puede recibir así un `pane_opened` de un panel que ya conocía.
+
+## La carpeta de estado
+
+Es `$XDG_STATE_HOME/tsuba`, o `~/.local/state/tsuba` si la variable no está o no es una ruta absoluta. En una build de
+desarrollo de la app (perfil `debug`) es `tsuba-dev` en lugar de `tsuba`, así una build de prueba no toca lo de la
+Tsuba de diario. Es la misma en el `hello`, en el socket de `tsuba-sesion` (`docs/sesiones.md`) y en el entorno de
+cada panel:
+
+- **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
+  preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
+  `tsuba-agentes linea`, `pide` y `avance` la usan si es una ruta absoluta.
+- **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
+  siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
+  `hello`.
+
+## Qué plugins arrancan
+
+Sin configuración, arrancan `tsuba-agentes` (el plugin «agentes») y `tsuba-github` (el plugin «github»): cada uno se
+busca junto al binario de la app y luego en `PATH`. Si no está, la app sigue sin él, sin aviso en el pie; solo lo dice
+en su log.
+
+La lista se cambia en `~/.config/tsuba/tsuba.toml`. Un `command` sin `/` se busca igual que el de fábrica; si un plugin
+de la lista no está, la app lo avisa en el pie. Una lista vacía no arranca ninguno. El nombre va en la ruta de su
+registro: solo letras, números, `-` y `_`.
+
+```toml
+[plugins]
+list = [
+  { name = "agentes", command = "tsuba-agentes" },
+  { name = "github", command = "/usr/local/bin/tsuba-github", args = ["--quiet"] },
+]
+```
+
+## Topes
+
+| Qué | Tope |
+|---|---|
+| Una línea | 1 MiB (`MAX_LINE`), sin contar el fin de línea. Una más larga se descarta |
+| La cola de mensajes hacia un plugin | 1 024. Si se llena porque el plugin no lee, los nuevos se descartan y se anota en su registro |
+| Reinicios | Un plugin que muere se reinicia hasta 3 veces por minuto; después queda apagado, con un aviso en el pie |
+| Textos de OSC 7501, 9 y 777 | `title`, `message` y `body` llegan cortados a 256 caracteres |
+| Al cerrar | La app manda `bye`, espera a lo más 200 ms y termina los que no salieron |
+
+La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe llega por un canal.
+
+## Paneles, capas y botones
+
+- **Un panel** se nombra con su `TSUBA_PANE` (`PaneRef`), la misma variable que encuentra en su entorno cualquier
+  programa que corre en él. Es texto opaco que no se repite entre paneles. Hoy es `<pid>-<n>`:
+  - con `tsuba-sesion` (`docs/sesiones.md`), `<pid de tsuba-sesion>-<n>`. Dura lo que la sesión: si la app se cierra y
+    se vuelve a abrir, el mismo panel tiene el mismo `TSUBA_PANE`, y el plugin (que arranca de nuevo con la app)
+    recibe un `pane_opened` con él. Mientras vive ese `tsuba-sesion`, un panel nuevo nunca recibe el `n` de uno que
+    ya se cerró, tampoco en otro arranque de la app;
+  - sin sesión, `<pid de la app>-<n>`. Si la conexión con `tsuba-sesion` se cae, los paneles que se abren después en la
+    app siguen con el pid de la sesión: `n` sigue contando, así ningún id se repite.
+
+  Entre un `tsuba-sesion` y el siguiente (o entre dos arranques sin sesión) el `<pid>` cambia, pero el sistema puede
+  repetir un pid que ya se usó: un id de una sesión que ya terminó puede volver. No sirve como llave para siempre.
+- **Lo que un panel dejó en disco antes de que arrancara el plugin no se lee.** `tsuba-agentes` ignora las capturas de
+  la línea de estado de Claude Code escritas antes de su propio arranque: pudieron ser de un panel de otro arranque con
+  el mismo id. Un Claude Code vivo vuelve a escribir la suya en segundos, así que su panel recupera el pie solo. Lo
+  único que se toma de ellas es la sesión, para el `relaunch` y para su `plan_card`: al abrirse un panel (también los que la app vuelve a avisar al
+  arrancar), la captura más nueva que trae ese id dice cómo retomar su conversación, porque un Claude Code quieto no
+  escribe otra. El id lleva el pid de la sesión: salvo que el sistema repita un pid, solo coincide con capturas de la
+  misma, y la app solo lo usa si en el panel corre Claude Code.
+- **Una capa** se nombra con un id que elige el plugin (`LayerId`). Mandar otra `layer` con el mismo id la reemplaza.
+- **Un botón** se nombra con un id que elige el plugin (`ButtonId`). Su clic vuelve en `clicked`, con la capa y el
+  botón.
+- **El id de capa `"footer"` está reservado.** Es el del pie: un clic en un campo `event` del pie llega como
+  `clicked` con `layer: "footer"`. Un plugin no debe usar `"footer"` como id de sus capas.
+- **Los ids que empiezan con `settings:` también.** Son los de las secciones de la ventana de ajustes: un clic en un
+  botón del dossier de la sección `github` llega como `clicked` con `layer: "settings:github"`.
+
+## De la app al plugin
+
+**`hello`.** El primer mensaje. `lang` es el idioma de la app, `"es"` o `"en"`: el plugin escribe sus textos en él.
+Una app de antes de `lang` no lo manda, y entonces es `"es"`.
+
+```json
+{"t":"hello","version":1,"state_dir":"/Users/ana/.local/state/tsuba","lang":"es"}
+```
+
+**`pane_opened`.** Se abrió un panel. `cwd` puede ser `null`.
+
+```json
+{"t":"pane_opened","pane":"4127-3","cwd":"/Users/ana/Sites/tsuba"}
+```
+
+**`pane_closed`.** Se cerró un panel. Lo que el plugin mostraba de él se borra solo.
+
+```json
+{"t":"pane_closed","pane":"4127-3"}
+```
+
+**`cwd`.** Cambió la carpeta del panel.
+
+```json
+{"t":"cwd","pane":"4127-3","cwd":"/Users/ana/Sites/tsuba/docs"}
+```
+
+**`foreground`.** Cambió el programa en primer plano: el nombre corto del proceso que da el sistema (`proc_name` en la
+Mac, `/proc/<pid>/comm` en Linux), que no siempre es el comando que se escribió. Claude Code, con su instalador
+nativo, aparece como su versión: `~/.local/bin/claude` apunta a `~/.local/share/claude/versions/2.1.341` y el nombre es
+`2.1.341` (verificado en la Mac con `ps -axo ucomm,comm` el 2026-12-10). `program` es `null` cuando la shell del panel
+volvió al primer plano. Mientras haya un plugin encendido, la app lo revisa en cada panel una vez por segundo, fuera
+del hilo de la interfaz, y cuando el panel avisa algo (título, OSC 7, 7501, 9 o 777, fin de un comando); solo lo manda
+si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel que tenga uno.
+
+```json
+{"t":"foreground","pane":"4127-3","program":"codex"}
+```
+
+**`focus`.** Otro panel tomó el foco.
+
+```json
+{"t":"focus","pane":"4127-3"}
+```
+
+**`program_status`.** Un programa del panel avisó su estado por OSC 7501. `app` es quién lo manda, como
+`"claude-code"`; `id` es jerárquico, como `"build/test"`; `state` es un `RunState`, `kind` un `BlockedKind`, y
+`progress` va de 0 a 100 o es `null`.
+
+```json
+{"t":"program_status","pane":"4127-3","id":"s1","app":"claude-code","state":"blocked","kind":"permission","progress":null,"title":"Bash","message":"cargo test"}
+```
+
+**`program_status_clear`.** El programa borró ese estado y los que cuelgan de él. Un `id` vacío los borra todos.
+
+```json
+{"t":"program_status_clear","pane":"4127-3","id":"s1"}
+```
+
+**`notify`.** Un aviso por OSC 9 (sin título) u OSC 777.
+
+```json
+{"t":"notify","pane":"4127-3","title":"Claude Code","body":"Listo"}
+```
+
+**`command_end`.** Terminó un comando (OSC 133;D). `exit` es `null` si el shell no mandó el código.
+
+```json
+{"t":"command_end","pane":"4127-3","exit":2}
+```
+
+**`shortcut`.** Se pulsó un atajo de la app: `"agent-panel"` (⌘J; `Ctrl+Shift+J` en Linux), `"usage"` (⌘⇧U;
+`Ctrl+Shift+U` en Linux), `"github-prs"` (`Ctrl+Cmd+P`; `Ctrl+Alt+P` en Linux) o `"github-issues"` (`Ctrl+Cmd+I`;
+`Ctrl+Alt+I` en Linux). Llega solo a los plugins que lo pusieron en los `shortcuts` de su `hello`.
+
+```json
+{"t":"shortcut","name":"agent-panel"}
+```
+
+**`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
+dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`).
+
+```json
+{"t":"clicked","layer":"agente","button":"si"}
+{"t":"clicked","layer":"footer","button":"ev-1"}
+{"t":"clicked","layer":"settings:github","button":"copiar"}
+```
+
+**`layer_closed`.** La capa del plugin dejó de estar abierta sin que el plugin lo pidiera: la persona la cerró con Esc
+o con un clic fuera, o se abrió otra capa encima (la paleta, una vista previa, la de otro plugin). Llega una vez por
+cierre. No llega cuando la cierra un mensaje del mismo plugin: un `close_layer`, un `layer` que la reemplaza o un
+`layer` con otro id que abre otra capa suya encima.
+
+```json
+{"t":"layer_closed","layer":"agente"}
+```
+
+**`project_opened`.** Se abrió el panel del proyecto de `root`. `dirs` son las carpetas donde vive: la raíz y sus
+worktrees vivos. Es el momento de mandar sus `project_section`. `pinned` dice si el panel está fijado (un clic en la
+cara o ⌘⇧G) y no solo asomado: mientras sigue fijado, la app vuelve a mandar `project_opened` cada 30 s con
+`pinned: true`. Así un plugin puede ponerse al día más seguido mientras alguien lo mira, y volver a su ritmo cuando
+deja de llegar. Se puede omitir: falta en una app de antes y vale `false`.
+
+```json
+{"t":"project_opened","root":"/Users/ana/Sites/tsuba","dirs":["/Users/ana/Sites/tsuba","/Users/ana/Sites/tsuba-panel"],"pinned":true}
+```
+
+**`settings_opened`.** La ventana de ajustes muestra la sección `id`: al abrirse la ventana, al elegir otra sección y,
+con la ventana abierta, a un plugin que acaba de arrancar. Si la sección es `"agentes"`, también cada vez que la ventana
+recibe el foco. Llega a todos los plugins; el de esa sección contesta con su `settings_section` fresca.
+
+```json
+{"t":"settings_opened","id":"github"}
+```
+
+**`typed`.** Lo que la persona escribió en el campo `field` de la capa `layer`, como el token de «Usar un token». Llega
+solo al confirmarlo con Enter, nunca letra por letra, y solo al plugin de esa capa. En los ajustes, el botón con id
+`"token"` de un dossier abre ese campo (además de llegar como `clicked`), y lo escrito llega con `field: "token"`.
+
+```json
+{"t":"typed","layer":"settings:github","field":"token","text":"ghp_ejemplo"}
+```
+
+**`bye`.** La app se cierra. El plugin debe salir.
+
+```json
+{"t":"bye"}
+```
+
+## Del plugin a la app
+
+**`hello`.** La respuesta al saludo. `shortcuts` son los atajos que el plugin atiende.
+
+```json
+{"t":"hello","version":1,"name":"agentes","shortcuts":["agent-panel","usage"]}
+```
+
+**`badge`.** La marca de la ficha del panel: un `RunState`, o `null` para dejar la ranura vacía.
+
+```json
+{"t":"badge","pane":"4127-3","state":"working"}
+```
+
+**`status`.** Los campos del pie cuando ese panel tiene el foco. Una lista vacía quita los del plugin que la manda.
+Si dos plugins mandan campos para el mismo panel, el pie lleva los de los dos: primero los que no son `event`, por el
+nombre del plugin, y al final los `event`, en el mismo orden. Cada campo lleva su propio `"t"`:
+- `meter`: etiqueta (`label`) y texto, con `ratio` de 0 a 1. `bar` dice si lleva su barrita en medio; sin él, sí;
+- `text`: un texto en un `Tone`. `pill: true` lo pone en una pastilla, como el modelo de un agente, e `icon` (o `null`)
+  es el ícono que va antes, por su nombre (la lista está en `layer`): con él, el tono es el del ícono;
+- `ring`: un anillo con `ratio` de 0 a 1, con texto antes (`before`) y después (`after`);
+- `event`: el punto de estado, el texto y la hora (`time`). Es un botón: su clic llega como `clicked` con
+  `layer: "footer"`, al plugin que lo mandó. `agent` es el agente del que habla (`"claude"`, `"codex"`) y va vacío si
+  no es de un agente. `since` es cuándo empezó, en segundos desde la época (UTC), o `null` si no se sabe: con él, la
+  app dice cuánto lleva con su propio reloj, sin que el plugin reenvíe el pie cada minuto; sin él, la app pone `time`.
+  `kind` es qué espera en `blocked`, como en `program_status`: solo `"permission"` lleva fondo. Su texto debe ser corto,
+  solo el estado: el del agente nunca se corta.
+
+Con un `event` que lleva `agent`, el pie es de ese agente: solo se ven los campos del plugin que lo mandó, y tampoco el
+reloj.
+
+Un `meter`, un `text` o un `ring` lleva `keep`, cuánto se queda cuando falta lugar: se va antes el menor. La carpeta, que
+es de la app, cuenta como 5. Estos son los de los plugins que trae Tsuba:
+
+| `keep` | Campo |
+|---|---|
+| 7 | «Raccoon también pregunta» |
+| 6 | el contexto |
+| 4 | el modelo y la CI |
+| 3 | el límite de 5 h |
+| 2 | el límite de la semana, o el único del plan |
+| 1 | el costo |
+
+Un `meter` o un `ring` lleva también `tip`, lo que se ve al pasar el puntero: cuándo se reinicia un límite.
+
+Se pueden omitir `bar`, `pill`, `icon`, `tip`, `keep`, `agent`, `since` y `kind`, así que un plugin de antes se lee igual.
+Sin `keep` es 0: el campo es el primero en irse.
+
+Cada `ratio` tiene que ser un número finito: JSON no tiene NaN ni infinito (serde_json los escribe como `null`), y una
+línea con `null` donde va un número se descarta entera.
+
+```json
+{"t":"status","pane":"4127-3","fields":[{"t":"meter","label":"CTX","ratio":0.47,"text":"47 %","bar":true,"tip":"","keep":6},{"t":"text","text":"Opus 5.5","tone":"ink","pill":true,"icon":null,"keep":4},{"t":"meter","label":"5 h","ratio":0.77,"text":"77 %","bar":false,"tip":"se reinicia a las 18:40","keep":3},{"t":"ring","ratio":0.57,"before":"7 d","after":"57 %","tip":"se reinicia el lunes","keep":2},{"t":"text","text":"$17.54","tone":"ink","pill":false,"icon":null,"keep":1},{"t":"text","text":"Raccoon también pregunta","tone":"dim","pill":false,"icon":null,"keep":7},{"t":"event","state":"blocked","text":"Pide permiso","time":"18:01","button":"agent-panel","agent":"claude","since":1797037260,"kind":"permission"}]}
+{"t":"status","pane":"4127-3","fields":[{"t":"text","text":"CI pasa","tone":"green","pill":false,"icon":"check-circle","keep":4},{"t":"event","state":"blocked","text":"PR #318 espera tu revisión","time":"17:00","button":"github-prs","agent":"","since":1797033600,"kind":"none"}]}
+```
+
+**`layer`.** Abre una capa, o reemplaza la que tiene ese id. `anchor` dice dónde va:
+- `"footer"`: sube desde el pie, a todo lo ancho;
+- `{"pane":"<TSUBA_PANE>"}`: dentro del panel, abajo. Si el panel no está a la vista (otra pestaña), no se dibuja;
+- `"center"`: al centro, como la paleta.
+
+La capa (`sheet`) tiene:
+- un encabezado: `label` (en `dim`), `title`, `ticks` (la línea de tiempo) y `chips` (los filtros);
+- `rows`: los renglones;
+- `max_h`: el alto máximo en px. Al pie, la app nunca pasa de 390;
+- `card` (opcional): la ficha del agente, que dice en grande lo que el pie dice en chico. Lleva `kanji` (un carácter o
+  `null`), `label` («言 · Agente»), `title` (el agente: «claude»), `sub` (su proyecto y su modelo), `big` (el dato
+  grande: `label`, `value` y `note`, o `null`), `section` (el nombre de la sección de `rows`), `rows` (cada renglón
+  `[nombre, valor, tono]`), `since` (la hora del primer paso que se ve: el extremo izquierdo de la línea de tiempo) y
+  `art` (el nombre de un grabado de la app en minúsculas, como `"estoico"`, o `null`; uno que no existe no dibuja
+  nada). Una hoja sin `card` se lee como sin ficha.
+
+Una capa con `card` es la del agente, partida: la ficha a la izquierda y, a la derecha, los filtros, la línea de tiempo
+y los renglones.
+- **Alto.** Al pie mide 380 px (o lo que mida el cuerpo de la ventana, si es menos) e ignora `max_h`.
+- **Ancho.** Si la capa mide menos de 640 px, la ficha no se dibuja y los renglones ocupan todo.
+- **Campos opcionales.** Todos los de `card` se pueden omitir, y también los de `big`: un texto que falta va vacío,
+  `rows` sin renglones y `kanji`, `big` y `art` como `null`. Una ficha incompleta no tira la capa. De `rows` se ven los
+  primeros 4: los que caben con el dato grande.
+- **El permiso fijo.** Si el último renglón es un `ask` sin contestar, va fijo abajo, fuera de la lista, siempre a la
+  vista mientras la lista se desplaza arriba de él. Solo el último, y solo si cabe dejando arriba al menos un renglón
+  de la lista; si no, va en la lista con la regla de siempre (abajo, **Permisos**).
+- **Botones.** Los ids de los botones no se repiten dentro de una capa: la app reconoce por su id a qué permiso va un
+  clic, y con dos iguales podría contestar el que no se ve.
+
+`ticks`, `chips` y `rows` se pueden omitir si van vacíos. Cada texto va en una sola línea: lo que no cabe se corta.
+Un `diff` muestra hasta 60 líneas y dice cuántas faltan; de la línea de tiempo se ven los últimos ticks que caben.
+
+- **Ancho.** Al centro, una capa mide lo que la paleta (520 px). Si trae renglones `cells`, mide lo que piden sus
+  columnas, sus notas y su encabezado, sin bajar de 520 ni pasar del cuerpo de la ventana menos 24 px de cada lado; lo
+  que aun así no cabe se corta.
+- **Cortes.** Una línea de un `diff` o de lo que aprueba un `ask` (`detail`) que no cabe en el ancho termina en «…»:
+  nunca se recorta en silencio en el borde.
+- **Desplazamiento.** Una capa al pie se abre al fondo y lo sigue cuando el plugin la reemplaza con más renglones,
+  mientras la persona no suba; si subió, se queda donde la dejó. Un clic en un botón que no es de un `ask` también la
+  deja donde está. Las demás se abren arriba.
+- **Permisos.** Los botones de un `ask` solo responden si su fila se ve entera en la capa y ninguna línea de `detail` se
+  cortó. Si no, se ven apagados y la fila dice «Desplaza para verlo entero» o, si no cabe (una línea cortada o la
+  fila más alta que la capa), «No cabe entero: contesta en la terminal». Nada se aprueba sin verse entero.
+
+Un tick lleva `width` en px, `tone`, `hollow` (contorno en vez de relleno) y `button` (o `null`). Un chip lleva
+`text`, `pressed` y `button`. Cada renglón lleva su propio `"t"`:
+- `turn`: un turno de la persona (`who`, `text`, `meta`);
+- `step`: un paso del agente: la marca en su tono, qué hizo, el archivo con su botón (o `null`), una nota, la hora, su
+  botón y `marked` para resaltarlo;
+- `ask`: un permiso con sus botones, cada uno `[texto, botón]`, y `detail`: lo que se aprueba, un renglón por línea,
+  que la app dibuja tal cual en la letra de la terminal, entre la pregunta y los botones (se puede omitir si va vacío).
+  Con `done` ya se contestó: se muestra ese texto y no lleva botones;
+- `diff`: líneas `[marca, texto]`, con la marca `"+"`, `"-"` o `" "`;
+- `cells`: una fila de tabla, con celdas `[texto, tono]`;
+- `note`: un texto en un `Tone`;
+- `metric`: un número (`value`, en su `tone`) y su etiqueta (`label`), en su renglón. `button` (se puede omitir o mandar
+  `null`) solo cuenta en el panel del proyecto (abajo, `project_section`): con él, el renglón entero responde al clic;
+- `item`: un renglón con su ícono (`icon`, uno de los de la lista de abajo), su texto (`text`, siempre en tinta) y, a la
+  derecha, su nota (`note`). `tone` es el de la nota, no el del texto. Con `button` (se puede omitir o mandar `null`),
+  el renglón entero responde al clic.
+
+**La capa partida.** Con `split`, la app dibuja otra capa y deja de lado `ticks`, `chips`, `rows` y `card`. Se puede
+omitir o mandar `null`. La capa partida ocupa el área de la terminal, venga con el `anchor` y el `max_h` que venga, y
+mientras está arriba las teclas no van al panel: Tab le da el foco a las pestañas, las flechas pasan a la de al lado
+y Enter o espacio la eligen (su clic llega como `clicked`). `split` lleva:
+- el encabezado: `face` (su kanji; con `null`, la app pone el del proyecto del panel con foco), `owner` y `name` del
+  proyecto, y `conn`, el punto y la frase de cuándo se
+  leyó (`text`, `tone`, `hollow`), como «sin red · lo de hace 12 min». `since` (se puede omitir) es la época en
+  segundos (UTC) de la última lectura: con él, la app agrega a `text` «· hace N s» con su propio reloj («en vivo» →
+  «en vivo · hace 4 s»), y el plugin no reenvía la capa solo porque pasó el tiempo;
+- `tabs`: las pestañas, cada una con `id`, `icon`, `text`, `count`, `active` y su `button`;
+- `list` y `detail`, las dos mitades. Cada una lleva su `state` (un `Load`). La lista usa `filters` (chips, como los
+  de arriba) e `items`; el detalle, `top`, `blocks`, que se desplazan si no caben, `foot`, más bloques fijos sobre los
+  botones, y `buttons`. Las listas vacías se pueden omitir;
+- `art`: el fondo, con `kanji` (con `null`, el del proyecto, como `face`), `ring` y `image`, el nombre de un grabado
+  de la app en minúsculas (`"crisipo"`, `"casco"`) o `null`. Un nombre que la app no trae no dibuja grabado.
+
+Cuando llega una capa con la misma `id` y otra pestaña `active`, la lista y el detalle viejos salen y los nuevos
+entran deslizándose (lo que está a la derecha entra por la derecha); la barra y el arte se quedan.
+
+Cuándo la app dibuja esqueleto y error, por mitad (spec 5.1, «La carga»):
+- **`"loading"`: el esqueleto.** Es para lo que el plugin todavía no tiene guardado. La app dibuja la misma estructura
+  con lo que no depende de GitHub (los `filters`, los `buttons`, estos apagados, y los bloques que traiga, como «Al
+  empezar» en el `foot`, con «———» por valor) y, en lugar de los datos, «#———» y rayas finas que laten despacio. Mientras tanto, `conn` dice «pidiendo issues…» o «pidiendo PR…» con el punto hueco.
+  Al pasar a `"ready"`, el esqueleto y el contenido se cruzan en 210 ms.
+- **`{"failed":{"retry":"<botón>"}}`: el error.** GitHub no contestó y no hay nada guardado. El esqueleto se detiene,
+  atenuado, y la lista ofrece «GitHub no contestó.» con «Reintentar», cuyo clic llega como `clicked` con ese `retry`.
+- **`"ready"`:** lo que trae. Lo que el plugin ya tiene guardado se manda así de entrada, aunque se esté poniendo al
+  día; si es viejo, lo dice `conn` («sin red · lo de hace 12 min»).
+
+Un renglón de la lista (`items`) lleva `number`, `title`, `meta`, `badge` (`[texto, tono]` o `null`), `selected` y su
+`button`. El encabezado del detalle (`top`) lleva `meta` y `chips` (textos), `number` y `title`. Cada bloque del
+detalle lleva su propio `"t"`:
+- `section`: un título de sección;
+- `row`: texto a la izquierda (`left`) y a la derecha (`right`, en su `tone`); `mono` lo pone en la letra de la
+  terminal;
+- `say`: un párrafo;
+- `data`: una etiqueta y su valor;
+- `md`: Markdown (`text`), a todo lo ancho y debajo de las columnas. La app dibuja hasta 64 KiB de cada uno; si corta
+  ahí, o porque trae más de 32 citas o listas una dentro de otra, termina con «Sigue en GitHub.». `repo`
+  (`"dueño/nombre"`; se puede omitir) hace de cada `#123` un enlace a su issue. Los enlaces abren solo `http` y `https`,
+  y las imágenes salen como su texto alternativo. Uno vacío no se dibuja, ni la `section` que lo anuncia.
+  De un detalle se dibujan los primeros 32, hasta 128 KiB entre todos, contando `blocks` y `foot`; los que pasen, no.
+
+`blocks` va en dos columnas si empieza con una `section` y trae al menos dos sin `md`. Con algo que leer en `md` o en
+`foot`, y mientras carga, el detalle se dibuja sin el `art`: detrás, no dejaría leerlo.
+
+Un botón (`buttons`) lleva `text`, `icon`, su `button`, `primary`, `off` (por qué está apagado, o `null` si responde) y
+`menu`: si trae opciones, su clic las abre y no llega al plugin. Cada opción lleva `text`, su `button`, `checked`
+(`true`, `false` o `null` si no se marca) y `danger`. `menu` se puede omitir si va vacío. Un clic en una opción llega
+como `clicked` y el menú sigue abierto: la capa que mande el plugin lo pone al día (si su botón ya no trae menú, o se
+apagó, se cierra). Esc o un clic fuera del menú lo cierran. `icon` es el nombre de un ícono de Phosphor que trae la
+app (`git-pull-request`, `record`, `git-merge`, `check`, `git-branch`, `terminal-window`, `arrow-square-out`,
+`folder`, `play`, `check-circle`, `x-circle`, `copy`, `plus`); otro deja su lugar vacío.
+
+```json
+{"t":"layer","id":"agente","anchor":"footer","sheet":{"label":"AGENTE","title":"tsuba · claude","ticks":[{"width":12.0,"tone":"dim","hollow":false,"button":"p-1"},{"width":4.0,"tone":"accent","hollow":false,"button":"p-2"}],"chips":[{"text":"Todo","pressed":true,"button":"c-todo"}],"rows":[{"t":"turn","who":"TÚ","text":"corre las pruebas","meta":"14:01"},{"t":"step","mark":"✓","tone":"green","what":"Editó","file":["src/lib.rs","f-1"],"note":"+12 −3","when":"14:01","button":"p-1","marked":false},{"t":"step","mark":"·","tone":"accent","what":"Corre","file":null,"note":"cargo check","when":"14:02","button":"p-2","marked":false},{"t":"ask","text":"¿Correr cargo test?","buttons":[["Sí","si"],["Siempre","siempre"],["No","no"]],"done":null,"detail":["cargo test"]},{"t":"diff","lines":[["-","let a = 1;"],["+","let a = 2;"],[" ","}"]]},{"t":"cells","cells":[["Opus","ink"],["1.2 M","dim"]]},{"t":"note","text":"Sin sesiones","tone":"dim"}],"max_h":390.0}}
+{"t":"layer","id":"aviso","anchor":{"pane":"4127-3"},"sheet":{"label":"AGENTE","title":"Sin sesión","max_h":120}}
+{"t":"layer","id":"agente","anchor":"footer","sheet":{"label":"AGENTE","title":"claude · notas","rows":[{"t":"turn","who":"TÚ","text":"la × no tiene espacio para cerrarla","meta":"17:50 · 5 pasos"}],"max_h":390.0,"card":{"kanji":"言","label":"言 · Agente","title":"claude","sub":"notas · Opus 5.5","big":{"label":"Trabajando","value":"2 min","note":"5 pasos · desde las 17:50"},"section":"Contexto","rows":[["usado","55 %","dim"],["5 horas","30 %","dim"],["7 días","62 %","dim"],["costo","$9.90","dim"]],"since":"17:50","art":"estoico"}}}
+{"t":"layer","id":"github","anchor":"center","sheet":{"label":"GITHUB","title":"ana/tsuba","max_h":560,"split":{"face":"柱","owner":"ana","name":"tsuba","conn":{"text":"en vivo","tone":"green","hollow":false,"since":1765450800},"tabs":[{"id":"prs","icon":"git-pull-request","text":"PR","count":3,"active":true,"button":"tab:prs"},{"id":"issues","icon":"record","text":"Issues","count":12,"active":false,"button":"tab:issues"}],"list":{"state":"ready","filters":[{"text":"Esperan tu revisión","pressed":true,"button":"f:revision"}],"items":[{"number":"#321","title":"El pie sin red","meta":"ana · hace 2 h","badge":["CI pasa","green"],"selected":true,"button":"pr:321"}],"top":null},"detail":{"state":"ready","top":{"meta":["ana","hace 2 h"],"chips":["bug"],"number":"#321","title":"El pie sin red"},"blocks":[{"t":"section","title":"Revisión"},{"t":"row","left":"CI","right":"pasa","tone":"green","mono":false},{"t":"say","text":"Arregla el pie cuando no hay red."},{"t":"md","text":"## Qué cambia\n\n- El pie lo dice (#318).","repo":"ana/tsuba"}],"foot":[{"t":"data","label":"Rama","value":"pie-sin-red"}],"buttons":[{"text":"Aprobar","icon":"check","button":"approve","primary":false,"off":null},{"text":"Fusionar","icon":"git-merge","button":"merge","primary":true,"off":"La CI no pasó","menu":[{"text":"Squash","button":"merge:squash","checked":true,"danger":false}]}]},"art":{"kanji":"柱","ring":true,"image":"crisipo"}}}}
+{"t":"layer","id":"github","anchor":"center","sheet":{"label":"GITHUB","title":"ana/tsuba","max_h":560,"split":{"face":null,"owner":"ana","name":"tsuba","conn":{"text":"pidiendo PR…","tone":"dim","hollow":true},"tabs":[],"list":{"state":"loading","top":null},"detail":{"state":{"failed":{"retry":"retry"}},"top":null},"art":{"kanji":null,"ring":false,"image":null}}}}
+```
+
+**`close_layer`.** Cierra la capa. La app no contesta con `layer_closed`.
+
+```json
+{"t":"close_layer","id":"agente"}
+```
+
+**`preview`.** Abre la vista previa de un archivo, en la línea `line` si no es `null`.
+
+```json
+{"t":"preview","path":"/Users/ana/Sites/tsuba/src/lib.rs","line":12}
+```
+
+**`open_url`.** Abre una URL en el navegador. Solo `http` y `https`; las demás se ignoran.
+
+```json
+{"t":"open_url","url":"https://docs.anthropic.com"}
+```
+
+**`open_tab`.** Abre una pestaña nueva, en `cwd` si no es `null`. Si la ventana de ajustes tiene el foco, trae la
+principal al frente, salvo con el campo del token abierto: ahí la pestaña se abre detrás, para no quitarle el foco a lo
+que se escribe.
+
+```json
+{"t":"open_tab","cwd":"/Users/ana/Sites/tsuba"}
+```
+
+**`log`.** Una línea para el registro del plugin, el mismo archivo que su stderr.
+
+```json
+{"t":"log","text":"leí 3 sesiones"}
+```
+
+**`project_section`.** Una sección del panel del proyecto de `root`, la misma raíz de `project_opened`. El panel es
+de la app (encabezado, Worktrees, Mesa y Comandos); el plugin llena sus secciones:
+- `id` lo elige el plugin. Otra `project_section` del mismo plugin, con la misma `root` y el mismo `id`, la reemplaza;
+- `slot` dice dónde va: `"middle"`, tras Worktrees; `"bottom"`, tras las de en medio y antes de la Mesa;
+- `title` es su título;
+- `summary` es su renglón en el resumen: `text`, `note` (a la derecha) y `tone`, del que ahí solo se pintan los que
+  avisan (`rust`, `amber` y `green`); con los demás, el texto sale en tinta. Se puede omitir o mandar `null`;
+- `rows` son sus renglones, los mismos de una capa; se ven los primeros 40. Un `item`, un `step` o una `metric` es un
+  renglón con su nota a la derecha; una `note`, un párrafo; las `cells`, una tabla a todo lo ancho, con la primera
+  columna a la izquierda y las demás a la derecha. Si la sección empieza con una fila de `cells`, esa es el encabezado
+  de la tabla y va en lugar del título. Se puede omitir si va vacía. Con el panel fijo, el clic en un `step`, una
+  `metric` o un `item` con `button` llega al plugin como `clicked`, con `layer` igual al `id` de la sección (en el
+  resumen que se asoma no hay clics). Así, el de GitHub abre la capa en el PR o el issue del renglón;
+- `action` es lo que se puede hacer con la sección entera, `[texto, botón]`, en la línea de su título. Su clic llega
+  igual que el de un renglón. El de GitHub dice «Ver todos», que abre la capa, o «Reintentar», sin conexión o si GitHub
+  no contestó. Se puede omitir o mandar `null`.
+
+Una `root` que la app todavía no conoce como proyecto se guarda igual. Si el plugin se apaga o se reinicia, sus
+secciones se borran.
+
+```json
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"hoy","slot":"bottom","title":"Uso","summary":{"text":"Hoy","note":"$4.10 · 600.0 k tokens","tone":"dim"},"rows":[{"t":"cells","cells":[["Uso","dim"],["Hoy","dim"],["Semana","dim"]]},{"t":"cells","cells":[["Costo","dim"],["$4.10","ink"],["$61.20","dim"]]}]}
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub"}
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"pruebas","slot":"middle","title":"Pruebas","rows":[{"t":"metric","value":"1 328","label":"pasan","tone":"green"},{"t":"note","text":"La última corrida fue hace 12 min.","tone":"dim"}]}
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub","rows":[{"t":"item","icon":"git-pull-request","text":"#1551 El lineup muestra los retratos","note":"CI falla","tone":"rust","button":"ver:ana/tsuba:f:prs:1551"},{"t":"item","icon":"record","text":"#1548 El scanner muestra la fila","note":"tuyo","tone":"dim","button":"ver:ana/tsuba:f:asignados:1548"}],"action":["Ver todos","ver:todos"]}
+```
+
+**`relaunch`.** Cómo se relanza el programa del panel, como `claude --resume <id>` para retomar su conversación; `null`
+borra el que había. La app lo guarda para la Mesa del proyecto: si la persona relanza ese panel, escribe este texto en
+una pestaña nueva, sin Enter. Se ignora si el panel no es de esta app o ya se cerró. Se borra cuando el panel se
+cierra, y cuando el plugin que lo mandó se apaga o se reinicia.
+
+```json
+{"t":"relaunch","pane":"4127-3","command":"claude --resume s-1"}
+{"t":"relaunch","pane":"4127-3","command":null}
+```
+
+**`copy`.** Pone `text` en el portapapeles.
+
+```json
+{"t":"copy","text":"WDJB-MJHT"}
+```
+
+**`settings_section`.** La sección `id` de la ventana de ajustes: una de las de su columna (`"github"`, `"claude"`,
+`"codex"`, `"agentes"`). `"temas"`, `"fuente"` y `"atajos"` son de la app: no se llenan así ni mandan `settings_opened`.
+Otra con el mismo `id` la reemplaza. `ghost` es la palabra grande del fondo, `kanji` el de su encabezado y `title` su
+título. La app la guarda y la dibuja en la ventana de ajustes cuando esa sección se ve; una sección que ningún plugin
+mandó dice «Llega más adelante». Si el plugin se apaga, su sección se quita. El `dossier` lleva:
+- `label`, `status` y `sub`: la etiqueta, el estado en grande y la línea de abajo;
+- `live`: el punto en vivo, `[texto, tono]`, o `null`. En `dim` el punto va hueco; en `green`, el texto va en tinta;
+- `data`: las cifras, cada una `[etiqueta, valor grande, nota]`;
+- `buttons`: los botones, como los del detalle de una capa partida, salvo que aquí `menu` no se abre: un botón del
+  dossier siempre manda su clic;
+- `rows`: renglones `[etiqueta, valor]`. Uno con el valor vacío es un título, con su raya; uno con la etiqueta vacía
+  lleva solo el valor, a la derecha;
+- `wave`: la fracción que queda, de 0 a 1, o `null`. Va después de los renglones o, si hay títulos, antes del primero;
+- `barcode`, `pulse` e `image` (el nombre de un grabado de la app): texto o `null`;
+- `still`: con `true`, el `pulse` es una línea plana que no late. Se puede omitir, y entonces late;
+- `code`: las líneas de una caja de código, cada una `[texto, tono]`, entre los botones y los renglones. La que empieza
+  con `"- "` va tachada y sin ese principio; la que no cabe sigue abajo, partida por letra;
+- `hint`: la nota a la derecha de los botones; si no cabe, va abajo. Es de una línea: lo que pasa de unas 53 letras se
+  corta con «…»;
+- `notes`: notas de los renglones, cada una `[lugar, texto, tono]`. `lugar` cuenta desde 0 en `rows`; el texto va debajo
+  de ese renglón y el tono tiñe también su valor. Con el texto vacío, solo lo tiñe, y un lugar que no existe no hace
+  nada. Hay una nota por renglón (de dos con el mismo lugar vale la primera) y, como `hint`, es de una línea;
+- `abreast`: con `true`, las cifras de `data` van lado a lado, sin sus líneas al grabado.
+
+Los cuatro últimos se pueden omitir, y entonces no cambian nada.
+
+```json
+{"t":"settings_section","id":"github","ghost":"GITHUB","kanji":"柱","title":"GitHub","dossier":{"label":"GITHUB","status":"Vinculado","sub":"como ana","live":["en vivo","green"],"data":[["Límite","4 812","de 5 000"]],"buttons":[{"text":"Desvincular","icon":"sign-out","button":"unlink","primary":false,"off":null}],"rows":[["Permisos","repo read:org"]],"wave":0.4,"barcode":"ABCD-1234","pulse":"hace 4 s","image":"casco"}}
+```
+
+**`worktree_badges`.** Una marca por worktree en el panel del proyecto de `root`, cada una `[carpeta, texto, tono]`:
+el PR y la CI de ese worktree, como «PR #321 · CI pasa». `carpeta` es una de las `dirs` de `project_opened`. La app la
+dibuja a la derecha del renglón de su worktree, tras sus cambios; el tono pinta solo el último tramo « · » del texto
+(`ink` y `dim` lo dejan apagado, como el resto del texto).
+Otra `worktree_badges` con la misma `root` reemplaza a la anterior entera: un worktree que ya no viene se queda sin
+marca, y una lista vacía las quita todas. Si el plugin se apaga o se reinicia, sus marcas se borran.
+
+```json
+{"t":"worktree_badges","root":"/Users/ana/Sites/tsuba","badges":[["/Users/ana/Sites/tsuba-panel","PR #321 · CI pasa","green"]]}
+```
+
+**`plan_card`.** El plan que corre el agente de un panel, o el de la carpeta del panel: su tarjeta arriba a la derecha y
+su pastilla en el pie. `null` lo quita. Se ignora si el panel no es de esta app o ya se cerró, y se borra cuando el panel
+se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con
+su propio reloj. La `card` lleva:
+- `id`: el mismo en todos los paneles donde sale el plan. Esconderlo o cerrarlo en una pestaña es para todas;
+- `number`: «7» o «6c», o `null`; `name` y `branch`;
+- `started` (o `null`), cuándo empezó, y `updated`, cuándo cambió por última vez;
+- `total`: cuántas tareas tiene. Las hechas son las de `finished` sin `failed`;
+- `current`: la que corre, `{n, title, started}`, o `null`;
+- `finished`: las hechas, cada una con lo que tardó en segundos (`secs`, o `null`), y las que volvieron a arreglarse
+  mientras corre otra, con `failed: true`;
+- `agent`: el panel del agente que lo corre, a donde va el clic en la tarea, o `null`, y `working`, si trabaja;
+- `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
+  o `note`, con lo que dice la tarea detenida.
+
+Se pueden omitir `number`, `started`, `current`, `finished`, `agent`, `working` y `stuck`.
+
+```json
+{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
+{"t":"plan_card","pane":"4127-3","card":null}
+```
+
+## Valores
+
+| Tipo | Valores |
+|---|---|
+| `RunState` | `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"` |
+| `BlockedKind` | `"none"`, `"permission"`, `"question"`, `"auth"` |
+| `Anchor` | `"footer"`, `{"pane":"<TSUBA_PANE>"}`, `"center"` |
+| `Tone` | `"ink"`, `"dim"`, `"accent"`, `"rust"`, `"amber"`, `"green"`: los colores de la app (abajo) |
+| `Slot` | `"middle"` (tras Worktrees), `"bottom"` (antes de la Mesa): dónde va una sección del panel del proyecto |
+| `Load` | `"ready"`, `"loading"`, `{"failed":{"retry":"<botón>"}}`: si una mitad de la capa partida tiene qué mostrar |
+
+**Los tonos.** Un `Tone` dice qué significa el texto; el color lo pone el tema de la app:
+
+| Tono | Para qué |
+|---|---|
+| `ink` | el texto normal, en tinta |
+| `dim` | lo secundario: etiquetas, notas, lo que todavía no dice nada |
+| `accent` | el acento de texto: el paso o la tarea en curso. Una CI que corre va en `dim`, como la manda tsuba-github |
+| `rust` | peligro: lo que falló |
+| `amber` | lo que espera o pide atención; también el paso de un agente que falló |
+| `green` | lo que salió bien |
+
+`accent` y `rust` pueden verse iguales, según el tema: se elige por lo que significa, no por cómo se ve. Un tono que
+la app no conoce se lee como `ink`, y el resto del mensaje se dibuja igual. Una app anterior a `accent` no hace eso:
+descarta la línea entera que lo traiga, con toda su capa. La versión sigue siendo 1.
+
+En la ficha, `working` es un punto relleno en el acento del tema (o en su rojo brillante, si el acento se confunde con
+el verde), `blocked` un contorno ámbar, `done` un punto verde, `error` un contorno en el color de peligro e `idle` no
+dibuja nada.
+
+## Lo que deja tsuba-agentes para otros
+
+**Los límites de Claude por cuenta.** `tsuba-agentes linea`, el envoltorio de la línea de estado de Claude Code, anota
+los límites de 5 h y 7 d de la cuenta con la que Claude Code tiene sesión (`oauthAccount.accountUuid` de su
+`.claude.json`: `$CLAUDE_CONFIG_DIR/.claude.json`, o `~/.claude.json`). Lo hace en cada corrida, antes de correr la
+línea original, así que sirve aunque la app esté cerrada. Lo lee Kandy, junto con el `claude-limits-<accountUuid>.json`
+de Raccoon, y se queda con lo más nuevo de cada cuenta. **La ruta y la forma son un contrato con Kandy: no cambian sin
+avisarle.**
+
+- **Ruta:** `<carpeta de estado>/agentes/cuentas/<accountUuid>.json`. La carpeta de estado es la del panel donde corre
+  Claude Code: `TSUBA_STATE_DIR` si es una ruta absoluta; si no, `$XDG_STATE_HOME/tsuba` si esa variable es una ruta
+  absoluta; si no, `~/.local/state/tsuba`. Una sesión de Claude Code en un panel de una build de desarrollo escribe en
+  `…/tsuba-dev/agentes/cuentas/`. El archivo es 0600 y la carpeta 0700. Se escribe entero o nada (un temporal y
+  `rename`).
+- **Forma:** la del archivo de Raccoon, con el nombre de la cuenta. `at` es la hora de la captura en segundos desde
+  1970, con decimales; `limits` va ordenado por `minutes` (300 y 10080); `resets` es la hora de reinicio en segundos y
+  falta si Claude Code no la dijo; `used` va de 0 a 100, sin recortar: si Claude Code dice más de 100, pasa de 100. Ni
+  el correo ni otra clave de `oauthAccount`.
+
+  ```json
+  {"at":1795035639.377048,"name":"Ana","limits":[{"minutes":300,"resets":1795050000,"used":12.3},{"minutes":10080,"resets":1795330800,"used":69.0}]}
+  ```
+
+- **Cuándo cambia:** solo si una ventana que dice la captura cambia lo guardado, o si cambió el nombre (entonces con
+  el `at` que tenía), y solo con una lectura igual o más nueva que la guardada. Si nada de eso pasa, el archivo no se toca y `at` no se mueve. Nunca se
+  escribe con `limits` vacío. Cada sesión dice los límites de su última respuesta, así que cada ventana se junta con la
+  guardada así:
+  - una ventana ya reiniciada (`resets` ≤ ahora) no se escribe; si estaba guardada, se quita con la próxima escritura
+    (quitarla no basta para escribir);
+  - con el mismo `resets`, o sin él en alguna de las dos, queda el `used` más alto, salvo que la sesión acabe de
+    responder (su transcripción se escribió menos de 120 s antes de la captura): entonces lo que dice es lo que hay,
+    aunque sea menos;
+  - con otro `resets` (todavía por llegar), la dicha toma su lugar;
+  - una ventana que la captura no trae se queda como estaba.
+- **Qué se descarta** tras un `/login`, porque una sesión dice los límites de su última respuesta: todo lo de una sesión
+  cuya transcripción se escribió antes del login, y la ventana cuya hora de reinicio es la de esa misma ventana de la
+  cuenta de antes. Para saberlo, `agentes/cuentas/logins.json` guarda por cada `.claude.json` su cuenta, desde cuándo
+  (`profileFetchedAt`) y la de antes: `{"<ruta del .claude.json>": {"account": "<uuid>", "since": <s>, "outgoing":
+  "<uuid>" | null}}`. Ese archivo es de `tsuba-agentes`, no del contrato.
+
+**El avance de un plan.** `tsuba-agentes avance` guarda en qué va el plan que corre un agente, y el plugin lo vuelve la
+tarjeta de `plan_card`. El skill `skills/tsuba-avance` le dice a un agente cuándo usarlo. Con el plan entero por el
+stdin, lo guarda o lo reemplaza:
+
+```sh
+tsuba-agentes avance --plan 2026-12-11-github <<'FIN'
+{"title": "GitHub", "plans": [{"name": "GitHub, nativo", "plan": "docs/plans/2026-12-11-v1-7-github.md",
+  "worktree": "/Users/ana/Sites/tsuba-barra", "branch": "plan-7-github", "tasks": [
+    {"n": 1, "title": "El protocolo crece", "state": "pending"},
+    {"n": 2, "title": "El cliente HTTP", "state": "pending"}]}]}
+FIN
+```
+
+Con `--n` y `--state`, cambia una tarea:
+
+```sh
+tsuba-agentes avance --plan 2026-12-11-github --n 1 --state approved --sha e280bd3
+tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ureq o reqwest?"
+```
+
+- **Ruta:** `<carpeta de estado>/avance/<id>.json`, con la carpeta de estado de arriba. El id lleva solo letras, números,
+  «-» y «_», hasta 128. El archivo es 0600 y la carpeta 0700. Se escribe entero o nada, y dos avisos a la vez van uno
+  tras otro.
+- **Forma:** la del contrato de Raccoon (`docs/avance-contrato.md` en su repo): `title`, `updated`, `session` y `plans`,
+  cada uno con `name`, `plan`, `worktree`, `branch` y `tasks` (`n`, `title`, `state`, `started`, `finished`, `sha` y
+  `note`). Lo que Tsuba no conoce se guarda y no se lee. Se leen hasta 1 MiB, 16 planes por archivo y 64 tareas por plan.
+- **Lo que pone el comando:** `updated`; `session`, si corre en una sesión de Claude Code; y de cada tarea, su `started`
+  cuando deja `pending` y su `finished` al pasar a `approved`. Las horas que trae el contrato se respetan; las que no
+  trae, y el `sha`, son las que esa tarea ya tenía. Lo que no se sabe no se inventa: una tarea que se aprueba sin haber
+  empezado no dice cuánto tardó. Al cambiar una tarea, la `note` que no se repite se quita.
+- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta (`tsuba-agentes
+  instalar`), y en los de la carpeta `worktree`. Sin la línea envuelta, solo en estos.
+- **Al instante:** después de escribir, el comando se conecta a `agentes/avance.sock` (0600) y el plugin relee la
+  carpeta. Por el socket no viaja nada. Si nadie contesta en 200 ms, sigue: el plugin también revisa cada 2 s.
+- **Los de Raccoon:** el plugin lee además `~/.local/state/raccoon/progress/` y su `archivo/`, y nunca escribe ahí.
+- **Salida:** 2 si no entiende los argumentos; si no, 0 aunque no haya podido, y lo dice en los errores. Cambiar una tarea
+  de un archivo con varios planes no se puede: va el contrato entero.
+- **Cuánto se ve:** hasta 24 h después de su último cambio.

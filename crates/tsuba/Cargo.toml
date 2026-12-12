@@ -1,0 +1,62 @@
+[package]
+name = "tsuba"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# La versión que ya trae iced: las instancias de la rejilla se suben como bytes.
+bytemuck = { version = "1", features = ["derive"] }
+# `image-without-codecs`: el widget `image` sin los códecs de image; los que hacen falta entran aparte, abajo.
+# `markdown`: la vista previa de los `.md`. Sin `svg`: los íconos se dibujan con `canvas` (`icons.rs`, Ruling R31).
+iced = { version = "0.14", features = ["wgpu", "canvas", "tokio", "advanced", "image-without-codecs", "markdown"] }
+# La que ya trae iced con `markdown`: `md::preparar` acomoda el texto antes de que él lo lea. No entra ningún crate nuevo
+# al lock.
+pulldown-cmark = { version = "0.12", default-features = false }
+# La versión que usa iced, con los decodificadores de lo que muestran el busto de la marca (PNG) y la vista previa.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# La misma versión que resuelve iced 0.14: los tipos del FontSystem propio son compatibles con los suyos.
+cosmic-text = "0.15"
+serde.workspace = true
+# El acomodo de la ventana (`acomodo.rs`). Ya está en el lock por tsuba-sesion.
+serde_json.workspace = true
+smol_str.workspace = true
+toml = "1"
+# La que ya está en el lock: `config::guardar` edita `tsuba.toml` sin perder los comentarios.
+toml_edit = "0.25.21"
+# La que ya trae iced con su feature `tokio`: `spawn_blocking` para leer la rama de git fuera del hilo de la
+# interfaz, y `time` (que iced ya prende) para el plazo de «Cerrarlas todas» (`salir.rs`). No entra ningún crate nuevo
+# al lock.
+tokio = { version = "1", features = ["rt", "time"] }
+# La que ya trae fontdb: solo para leer qué tablas tiene cada fuente.
+ttf-parser = { version = "0.25", default-features = false }
+tsuba-term = { path = "../tsuba-term" }
+# El protocolo de los plugins (`plugins.rs`).
+tsuba-plugin = { path = "../tsuba-plugin" }
+# El cliente de `tsuba-sesion`, donde viven los paneles (`backend.rs`).
+tsuba-sesion = { path = "../tsuba-sesion" }
+# La hora local del reloj del pie (`localtime_r`). Ya está en el lock por tsuba-term.
+libc.workspace = true
+# Las dos ya están en el lock por cosmic-text: el ancho de las etiquetas de las fichas por cluster, en celdas.
+unicode-segmentation = "1.14"
+unicode-width = "0.2"
+
+[dev-dependencies]
+proptest.workspace = true
+# La que ya trae iced: las pruebas leen qué haría una `Task` (abrir o enfocar una ventana, escribir el portapapeles).
+iced_runtime = "0.14"
+
+[features]
+# Medición de cuadros, solo para desarrollo: `TSUBA_MEDIR=40:4` (ver `medir.rs`).
+medir = ["tsuba-term/medir"]
+
+# Para soltar Cmd+Q del menú que pone winit (ver `free_cmd_q` en input.rs) y para arrastrar la ventana mientras
+# AppKit despacha el clic (`watch_presses`), para bajar los semáforos (`lower_lights`) y para
+# elegir una carpeta (`pick_folder`). Son las versiones que ya trae winit 0.30: no entra ningún crate nuevo
+# al lock (block2 0.5 ya está, por objc2-app-kit).
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.5"
+objc2 = "0.5.2"
+objc2-app-kit = { version = "0.2.2", features = ["block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSToolbar", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["block2", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSThread", "NSURL"] }

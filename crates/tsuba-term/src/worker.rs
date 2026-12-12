@@ -1,0 +1,914 @@
+//! El hilo de cada panel: dueño del `Vt` y del lado maestro del PTY.
+//!
+//! El lector del PTY corre en su propio hilo y le pasa bytes por el mismo canal por donde llegan
+//! las órdenes de la app (`Cmd`), así que todo entra en orden. Lo que va al PTY (lo tecleado, lo
+//! pegado y las respuestas del terminal) sale, también en orden, por el canal de otro hilo que
+//! escribe (`pty_writer`): este hilo nunca se bloquea escribiendo. Si lo hiciera, un pegado
+//! grande hacia `cat` se trabaría: este hilo esperando a que `cat` lea, `cat` esperando a que
+//! alguien lea lo que devuelve, y el lector con la cola llena esperando a este hilo.
+//!
+//! El hilo parsea siempre; solo el panel activo arma filas y manda `Frame`, con un tope de
+//! `FRAMES_IN_FLIGHT` sin leer. Si ya están esos no vuelve a leer filas: libghostty guarda lo sucio
+//! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` van
+//! sin límite, porque no se puede perder ninguno.
+//!
+//! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
+//! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
+
+use std::io::Write;
+use std::mem;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use portable_pty::{MasterPty, PtySize};
+
+use crate::cell::{Cell, Cursor, Scrollbar};
+use crate::effects::Event;
+use crate::input::PasteRejected;
+use crate::msg::{Cmd, Frame, Waker};
+use crate::vt::{GridSize, Vt};
+
+/// Cuadros que pueden esperar a la app. Más no sirve: la app junta los pendientes y dibuja uno.
+pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
+/// Bytes que el hilo mete a `vt` antes de volver a mirar si puede mandar un cuadro.
+const BATCH: usize = 1024 * 1024;
+/// Con un cuadro sin mandar, cada cuánto se reintenta aunque no llegue nada.
+const RETRY: Duration = Duration::from_millis(2);
+/// Lo más que se respeta la salida sincronizada (modo 2026) si el programa no la suelta.
+const HOLD_LIMIT: Duration = Duration::from_secs(1);
+
+/// Solo con la feature `medir`: lo que tarda el hilo del panel activo, para la medición de cuadros. La app
+/// (`tsuba/src/medir.rs`) se lleva las muestras cada 5 s; en una compilación normal no existe nada de esto.
+#[cfg(feature = "medir")]
+pub mod timers {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// Si nadie se las lleva (la feature está pero `TSUBA_MEDIR` no), se deja de juntar aquí: 4 MiB.
+    const MAX_SAMPLES: usize = 1 << 20;
+
+    /// Muestras en ms que se juntan en un hilo y se llevan desde otro.
+    pub struct Samples(Mutex<Vec<f32>>);
+
+    impl Samples {
+        pub const fn new() -> Samples {
+            Samples(Mutex::new(Vec::new()))
+        }
+
+        pub fn push(&self, dt: Duration) {
+            if let Ok(mut v) = self.0.lock()
+                && v.len() < MAX_SAMPLES
+            {
+                v.push(dt.as_secs_f32() * 1000.0);
+            }
+        }
+
+        /// Lo juntado hasta ahora; empieza de nuevo.
+        pub fn take(&self) -> Vec<f32> {
+            self.0
+                .lock()
+                .map(|mut v| std::mem::take(&mut *v))
+                .unwrap_or_default()
+        }
+    }
+
+    impl Default for Samples {
+        fn default() -> Samples {
+            Samples::new()
+        }
+    }
+
+    /// Lo que tarda el hilo del panel activo en meter una tanda de bytes a `vt`.
+    pub static PUMP_TIMES: Samples = Samples::new();
+    /// Lo que tarda el hilo del panel activo en leer sus filas sucias y armar el cuadro.
+    pub static SYNC_TIMES: Samples = Samples::new();
+}
+
+pub(crate) enum ToWorker {
+    Bytes(Vec<u8>),
+    /// El lector llegó al final: lo que haya antes en el canal es lo último.
+    Eof,
+    Cmd(Cmd),
+}
+
+/// Contadores que el hilo comparte con la `Pane` y con el lector.
+#[derive(Clone, Default)]
+pub(crate) struct Counters {
+    /// Bytes que el lector mandó y el hilo todavía no mete a `vt`.
+    pub queued: Arc<AtomicUsize>,
+    /// Cuadros que el hilo mandó y la `Pane` todavía no lee.
+    pub unread: Arc<AtomicUsize>,
+    /// Ya entró a `vt` todo lo que el proceso escribió, y lo que salió de ahí ya está en los canales.
+    pub drained: Arc<AtomicBool>,
+}
+
+/// Por dónde entra y sale lo que el hilo procesa.
+pub(crate) struct Links {
+    pub rx: Receiver<ToWorker>,
+    pub frames: Sender<Frame>,
+    pub events: Sender<Event>,
+    pub waker: Waker,
+    pub counters: Counters,
+}
+
+/// El hilo que escribe al PTY, en el orden en que llegan los bloques. Termina cuando se cierra el
+/// canal (se fue el hilo del panel) o falla una escritura (el proceso cerró la terminal). Si se
+/// bloquea porque el programa no lee, se suelta cuando el programa muere y la terminal se cierra,
+/// que es lo que hace `Drop` de `Pane`.
+pub(crate) fn pty_writer(rx: Receiver<Vec<u8>>, mut writer: Box<dyn Write + Send>) {
+    for bytes in rx {
+        if writer
+            .write_all(&bytes)
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+pub(crate) fn pty_size(size: GridSize) -> PtySize {
+    PtySize {
+        rows: size.rows,
+        cols: size.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+pub(crate) struct Worker {
+    vt: Vt,
+    master: Box<dyn MasterPty + Send>,
+    /// Hacia `pty_writer`.
+    pty: Sender<Vec<u8>>,
+    links: Links,
+    active: bool,
+    /// Lo último leído de cada fila; de aquí sale el cuadro completo.
+    screen: Vec<Arc<[Cell]>>,
+    /// Un cuadro que no salió porque la app no ha leído los anteriores.
+    pending: Option<Frame>,
+    /// Entraron bytes o cambió el tamaño desde la última lectura de filas.
+    dirty: bool,
+    /// El siguiente cuadro va completo.
+    full: bool,
+    /// El cursor y la barra del último cuadro mandado.
+    cursor: Option<Cursor>,
+    scrollbar: Scrollbar,
+    /// Desde cuándo el programa retiene el dibujo (modo 2026).
+    held_since: Option<Instant>,
+}
+
+impl Worker {
+    pub fn new(
+        vt: Vt,
+        rows: u16,
+        master: Box<dyn MasterPty + Send>,
+        pty: Sender<Vec<u8>>,
+        links: Links,
+    ) -> Worker {
+        Worker {
+            vt,
+            master,
+            pty,
+            links,
+            active: false,
+            screen: vec![Arc::from(Vec::new()); usize::from(rows)],
+            pending: None,
+            dirty: false,
+            full: false,
+            cursor: None,
+            scrollbar: Scrollbar::default(),
+            held_since: None,
+        }
+    }
+
+    /// Corre hasta que la `Pane` y el lector se van, o la app deja de recibir cuadros.
+    pub fn run(mut self) {
+        loop {
+            let first = match self.timeout() {
+                // Con algo por mandar no se puede dormir sin límite: la app vacía el canal sin
+                // avisar, y la retención vence aunque el programa no escriba nada más.
+                Some(timeout) => match self.links.rx.recv_timeout(timeout) {
+                    Ok(msg) => Some(msg),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+                None => match self.links.rx.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => return,
+                },
+            };
+            if !self.step(first) {
+                return;
+            }
+        }
+    }
+
+    /// Una vuelta: procesa `first` y lo que ya espere, y manda lo que salió de ahí. Devuelve `false` si la app ya no
+    /// recibe.
+    fn step(&mut self, first: Option<ToWorker>) -> bool {
+        let eof = self.drain(first);
+        self.flush_effects();
+        if eof && self.held_since.take().is_some() {
+            // El programa ya no está para soltar el dibujo que retuvo.
+            self.vt.release_render_hold();
+        }
+        let received = !self.active || self.publish(eof);
+        if eof {
+            // Al final: quien ve `exited()` ya no espera nada del panel.
+            self.links.counters.drained.store(true, Ordering::Release);
+            // La app no sondea: así se entera de que puede preguntar `exited()`.
+            (self.links.waker)();
+        }
+        received
+    }
+
+    /// Cuánto esperar el siguiente mensaje; `None` es sin límite.
+    fn timeout(&self) -> Option<Duration> {
+        if !self.active || (self.pending.is_none() && !self.dirty && !self.full) {
+            return None;
+        }
+        Some(match self.held_since {
+            Some(since) => HOLD_LIMIT.saturating_sub(since.elapsed()),
+            None => RETRY,
+        })
+    }
+
+    /// Procesa `first` y lo que ya espere en el canal, hasta `BATCH` bytes o hasta `Eof`. Devuelve si llegó `Eof`.
+    fn drain(&mut self, first: Option<ToWorker>) -> bool {
+        #[cfg(feature = "medir")]
+        let start = Instant::now();
+        let mut parsed = 0;
+        let mut eof = false;
+        let mut next = first;
+        while let Some(msg) = next {
+            match msg {
+                ToWorker::Bytes(chunk) => {
+                    self.vt.write(&chunk);
+                    parsed += chunk.len();
+                    self.links
+                        .counters
+                        .queued
+                        .fetch_sub(chunk.len(), Ordering::Relaxed);
+                    self.dirty = true;
+                }
+                ToWorker::Eof => {
+                    eof = true;
+                    break;
+                }
+                ToWorker::Cmd(cmd) => self.command(cmd),
+            }
+            if parsed >= BATCH {
+                break;
+            }
+            next = self.links.rx.try_recv().ok();
+        }
+        #[cfg(feature = "medir")]
+        if parsed > 0 && self.active {
+            timers::PUMP_TIMES.push(start.elapsed());
+        }
+        eof
+    }
+
+    /// Lo que la tanda dejó fuera del dibujo: las respuestas al PTY, los eventos y el estado de la
+    /// salida sincronizada.
+    fn flush_effects(&mut self) {
+        self.flush_pty();
+        self.flush_events(None);
+        if self.vt.render_held() {
+            self.held_since.get_or_insert_with(Instant::now);
+        } else {
+            self.held_since = None;
+        }
+    }
+
+    /// Manda los eventos del terminal y, detrás de ellos, `extra`.
+    fn flush_events(&mut self, extra: Option<Event>) {
+        let mut events = self.vt.take_events();
+        events.extend(extra);
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            // Sin `Pane` nadie los lee; el hilo termina en cuanto se vaya el lector.
+            let _ = self.links.events.send(event);
+        }
+        (self.links.waker)();
+    }
+
+    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, pegado, foco).
+    fn flush_pty(&mut self) {
+        let bytes = self.vt.take_pty_output();
+        self.send_pty(bytes);
+    }
+
+    fn send_pty(&mut self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        // Si el escritor ya terminó (el proceso cerró la terminal), no hay a quién le llegue.
+        let _ = self.pty.send(bytes);
+    }
+
+    /// Si se está viendo el historial, vuelve al final: lo que se teclea o se pega va al prompt.
+    /// Solo se llama cuando de verdad sale algo hacia el programa, como hace Ghostty
+    /// (Surface.zig:2944-2958): un modificador solo (Shift, o Cmd antes de Cmd+C) o soltar una
+    /// tecla no mueve la vista, así no se pierde lo que se está leyendo o seleccionando.
+    fn follow_input(&mut self) {
+        if !self.vt.viewport_active() {
+            self.vt.scroll_to_bottom();
+            self.dirty = true;
+        }
+    }
+
+    fn command(&mut self, cmd: Cmd) {
+        // Las respuestas que dejó la tanda hasta aquí salen antes que lo de esta orden: al PTY
+        // todo va en el orden en que se produjo.
+        self.flush_pty();
+        match cmd {
+            Cmd::Input(bytes) => self.send_pty(bytes),
+            Cmd::Key(key) => {
+                // Codificar no depende de la vista: primero se codifica y luego se decide.
+                let bytes = self.vt.encode_key(&key);
+                if !bytes.is_empty() && !key.key.is_modifier() {
+                    self.follow_input();
+                }
+                self.send_pty(bytes);
+            }
+            Cmd::Paste { text, force } => {
+                match self.vt.paste(&text, force) {
+                    Ok(()) => {
+                        let bytes = self.vt.take_pty_output();
+                        if !bytes.is_empty() {
+                            self.follow_input();
+                        }
+                        self.send_pty(bytes);
+                    }
+                    // Detrás de los eventos que la tanda ya produjo, para que lleguen en orden.
+                    Err(PasteRejected) => self.flush_events(Some(Event::PasteRejected(text))),
+                }
+            }
+            Cmd::Focus(gained) => {
+                self.vt.focus(gained);
+                self.flush_pty();
+            }
+            Cmd::Resize(size) => {
+                // Nunca menos de una celda, aunque la app pida cero.
+                let size = GridSize {
+                    cols: size.cols.max(1),
+                    rows: size.rows.max(1),
+                    ..size
+                };
+                // Un error de tamaño no detiene nada: el panel sigue con el tamaño anterior.
+                let _ = self.master.resize(pty_size(size));
+                if self.vt.resize(size).is_ok() {
+                    // libghostty marca sucias todas las filas; el cuadro completo trae el alto nuevo.
+                    self.screen
+                        .resize(usize::from(size.rows), Arc::from(Vec::new()));
+                    self.dirty = true;
+                    self.full = true;
+                }
+            }
+            Cmd::Activate => {
+                self.active = true;
+                self.full = true;
+                self.pending = None;
+            }
+            Cmd::Deactivate => {
+                self.active = false;
+                self.pending = None;
+            }
+            // Lo que el programa recibe del ratón no baja la vista (Ghostty tampoco lo hace): se
+            // puede hacer clic en un `htop` mientras se lee el historial de otro lado. Todo lo
+            // que sigue puede cambiar la selección o la vista, así que se vuelve a dibujar.
+            Cmd::Mouse(m) => {
+                self.vt.mouse(&m);
+                self.flush_pty();
+                self.dirty = true;
+            }
+            Cmd::Wheel(w) => {
+                self.vt.wheel(&w);
+                self.flush_pty();
+                self.dirty = true;
+            }
+            Cmd::Scroll(s) => {
+                self.vt.scroll(s);
+                self.dirty = true;
+            }
+            Cmd::Copy => {
+                if let Some(text) = self.vt.copy() {
+                    self.flush_events(Some(Event::Copied(text)));
+                }
+            }
+            Cmd::SelectAll => {
+                self.vt.select_all();
+                self.dirty = true;
+            }
+            Cmd::ClearSelection => {
+                self.vt.clear_selection();
+                self.dirty = true;
+            }
+            Cmd::ClearHistory => {
+                self.vt.clear_history();
+                self.dirty = true;
+            }
+            // Con la misma paleta no hay filas sucias, y entonces no sale ningún cuadro.
+            Cmd::SetPalette(palette) => {
+                self.vt.set_palette(&palette);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Manda lo pendiente y, si hubo lugar, lo que cambió. Con `last` (el programa terminó) siempre lo hay. Devuelve
+    /// `false` si la app ya no recibe.
+    fn publish(&mut self, last: bool) -> bool {
+        if let Some(since) = self.held_since {
+            if since.elapsed() < HOLD_LIMIT {
+                return true;
+            }
+            self.vt.release_render_hold();
+            self.held_since = None;
+        }
+        if let Some(frame) = self.pending.take() {
+            match self.send(frame, last) {
+                Sent::Yes => {}
+                Sent::Full => return true,
+                Sent::Gone => return false,
+            }
+        }
+        if !self.dirty && !self.full {
+            return true;
+        }
+        let frame = self.sync();
+        if !frame.full
+            && frame.rows.is_empty()
+            && frame.cursor == self.cursor
+            && frame.scrollbar == self.scrollbar
+        {
+            return true;
+        }
+        self.cursor = frame.cursor;
+        self.scrollbar = frame.scrollbar;
+        !matches!(self.send(frame, last), Sent::Gone)
+    }
+
+    /// Manda `frame`; si la app no ha leído los anteriores, y no es de los últimos (`last`), lo guarda para el
+    /// siguiente intento (las filas que cambien mientras tanto se quedan sucias en `vt`).
+    fn send(&mut self, frame: Frame, last: bool) -> Sent {
+        let unread = &self.links.counters.unread;
+        if !last && unread.load(Ordering::Relaxed) >= FRAMES_IN_FLIGHT {
+            // Sin `Pane` nadie los va a leer.
+            if Arc::strong_count(unread) == 1 {
+                return Sent::Gone;
+            }
+            self.pending = Some(frame);
+            return Sent::Full;
+        }
+        unread.fetch_add(1, Ordering::Relaxed);
+        match self.links.frames.send(frame) {
+            Ok(()) => {
+                (self.links.waker)();
+                Sent::Yes
+            }
+            Err(_) => Sent::Gone,
+        }
+    }
+
+    /// Lee las filas sucias a `screen` y arma el cuadro: esas filas, o todas si toca uno completo.
+    fn sync(&mut self) -> Frame {
+        #[cfg(feature = "medir")]
+        let start = Instant::now();
+        let full = mem::take(&mut self.full);
+        let screen = &mut self.screen;
+        let mut rows = Vec::new();
+        self.vt.for_each_dirty_row(|y, cells| {
+            if let Some(slot) = screen.get_mut(usize::from(y)) {
+                *slot = Arc::from(cells);
+                if !full {
+                    rows.push((y, slot.clone()));
+                }
+            }
+        });
+        if full {
+            rows = screen
+                .iter()
+                .enumerate()
+                .map(|(y, cells)| (y as u16, cells.clone()))
+                .collect();
+        }
+        self.dirty = false;
+        // El cursor sale de la copia que acaba de hacer `for_each_dirty_row`; la barra, del
+        // terminal en vivo. Por eso van después.
+        let frame = Frame {
+            rows,
+            cursor: self.vt.cursor(),
+            scrollbar: self.vt.scrollbar(),
+            full,
+        };
+        #[cfg(feature = "medir")]
+        timers::SYNC_TIMES.push(start.elapsed());
+        frame
+    }
+}
+
+enum Sent {
+    Yes,
+    Full,
+    Gone,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{
+        Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton, MouseInput, WheelInput,
+    };
+    use crate::msg::Scroll;
+    use crate::palette::HUESO;
+    use crate::palette::tests::aztlan;
+    use std::sync::{Mutex, mpsc};
+
+    /// Un `Worker` sin hilo, con su PTY real (sin proceso) y los extremos de sus canales.
+    struct Harness {
+        worker: Worker,
+        pty: Receiver<Vec<u8>>,
+        events: Receiver<Event>,
+        tx: Sender<ToWorker>,
+        frames: Receiver<Frame>,
+        /// El contador que en la app tiene la `Pane`.
+        unread: Arc<AtomicUsize>,
+    }
+
+    fn harness() -> Harness {
+        let size = GridSize {
+            cols: 20,
+            rows: 4,
+            cell_w: 8,
+            cell_h: 16,
+        };
+        let pair = {
+            let _one = crate::pane::OPENPTY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            portable_pty::native_pty_system()
+                .openpty(pty_size(size))
+                .unwrap()
+        };
+        let (tx, rx) = mpsc::channel();
+        let (frame_tx, frames) = mpsc::channel();
+        let (event_tx, events) = mpsc::channel();
+        let (pty_tx, pty) = mpsc::channel();
+        let counters = Counters::default();
+        let unread = counters.unread.clone();
+        let links = Links {
+            rx,
+            frames: frame_tx,
+            events: event_tx,
+            waker: Arc::new(|| {}),
+            counters,
+        };
+        let mut vt = Vt::new(size, &HUESO).unwrap();
+        // Historial y la vista hasta arriba.
+        vt.write(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        vt.scroll_to_top();
+        assert!(!vt.viewport_active());
+        Harness {
+            worker: Worker::new(vt, size.rows, pair.master, pty_tx, links),
+            pty,
+            events,
+            tx,
+            frames,
+            unread,
+        }
+    }
+
+    fn key(key: Key, mods: u16, action: KeyAction, text: Option<&str>) -> Cmd {
+        Cmd::Key(KeyInput {
+            key,
+            mods: Mods(mods),
+            action,
+            text: text.map(Into::into),
+            unshifted: None,
+        })
+    }
+
+    #[test]
+    fn modifier_or_silent_key_keeps_history_view() {
+        let mut h = harness();
+        h.worker
+            .command(key(Key::ShiftLeft, Mods::SHIFT, KeyAction::Press, None));
+        h.worker
+            .command(key(Key::MetaLeft, Mods::SUPER, KeyAction::Press, None));
+        // Soltar una tecla sin el protocolo de Kitty no manda nada.
+        h.worker
+            .command(key(Key::A, 0, KeyAction::Release, Some("a")));
+        assert!(
+            !h.worker.vt.viewport_active(),
+            "la vista bajó sin que saliera nada"
+        );
+        assert!(h.pty.try_recv().is_err());
+    }
+
+    #[test]
+    fn typed_key_goes_to_the_bottom() {
+        let mut h = harness();
+        h.worker
+            .command(key(Key::A, 0, KeyAction::Press, Some("a")));
+        assert!(h.worker.vt.viewport_active());
+        assert!(h.worker.dirty, "la vista nueva se tiene que dibujar");
+        assert_eq!(h.pty.try_recv().unwrap(), b"a");
+    }
+
+    #[test]
+    fn copy_sends_the_selection() {
+        let mut h = harness();
+        h.worker.command(Cmd::Copy);
+        assert!(h.events.try_recv().is_err(), "sin selección no hay evento");
+        h.worker.command(Cmd::SelectAll);
+        assert!(h.worker.dirty, "la selección se tiene que dibujar");
+        h.worker.command(Cmd::Copy);
+        assert_eq!(
+            h.events.try_recv().unwrap(),
+            Event::Copied("0\n1\n2\n3\n4\n5\n6\n7\n8\n9".into())
+        );
+        h.worker.command(Cmd::ClearSelection);
+        h.worker.command(Cmd::Copy);
+        assert!(h.events.try_recv().is_err());
+    }
+
+    #[test]
+    fn wheel_and_scroll_move_the_view_without_input() {
+        let mut h = harness();
+        h.worker.dirty = false;
+        h.worker.command(Cmd::Scroll(Scroll::Bottom));
+        assert!(h.worker.vt.viewport_active());
+        assert!(h.worker.dirty);
+        h.worker.dirty = false;
+        h.worker.command(Cmd::Wheel(WheelInput {
+            lines: -2,
+            cell: (0, 0),
+            px: (0.0, 0.0),
+            mods: Mods::default(),
+        }));
+        assert_eq!(h.worker.vt.scrollbar().offset, 4);
+        assert!(h.worker.dirty);
+        assert!(h.pty.try_recv().is_err());
+    }
+
+    #[test]
+    fn tracked_mouse_reaches_the_program() {
+        let mut h = harness();
+        h.worker.vt.write(b"\x1b[?1000h\x1b[?1006h");
+        let click = |action| {
+            Cmd::Mouse(MouseInput {
+                action,
+                button: Some(MouseButton::Left),
+                cell: (2, 1),
+                px: (20.0, 24.0),
+                mods: Mods::default(),
+                clicks: 1,
+            })
+        };
+        h.worker.command(click(MouseAction::Press));
+        h.worker.command(click(MouseAction::Release));
+        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2M");
+        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2m");
+        assert!(!h.worker.vt.viewport_active(), "un clic no baja la vista");
+    }
+
+    #[test]
+    fn clear_history_from_the_worker() {
+        let mut h = harness();
+        h.worker.command(Cmd::ClearHistory);
+        assert_eq!(h.worker.vt.scrollbar().total, 4);
+        assert!(h.worker.dirty);
+    }
+
+    #[test]
+    fn a_new_palette_redraws_without_moving_the_view() {
+        let mut h = harness();
+        h.worker.command(Cmd::Activate);
+        h.worker.command(Cmd::SelectAll);
+        assert!(h.worker.publish(false));
+        let antes = h.read().pop().unwrap();
+        h.worker.command(Cmd::SetPalette(aztlan()));
+        assert!(h.worker.publish(false));
+        let despues = h.read().pop().expect("lo ya escrito se redibuja");
+        assert_eq!(despues.rows.len(), 4);
+        assert_eq!(despues.scrollbar, antes.scrollbar);
+        for ((_, a), (_, d)) in antes.rows.iter().zip(&despues.rows) {
+            assert_eq!((a[0].fg, d[0].fg), (HUESO.fg, aztlan().fg));
+            assert_eq!((&d[0].text, d[0].selected), (&a[0].text, true));
+        }
+        assert!(!h.worker.vt.viewport_active());
+        // La misma otra vez no manda ningún cuadro.
+        h.worker.command(Cmd::SetPalette(aztlan()));
+        assert!(h.worker.publish(false));
+        assert!(h.read().is_empty());
+        assert!(h.worker.pending.is_none(), "ni se queda esperando");
+        assert!(h.pty.try_recv().is_err(), "el programa no se entera");
+    }
+
+    #[test]
+    fn rejected_paste_keeps_history_view() {
+        let mut h = harness();
+        h.worker.command(Cmd::Paste {
+            text: "ls\n".into(),
+            force: false,
+        });
+        assert!(!h.worker.vt.viewport_active());
+        assert_eq!(
+            h.events.try_recv().unwrap(),
+            Event::PasteRejected("ls\n".into())
+        );
+        assert!(h.pty.try_recv().is_err());
+
+        h.worker.command(Cmd::Paste {
+            text: "ls".into(),
+            force: false,
+        });
+        assert!(h.worker.vt.viewport_active(), "un pegado aceptado baja");
+        assert_eq!(h.pty.try_recv().unwrap(), b"ls");
+    }
+
+    /// Lo que la app encuentra en los canales la primera vez que la despiertan con `drained` ya marcado.
+    struct AtExit {
+        frames: Vec<Frame>,
+        events: Vec<Event>,
+    }
+
+    impl AtExit {
+        /// El texto de la fila `y` con todos los cuadros juntos.
+        fn row(&self, y: u16) -> String {
+            let cells = self
+                .frames
+                .iter()
+                .rev()
+                .find_map(|f| f.rows.iter().find(|(row, _)| *row == y));
+            let text: String = cells.map_or(String::new(), |(_, cells)| {
+                cells.iter().map(|c| c.text.as_str()).collect()
+            });
+            text.trim_end().to_string()
+        }
+    }
+
+    /// Deja el panel visible, en blanco y con su primer cuadro ya leído.
+    fn visible() -> Harness {
+        let mut h = harness();
+        h.feed(b"\x1b[3J\x1b[2J\x1b[H");
+        h.tx.send(ToWorker::Cmd(Cmd::Activate)).unwrap();
+        h.steps();
+        assert_eq!(h.read().len(), 1);
+        h
+    }
+
+    impl Harness {
+        fn feed(&self, bytes: &[u8]) {
+            let queued = &self.worker.links.counters.queued;
+            queued.fetch_add(bytes.len(), Ordering::Relaxed);
+            self.tx.send(ToWorker::Bytes(bytes.to_vec())).unwrap();
+        }
+
+        /// Los cuadros que esperan, como los lee `Pane::try_frame`.
+        fn read(&self) -> Vec<Frame> {
+            let frames: Vec<Frame> = self.frames.try_iter().collect();
+            self.unread.fetch_sub(frames.len(), Ordering::Relaxed);
+            frames
+        }
+
+        fn drained(&self) -> bool {
+            self.worker.links.counters.drained.load(Ordering::Acquire)
+        }
+
+        /// Las vueltas que hagan falta para vaciar el canal.
+        fn steps(&mut self) {
+            while let Ok(first) = self.worker.links.rx.try_recv() {
+                assert!(self.worker.step(Some(first)));
+            }
+        }
+
+        /// El programa escribe `last` y termina: `Eof` ya espera en el canal cuando el hilo lee `last`. Lo que la app
+        /// recoge es lo que hay cuando la despiertan, no lo que llegue después.
+        fn exit(mut self, last: &[u8]) -> AtExit {
+            let drained = self.worker.links.counters.drained.clone();
+            let at_exit = Arc::new(Mutex::new(None));
+            let seen = at_exit.clone();
+            let empty = (mpsc::channel().1, mpsc::channel().1);
+            let ends = Mutex::new((
+                mem::replace(&mut self.frames, empty.0),
+                mem::replace(&mut self.events, empty.1),
+            ));
+            self.worker.links.waker = Arc::new(move || {
+                let mut seen = seen.lock().unwrap();
+                if drained.load(Ordering::Acquire) && seen.is_none() {
+                    let (frames, events) = &*ends.lock().unwrap();
+                    *seen = Some(AtExit {
+                        frames: frames.try_iter().collect(),
+                        events: events.try_iter().collect(),
+                    });
+                }
+            });
+            if !last.is_empty() {
+                self.feed(last);
+            }
+            self.tx.send(ToWorker::Eof).unwrap();
+            self.steps();
+            let at_exit = at_exit.lock().unwrap().take();
+            at_exit.expect("nadie avisó la salida")
+        }
+    }
+
+    #[test]
+    fn the_last_output_goes_out_before_the_exit() {
+        let end = visible().exit(b"\x1b]2;fin\x07adios");
+        assert_eq!(end.row(0), "adios");
+        assert_eq!(end.events, vec![Event::Title("fin".into())]);
+    }
+
+    #[test]
+    fn with_the_channel_full_the_last_output_still_goes_out() {
+        let mut h = visible();
+        // La app no lee: se llena el canal y un cuadro más queda en el hilo.
+        for line in [b"uno\r\n", b"dos\r\n", b"tre\r\n"] {
+            h.feed(line);
+            h.steps();
+        }
+        assert!(h.worker.pending.is_some(), "el canal no se llenó");
+        let end = h.exit(b"fin");
+        let rows: Vec<String> = (0..4).map(|y| end.row(y)).collect();
+        assert_eq!(rows, ["uno", "dos", "tre", "fin"]);
+    }
+
+    #[test]
+    fn while_the_app_does_not_read_frames_wait() {
+        let mut h = visible();
+        for line in [b"uno\r\n", b"dos\r\n", b"tre\r\n", b"cua\r\n"] {
+            h.feed(line);
+            h.steps();
+        }
+        assert_eq!(h.read().len(), FRAMES_IN_FLIGHT);
+        // Al haber lugar sale lo que esperaba y lo que se juntó mientras tanto.
+        assert!(h.worker.step(None));
+        assert_eq!(h.read().len(), 2);
+        assert!(h.worker.pending.is_none() && !h.worker.dirty);
+        // Con el tope lleno y sin `Pane`, el hilo lo nota y termina.
+        for line in [b"cin\r\n", b"sei\r\n", b"sie\r\n"] {
+            h.feed(line);
+            h.steps();
+        }
+        h.unread = Arc::default();
+        assert!(!h.worker.step(None));
+    }
+
+    #[test]
+    fn a_render_held_by_a_dead_program_is_released() {
+        let end = visible().exit(b"\x1b[?2026hadios");
+        assert_eq!(end.row(0), "adios");
+        // Oculto: quien lo muestre después tampoco espera a un programa que ya no está.
+        let mut h = harness();
+        h.feed(b"\x1b[?2026h");
+        h.tx.send(ToWorker::Eof).unwrap();
+        h.steps();
+        h.tx.send(ToWorker::Cmd(Cmd::Activate)).unwrap();
+        h.steps();
+        assert_eq!(h.read().len(), 1);
+    }
+
+    #[test]
+    fn a_pane_that_writes_nothing_just_exits() {
+        let end = visible().exit(b"");
+        assert!(end.frames.is_empty());
+        assert!(end.events.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_pane_exits_without_frames() {
+        let end = harness().exit(b"\x1b]2;fin\x07adios");
+        assert!(end.frames.is_empty(), "oculto no manda nada");
+        assert_eq!(end.events, vec![Event::Title("fin".into())]);
+    }
+
+    #[test]
+    fn the_exit_waits_for_the_batch_before_it() {
+        let h = visible();
+        // La primera tanda se corta antes de lo último y de `Eof`.
+        h.feed(&[b'a'; BATCH]);
+        let end = h.exit(b"\x1b[2J\x1b[Hfin");
+        assert_eq!(end.row(0), "fin");
+        assert_eq!(end.frames.len(), 2, "un cuadro por tanda");
+    }
+
+    #[test]
+    fn the_exit_is_marked_even_without_an_app() {
+        let mut h = visible();
+        h.frames = mpsc::channel().1;
+        h.feed(b"adios");
+        h.tx.send(ToWorker::Eof).unwrap();
+        let first = h.worker.links.rx.try_recv().unwrap();
+        assert!(!h.worker.step(Some(first)), "sin app el hilo termina");
+        assert!(h.drained());
+    }
+}

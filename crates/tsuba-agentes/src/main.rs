@@ -1,0 +1,2153 @@
+//! `tsuba-agentes`: el plugin «agentes» de Tsuba (docs/plugins.md). Sin argumentos corre como plugin: dice en la
+//! ficha de cada panel en qué anda Claude Code (OSC 7501) o Codex (su rollout), en el pie cuánto lleva usado, y con
+//! ⌘J o un clic en el pie abre el panel del agente con sus turnos y pasos (panel.rs), y ⌘⇧U el consumo de cada sesión
+//! de Claude Code y Codex (consumo.rs). En el panel de cada proyecto llena «Uso» (hoy.rs), y le dice a la app
+//! cómo retomar la sesión de Claude Code de cada panel (lineas.rs). En los ajustes llena las secciones Claude y Codex
+//! (ajustes.rs) y Agentes (ajustes_permisos.rs). De los planes que corren los agentes manda la tarjeta de cada panel
+//! (avance.rs).
+//! `tsuba-agentes linea -- '<comando>'` envuelve la línea de estado de Claude Code (lineas.rs). `tsuba-agentes pide` es
+//! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
+//! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs).
+//! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
+
+mod ajustes;
+mod ajustes_permisos;
+mod avance;
+mod avisar;
+mod codex;
+mod consumo;
+mod cuentas;
+mod estado;
+mod hoy;
+mod idioma;
+mod instalar;
+mod lineas;
+mod panel;
+mod permisos;
+mod transcripcion;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
+use std::panic;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use tsuba_plugin::{ButtonId, FromPlugin, PaneRef, RunState, ToPlugin, VERSION, decode, encode};
+
+use crate::ajustes::Rutas;
+use crate::ajustes_permisos::{COPIAR, INSTALAR, Permisos, QUITAR};
+use crate::avance::{Lector, Plan};
+use crate::codex::{CodexEvent, Follower, POLL};
+use crate::consumo::{Index, Session, Usage};
+use crate::estado::Panes;
+use crate::lineas::{Capture, Relaunches, Watcher};
+use crate::panel::Panel;
+use crate::permisos::{Asks, Concedidas};
+use crate::transcripcion::{Transcript, Turn};
+
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | instalar | desinstalar]
+  sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
+  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
+  pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
+  avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
+  instalar: envuelve la línea de estado y agrega el hook de permisos en settings.json; muestra el cambio y pregunta
+  desinstalar: devuelve la línea de estado y quita el hook; muestra el cambio y pregunta";
+
+fn main() {
+    let mut args = env::args_os().skip(1);
+    match args.next() {
+        None => plugin(),
+        Some(cmd) if cmd == "linea" => linea(args),
+        Some(cmd) if cmd == "pide" => pide(),
+        Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
+        Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
+        Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
+        Some(_) => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// `tsuba-agentes linea [--] <comando>`: lo que sigue es la línea de comando original, que corre `/bin/sh -c`
+/// (lineas.rs lo explica). Lee el stdin, guarda la captura en la carpeta de estado del panel (`pane_state_dir`), anota
+/// los límites de la cuenta de Claude (cuentas.rs) y se reemplaza por el original. Nunca escribe nada propio en la
+/// salida ni en los errores.
+fn linea(args: impl Iterator<Item = OsString>) -> ! {
+    let mut original: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    if original.first().is_some_and(|a| a == "--") {
+        original.remove(0);
+    }
+    let mut stdin = Vec::new();
+    // Si la lectura falla a medias, lo leído es lo que recibe el original.
+    let _ = io::stdin().lock().read_to_end(&mut stdin);
+    let pane = env::var("TSUBA_PANE").ok();
+    // El entorno del envoltorio es el de Claude Code: su `.claude.json` es el de la sesión.
+    let config = cuentas::claude_json(
+        env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+        env::var_os("HOME").as_deref(),
+    );
+    let code = lineas::wrap(
+        &stdin,
+        pane.as_deref(),
+        &pane_state_dir(),
+        config.as_deref(),
+        &original,
+    )
+    .unwrap_or(126);
+    std::process::exit(code)
+}
+
+/// `tsuba-agentes pide`: el hook `PermissionRequest` (permisos.rs). Sale siempre con 0; imprime la decisión si el
+/// permiso se contestó en Tsuba, y si no, nada: la pregunta es de la terminal. Un pánico se atrapa y se calla, como en
+/// `linea`: una salida rota confundiría a Claude Code.
+fn pide() -> ! {
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let decision = panic::catch_unwind(|| {
+        let mut stdin = Vec::new();
+        let _ = io::stdin().lock().read_to_end(&mut stdin);
+        let pane = env::var("TSUBA_PANE").ok();
+        let sock = pane_state_dir().join(permisos::SOCK);
+        permisos::ask(&stdin, pane.as_deref(), &sock, permisos::WAIT)
+    });
+    panic::set_hook(hook);
+    if let Ok(Some(json)) = decision {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(json.as_bytes());
+        let _ = out.write_all(b"\n");
+        let _ = out.flush();
+    }
+    std::process::exit(0)
+}
+
+const USO_AVANCE: &str = "uso: tsuba-agentes avance --plan <id> < contrato.json
+     tsuba-agentes avance --plan <id> --n <n> --state <estado> [--sha <sha>] [--note <texto>]
+  <id>: el nombre del plan, el mismo en cada aviso, como 2026-12-12-mi-plan
+  <estado>: pending, implementing, reviewing, fixing, approved o blocked";
+
+/// `tsuba-agentes avance`: guarda en qué va un plan (avisar.rs). Sale con 2 si no entiende lo que se le pide y, si no,
+/// con 0 aunque no haya podido: el agente no se detiene por esto. Lo que no pudo lo dice en los errores.
+fn avance(args: impl Iterator<Item = OsString>) -> i32 {
+    let pedido = match avisar::pedido(args.map(|a| a.to_string_lossy().into_owned())) {
+        Ok(pedido) => pedido,
+        Err(err) => {
+            eprintln!("tsuba-agentes avance: {err}\n{USO_AVANCE}");
+            return 2;
+        }
+    };
+    let mut stdin = Vec::new();
+    if pedido.cambio.is_none() {
+        // Uno más grande que lo que se lee de un archivo se corta, y entonces no es un contrato.
+        let _ = io::stdin()
+            .lock()
+            .take(avance::MAX_FILE)
+            .read_to_end(&mut stdin);
+    }
+    let sesion = env::var("CLAUDE_CODE_SESSION_ID").ok();
+    let hecho = avisar::avisar(
+        &pedido,
+        &stdin,
+        &pane_state_dir(),
+        sesion.as_deref(),
+        SystemTime::now(),
+    );
+    if let Err(err) = hecho {
+        eprintln!("tsuba-agentes avance: {err}");
+    }
+    0
+}
+
+/// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»
+/// guarda una copia en `agentes/respaldos/` y escribe. Lo único de Tsuba que toca `settings.json`.
+fn settings(install: bool) -> i32 {
+    let Some(path) = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME")) else {
+        eprintln!("No sé dónde está settings.json: no hay CLAUDE_CONFIG_DIR ni HOME.");
+        return 1;
+    };
+    let (path, old) = match instalar::resolve(&path) {
+        Ok(found) => found,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    // M8.1: la ruta tal como se corrió, sin resolver enlaces: uno estable como ~/.local/bin/tsuba-agentes sobrevive a que
+    // el binario de verdad se mueva. Solo se completa si es relativa.
+    let me = match env::current_exe().and_then(std::path::absolute) {
+        Ok(me) => me,
+        Err(err) => {
+            eprintln!("No sé dónde está este tsuba-agentes: {err}");
+            return 1;
+        }
+    };
+    println!("{}", path.display());
+    let plan = match &old {
+        _ if install => instalar::plan_install(old.as_deref(), &me),
+        Some(text) => instalar::plan_uninstall(text, &me),
+        None => {
+            println!("No existe: no hay nada que quitar.");
+            return 0;
+        }
+    };
+    let mut plan = match plan {
+        Ok(plan) => plan,
+        Err(err) => {
+            eprintln!("{}: {err}. No cambié nada.", path.display());
+            return 1;
+        }
+    };
+    if install && let Some(warning) = instalar::fragile(&me) {
+        plan.notes.push(warning);
+    }
+    print!("{}", instalar::show(&plan));
+    // «Ya está»: sin pregunta y sin copia.
+    if plan.after == plan.before {
+        return 0;
+    }
+    print!("\n¿Aplicar? [s/N] ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    let _ = io::stdin().lock().read_line(&mut answer);
+    if !answer.ends_with('\n') {
+        println!();
+    }
+    if !matches!(answer.trim().to_lowercase().as_str(), "s" | "sí" | "si") {
+        println!("No cambié nada.");
+        return 0;
+    }
+    let backups =
+        state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")).join(instalar::BACKUPS);
+    match instalar::apply(&path, old.as_deref(), &plan.text, &backups) {
+        Ok(Some(backup)) => println!("Listo. La copia de antes está en {}.", backup.display()),
+        Ok(None) => println!("Listo."),
+        Err(err) => {
+            eprintln!("No cambié nada: {err}");
+            return 1;
+        }
+    }
+    0
+}
+
+/// El `settings.json` de Claude Code: `$CLAUDE_CONFIG_DIR/settings.json` si la variable está (Claude Code la respeta;
+/// Ruling R21), si no `~/.claude/settings.json`.
+fn settings_path(config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    claude_dir(config, home).map(|dir| dir.join("settings.json"))
+}
+
+/// La carpeta de Claude Code: `$CLAUDE_CONFIG_DIR` si está, si no `~/.claude`. Ahí están `settings.json` y
+/// `projects/` (las transcripciones).
+fn claude_dir(config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    nonempty(config).or_else(|| nonempty(home).map(|home| home.join(".claude")))
+}
+
+fn plugin() {
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
+    let sessions = codex_home.as_ref().map(|d| d.join("sessions"));
+    let claude = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
+    let projects = claude.as_ref().map(|d| d.join("projects"));
+    let settings = claude.as_ref().map(|d| d.join("settings.json"));
+    let rutas = Rutas {
+        claude,
+        config: cuentas::claude_json(
+            env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+            env::var_os("HOME").as_deref(),
+        ),
+        codex: codex_home,
+        home: env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from),
+        // Como en `instalar`: sin resolver enlaces.
+        me: env::current_exe().and_then(std::path::absolute).ok(),
+    };
+    if let Err(err) = run(
+        BufReader::new(io::stdin()),
+        io::stdout().lock(),
+        sessions,
+        projects,
+        settings,
+        rutas,
+    ) {
+        eprintln!("agentes: la app ya no lee: {err}");
+    }
+}
+
+/// La carpeta de estado de `linea`, `pide` y `avance`, que corren en un panel: la que la app puso en su
+/// `TSUBA_STATE_DIR`, si es una ruta absoluta, y si no `state_dir`. Así una build de desarrollo, que usa `tsuba-dev`,
+/// y su plugin se encuentran.
+fn pane_state_dir() -> PathBuf {
+    from_pane(env::var_os("TSUBA_STATE_DIR"))
+        .unwrap_or_else(|| state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")))
+}
+
+fn from_pane(dir: Option<OsString>) -> Option<PathBuf> {
+    dir.map(PathBuf::from).filter(|dir| dir.is_absolute())
+}
+
+/// La carpeta de estado de Tsuba: `$XDG_STATE_HOME/tsuba`, o `~/.local/state/tsuba` si la variable no está o no es una
+/// ruta absoluta (la regla de la app). En modo plugin manda la que trae el `hello` de la app.
+///
+/// Siempre `tsuba`, nunca la `tsuba-dev` de las builds de desarrollo: `tsuba-agentes` es el binario que se instala, y
+/// en un panel de una build de desarrollo `TSUBA_STATE_DIR` ya dice cuál (`pane_state_dir`).
+fn state_dir(xdg: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    xdg.map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".local/state"))
+        .join("tsuba")
+}
+
+/// Cada cuánto se revisan las carpetas de los avances.
+const AVANCE: Duration = Duration::from_secs(2);
+
+/// Lo que despierta al bucle del plugin.
+enum Input {
+    Msg(ToPlugin),
+    /// Se cerró el stdin.
+    End,
+    Codex(PaneRef, Vec<CodexEvent>),
+    /// Capturas nuevas de la línea de estado de Claude Code.
+    Lineas(Vec<Capture>),
+    /// La captura más nueva de cada panel que se abrió, aunque sea de antes del arranque: solo para su `Relaunch`
+    /// (Ruling R26).
+    Newest(Vec<Capture>),
+    /// Lo que se leyó de la transcripción de Claude Code de un panel.
+    Turns(PaneRef, PathBuf, Vec<Turn>),
+    /// Las sesiones de Claude Code y Codex, para el consumo.
+    Usage(Vec<Session>),
+    /// «Uso» de un proyecto (`FromPlugin::ProjectSection`) o una sección de los ajustes
+    /// (`FromPlugin::SettingsSection`), tal cual se manda.
+    Section(FromPlugin),
+    /// Una pregunta de permiso, o que su hook se fue.
+    Pide(permisos::Event),
+    /// Los planes que se pueden ver, porque cambiaron.
+    Avance(Vec<Plan>),
+}
+
+/// Lo que se le pide al hilo del consumo.
+enum Ask {
+    /// Las sesiones, para la hoja (⌘⇧U).
+    Usage,
+    /// «Uso» del proyecto de `root`, con sus carpetas (`ProjectOpened`).
+    Project(PathBuf, Vec<PathBuf>),
+}
+
+/// Lo que se le pide al hilo de los ajustes.
+#[derive(PartialEq)]
+enum Pedido {
+    /// Una sección, por su id.
+    Seccion(String),
+    /// La de los permisos, con las reglas «Siempre» de ahora; con un clic en uno de sus botones y cuándo fue, después
+    /// de hacer lo suyo.
+    Permisos(Concedidas, Option<(ButtonId, Instant)>),
+}
+
+/// El plugin: lee mensajes de `input` hasta `bye` o el fin del stdin (Ruling R12: el menú Salir de la Mac cierra la
+/// app sin `bye`), y escribe sus respuestas en `out`. Los rollouts de Codex en `sessions` y las capturas de la línea de
+/// estado (en la carpeta de estado del `hello`) y las transcripciones de Claude Code se leen en otros hilos: este nunca
+/// espera al disco. Lo mismo el consumo y «Uso», de `sessions` y de `projects` (la carpeta de las
+/// transcripciones), con los commits de cada proyecto, y el socket de los permisos, que lee `settings` (el
+/// `settings.json` de Claude Code) para saber si Raccoon también pregunta. Los avances de los planes, de la carpeta de
+/// estado y de la de Raccoon. Y las secciones de los ajustes, de `rutas`;
+/// la de los permisos, además, cambia `settings` si se lo piden sus botones.
+fn run(
+    input: impl BufRead + Send + 'static,
+    mut out: impl Write,
+    sessions: Option<PathBuf>,
+    projects: Option<PathBuf>,
+    settings: Option<PathBuf>,
+    rutas: Rutas,
+) -> io::Result<()> {
+    // Ruling R11: las capturas de antes de este arranque son de otro arranque de la app.
+    let started = SystemTime::now();
+    let (tx, rx) = mpsc::channel();
+    let reader = tx.clone();
+    thread::spawn(move || read_input(input, &reader));
+    let mut captures_tx = Some(tx.clone());
+    // Las capturas que llegaron antes que su panel vuelven al hilo que las lee, y los paneles que se abren van ahí a
+    // buscar su captura más nueva.
+    let mut retry: Option<Sender<String>> = None;
+    let mut opened: Option<Sender<PaneRef>> = None;
+    let (transcripts, list) = mpsc::channel();
+    let turns_tx = tx.clone();
+    thread::spawn(move || read_transcripts(&list, &turns_tx));
+    let mut usage_tx = Some((tx.clone(), sessions.clone(), projects));
+    let mut usage_ask: Option<Sender<Ask>> = None;
+    let mut pide_tx = Some((tx.clone(), settings.clone()));
+    let mut ajustes_tx = Some((tx.clone(), settings));
+    let mut ajustes_ask: Option<Sender<Pedido>> = None;
+    let mut avance_tx = Some((tx.clone(), rutas.home.clone()));
+    let watch = sessions.map(|dir| {
+        let (watch, list) = mpsc::channel();
+        thread::spawn(move || follow(dir, &list, &tx));
+        watch
+    });
+
+    let mut panes = Panes::default();
+    let mut panel = Panel::default();
+    let mut usage = Usage::default();
+    let mut asks = Asks::default();
+    let mut relaunches = Relaunches::default();
+    let mut watched = Vec::new();
+    let mut read = Vec::new();
+    let mut planes = Vec::new();
+    let mut dichas = BTreeMap::new();
+    for got in rx {
+        let now = SystemTime::now();
+        let replies = match got {
+            Input::Msg(ToPlugin::Bye) | Input::End => break,
+            Input::Msg(ToPlugin::Hello {
+                state_dir, lang, ..
+            }) => {
+                eprintln!("agentes: carpeta de estado {}", state_dir.display());
+                let lang = idioma::del_hello(&lang);
+                panes.lang = lang;
+                if let Some(tx) = captures_tx.take() {
+                    let watcher = Watcher::new(state_dir.join(lineas::DIR), started);
+                    let (again, retries) = mpsc::channel();
+                    retry = Some(again);
+                    let (open, opens) = mpsc::channel();
+                    opened = Some(open);
+                    thread::spawn(move || watch_lineas(watcher, &retries, &opens, &tx));
+                }
+                if let Some((tx, codex, claude)) = usage_tx.take() {
+                    let (ask, asks) = mpsc::channel();
+                    let index = state_dir.join(consumo::INDEX);
+                    let roots = (claude.unwrap_or_default(), codex.unwrap_or_default());
+                    thread::spawn(move || read_usage(&index, &roots.0, &roots.1, lang, &asks, &tx));
+                    usage_ask = Some(ask);
+                }
+                if let Some((tx, settings)) = ajustes_tx.take() {
+                    let (ask, asks) = mpsc::channel();
+                    let (rutas, cuentas) = (rutas.clone(), state_dir.join(cuentas::DIR));
+                    let permisos = settings
+                        .zip(rutas.me.clone())
+                        .map(|(settings, me)| Permisos {
+                            settings,
+                            me,
+                            home: rutas.home.clone(),
+                            respaldos: state_dir.join(instalar::BACKUPS),
+                            cambio: None,
+                            aviso: None,
+                        });
+                    thread::spawn(move || {
+                        read_settings(&rutas, &cuentas, permisos, lang, &asks, &tx);
+                    });
+                    ajustes_ask = Some(ask);
+                }
+                if let Some((tx, settings)) = pide_tx.take() {
+                    let sock = state_dir.join(permisos::SOCK);
+                    thread::spawn(move || match permisos::bind(&sock) {
+                        Ok(listener) => permisos::listen(listener, settings, move |e| {
+                            tx.send(Input::Pide(e)).is_ok()
+                        }),
+                        Err(err) => {
+                            eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
+                        }
+                    });
+                }
+                // Sin casa no se sabe dónde están los de Raccoon.
+                if let Some((tx, Some(home))) = avance_tx.take() {
+                    let lector = Lector::new(&state_dir, &home);
+                    let (toques, relee) = mpsc::channel();
+                    let sock = state_dir.join(avisar::SOCK);
+                    thread::spawn(move || match permisos::bind(&sock) {
+                        Ok(listener) => listen_plans(&listener, &toques),
+                        Err(err) => {
+                            eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
+                        }
+                    });
+                    thread::spawn(move || read_plans(lector, &relee, AVANCE, &tx));
+                }
+                vec![FromPlugin::Hello {
+                    version: VERSION,
+                    name: "agentes".into(),
+                    shortcuts: vec!["agent-panel".into(), "usage".into()],
+                }]
+            }
+            Input::Msg(msg) => {
+                if let (ToPlugin::PaneOpened { pane, .. }, Some(opened)) = (&msg, &opened) {
+                    let _ = opened.send(pane.clone());
+                }
+                let open = panel.open_pane().map(str::to_owned);
+                let mut out = panes.apply(&msg, now);
+                out.extend(panel.apply(&msg, &panes));
+                let (closed, read) = usage.apply(&msg);
+                out.extend(closed);
+                if let Some(ask) = &usage_ask {
+                    if read {
+                        let _ = ask.send(Ask::Usage);
+                    }
+                    if let ToPlugin::ProjectOpened { root, dirs, .. } = &msg {
+                        let _ = ask.send(Ask::Project(root.clone(), dirs.clone()));
+                    }
+                }
+                let de_permisos = |clic| Pedido::Permisos(asks.concedidas().clone(), clic);
+                let pedido = match &msg {
+                    ToPlugin::SettingsOpened { id } if id == ajustes_permisos::ID => {
+                        Some(de_permisos(None))
+                    }
+                    ToPlugin::SettingsOpened { id } => Some(Pedido::Seccion(id.clone())),
+                    ToPlugin::Clicked { layer, button } => {
+                        let id = layer.strip_prefix(ajustes::CAPA);
+                        // Una pestaña en una carpeta que no existe nacería en la casa.
+                        if button == ajustes::ABRIR
+                            && let Some(dir) = id.and_then(|id| rutas.carpeta(id))
+                            && dir.is_dir()
+                        {
+                            let cwd = Some(dir.to_path_buf());
+                            out.push(FromPlugin::OpenTab { cwd });
+                        }
+                        match button.as_str() {
+                            INSTALAR | QUITAR | COPIAR if id == Some(ajustes_permisos::ID) => {
+                                Some(de_permisos(Some((button.clone(), Instant::now()))))
+                            }
+                            ajustes::RELEER => id.map(|id| Pedido::Seccion(id.to_owned())),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let (Some(pedido), Some(ask)) = (pedido, &ajustes_ask) {
+                    let _ = ask.send(pedido);
+                }
+                let changed = match &msg {
+                    ToPlugin::Clicked { layer, button } if layer == panel::LAYER => {
+                        asks.click(button, panel.open_pane(), Instant::now())
+                    }
+                    _ => asks.apply(&msg, |p| panes.run(p)),
+                };
+                if let Some(pane) = changed {
+                    out.extend(ask_card(&pane, &asks, &mut panel, &mut panes, now));
+                }
+                // La capa se abrió o el foco pasó a otro panel: la tarjeta de ese panel se acaba de poner a la vista.
+                if let Some(seen) = panel.open_pane()
+                    && open.as_deref() != Some(seen)
+                {
+                    asks.shown(seen);
+                }
+                out
+            }
+            Input::Pide(permisos::Event::Asked {
+                ask,
+                stream,
+                raccoon,
+            }) => {
+                // La de un panel que la app no abrió pasa: su conexión se cierra aquí.
+                if panes.knows(&ask.pane) {
+                    let blocked = panes.run(&ask.pane) == Some(RunState::Blocked);
+                    let pane = asks.asked(ask, stream, raccoon, blocked, now);
+                    ask_card(&pane, &asks, &mut panel, &mut panes, now)
+                } else {
+                    Vec::new()
+                }
+            }
+            Input::Pide(permisos::Event::Gone(id)) => match asks.gone(id) {
+                Some(pane) => ask_card(&pane, &asks, &mut panel, &mut panes, now),
+                None => Vec::new(),
+            },
+            Input::Codex(pane, events) => {
+                let out = panes.codex(&pane, &events, now);
+                panel.codex(&pane, &events, &panes, now);
+                out
+            }
+            Input::Lineas(captures) => {
+                let mut out = Vec::new();
+                for c in captures {
+                    // Su `pane_opened` todavía no se leyó: el hilo la vuelve a leer en su siguiente sondeo.
+                    if let (Some(pane), Some(retry)) = (&c.pane, &retry)
+                        && !panes.knows(pane)
+                    {
+                        let _ = retry.send(c.session.clone());
+                    }
+                    out.extend(relaunches.capture(&c));
+                    out.extend(panes.capture(c, now));
+                }
+                out
+            }
+            Input::Newest(captures) => captures
+                .iter()
+                .filter_map(|c| relaunches.capture(c))
+                .collect(),
+            Input::Turns(pane, path, turns) => {
+                panel.claude(&pane, path, turns);
+                Vec::new()
+            }
+            Input::Usage(sessions) => {
+                usage.loaded(sessions);
+                Vec::new()
+            }
+            Input::Section(section) => vec![section],
+            Input::Avance(nuevos) => {
+                planes = nuevos;
+                Vec::new()
+            }
+        };
+        let tarjetas = avance::tarjetas(&planes, &panes, &relaunches);
+        let cambios = avance::cambios(&dichas, &tarjetas);
+        dichas = tarjetas;
+        let replies = replies
+            .into_iter()
+            .chain(cambios)
+            .chain(panel.refresh(&panes, now))
+            .chain(usage.refresh());
+        for reply in replies {
+            out.write_all(encode(&reply).as_bytes())?;
+        }
+        out.flush()?;
+        let codex = panes.codex_panes();
+        if codex != watched {
+            if let Some(watch) = &watch {
+                let _ = watch.send(codex.clone());
+            }
+            watched = codex;
+        }
+        let follow = panel.follow(&panes);
+        if follow != read {
+            let _ = transcripts.send(follow.clone());
+            read = follow;
+        }
+    }
+    Ok(())
+}
+
+/// La tarjeta del permiso de `pane` al final de su panel del agente, y su pie.
+fn ask_card(
+    pane: &str,
+    asks: &Asks,
+    panel: &mut Panel,
+    panes: &mut Panes,
+    now: SystemTime,
+) -> Vec<FromPlugin> {
+    panel.set_tail(pane, asks.rows(pane));
+    panes.asking(pane, asks.waiting(pane), now)
+}
+
+/// Cada línea del stdin, como mensaje; las que no se entienden se anotan y se saltan.
+fn read_input(mut input: impl BufRead, tx: &Sender<Input>) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => match decode::<ToPlugin>(&String::from_utf8_lossy(&line)) {
+                Ok(msg) => {
+                    if tx.send(Input::Msg(msg)).is_err() {
+                        return;
+                    }
+                }
+                // Sin la línea: podría traer texto de un panel.
+                Err(_) => eprintln!("agentes: una línea de la app que no entiendo"),
+            },
+        }
+    }
+    let _ = tx.send(Input::End);
+}
+
+/// Lee las sesiones cada vez que se abre la capa del consumo o el panel de un proyecto (`asks`): solo las que cambiaron
+/// (`Index::refresh`), guarda el índice en `index` y manda todas al bucle del plugin, o «Uso» de cada proyecto
+/// que se pidió, con sus commits. Varios pedidos juntos se leen una vez; los de un mismo proyecto, con sus carpetas más
+/// nuevas.
+fn read_usage(
+    index: &Path,
+    claude: &Path,
+    codex: &Path,
+    lang: &str,
+    asks: &Receiver<Ask>,
+    tx: &Sender<Input>,
+) {
+    let mut read: Option<Index> = None;
+    let mut commits = hoy::Commits::default();
+    while let Ok(first) = asks.recv() {
+        let mut usage = false;
+        let mut projects: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for ask in std::iter::once(first).chain(asks.try_iter()) {
+            match ask {
+                Ask::Usage => usage = true,
+                Ask::Project(root, dirs) => {
+                    projects.retain(|(r, _)| *r != root);
+                    projects.push((root, dirs));
+                }
+            }
+        }
+        let i = read.get_or_insert_with(|| Index::load(index));
+        i.refresh(claude, codex);
+        if let Err(err) = i.save(index) {
+            eprintln!("agentes: no pude guardar {}: {err}", index.display());
+        }
+        let sessions = i.sessions();
+        if usage
+            && tx
+                .send(Input::Usage(
+                    sessions.iter().map(|s| (*s).clone()).collect(),
+                ))
+                .is_err()
+        {
+            return;
+        }
+        let now = SystemTime::now();
+        for (root, mut dirs) in projects {
+            // La raíz siempre es del proyecto, aunque la app no la mande.
+            if !dirs.contains(&root) {
+                dirs.push(root.clone());
+            }
+            let mut day = hoy::sumar(&sessions, &dirs, now);
+            day.commits = commits.get(&root, now).map_or([None; 2], |n| n.map(Some));
+            if tx
+                .send(Input::Section(hoy::seccion(&root, &day, lang)))
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// Lee y manda al bucle del plugin cada sección de los ajustes que se pide en `asks`, en orden. Varios pedidos iguales
+/// juntos se leen una vez; cada clic es uno distinto. Sin `permisos`, esa sección no se contesta.
+fn read_settings(
+    rutas: &Rutas,
+    cuentas: &Path,
+    mut permisos: Option<Permisos>,
+    lang: &str,
+    asks: &Receiver<Pedido>,
+    tx: &Sender<Input>,
+) {
+    while let Ok(first) = asks.recv() {
+        let mut pedidos = vec![first];
+        for pedido in asks.try_iter() {
+            if !pedidos.contains(&pedido) {
+                pedidos.push(pedido);
+            }
+        }
+        for pedido in pedidos {
+            let section = match &pedido {
+                Pedido::Seccion(id) => rutas.seccion(id, cuentas, lang),
+                Pedido::Permisos(concedidas, clic) => permisos
+                    .as_mut()
+                    .and_then(|p| p.seccion(clic.as_ref(), Instant::now(), concedidas, lang)),
+            };
+            if let Some(section) = section
+                && tx.send(Input::Section(section)).is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// Revisa las carpetas de los avances `cada` tanto, y en cuanto alguien toca el socket (`relee`), y le manda al bucle
+/// del plugin los planes cuando cambian.
+fn read_plans(mut lector: Lector, relee: &Receiver<()>, cada: Duration, tx: &Sender<Input>) {
+    let mut antes = Vec::new();
+    loop {
+        let planes = lector.vivos(SystemTime::now());
+        if planes != antes {
+            if tx.send(Input::Avance(planes.clone())).is_err() {
+                return;
+            }
+            antes = planes;
+        }
+        match relee.recv_timeout(cada) {
+            // Varios avisos juntos se leen una vez.
+            Ok(()) => while relee.try_recv().is_ok() {},
+            Err(RecvTimeoutError::Timeout) => {}
+            // Sin socket (otra app ya lo atiende), solo el reloj.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(cada),
+        }
+    }
+}
+
+/// Cada conexión al socket de los avances es un aviso de que hay algo nuevo en la carpeta. No se lee nada de ella.
+fn listen_plans(listener: &UnixListener, toques: &Sender<()>) {
+    for conn in listener.incoming() {
+        if conn.is_err() {
+            // Sin descriptores libres, por ejemplo: no da vueltas en vano.
+            thread::sleep(Duration::from_millis(100));
+        } else if toques.send(()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Revisa las capturas de la línea de estado cada `POLL`, hasta que el bucle del plugin se va. Las sesiones de
+/// `retries` llegaron antes que su panel: se vuelven a leer (`Watcher::retry`). De cada panel de `opened` se busca su
+/// captura más nueva (`Watcher::newest`), para su `Relaunch`.
+fn watch_lineas(
+    mut watcher: Watcher,
+    retries: &Receiver<String>,
+    opened: &Receiver<PaneRef>,
+    tx: &Sender<Input>,
+) {
+    loop {
+        while let Ok(session) = retries.try_recv() {
+            watcher.retry(&session);
+        }
+        // Los paneles que se abrieron desde el sondeo anterior, juntos: al arrancar la app los avisa todos de una vez.
+        let panes: Vec<PaneRef> = opened.try_iter().collect();
+        if !panes.is_empty() {
+            let newest = watcher.newest(&panes);
+            if !newest.is_empty() && tx.send(Input::Newest(newest)).is_err() {
+                return;
+            }
+        }
+        let captures = watcher.tick();
+        if !captures.is_empty() && tx.send(Input::Lineas(captures)).is_err() {
+            return;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+/// Lee las transcripciones de Claude Code que manda `list` (`Panel::follow`), cada `POLL` mientras haya alguna, solo
+/// lo nuevo de cada una; lo que cambió va al bucle del plugin. Una que sale de la lista se olvida.
+fn read_transcripts(list: &Receiver<Vec<(PaneRef, PathBuf)>>, tx: &Sender<Input>) {
+    let mut each: BTreeMap<PaneRef, Transcript> = BTreeMap::new();
+    loop {
+        let got = if each.is_empty() {
+            list.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            list.recv_timeout(POLL)
+        };
+        match got {
+            Ok(set) => {
+                each.retain(|pane, t| set.iter().any(|(p, path)| p == pane && path == t.path()));
+                for (pane, path) in set {
+                    each.entry(pane).or_insert_with(|| Transcript::new(path));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        for (pane, t) in &mut each {
+            if t.read_more() {
+                let turns = Input::Turns(pane.clone(), t.path().to_path_buf(), t.turns().to_vec());
+                if tx.send(turns).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Sigue los rollouts de los paneles que manda `list`, cada `POLL` mientras haya alguno.
+fn follow(
+    sessions: PathBuf,
+    list: &Receiver<Vec<(PaneRef, PathBuf, SystemTime)>>,
+    tx: &Sender<Input>,
+) {
+    let mut follower = Follower::new(sessions);
+    loop {
+        let got = if follower.is_empty() {
+            list.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            list.recv_timeout(POLL)
+        };
+        match got {
+            Ok(panes) => follower.set(&panes),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        for (pane, events) in follower.tick() {
+            if tx.send(Input::Codex(pane, events)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Cursor;
+    use std::thread::JoinHandle;
+
+    use tsuba_plugin::{FromPlugin, RunState, ToPlugin, VERSION, decode, encode};
+
+    use super::*;
+
+    fn talk(msgs: &[ToPlugin]) -> Vec<FromPlugin> {
+        let input: String = msgs.iter().map(encode).collect();
+        let mut out = Vec::new();
+        run(
+            Cursor::new(input.into_bytes()),
+            &mut out,
+            Some(PathBuf::from("/no-existe/sessions")),
+            Some(PathBuf::from("/no-existe/projects")),
+            None,
+            Rutas::default(),
+        )
+        .unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| decode(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_plugin_says_hello_and_badges() {
+        let pane = "4127-3".to_owned();
+        let out = talk(&[
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: std::env::temp_dir().join("tsuba-agentes-pruebas/hola"),
+                lang: "es".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: pane.clone(),
+                cwd: None,
+            },
+            ToPlugin::ProgramStatus {
+                pane: pane.clone(),
+                id: "s1".into(),
+                app: "claude-code".into(),
+                state: RunState::Working,
+                kind: tsuba_plugin::BlockedKind::None,
+                progress: None,
+                title: String::new(),
+                message: String::new(),
+            },
+            ToPlugin::Bye,
+            // Tras `bye` ya no contesta.
+            ToPlugin::ProgramStatusClear {
+                pane: pane.clone(),
+                id: String::new(),
+            },
+        ]);
+        assert_eq!(
+            out[..2],
+            [
+                FromPlugin::Hello {
+                    version: VERSION,
+                    name: "agentes".into(),
+                    shortcuts: vec!["agent-panel".into(), "usage".into()],
+                },
+                FromPlugin::Badge {
+                    pane: pane.clone(),
+                    state: Some(RunState::Working),
+                },
+            ]
+        );
+        // Y el estado en el pie: el plugin mide la hora él mismo.
+        let [FromPlugin::Status { pane: p, fields }] = &out[2..] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(p, &pane);
+        assert!(
+            matches!(&fields[..], [tsuba_plugin::Field::Event { text, button, .. }] if text == "Trabajando" && button == "agent-panel"),
+            "{fields:?}"
+        );
+    }
+
+    #[test]
+    fn the_footer_speaks_the_language_of_the_hello() {
+        let pane = "4127-3".to_owned();
+        let out = talk(&[
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: std::env::temp_dir().join("tsuba-agentes-pruebas/ingles"),
+                lang: "en".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: pane.clone(),
+                cwd: None,
+            },
+            ToPlugin::ProgramStatus {
+                pane,
+                id: "s1".into(),
+                app: "claude-code".into(),
+                state: RunState::Done,
+                kind: tsuba_plugin::BlockedKind::None,
+                progress: None,
+                title: String::new(),
+                message: String::new(),
+            },
+        ]);
+        assert!(
+            matches!(
+                out.last(),
+                Some(FromPlugin::Status { fields, .. })
+                    if matches!(&fields[..], [tsuba_plugin::Field::Event { text, .. }] if text == "Done")
+            ),
+            "{out:?}"
+        );
+    }
+
+    /// La salida del plugin, mensaje por mensaje, mientras corre en otro hilo.
+    struct Lines(Sender<Vec<u8>>);
+
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Lo que va escribiendo el plugin, ya leído.
+    struct Heard {
+        rx: Receiver<Vec<u8>>,
+        pending: Vec<u8>,
+    }
+
+    impl Heard {
+        /// El siguiente mensaje, o `None` si no llega en `wait`.
+        fn next(&mut self, wait: std::time::Duration) -> Option<FromPlugin> {
+            loop {
+                if let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = self.pending.drain(..=end).collect();
+                    return Some(decode(&String::from_utf8(line).unwrap()).unwrap());
+                }
+                let more = self.rx.recv_timeout(wait).ok()?;
+                self.pending.extend(more);
+            }
+        }
+    }
+
+    #[test]
+    fn the_socket_makes_it_read_at_once() {
+        use std::os::unix::net::UnixStream;
+
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("toca");
+        let avances = dir.join("estado").join(avance::DIR);
+        fs::create_dir_all(&avances).unwrap();
+        let sock = PathBuf::from(format!("/tmp/tsv-{}-toca.sock", std::process::id()));
+        let (toques, relee) = mpsc::channel();
+        let listener = permisos::bind(&sock).unwrap();
+        thread::spawn(move || listen_plans(&listener, &toques));
+        let lector = Lector::new(&dir.join("estado"), &dir);
+        let (tx, rx) = mpsc::channel();
+        // Sola, la siguiente lectura sería en una hora.
+        thread::spawn(move || read_plans(lector, &relee, Duration::from_secs(3600), &tx));
+        for nombre in ["Uno", "Dos"] {
+            let text = format!(r#"{{"plans":[{{"name":"{nombre}","tasks":[{{"n":1}}]}}]}}"#);
+            fs::write(avances.join("a.json"), text).unwrap();
+            drop(UnixStream::connect(&sock).unwrap());
+            let Ok(Input::Avance(planes)) = rx.recv_timeout(Duration::from_secs(20)) else {
+                panic!("no releyó");
+            };
+            assert_eq!(planes[0].name, nombre);
+        }
+        let _ = fs::remove_file(&sock);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_reaches_its_pane_and_only_when_it_changes() {
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("plan-a-su-panel");
+        let avances = dir.join("casa/.local/state/raccoon/progress");
+        fs::create_dir_all(&avances).unwrap();
+        let escribe = |estado: &str| {
+            let text = format!(
+                r#"{{"plans":[{{"name":"Uno","worktree":"{}","tasks":[{{"n":1,"title":"a","state":"{estado}"}}]}}]}}"#,
+                dir.join("obra").display()
+            );
+            fs::write(avances.join("a.json"), text).unwrap();
+        };
+        escribe("implementing");
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let rutas = Rutas {
+            home: Some(dir.join("casa")),
+            ..Rutas::default()
+        };
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                None,
+                rutas,
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let pane = "4127-9".to_owned();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: dir.join("estado"),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: Some(dir.join("obra")),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        let mut tarea = |wait| match heard.next(wait) {
+            Some(FromPlugin::PlanCard { pane: p, card }) => {
+                assert_eq!(p, pane);
+                Some(card.map(|c| c.current.map(|t| t.title)))
+            }
+            None => None,
+            otro => panic!("{otro:?}"),
+        };
+        assert_eq!(tarea(wait), Some(Some(Some("a".into()))));
+        // Lo mismo no se repite, ni con los mensajes de la app ni al releer la carpeta.
+        send(ToPlugin::Focus {
+            pane: "4127-9".into(),
+        });
+        assert_eq!(tarea(AVANCE * 3 / 2), None);
+        escribe("approved");
+        assert_eq!(tarea(wait), Some(Some(None)));
+        fs::remove_file(avances.join("a.json")).unwrap();
+        assert_eq!(tarea(wait), Some(None));
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_capture_that_comes_before_its_pane_is_read_again() {
+        // El sondeo de las capturas corre en su hilo: puede entregar una antes de que el bucle lea el `pane_opened` de
+        // su panel. Esa no se da por vista: se vuelve a leer en el siguiente sondeo.
+        use std::time::Duration;
+
+        use crate::lineas::Capture;
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("antes-que-su-panel");
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let pane = "4127-9".to_owned();
+        let state = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        let capture = Capture {
+            session: "antes".into(),
+            pane: Some(pane.clone()),
+            model: "Opus 5.5".into(),
+            ctx_used: None,
+            cost_usd: None,
+            five_hour: None,
+            seven_day: None,
+            transcript: None,
+            cwd: None,
+            at: SystemTime::now(),
+        };
+        lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
+        // El sondeo la entrega mientras el panel no existe.
+        thread::sleep(POLL * 5 / 2);
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: None,
+        });
+        let model = |m: &FromPlugin| {
+            matches!(m, FromPlugin::Status { pane: p, fields } if *p == pane
+                && fields.iter().any(|f| matches!(f, tsuba_plugin::Field::Text { text, .. } if text == "Opus 5.5")))
+        };
+        let mut heard_all = Vec::new();
+        loop {
+            let m = heard.next(wait).expect("el modelo de la captura en el pie");
+            let done = model(&m);
+            heard_all.push(m);
+            if done {
+                break;
+            }
+        }
+        // Y cómo retomar esa sesión en ese panel, una sola vez aunque la captura se haya leído dos.
+        let resume = FromPlugin::Relaunch {
+            pane: pane.clone(),
+            command: Some("claude --resume antes".into()),
+        };
+        assert_eq!(
+            heard_all.iter().filter(|m| **m == resume).count(),
+            1,
+            "{heard_all:?}"
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_open_pane_gets_its_newest_capture_relaunch_at_start() {
+        // Ruling R26: al volver la app, un Claude quieto no escribe captura nueva. Su panel abierto recibe igual cómo
+        // retomarlo, con la captura más nueva que trae ese panel aunque sea de antes del arranque; solo para eso.
+        use std::time::Duration;
+
+        use crate::lineas::Capture;
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("relanzar-al-arrancar");
+        let state = dir.join("estado");
+        let lineas_dir = state.join(lineas::DIR);
+        let pane = "4127-9".to_owned();
+        let capture = |session: &str, pane: &str| Capture {
+            session: session.into(),
+            pane: Some(pane.into()),
+            model: "Opus 5.5".into(),
+            ctx_used: None,
+            cost_usd: None,
+            five_hour: None,
+            seven_day: None,
+            transcript: None,
+            cwd: None,
+            at: SystemTime::now(),
+        };
+        // Dos del panel, de antes del arranque (la más nueva gana), y una de otro panel que no se abre.
+        let hace = |secs: u64| SystemTime::now() - Duration::from_secs(secs);
+        for (session, de, at) in [
+            ("vieja", pane.as_str(), hace(7200)),
+            ("nueva", pane.as_str(), hace(3600)),
+            ("ajena", "4127-1", hace(60)),
+        ] {
+            lineas::save(&capture(session, de), &lineas_dir).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(lineas_dir.join(format!("{session}.json")))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: None,
+        });
+        let wait = Duration::from_secs(10);
+        let resume = FromPlugin::Relaunch {
+            pane: pane.clone(),
+            command: Some("claude --resume nueva".into()),
+        };
+        let mut heard_all = Vec::new();
+        while !heard_all.contains(&resume) {
+            heard_all.push(heard.next(wait).expect("cómo retomar la sesión del panel"));
+        }
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        while let Some(m) = heard.next(Duration::from_millis(100)) {
+            heard_all.push(m);
+        }
+        // Una sola vez, nada del otro panel, y las capturas viejas siguen sin llegar al pie (R11).
+        let relaunches: Vec<&FromPlugin> = heard_all
+            .iter()
+            .filter(|m| matches!(m, FromPlugin::Relaunch { .. }))
+            .collect();
+        assert_eq!(relaunches, [&resume], "{heard_all:?}");
+        assert!(
+            !heard_all
+                .iter()
+                .any(|m| matches!(m, FromPlugin::Status { .. })),
+            "{heard_all:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_preview_from_the_panel_is_not_covered_by_it() {
+        // Fix 1 de la Task 9: la app abre la vista previa encima y cierra el panel; si después llegara su `Layer`, la
+        // app lo volvería a abrir sobre la vista previa y el plugin ya no atendería sus clics.
+        use std::time::Duration;
+
+        use crate::lineas::Capture;
+        use crate::transcripcion::tests::{scratch, three_steps, write};
+
+        let dir = scratch("vista-previa");
+        let transcript = dir.join("s.jsonl");
+        write(&transcript, &three_steps());
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let pane = "4127-3".to_owned();
+        let state = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: Some("/r".into()),
+        });
+        send(ToPlugin::Focus { pane: pane.clone() });
+        // Ruling R11: el plugin no lee las capturas de antes de su arranque. Se escribe cuando ya contestó.
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        let capture = Capture {
+            session: "s".into(),
+            pane: Some(pane.clone()),
+            model: "Opus 5.5".into(),
+            ctx_used: None,
+            cost_usd: None,
+            five_hour: None,
+            seven_day: None,
+            transcript: Some(transcript.clone()),
+            cwd: Some("/r".into()),
+            at: SystemTime::now(),
+        };
+        lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
+        let shortcut = ToPlugin::Shortcut {
+            name: "agent-panel".into(),
+        };
+        send(shortcut.clone());
+        // Espera a que la hoja traiga los pasos: la captura y la transcripción se leen en sus hilos.
+        let has_steps = |m: &FromPlugin| {
+            matches!(m, FromPlugin::Layer { sheet, .. }
+                if sheet.rows.iter().any(|r| matches!(r, tsuba_plugin::Row::Step { button: Some(b), .. } if b == "paso:toolu_read")))
+        };
+        while !has_steps(&heard.next(wait).expect("la hoja con los pasos")) {}
+
+        send(ToPlugin::Clicked {
+            layer: panel::LAYER.into(),
+            button: "paso:toolu_read".into(),
+        });
+        assert_eq!(
+            heard.next(wait),
+            Some(FromPlugin::Preview {
+                path: "/r/src/tabs.rs".into(),
+                line: Some(10)
+            })
+        );
+        // Nada del panel después de la vista previa, ni en los sondeos que siguen.
+        let after: Vec<FromPlugin> = std::iter::from_fn(|| heard.next(POLL * 2)).collect();
+        assert!(
+            after
+                .iter()
+                .all(|m| !matches!(m, FromPlugin::Layer { .. } | FromPlugin::CloseLayer { .. })),
+            "{after:?}"
+        );
+        // La app cierra el panel al cubrirlo; el plugin ya lo daba por cerrado: un solo ⌘J lo vuelve a abrir.
+        send(ToPlugin::LayerClosed {
+            layer: panel::LAYER.into(),
+        });
+        send(shortcut);
+        let reopened = loop {
+            match heard.next(wait).expect("el panel otra vez") {
+                FromPlugin::Layer { sheet, .. } => break sheet,
+                FromPlugin::CloseLayer { .. } => panic!("⌘J lo cerró"),
+                _ => {}
+            }
+        };
+        // Con el paso que se marcó.
+        assert!(
+            reopened
+                .rows
+                .iter()
+                .any(|r| matches!(r, tsuba_plugin::Row::Step { marked: true, .. }))
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn usage_opens_reading_and_then_shows_the_sessions() {
+        // ⌘⇧U: la hoja al centro dice «Leyendo…» al instante (el stdin no espera al disco) y la reemplaza cuando el
+        // hilo terminó de leer; el índice queda en la carpeta de estado.
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::{scratch, write};
+
+        let dir = scratch("consumo-plugin");
+        let projects = dir.join("claude/projects");
+        fs::create_dir_all(projects.join("-r-tsuba")).unwrap();
+        let now = crate::transcripcion::tests::ts(0);
+        write(
+            &projects.join("-r-tsuba/s1.jsonl"),
+            &[
+                format!(r#"{{"type":"user","message":{{"role":"user","content":"hola"}},"timestamp":"{now}","cwd":"/r/tsuba"}}"#),
+                r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1500,"output_tokens":20}}}"#.to_owned(),
+                r#"{"type":"cost-state","totalCostUSD":0.5,"totalLinesAdded":3,"totalLinesRemoved":1}"#.to_owned(),
+            ],
+        );
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let roots = (dir.join("codex/sessions"), projects);
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some(roots.0),
+                Some(roots.1),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let state = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        let shortcut = ToPlugin::Shortcut {
+            name: "usage".into(),
+        };
+        send(shortcut.clone());
+        let mut sheets = Vec::new();
+        while sheets.len() < 2 {
+            match heard.next(wait).expect("la hoja del consumo") {
+                FromPlugin::Layer { id, anchor, sheet } => {
+                    assert_eq!(
+                        (id.as_str(), anchor),
+                        (consumo::LAYER, tsuba_plugin::Anchor::Center)
+                    );
+                    sheets.push(sheet);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(
+            matches!(&sheets[0].rows[..], [tsuba_plugin::Row::Note { text, .. }] if text.starts_with("Leyendo"))
+        );
+        // Los rangos van por la hora local: la sesión de la prueba es de 2026-12-10; el Mes la tiene si hoy es de los 30 días
+        // siguientes, y si no, la hoja dice que no hay. Lo que importa aquí es que llegó la segunda hoja.
+        send(ToPlugin::Clicked {
+            layer: consumo::LAYER.into(),
+            button: "rango:mes".into(),
+        });
+        let Some(FromPlugin::Layer { sheet, .. }) = heard.next(wait) else {
+            panic!("la hoja del mes");
+        };
+        assert!(sheet.chips.iter().any(|c| c.pressed && c.text == "Mes"));
+        send(shortcut);
+        assert_eq!(
+            heard.next(wait),
+            Some(FromPlugin::CloseLayer {
+                id: consumo::LAYER.into()
+            })
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let index = consumo::Index::load(&state.join(consumo::INDEX));
+        assert_eq!(index.sessions().len(), 1);
+        assert_eq!(index.sessions()[0].tokens, 1520);
+    }
+
+    #[test]
+    fn a_project_gets_its_day_and_week() {
+        // `project_opened`: el hilo del consumo relee el índice y contesta con «Uso» de esas carpetas.
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::{scratch, write};
+
+        let dir = scratch("hoy-plugin");
+        let projects = dir.join("claude/projects");
+        fs::create_dir_all(projects.join("-r-tsuba")).unwrap();
+        fs::create_dir_all(projects.join("-r-otro")).unwrap();
+        // Sin `timestamp`: empieza a la hora del archivo, que es ahora.
+        write(
+            &projects.join("-r-tsuba/s1.jsonl"),
+            &[
+                r#"{"type":"user","message":{"role":"user","content":"hola"},"cwd":"/r/tsuba/crates"}"#.to_owned(),
+                r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1500,"output_tokens":20}}}"#.to_owned(),
+                r#"{"type":"cost-state","totalCostUSD":0.5}"#.to_owned(),
+            ],
+        );
+        write(
+            &projects.join("-r-otro/s2.jsonl"),
+            &[
+                r#"{"type":"user","message":{"role":"user","content":"hola"},"cwd":"/r/otro"}"#.to_owned(),
+                r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":9000,"output_tokens":0}}}"#.to_owned(),
+            ],
+        );
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let roots = (dir.join("codex/sessions"), projects);
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some(roots.0),
+                Some(roots.1),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: dir.join("estado"),
+            lang: "es".into(),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        // La raíz no es un repo: los commits no se saben.
+        let root = dir.join("no-es-repo");
+        send(ToPlugin::ProjectOpened {
+            root: root.clone(),
+            dirs: vec![PathBuf::from("/r/tsuba")],
+            pinned: false,
+        });
+        let Some(FromPlugin::ProjectSection {
+            root: r, id, rows, ..
+        }) = heard.next(wait)
+        else {
+            panic!("la sección del proyecto");
+        };
+        assert_eq!((r, id.as_str()), (root, "hoy"));
+        // Bajo el encabezado, cada fila: lo de hoy y lo de la semana.
+        let values: Vec<[&str; 2]> = rows[1..]
+            .iter()
+            .map(|r| match r {
+                tsuba_plugin::Row::Cells { cells } => [cells[1].0.as_str(), cells[2].0.as_str()],
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(values, [["$0.50"; 2], ["1.5 k"; 2], ["0 min"; 2], ["—"; 2]]);
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// El plugin con una cuenta de Claude, «Ana», y una carpeta de Codex con una llave de API, ya saludado. Da su
+    /// carpeta, su stdin, lo que dice y su hilo.
+    fn con_ajustes(name: &str) -> (PathBuf, io::PipeWriter, Heard, JoinHandle<io::Result<()>>) {
+        let dir = crate::transcripcion::tests::scratch(name);
+        let rutas = Rutas {
+            claude: Some(dir.join("claude")),
+            config: Some(dir.join("claude.json")),
+            codex: Some(dir.join("codex")),
+            home: Some(dir.clone()),
+            me: Some(dir.join("tsuba-agentes")),
+        };
+        let settings = Some(dir.join("claude/settings.json"));
+        sesion_de(&dir, "Ana");
+        fs::create_dir_all(dir.join("codex")).unwrap();
+        fs::write(dir.join("codex/auth.json"), r#"{"auth_mode":"apikey"}"#).unwrap();
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            let input = BufReader::new(input);
+            run(input, Lines(out), None, None, settings, rutas)
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let hello = ToPlugin::Hello {
+            version: VERSION,
+            state_dir: dir.join("estado"),
+            lang: "es-MX".into(),
+        };
+        app.write_all(encode(&hello).as_bytes()).unwrap();
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        (dir, app, heard, plugin)
+    }
+
+    const PLAZO: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// El `.claude.json` de `con_ajustes`, con la sesión de `name`.
+    fn sesion_de(dir: &Path, name: &str) {
+        let text =
+            format!(r#"{{"oauthAccount":{{"accountUuid":"acc-1","displayName":"{name}"}}}}"#);
+        fs::write(dir.join("claude.json"), text).unwrap();
+    }
+
+    /// La siguiente sección: su id, su palabra, su kanji, su título y el valor de «Cuenta».
+    fn seccion(heard: &mut Heard) -> (String, String, char, String, String) {
+        match heard.next(PLAZO) {
+            Some(FromPlugin::SettingsSection {
+                id,
+                ghost,
+                kanji,
+                title,
+                dossier,
+            }) => {
+                assert_eq!(dossier.rows[0].0, "Cuenta");
+                (id, ghost, kanji, title, dossier.rows[0].1.clone())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_sends_a_tab_and_reload_resends() {
+        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-botones");
+        let mut clic = |layer: &str, button: &str| {
+            let m = ToPlugin::Clicked {
+                layer: layer.into(),
+                button: button.into(),
+            };
+            app.write_all(encode(&m).as_bytes()).unwrap();
+        };
+        fs::create_dir(dir.join("claude")).unwrap();
+        for id in ["claude", "codex"] {
+            clic(&format!("settings:{id}"), "abrir");
+            assert_eq!(
+                heard.next(PLAZO),
+                Some(FromPlugin::OpenTab {
+                    cwd: Some(dir.join(id))
+                })
+            );
+        }
+        // Cada vez se leen los archivos de nuevo.
+        for name in ["Ana", "Beto"] {
+            sesion_de(&dir, name);
+            clic("settings:claude", "releer");
+            let (id, .., cuenta) = seccion(&mut heard);
+            assert_eq!((id.as_str(), cuenta.as_str()), ("claude", name));
+        }
+        // Los de otra capa no son suyos.
+        clic("otra", "abrir");
+        clic("otra", "releer");
+        clic("settings:codex", "releer");
+        assert_eq!(seccion(&mut heard).0, "codex");
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_folder_does_not_open() {
+        // `con_ajustes` no crea la de Claude.
+        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-sin-carpeta");
+        let mut abrir_y_releer = || {
+            for button in ["abrir", "releer"] {
+                let m = ToPlugin::Clicked {
+                    layer: "settings:claude".into(),
+                    button: button.into(),
+                };
+                app.write_all(encode(&m).as_bytes()).unwrap();
+            }
+        };
+        let off = |heard: &mut Heard| match heard.next(PLAZO) {
+            Some(FromPlugin::SettingsSection { dossier, .. }) => dossier.buttons[0].off.clone(),
+            other => panic!("{other:?}"),
+        };
+        // Lo primero que llega es la sección, con el botón apagado: ninguna pestaña.
+        abrir_y_releer();
+        let dice = off(&mut heard).expect("el botón va apagado");
+        assert!(dice.starts_with("No existe "), "{dice}");
+        // Ya con la carpeta, se abre, y al volver a leer el botón responde.
+        let claude = dir.join("claude");
+        fs::create_dir(&claude).unwrap();
+        abrir_y_releer();
+        let cwd = Some(claude);
+        assert_eq!(heard.next(PLAZO), Some(FromPlugin::OpenTab { cwd }));
+        assert_eq!(off(&mut heard), None);
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_opened_answers_with_its_section() {
+        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-secciones");
+        // La de GitHub es de otro plugin: lo primero que llega es la de Codex.
+        for id in ["github", "codex", "claude"] {
+            let m = ToPlugin::SettingsOpened { id: id.into() };
+            app.write_all(encode(&m).as_bytes()).unwrap();
+        }
+        let es = |[a, b, c, d]: [&str; 4], k| (a.into(), b.into(), k, c.into(), d.into());
+        assert_eq!(
+            seccion(&mut heard),
+            es(["codex", "SIGNUM", "Codex", "llave de API"], '符')
+        );
+        assert_eq!(
+            seccion(&mut heard),
+            es(["claude", "LOGOS", "Claude", "Ana"], '言')
+        );
+        drop(app);
+        // Nada más, ni de GitHub.
+        assert_eq!(heard.next(PLAZO), None);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agents_section_installs_and_removes() {
+        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-agentes");
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let clic = |button: &str| ToPlugin::Clicked {
+            layer: "settings:agentes".into(),
+            button: button.into(),
+        };
+        let abre = |id: &str| ToPlugin::SettingsOpened { id: id.into() };
+        let mut llega = || match heard.next(PLAZO) {
+            Some(FromPlugin::SettingsSection { id, dossier, .. }) => {
+                let boton = dossier.buttons.first().map(|b| b.button.clone());
+                (id, boton.unwrap_or_default())
+            }
+            other => panic!("{other:?}"),
+        };
+        let es = |id: &str, boton: &str| (id.to_owned(), boton.to_owned());
+        fs::write(dir.join("tsuba-agentes"), "").unwrap();
+        fs::create_dir(dir.join("claude")).unwrap();
+        let settings = dir.join("claude/settings.json");
+        fs::write(&settings, "{}\n").unwrap();
+        send(abre("agentes"));
+        assert_eq!(llega(), es("agentes", "instalar"));
+        send(clic("instalar"));
+        assert_eq!(llega(), es("agentes", "quitar"));
+        let instalado = fs::read_to_string(&settings).unwrap();
+        let comando = format!("{} pide", dir.join("tsuba-agentes").display());
+        assert!(instalado.contains(&comando), "{instalado}");
+        // La copia de antes, en la carpeta de estado que dijo la app.
+        let copias = dir.join("estado").join(instalar::BACKUPS);
+        assert_eq!(fs::read_dir(copias).unwrap().count(), 1);
+        // Pasada la guarda, que empezó antes de que llegara la sección. Que un clic antes no cuente lo prueba
+        // `a_double_click_does_not_undo_the_install`, con el reloj en la mano.
+        thread::sleep(permisos::GUARD);
+        send(clic("quitar"));
+        assert_eq!(llega(), es("agentes", "instalar"));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agents_command_is_copied() {
+        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-copiar");
+        fs::write(dir.join("tsuba-agentes"), "").unwrap();
+        fs::create_dir(dir.join("claude")).unwrap();
+        fs::write(dir.join("claude/settings.json"), "[1]").unwrap();
+        let clic = ToPlugin::Clicked {
+            layer: "settings:agentes".into(),
+            button: "copiar".into(),
+        };
+        app.write_all(encode(&clic).as_bytes()).unwrap();
+        match heard.next(PLAZO) {
+            Some(FromPlugin::Copy { text }) => assert!(text.ends_with(" instalar"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_settings_asks_are_read_once() {
+        let dir = crate::transcripcion::tests::scratch("ajustes-repetidos");
+        let rutas = Rutas {
+            claude: Some(dir.join("claude")),
+            config: Some(dir.join("claude.json")),
+            codex: Some(dir.join("codex")),
+            ..Rutas::default()
+        };
+        // Todos esperaban ya cuando el hilo los toma.
+        let (ask, asks) = mpsc::channel();
+        for id in ["codex", "claude", "codex", "codex"] {
+            ask.send(Pedido::Seccion(id.to_owned())).unwrap();
+        }
+        drop(ask);
+        let (tx, rx) = mpsc::channel();
+        read_settings(&rutas, &dir.join("cuentas"), None, "es", &asks, &tx);
+        drop(tx);
+        let ids: Vec<String> = rx
+            .iter()
+            .map(|got| match got {
+                Input::Section(FromPlugin::SettingsSection { id, .. }) => id,
+                _ => panic!("no es una sección de ajustes"),
+            })
+            .collect();
+        assert_eq!(ids, ["codex", "claude"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shortcut_opens_the_panel_of_the_focused_pane() {
+        let pane = "4127-3".to_owned();
+        let shortcut = ToPlugin::Shortcut {
+            name: "agent-panel".into(),
+        };
+        let out = talk(&[
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: std::env::temp_dir().join("tsuba-agentes-pruebas/atajo"),
+                lang: "es".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: pane.clone(),
+                cwd: None,
+            },
+            ToPlugin::Focus { pane: pane.clone() },
+            shortcut.clone(),
+            ToPlugin::LayerClosed {
+                layer: panel::LAYER.into(),
+            },
+            shortcut.clone(),
+            shortcut,
+            ToPlugin::Bye,
+        ]);
+        let layers: Vec<&str> = out
+            .iter()
+            .filter_map(|m| match m {
+                FromPlugin::Layer { id, sheet, .. } => {
+                    assert!(matches!(&sheet.rows[..], [tsuba_plugin::Row::Note { .. }]));
+                    Some(id.as_str())
+                }
+                FromPlugin::CloseLayer { .. } => Some("cerrar"),
+                _ => None,
+            })
+            .collect();
+        // Abre; tras Esc se vuelve a abrir con ⌘J (la hoja se manda otra vez); ⌘J la cierra.
+        assert_eq!(layers, [panel::LAYER, panel::LAYER, "cerrar"]);
+    }
+
+    #[test]
+    fn the_footer_event_toggles_the_panel_like_the_shortcut() {
+        let pane = "4127-3".to_owned();
+        let footer = ToPlugin::Clicked {
+            layer: "footer".into(),
+            button: estado::PANEL.into(),
+        };
+        let out = talk(&[
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: std::env::temp_dir().join("tsuba-agentes-pruebas/pie"),
+                lang: "es".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: pane.clone(),
+                cwd: None,
+            },
+            ToPlugin::Focus { pane: pane.clone() },
+            footer.clone(),
+            footer.clone(),
+            footer,
+            ToPlugin::Bye,
+        ]);
+        let layers: Vec<&str> = out
+            .iter()
+            .filter_map(|m| match m {
+                FromPlugin::Layer { id, .. } => Some(id.as_str()),
+                FromPlugin::CloseLayer { .. } => Some("cerrar"),
+                _ => None,
+            })
+            .collect();
+        // Abre, cierra y vuelve a abrir.
+        assert_eq!(layers, [panel::LAYER, "cerrar", panel::LAYER]);
+    }
+
+    #[test]
+    fn transcripts_are_read_in_their_own_thread() {
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::{scratch, three_steps, write};
+
+        let path = scratch("hilo").join("s.jsonl");
+        let lines = three_steps();
+        write(&path, &lines[..3]);
+        let (list_tx, list) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || read_transcripts(&list, &tx));
+        let wait = Duration::from_secs(10);
+        let turns = |got: Input| match got {
+            Input::Turns(pane, p, turns) => {
+                assert_eq!((pane.as_str(), p.as_path()), ("a", path.as_path()));
+                turns
+            }
+            _ => panic!("no es Turns"),
+        };
+        list_tx.send(vec![("a".to_owned(), path.clone())]).unwrap();
+        let first = turns(rx.recv_timeout(wait).unwrap());
+        assert_eq!(first[0].steps.len(), 1);
+        // Lo nuevo llega solo, en el siguiente sondeo.
+        let mut more = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        more.write_all((lines[3..].join("\n") + "\n").as_bytes())
+            .unwrap();
+        let second = turns(rx.recv_timeout(wait).unwrap());
+        assert_eq!(second[0].steps.len(), 3);
+        // Fuera de la lista ya no se lee; sin quien mande la lista, el hilo termina.
+        list_tx.send(Vec::new()).unwrap();
+        more.write_all((you_line() + "\n").as_bytes()).unwrap();
+        assert!(rx.recv_timeout(POLL * 2).is_err());
+        drop(list_tx);
+        reader.join().unwrap();
+    }
+
+    fn you_line() -> String {
+        crate::transcripcion::tests::you(40, "otra")
+    }
+
+    #[test]
+    fn the_end_of_stdin_is_a_bye() {
+        // Ruling R12: el menú Salir de la Mac cierra la app sin `bye`; `run` vuelve igual. Una línea rota se salta.
+        let input = format!(
+            "{{roto\n{}",
+            encode(&ToPlugin::Hello {
+                version: VERSION,
+                state_dir: std::env::temp_dir().join("tsuba-agentes-pruebas/fin"),
+                lang: "es".into(),
+            })
+        );
+        let mut out = Vec::new();
+        run(
+            Cursor::new(input.into_bytes()),
+            &mut out,
+            None,
+            None,
+            None,
+            Rutas::default(),
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_question_waits_in_the_footer_and_the_panel() {
+        // De punta a punta: el hook le pregunta al plugin por el socket de la carpeta de estado del `hello`; el pie dice
+        // que pide permiso, el panel del agente muestra cuál al final y el clic en «Sí» llega al hook como su decisión.
+        use std::time::Duration;
+
+        let dir = PathBuf::from(format!("/tmp/tsa-{}-plugin", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let state = dir.join("estado");
+        let settings = dir.join("settings.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &settings,
+            r#"{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"mask agent-ask"}]}]}}"#,
+        )
+        .unwrap();
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                Some(settings),
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let pane = "4127-3".to_owned();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: Some("/r".into()),
+        });
+        send(ToPlugin::Focus { pane: pane.clone() });
+        send(ToPlugin::ProgramStatus {
+            pane: pane.clone(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state: RunState::Blocked,
+            kind: tsuba_plugin::BlockedKind::Permission,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        });
+        let wait = Duration::from_secs(10);
+        let sock = state.join(permisos::SOCK);
+        let t = std::time::Instant::now();
+        while !sock.exists() {
+            assert!(t.elapsed() < wait, "el socket");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Una pregunta de un panel que la app no abrió pasa.
+        let stdin = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"},
+            "permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],
+            "behavior":"allow","destination":"localSettings"}]}"#;
+        let t = std::time::Instant::now();
+        assert_eq!(
+            permisos::ask(stdin.as_bytes(), Some("nadie"), &sock, wait),
+            None
+        );
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let hook = {
+            let (sock, pane) = (sock.clone(), pane.clone());
+            thread::spawn(move || permisos::ask(stdin.as_bytes(), Some(&pane), &sock, wait * 2))
+        };
+        // El pie: que pide permiso, y que Raccoon también pregunta. El panel no se abre solo.
+        let pide = |fields: &[tsuba_plugin::Field]| match fields {
+            [_, tsuba_plugin::Field::Event { text, .. }] => text == "Pide permiso",
+            _ => false,
+        };
+        let footer = loop {
+            match heard.next(wait).expect("el pie") {
+                FromPlugin::Status { fields, .. } if pide(&fields) => break fields,
+                FromPlugin::Layer { .. } => panic!("el panel se abrió solo"),
+                _ => {}
+            }
+        };
+        assert!(footer.iter().any(|f| matches!(f, tsuba_plugin::Field::Text { text, .. } if text == "Raccoon también pregunta")));
+        // ⌘J: la tarjeta al final del panel, con lo que aprueba en la misma fila.
+        send(ToPlugin::Shortcut {
+            name: "agent-panel".into(),
+        });
+        let rows = loop {
+            if let FromPlugin::Layer { sheet, .. } = heard.next(wait).expect("el panel") {
+                break sheet.rows;
+            }
+        };
+        let [
+            ..,
+            tsuba_plugin::Row::Ask {
+                buttons,
+                done: None,
+                detail,
+                ..
+            },
+        ] = &rows[..]
+        else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(detail.first().map(String::as_str), Some("npm test"));
+        let yes = buttons[0].1.clone();
+        assert_eq!(buttons[0].0, "Sí");
+        // Pasada la guarda (que empezó al abrir el panel), el clic la contesta. Que un clic antes no la conteste lo
+        // prueba `a_click_right_after_a_card_appears_is_ignored`, con el reloj en la mano.
+        thread::sleep(permisos::GUARD);
+        send(ToPlugin::Clicked {
+            layer: panel::LAYER.into(),
+            button: yes,
+        });
+        let decision: serde_json::Value =
+            serde_json::from_str(&hook.join().unwrap().expect("la decisión")).unwrap();
+        assert_eq!(
+            decision["hookSpecificOutput"]["decision"]["behavior"],
+            "allow"
+        );
+        // La fila queda «Permitido».
+        let rows = loop {
+            if let FromPlugin::Layer { sheet, .. } = heard.next(wait).expect("el panel otra vez") {
+                break sheet.rows;
+            }
+        };
+        assert!(
+            matches!(rows.last(), Some(tsuba_plugin::Row::Ask { done: Some(d), buttons, .. }) if d == "Permitido" && buttons.is_empty()),
+            "{rows:?}"
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_settings_path() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            settings_path(os("/cfg"), os("/Users/ana")),
+            Some(PathBuf::from("/cfg/settings.json"))
+        );
+        assert_eq!(
+            settings_path(None, os("/Users/ana")),
+            Some(PathBuf::from("/Users/ana/.claude/settings.json"))
+        );
+        assert_eq!(
+            settings_path(os(""), os("/Users/ana")),
+            Some(PathBuf::from("/Users/ana/.claude/settings.json"))
+        );
+        assert_eq!(settings_path(None, None), None);
+    }
+
+    #[test]
+    fn the_state_dir() {
+        let home = || Some(OsString::from("/Users/ana"));
+        let xdg = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            state_dir(xdg("/x/state"), home()),
+            PathBuf::from("/x/state/tsuba")
+        );
+        assert_eq!(
+            state_dir(None, home()),
+            PathBuf::from("/Users/ana/.local/state/tsuba")
+        );
+        // Vacía o relativa es como si no estuviera, igual que en la app (config.rs).
+        assert_eq!(
+            state_dir(xdg(""), home()),
+            PathBuf::from("/Users/ana/.local/state/tsuba")
+        );
+        assert_eq!(
+            state_dir(xdg("rel"), home()),
+            PathBuf::from("/Users/ana/.local/state/tsuba")
+        );
+        // La del panel, solo si es absoluta.
+        assert_eq!(
+            from_pane(xdg("/x/tsuba-dev")),
+            Some(PathBuf::from("/x/tsuba-dev"))
+        );
+        assert_eq!(from_pane(xdg("rel")), None);
+        assert_eq!(from_pane(xdg("")), None);
+        assert_eq!(from_pane(None), None);
+    }
+}

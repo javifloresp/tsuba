@@ -1,0 +1,23 @@
+[package]
+name = "tsuba-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `rc`: las filas de un `Frame` van en `Arc<[Cell]>`.
+serde = { workspace = true, features = ["rc"] }
+smol_str.workspace = true
+portable-pty.workspace = true
+libc.workspace = true
+# `RunState` y `BlockedKind` de OSC 7501: los mismos tipos que viajan a los plugins.
+tsuba-plugin = { path = "../tsuba-plugin" }
+
+[features]
+# Cronómetros del hilo del panel para la medición de cuadros (`tsuba/medir`). Sin ella no se compila nada de eso.
+medir = []
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
