@@ -7,7 +7,8 @@
 //! (avance.rs).
 //! `tsuba-agentes linea -- '<comando>'` envuelve la línea de estado de Claude Code (lineas.rs). `tsuba-agentes pide` es
 //! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
-//! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs).
+//! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
+//! varios y a quién le pasa el mando (mando.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 
 mod ajustes;
@@ -22,6 +23,7 @@ mod hoy;
 mod idioma;
 mod instalar;
 mod lineas;
+mod mando;
 mod panel;
 mod permisos;
 mod transcripcion;
@@ -50,11 +52,12 @@ use crate::panel::Panel;
 use crate::permisos::{Asks, Concedidas};
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | taisho --mando <id> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
+  taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   instalar: envuelve la línea de estado y agrega el hook de permisos en settings.json; muestra el cambio y pregunta
   desinstalar: devuelve la línea de estado y quita el hook; muestra el cambio y pregunta";
 
@@ -65,6 +68,7 @@ fn main() {
         Some(cmd) if cmd == "linea" => linea(args),
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
+        Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
         Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
         Some(_) => {
@@ -161,6 +165,59 @@ fn avance(args: impl Iterator<Item = OsString>) -> i32 {
         eprintln!("tsuba-agentes avance: {err}");
     }
     0
+}
+
+const USO_TAISHO: &str = "uso: tsuba-agentes taisho --mando <id> < contrato.json
+     tsuba-agentes taisho --mando <id> --vigila
+     tsuba-agentes taisho --mando <id> --relevo <traspaso.md>
+     tsuba-agentes taisho --mando <id> --tomar [--sin-relevo]
+  <id>: el nombre del mando, el mismo siempre, como 2026-12-12-mi-proyecto
+  contrato.json: {\"title\": \"Mi proyecto\", \"plans\": [los <id> de sus planes en `avance`]}
+  --vigila y --relevo esperan: córrelos en segundo plano y haz lo que digan al terminar";
+
+/// `tsuba-agentes taisho`: quién dirige unos planes y a quién le pasa el mando (mando.rs). Sale con 2 si no entiende lo
+/// que se le pide y con 1 si no pudo: aquí el agente sí se detiene. Lo que Claude tiene que leer va en la salida.
+fn taisho(args: impl Iterator<Item = OsString>) -> i32 {
+    let falla = |err: String| {
+        eprintln!("tsuba-agentes taisho: {err}");
+        1
+    };
+    let pedido = match mando::pedido(args.map(|a| a.to_string_lossy().into_owned())) {
+        Ok(pedido) => pedido,
+        Err(err) => {
+            falla(format!("{err}\n{USO_TAISHO}"));
+            return 2;
+        }
+    };
+    let Some(yo) = env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return falla(
+            "no sé qué sesión eres: falta CLAUDE_CODE_SESSION_ID. Córrelo desde Claude Code".into(),
+        );
+    };
+    let root = match env::current_dir() {
+        Ok(root) => root,
+        Err(err) => return falla(format!("no sé en qué carpeta estoy: {err}")),
+    };
+    let mut stdin = Vec::new();
+    if pedido.forma == mando::Forma::Guarda {
+        // Como en `avance`: uno más grande se corta, y entonces no es un contrato.
+        let _ = io::stdin()
+            .lock()
+            .take(avance::MAX_FILE)
+            .read_to_end(&mut stdin);
+    }
+    match mando::correr(&pedido, &stdin, &pane_state_dir(), &yo, &root) {
+        Ok(dice) => {
+            if let Some(dice) = dice {
+                println!("{dice}");
+            }
+            0
+        }
+        Err(err) => falla(err),
+    }
 }
 
 /// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»
@@ -281,7 +338,7 @@ fn plugin() {
     }
 }
 
-/// La carpeta de estado de `linea`, `pide` y `avance`, que corren en un panel: la que la app puso en su
+/// La carpeta de estado de `linea`, `pide`, `avance` y `taisho`, que corren en un panel: la que la app puso en su
 /// `TSUBA_STATE_DIR`, si es una ruta absoluta, y si no `state_dir`. Así una build de desarrollo, que usa `tsuba-dev`,
 /// y su plugin se encuentran.
 fn pane_state_dir() -> PathBuf {

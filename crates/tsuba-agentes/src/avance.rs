@@ -27,9 +27,9 @@ const VIDA: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Lo que se lee de cada archivo: lo escribe otro proceso.
 pub const MAX_FILE: u64 = 1 << 20;
-const MAX_PLANES: usize = 16;
+pub const MAX_PLANES: usize = 16;
 const MAX_TAREAS: usize = 64;
-const MAX_TEXTO: usize = 200;
+pub const MAX_TEXTO: usize = 200;
 
 /// En qué va una tarea. Uno que no se conoce no tira la tarea.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,7 +351,7 @@ impl Plan {
 }
 
 /// Los segundos desde la época.
-fn epoca(at: SystemTime) -> u64 {
+pub fn epoca(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
