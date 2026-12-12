@@ -12,7 +12,7 @@ use crate::Avances;
 use crate::avance::{Estado, MAX_FILE, MAX_TEXTO, Plan, archivos, corre, epoca};
 use crate::estado::{Agent, Panes};
 use crate::lineas::{Relaunches, read_upto};
-use crate::mando::{A, Eleccion, Mando};
+use crate::mando::{self, A, Eleccion, Mando};
 use crate::transcripcion::one_line;
 
 /// Dónde está cada carpeta que se miró para ofrecer el mando, por el `desde` de su oferta: se lee del disco una vez por
@@ -96,18 +96,25 @@ fn entregado(m: &Mando, plan: &Plan) -> bool {
     plan.session.as_ref().is_some_and(|s| m.antes.contains(s))
 }
 
-/// Quién puede tomar el mando `m`, si se ofrece: las sesiones de Claude Code del mismo proyecto que se sabe cuánto
+/// Quién puede tomar el mando `id`, si se ofrece: las sesiones de Claude Code del mismo proyecto que se sabe cuánto
 /// contexto llevan. Primero las libres, de la que más tiene a la que menos, y luego las ocupadas. También está ocupada la
-/// que dirige otro mando de `mandos` o un plan que sigue: aunque su turno diga que terminó, espera a sus subagentes.
+/// que dirige otro mando o un plan que sigue: aunque su turno diga que terminó, espera a sus subagentes. Y la que se
+/// eligió para otro mando, mientras le quede tiempo para tomarlo.
 pub fn candidatos(
+    id: &str,
     m: &Mando,
-    mandos: &[(String, Mando)],
-    planes: &[Plan],
+    avances: &Avances,
     panes: &Panes,
     relanzar: &Relaunches,
-    nombres: &BTreeMap<String, String>,
     sitios: &mut Sitios,
+    ahora: u64,
 ) -> Vec<Choice> {
+    let Avances {
+        planes,
+        mandos,
+        elegidos,
+        nombres,
+    } = avances;
     let Some(relevo) = &m.relevo else {
         return Vec::new();
     };
@@ -119,6 +126,15 @@ pub fn candidatos(
                     && !p.viejo
                     && !mandos.iter().any(|(_, m)| lleva(m, p) && entregado(m, p))
             })
+    };
+    let elegido_en_otro = |session: &str| {
+        mandos.iter().any(|(otro, m)| {
+            otro != id
+                && mando::respuesta(m, elegidos.get(otro)).is_some_and(|(_, e)| {
+                    matches!(&e.a, A::Agente { session: s, .. } if s == session)
+                        && !mando::paso_ya(e.at, mando::ESPERA, ahora)
+                })
+        })
     };
     let root = sitios.de(relevo.desde, &m.root).clone();
     let mut choices: Vec<Choice> = Vec::new();
@@ -137,7 +153,8 @@ pub fn candidatos(
         let busy = matches!(
             panes.estado(pane),
             Some((RunState::Working | RunState::Blocked, ..))
-        ) || dirige(session);
+        ) || dirige(session)
+            || elegido_en_otro(session);
         // La misma sesión en dos paneles es una sola.
         if let Some(ya) = choices.iter_mut().find(|c| c.id == session) {
             ya.busy |= busy;
@@ -163,17 +180,15 @@ fn de_carpeta(dir: &Path) -> String {
     one_line(&nombre.to_string_lossy(), MAX_TEXTO)
 }
 
-/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después. `elegido` es a quién se
-/// eligió en la oferta de ahora.
+/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después.
 pub fn tarjetas(
-    mandos: &[(String, Mando)],
-    planes: &[Plan],
+    avances: &Avances,
     panes: &Panes,
     relanzar: &Relaunches,
-    nombres: &BTreeMap<String, String>,
-    elegido: impl Fn(&str) -> Option<A>,
     sitios: &mut Sitios,
+    ahora: u64,
 ) -> BTreeMap<PaneRef, TaishoCard> {
+    let mandos = &avances.mandos;
     // Lo que se leyó para una oferta se va con ella.
     sitios.0.retain(|(desde, _), _| {
         mandos
@@ -194,13 +209,14 @@ pub fn tarjetas(
         .into_iter()
         .map(|(pane, (id, m))| {
             let relief = m.relevo.as_ref().map(|_| Relief {
-                choices: candidatos(m, mandos, planes, panes, relanzar, nombres, sitios),
-                chosen: elegido(id).and_then(|a| match a {
+                choices: candidatos(id, m, avances, panes, relanzar, sitios, ahora),
+                chosen: avances.elegidos.get(id).and_then(|e| match &e.a {
                     A::Nuevo => Some(String::new()),
                     // Vacío se leería como uno nuevo.
                     A::Agente { name, dir, .. } => Some(
-                        name.filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| de_carpeta(&dir)),
+                        name.clone()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| de_carpeta(dir)),
                     ),
                     A::Nadie => None,
                 }),
@@ -211,7 +227,7 @@ pub fn tarjetas(
                 started: m.started,
                 taken: m.tomado,
                 ctx: panes.ctx(pane),
-                plans: renglones(m, planes, pane, panes, relanzar),
+                plans: renglones(m, &avances.planes, pane, panes, relanzar),
                 relief,
             };
             (pane.clone(), card)
@@ -288,7 +304,7 @@ pub fn clic(
     let (_, m) = avances.mandos.iter().find(|(otro, _)| otro == id)?;
     let relevo = m.relevo.as_ref()?;
     // Después de «Nadie» el tablero sigue ofreciendo.
-    if avances.elegidos.get(id).is_some_and(|a| *a != A::Nadie) {
+    if avances.elegidos.get(id).is_some_and(|e| e.a != A::Nadie) {
         return None;
     }
     let (a, abre) = if a == "nuevo" {
@@ -298,7 +314,9 @@ pub fn clic(
         };
         (A::Nuevo, Some(abre))
     } else {
-        libres(m, avances, panes, relanzar, sitios).find(|c| c.id == a)?;
+        candidatos(id, m, avances, panes, relanzar, sitios, ahora)
+            .into_iter()
+            .find(|c| c.id == a && !c.busy)?;
         (agente(a, avances, panes, relanzar)?, None)
     };
     let e = Eleccion {
@@ -327,9 +345,10 @@ pub fn vencido(
     if avances.elegidos.contains_key(id) || !panes.refs().any(aqui) {
         return None;
     }
-    let a = libres(m, avances, panes, relanzar, sitios)
-        .next()
-        .filter(|c| c.free >= MITAD)
+    // Vienen del que tiene más contexto al que menos.
+    let a = candidatos(id, m, avances, panes, relanzar, sitios, ahora)
+        .into_iter()
+        .find(|c| !c.busy && c.free >= MITAD)
         .and_then(|c| agente(&c.id, avances, panes, relanzar))
         .unwrap_or(A::Nadie);
     Some(Eleccion {
@@ -337,25 +356,6 @@ pub fn vencido(
         a,
         at: ahora,
     })
-}
-
-/// Los candidatos de `m` que no están ocupados, primero el que tiene más contexto.
-fn libres(
-    m: &Mando,
-    avances: &Avances,
-    panes: &Panes,
-    relanzar: &Relaunches,
-    sitios: &mut Sitios,
-) -> impl Iterator<Item = Choice> {
-    let Avances {
-        planes,
-        mandos,
-        nombres,
-        ..
-    } = avances;
-    candidatos(m, mandos, planes, panes, relanzar, nombres, sitios)
-        .into_iter()
-        .filter(|c| !c.busy)
 }
 
 /// La sesión `session`, que corre en algún panel, como se guarda en una elección. Con el nombre de su sesión o ninguno:
@@ -525,15 +525,10 @@ mod tests {
             planes: &[Plan],
             elegido: Option<A>,
         ) -> BTreeMap<PaneRef, TaishoCard> {
-            tarjetas(
-                mandos,
-                planes,
-                &self.panes,
-                &self.relanzar,
-                &self.nombres,
-                |_| elegido.clone(),
-                &mut self.sitios,
-            )
+            let elegidos = mandos.iter().zip(elegido).map(|((id, _), a)| elige(id, a));
+            let avances = self.lee(mandos, planes, elegidos);
+            let (panes, relanzar) = (&self.panes, &self.relanzar);
+            tarjetas(&avances, panes, relanzar, &mut self.sitios, 950)
         }
 
         /// A quién se le ofrece el mando `m`, el único que hay.
@@ -547,29 +542,37 @@ mod tests {
             otros: &[(String, Mando)],
             planes: &[Plan],
         ) -> Vec<Choice> {
-            let mandos = [&[("kiosko".to_owned(), m.clone())], otros].concat();
-            candidatos(
-                m,
-                &mandos,
-                planes,
-                &self.panes,
-                &self.relanzar,
-                &self.nombres,
-                &mut self.sitios,
-            )
+            let mandos = [&[de("kiosko", m.clone())], otros].concat();
+            let avances = self.lee(&mandos, planes, []);
+            self.ofrece_a_los(950, &avances)
         }
 
-        /// Lo que se leyó: el mando «kiosko», `m`, con `elegido` ya elegido.
-        fn lee(&self, m: &Mando, elegido: Option<A>) -> Avances {
+        /// A quién se le ofrece, en el segundo `ahora`, el primer mando de los que se leyeron.
+        fn ofrece_a_los(&mut self, ahora: u64, avances: &Avances) -> Vec<Choice> {
+            let (id, m) = &avances.mandos[0];
+            let (panes, relanzar) = (&self.panes, &self.relanzar);
+            candidatos(id, m, avances, panes, relanzar, &mut self.sitios, ahora)
+        }
+
+        /// Lo que se leyó.
+        fn lee(
+            &self,
+            mandos: &[(String, Mando)],
+            planes: &[Plan],
+            elegidos: impl IntoIterator<Item = (String, Eleccion)>,
+        ) -> Avances {
             Avances {
-                mandos: vec![de("kiosko", m.clone())],
-                elegidos: elegido
-                    .map(|a| ("kiosko".to_owned(), a))
-                    .into_iter()
-                    .collect(),
+                planes: planes.to_vec(),
+                mandos: mandos.to_vec(),
+                elegidos: elegidos.into_iter().collect(),
                 nombres: self.nombres.clone(),
-                ..Avances::default()
             }
+        }
+
+        /// El mando «kiosko», `m`, con `elegido` ya elegido.
+        fn lee_uno(&self, m: &Mando, elegido: Option<A>) -> Avances {
+            let elegido = elegido.map(|a| elige("kiosko", a));
+            self.lee(&[de("kiosko", m.clone())], &[], elegido)
         }
 
         /// Lo que hace, en el segundo 950, un clic en `a` del tablero de `m`.
@@ -579,7 +582,7 @@ mod tests {
             a: &str,
             elegido: Option<A>,
         ) -> Option<(String, Eleccion, Option<FromPlugin>)> {
-            let avances = self.lee(m, elegido);
+            let avances = self.lee_uno(m, elegido);
             let (panes, relanzar) = (&self.panes, &self.relanzar);
             let button = format!("relevo:kiosko:{a}");
             clic(&button, &avances, panes, relanzar, &mut self.sitios, 950)
@@ -587,7 +590,7 @@ mod tests {
 
         /// A quién le toca la oferta de `m`, si ya venció.
         fn vencido(&mut self, m: &Mando, elegido: Option<A>) -> Option<A> {
-            let avances = self.lee(m, elegido);
+            let avances = self.lee_uno(m, elegido);
             let (panes, relanzar) = (&self.panes, &self.relanzar);
             let sitios = &mut self.sitios;
             let e = vencido("kiosko", m, &avances, panes, relanzar, sitios, 950)?;
@@ -617,6 +620,16 @@ mod tests {
                 vencido: false,
             }),
         }
+    }
+
+    /// La elección de `a` en la oferta que empezó en el segundo 900, en ese mismo.
+    fn elige(id: &str, a: A) -> (String, Eleccion) {
+        let e = Eleccion {
+            desde: 900,
+            a,
+            at: 900,
+        };
+        (id.into(), e)
     }
 
     fn de(id: &str, m: Mando) -> (String, Mando) {
@@ -979,6 +992,50 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_agent_is_busy_for_other_commands() {
+        let casa = Casa::new("elegido-en-otro");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", &obra, Some(0.8));
+        mesa.claude("1-2", "s-beto", &obra, Some(0.1));
+        let m = mando(&obra, &[]);
+        let mut otro = m.clone();
+        otro.session = "s-otra".into();
+        let beto = A::Agente {
+            session: "s-beto".into(),
+            name: None,
+            dir: obra.clone(),
+        };
+        // Si beto está ocupado para «kiosko» en el segundo `ahora`, con la elección `e` del mando `id`.
+        let mut ocupado = |otro: &Mando, (id, e): (&str, Eleccion), ahora| {
+            let mandos = [de("kiosko", m.clone()), de("recibos", otro.clone())];
+            let avances = mesa.lee(&mandos, &[], [(id.to_owned(), e)]);
+            let choices = mesa.ofrece_a_los(ahora, &avances);
+            assert_eq!(ids(&choices), ["s-beto"]);
+            choices[0].busy
+        };
+        let e = elige("recibos", beto).1;
+        assert!(ocupado(&otro, ("recibos", e.clone()), 950));
+        // En su propio mando, no.
+        assert!(!ocupado(&otro, ("kiosko", e.clone()), 950));
+        // A los 10 minutos sin que lo tome, queda libre.
+        assert!(ocupado(&otro, ("recibos", e.clone()), 1499));
+        assert!(!ocupado(&otro, ("recibos", e.clone()), 1500));
+        // La de otra oferta no cuenta, ni la de uno que ya no se ofrece, ni si se eligió a otro.
+        let vieja = Eleccion {
+            desde: 840,
+            ..e.clone()
+        };
+        assert!(!ocupado(&otro, ("recibos", vieja), 950));
+        let sin = Mando {
+            relevo: None,
+            ..otro.clone()
+        };
+        assert!(!ocupado(&sin, ("recibos", e), 950));
+        assert!(!ocupado(&otro, ("recibos", elige("", A::Nuevo).1), 950));
+    }
+
+    #[test]
     fn the_board_says_who_was_chosen() {
         let casa = Casa::new("elegido");
         let obra = casa.repo("kiosko-api");
@@ -1074,7 +1131,7 @@ mod tests {
             assert_eq!(mesa.clic(&m, session, None), None, "{session}");
         }
         // Ya no se ofrece, o no es un mando que se vea.
-        let avances = mesa.lee(&m, None);
+        let avances = mesa.lee_uno(&m, None);
         for button in ["relevo:otro:nuevo", "relevo:kiosko", "kiosko:nuevo", ""] {
             let (panes, relanzar) = (&mesa.panes, &mesa.relanzar);
             let hace = clic(button, &avances, panes, relanzar, &mut mesa.sitios, 950);

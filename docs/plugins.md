@@ -592,8 +592,9 @@ como en `plan_card`. La `card` lleva:
   `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
   orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
-  espera algo o dirige otra cosa. `chosen` es el nombre del elegido mientras no toma el mando, vacío si es un agente nuevo,
-  o `null` si no hay. Que lo tome un agente nuevo siempre se puede, y no viene en `choices`.
+  espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
+  mando, vacío si es un agente nuevo, o `null` si no hay. Que lo tome un agente nuevo siempre se puede, y no viene en
+  `choices`.
 
 Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `stuck`, `busy` y `chosen`.
 
@@ -744,5 +745,6 @@ FIN
   también los que terminaron hace más.
 - **A quién se ofrece:** a las sesiones de Claude Code abiertas en Tsuba que dicen su contexto y trabajan en el mismo
   repositorio que `root`, worktrees incluidos; si `root` no está en uno, en esa carpeta o adentro. Primero las libres, de la
-  que tiene más contexto a la que menos. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de
-  su carpeta.
+  que tiene más contexto a la que menos. La que se eligió para otro mando va como ocupada hasta que lo toma, se retira esa
+  oferta o pasan 10 minutos. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su
+  carpeta.

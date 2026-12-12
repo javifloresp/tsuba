@@ -423,7 +423,8 @@ pub fn respuesta<'a>(m: &'a Mando, e: Option<&'a Eleccion>) -> Option<(&'a Relev
     (r.desde == e.desde).then_some((r, e))
 }
 
-fn paso_ya(desde: u64, plazo: Duration, ahora: u64) -> bool {
+/// Si en `ahora` ya pasó `plazo` desde `desde`.
+pub fn paso_ya(desde: u64, plazo: Duration, ahora: u64) -> bool {
     ahora.saturating_sub(desde) >= plazo.as_secs()
 }
 

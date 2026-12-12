@@ -49,7 +49,7 @@ use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
 use crate::estado::Panes;
 use crate::lineas::{Capture, Relaunches, Watcher};
-use crate::mando::{A, Eleccion, Mando};
+use crate::mando::{Eleccion, Mando};
 use crate::panel::Panel;
 use crate::permisos::{Asks, Concedidas};
 use crate::taisho::Sitios;
@@ -398,8 +398,8 @@ struct Avances {
     planes: Vec<Plan>,
     /// Los que se ven, con su id.
     mandos: Vec<(String, Mando)>,
-    /// A quién se eligió en los que se ofrecen.
-    elegidos: BTreeMap<String, A>,
+    /// La elección de cada oferta de ahora.
+    elegidos: BTreeMap<String, Eleccion>,
     /// Cómo se llama cada sesión de Claude Code. Solo si hay mandos.
     nombres: BTreeMap<String, String>,
 }
@@ -687,32 +687,20 @@ fn run(
                 Vec::new()
             }
         };
-        // En cada vuelta: el panel de quien manda se puede saber después de que su oferta venció.
+        // En cada vuelta: el panel de quien manda se puede saber después de que su oferta venció. Una por una: a quien ya
+        // se eligió en la anterior no le toca otra.
         let at = avance::epoca(now);
-        let vencidas: Vec<(String, Eleccion)> = avances
-            .mandos
-            .iter()
-            .filter_map(|(id, m)| {
-                let sitios = &mut sitios;
-                let e = taisho::vencido(id, m, &avances, &panes, &relaunches, sitios, at)?;
-                Some((id.clone(), e))
-            })
-            .collect();
-        for (id, e) in vencidas {
-            elige(&estado, id, e, &mut elecciones, &mut avances);
+        for i in 0..avances.mandos.len() {
+            let (id, m) = &avances.mandos[i];
+            let e = taisho::vencido(id, m, &avances, &panes, &relaunches, &mut sitios, at);
+            if let Some(e) = e {
+                elige(&estado, id.clone(), e, &mut elecciones, &mut avances);
+            }
         }
         let tarjetas = avance::tarjetas(&avances.planes, &panes, &relaunches);
         let cambios = avance::cambios(&dichas, &tarjetas);
         dichas = tarjetas;
-        let tableros = taisho::tarjetas(
-            &avances.mandos,
-            &avances.planes,
-            &panes,
-            &relaunches,
-            &avances.nombres,
-            |id| avances.elegidos.get(id).cloned(),
-            &mut sitios,
-        );
+        let tableros = taisho::tarjetas(&avances, &panes, &relaunches, &mut sitios, at);
         let mudanzas = taisho::cambios(&dichos, &tableros);
         dichos = tableros;
         let replies = replies
@@ -915,7 +903,7 @@ fn leer_avances(
         .filter_map(|(id, m)| {
             let e = mando::eleccion(state_dir, id);
             let (_, e) = mando::respuesta(m, e.as_ref())?;
-            Some((id.clone(), e.a.clone()))
+            Some((id.clone(), e.clone()))
         })
         .collect();
     let nombres = claude
@@ -953,7 +941,7 @@ fn elige(
 fn recordar(avances: &mut Avances, elecciones: &BTreeMap<String, Eleccion>) {
     for (id, m) in &avances.mandos {
         if let Some((_, e)) = mando::respuesta(m, elecciones.get(id)) {
-            avances.elegidos.insert(id.clone(), e.a.clone());
+            avances.elegidos.insert(id.clone(), e.clone());
         }
     }
 }
@@ -1065,6 +1053,7 @@ mod tests {
     use tsuba_plugin::{FromPlugin, RunState, TaishoCard, ToPlugin, VERSION, decode, encode};
 
     use super::*;
+    use crate::mando::A;
 
     fn talk(msgs: &[ToPlugin]) -> Vec<FromPlugin> {
         let input: String = msgs.iter().map(encode).collect();
@@ -1470,16 +1459,22 @@ mod tests {
         JoinHandle<io::Result<()>>,
         TaishoCard,
     ) {
-        let dir = crate::transcripcion::tests::scratch(name);
-        let estado = dir.join("estado");
+        let estado = crate::transcripcion::tests::scratch(name).join("estado");
         guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
         if vencido {
-            cambia_mando(&estado, "kiosko", |m| {
-                m.relevo.as_mut().unwrap().vencido = true
-            });
+            vence(&estado, "kiosko");
         }
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        let card = tablero(&mut heard);
+        (estado, app, heard, plugin, card)
+    }
+
+    /// El plugin con la carpeta de estado `estado`, ya saludado: las capturas de antes de que arranque no se leen.
+    fn arranca(estado: &Path) -> (io::PipeWriter, Heard, JoinHandle<io::Result<()>>) {
         let rutas = Rutas {
-            home: Some(dir.join("casa")),
+            home: Some(estado.with_file_name("casa")),
             ..Rutas::default()
         };
         let (input, mut app) = io::pipe().unwrap();
@@ -1492,24 +1487,27 @@ mod tests {
             rx,
             pending: Vec::new(),
         };
-        for m in [
-            ToPlugin::Hello {
-                version: VERSION,
-                state_dir: estado.clone(),
-                lang: "es".into(),
-            },
-            ToPlugin::PaneOpened {
-                pane: "4127-9".into(),
-                cwd: None,
-            },
-        ] {
-            app.write_all(encode(&m).as_bytes()).unwrap();
-        }
-        // Ya arrancó: una captura de antes no se lee.
+        let hello = ToPlugin::Hello {
+            version: VERSION,
+            state_dir: estado.to_path_buf(),
+            lang: "es".into(),
+        };
+        app.write_all(encode(&hello).as_bytes()).unwrap();
         assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
-        captura_de(&estado, "s-1", "4127-9");
-        let card = tablero(&mut heard);
-        (estado, app, heard, plugin, card)
+        (app, heard, plugin)
+    }
+
+    fn abre_panel(app: &mut impl Write, pane: &str) {
+        let abre = ToPlugin::PaneOpened {
+            pane: pane.into(),
+            cwd: None,
+        };
+        app.write_all(encode(&abre).as_bytes()).unwrap();
+    }
+
+    /// Nadie eligió a tiempo en la oferta del mando `id`.
+    fn vence(estado: &Path, id: &str) {
+        cambia_mando(estado, id, |m| m.relevo.as_mut().unwrap().vencido = true);
     }
 
     /// Cambia el mando `id`, entero de una vez: el plugin lo está leyendo.
@@ -1520,9 +1518,8 @@ mod tests {
         lineas::write_json(&estado.join(mando::DIR), id, &bytes).unwrap();
     }
 
-    /// La sesión `session` de Claude Code dice que corre en `pane`.
-    fn captura_de(estado: &Path, session: &str, pane: &str) {
-        let stdin = format!(r#"{{"session_id":"{session}"}}"#);
+    /// Claude Code corre en `pane` y le dice `stdin` a su línea de estado.
+    fn captura_de(estado: &Path, pane: &str, stdin: &str) {
         let mut captura = lineas::parse(stdin.as_bytes()).unwrap();
         captura.pane = Some(pane.into());
         lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
@@ -1612,24 +1609,56 @@ mod tests {
         let (estado, mut app, mut heard, plugin, _) = con_relevo("vencido-sin-panel", false);
         // El otro mando venció, pero quien lo lleva no está en ningún panel de esta app.
         guarda_mando(&estado, "recibos", "s-2", "dos", SystemTime::now());
-        cambia_mando(&estado, "recibos", |m| {
-            m.relevo.as_mut().unwrap().vencido = true
-        });
+        vence(&estado, "recibos");
         // Con este cambio a la vista, el plugin ya leyó los dos.
         cambia_mando(&estado, "kiosko", |m| m.title = "Kiosko, la caja".into());
         assert_eq!(tablero(&mut heard).title, "Kiosko, la caja");
         assert_eq!(mando::eleccion(&estado, "recibos"), None);
         // En cuanto se sabe su panel, elige, sin que cambie ningún mando.
-        let abre = ToPlugin::PaneOpened {
-            pane: "4127-10".into(),
-            cwd: None,
-        };
-        app.write_all(encode(&abre).as_bytes()).unwrap();
-        captura_de(&estado, "s-2", "4127-10");
+        abre_panel(&mut app, "4127-10");
+        captura_de(&estado, "4127-10", r#"{"session_id":"s-2"}"#);
         assert_eq!(tablero(&mut heard).id, "recibos");
         let e = mando::eleccion(&estado, "recibos").expect("contestada");
         assert_eq!(e.a, A::Nadie);
         assert_eq!(mando::eleccion(&estado, "kiosko"), None, "esa no venció");
+        assert_eq!(pestanas(app, heard, plugin), []);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn two_expired_offers_do_not_share_an_agent() {
+        let estado = crate::transcripcion::tests::scratch("dos-vencidos").join("estado");
+        // Los dos son de la misma sesión: al saberse su panel, se contestan en la misma vuelta.
+        for id in ["kiosko", "recibos"] {
+            guarda_mando(&estado, id, "s-1", "uno", SystemTime::now());
+            vence(&estado, id);
+        }
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        // Primero el único libre. Su contexto en el pie dice que ya se sabe.
+        abre_panel(&mut app, "4127-10");
+        captura_de(
+            &estado,
+            "4127-10",
+            r#"{"session_id":"s-2","cwd":"/r/kiosko-api","context_window":{"used_percentage":20}}"#,
+        );
+        loop {
+            match heard.next(PLAZO).expect("el pie") {
+                FromPlugin::Status { pane, fields } if pane == "4127-10" && !fields.is_empty() => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        tablero(&mut heard);
+        let a = |id| mando::eleccion(&estado, id).expect("contestada").a;
+        let libre = A::Agente {
+            session: "s-2".into(),
+            name: None,
+            dir: "/r/kiosko-api".into(),
+        };
+        assert_eq!((a("kiosko"), a("recibos")), (libre, A::Nadie));
         assert_eq!(pestanas(app, heard, plugin), []);
         let _ = fs::remove_dir_all(estado.parent().unwrap());
     }
@@ -1683,7 +1712,16 @@ mod tests {
                     mandos: mandos.clone(),
                     elegidos: leido
                         .clone()
-                        .map(|a| ("kiosko".into(), a))
+                        .map(|a| {
+                            (
+                                "kiosko".into(),
+                                Eleccion {
+                                    desde,
+                                    a,
+                                    at: desde,
+                                },
+                            )
+                        })
                         .into_iter()
                         .collect(),
                     ..Avances::default()
@@ -1694,7 +1732,8 @@ mod tests {
                     at: de,
                 };
                 recordar(&mut avances, &BTreeMap::from([("kiosko".to_owned(), e)]));
-                assert_eq!(avances.elegidos.get("kiosko"), queda.as_ref());
+                let a = avances.elegidos.get("kiosko").map(|e| &e.a);
+                assert_eq!(a, queda.as_ref());
             }
         }
         let _ = fs::remove_dir_all(&dir);
