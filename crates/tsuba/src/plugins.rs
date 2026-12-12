@@ -1053,6 +1053,8 @@ impl App {
                     }
                 }
             }
+            // El tablero todavía no se dibuja.
+            FromPlugin::TaishoCard { .. } => {}
             FromPlugin::Relaunch { pane, command } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match command {

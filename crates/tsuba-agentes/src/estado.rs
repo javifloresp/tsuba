@@ -481,6 +481,12 @@ impl Panes {
         self.each.get(pane)?.capture.as_ref()?.transcript.as_deref()
     }
 
+    /// El contexto que ha usado Claude Code en el panel, de 0 a 1, según su última captura.
+    pub fn ctx(&self, pane: &str) -> Option<f32> {
+        let usado = self.each.get(pane)?.capture.as_ref()?.ctx_used?;
+        Some(lineas::ratio(usado))
+    }
+
     /// La carpeta del agente del panel: la de su captura, o la del panel.
     pub fn dir(&self, pane: &str) -> Option<&Path> {
         let p = self.each.get(pane)?;

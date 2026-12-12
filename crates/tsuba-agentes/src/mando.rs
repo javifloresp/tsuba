@@ -419,7 +419,7 @@ fn ofrecer(
 }
 
 /// El relevo ofrecido y la elección que lo contesta. Una de otro relevo no cuenta.
-fn respuesta<'a>(m: &'a Mando, e: Option<&'a Eleccion>) -> Option<(&'a Relevo, &'a Eleccion)> {
+pub fn respuesta<'a>(m: &'a Mando, e: Option<&'a Eleccion>) -> Option<(&'a Relevo, &'a Eleccion)> {
     let (r, e) = (m.relevo.as_ref()?, e?);
     (r.desde == e.desde).then_some((r, e))
 }
