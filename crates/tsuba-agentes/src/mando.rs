@@ -518,7 +518,8 @@ fn cerrar(state_dir: &Path, id: &str, desde: u64, ahora: u64) -> io::Result<()> 
     Ok(())
 }
 
-/// Lo que dice `--relevo` cuando se eligió `a`.
+/// Lo que dice `--relevo` cuando se eligió `a`. El mensaje que hay que mandar va solo en la última línea, sin punto: es
+/// para copiarlo tal cual, y termina en una ruta.
 fn dice(id: &str, r: &Relevo, a: &A) -> String {
     let mensaje = format!(
         "Toma el mando {id} con el skill tsuba-taisho. Traspaso: {}",
@@ -527,10 +528,10 @@ fn dice(id: &str, r: &Relevo, a: &A) -> String {
     match a {
         A::Nuevo => "Eligió un agente nuevo. Tsuba le abrió la pestaña.".into(),
         A::Agente { name, dir, .. } => match name.as_deref().filter(|n| !n.is_empty()) {
-            Some(name) => format!("Pásale el mando a «{name}» con SendMessage: {mensaje}."),
+            Some(name) => format!("Pásale el mando a «{name}» con SendMessage:\n{mensaje}"),
             None => format!(
-                "Pásale el mando al agente de {}; búscalo con ListAgents y escríbele con SendMessage: {mensaje}.",
-                dir.display()
+                "Pásale el mando al agente de {}; búscalo con ListAgents y escríbele con SendMessage:\n{mensaje}",
+                one_line(&dir.to_string_lossy(), MAX_TEXTO)
             ),
         },
         A::Nadie => {
@@ -865,12 +866,23 @@ mod tests {
         for (a, dice) in [
             (
                 agente(Some("barra")),
-                format!("Pásale el mando a «barra» con SendMessage: {mensaje}."),
+                format!("Pásale el mando a «barra» con SendMessage:\n{mensaje}"),
             ),
             (
                 agente(None),
                 format!(
-                    "Pásale el mando al agente de /r/kiosko-api; búscalo con ListAgents y escríbele con SendMessage: {mensaje}."
+                    "Pásale el mando al agente de /r/kiosko-api; búscalo con ListAgents y escríbele con SendMessage:\n{mensaje}"
+                ),
+            ),
+            (
+                A::Agente {
+                    session: "beto".into(),
+                    name: None,
+                    dir: format!("/r/a\nb{}", "c".repeat(MAX_TEXTO)).into(),
+                },
+                format!(
+                    "Pásale el mando al agente de /r/a b{}…; búscalo con ListAgents y escríbele con SendMessage:\n{mensaje}",
+                    "c".repeat(MAX_TEXTO - 7)
                 ),
             ),
             (
