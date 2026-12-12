@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tsuba_plugin::{Choice, FromPlugin, PaneRef, Relief, RunState, TaishoCard, TaishoPlan};
+use tsuba_plugin::{Choice, FromPlugin, PaneRef, Relief, RunState, Stuck, TaishoCard, TaishoPlan};
 
 use crate::Avances;
 use crate::avance::{Estado, MAX_FILE, MAX_TEXTO, Plan, archivos, corre, epoca};
@@ -227,6 +227,13 @@ pub fn tarjetas(
                 started: m.started,
                 taken: m.tomado,
                 ctx: panes.ctx(pane),
+                stuck: match panes.estado(pane) {
+                    Some((RunState::Blocked, kind, since)) => Some(Stuck::Waiting {
+                        kind,
+                        since: epoca(since),
+                    }),
+                    _ => None,
+                },
                 plans: renglones(m, &avances.planes, pane, panes, relanzar),
                 relief,
             };
@@ -261,7 +268,8 @@ fn renglones(
             current: p.actual().map(|t| t.n),
             updated: epoca(p.updated),
             agent: agente.cloned(),
-            stuck: p.stuck(agente, panes),
+            // Lo que espera quien manda va una vez, en la tarjeta: en sus planes solo queda la nota.
+            stuck: p.stuck(agente.filter(|a| *a != pane), panes),
         }
     };
     let mut renglones = Vec::new();
@@ -422,7 +430,7 @@ mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime};
 
-    use tsuba_plugin::{BlockedKind, Stuck, ToPlugin};
+    use tsuba_plugin::{BlockedKind, ToPlugin};
 
     use super::*;
     use crate::avance::Tarea;
@@ -684,6 +692,7 @@ mod tests {
             started: 100,
             taken: None,
             ctx: Some(0.82),
+            stuck: None,
             plans: vec![TaishoPlan {
                 name: "Uno".into(),
                 done: 3,
@@ -834,6 +843,60 @@ mod tests {
             dice,
             [(Some("1-1"), Some(nota)), (Some("1-2"), Some(pregunta))]
         );
+        assert_eq!(t["1-1"].stuck, None, "quien espera es el otro");
+    }
+
+    #[test]
+    fn what_the_taisho_waits_for_is_not_of_its_plans() {
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        mesa.claude("1-2", "s-beto", obra, None);
+        mesa.estado("1-1", RunState::Blocked);
+        mesa.estado("1-2", RunState::Blocked);
+        let espera = Some(Stuck::Waiting {
+            kind: BlockedKind::Question,
+            since: 700,
+        });
+        // Uno que corre él, otro suyo con su tarea detenida, uno que le entregaron y el de otro agente.
+        let mut con_nota = plan("dos", "Dos", "s-ana", 3);
+        con_nota.tasks[3].state = Estado::Blocked;
+        con_nota.tasks[3].note = "¿con IVA?".into();
+        let nota = Some(Stuck::Note {
+            text: "¿con IVA?".into(),
+        });
+        let planes = [
+            plan("uno", "Uno", "s-ana", 3),
+            con_nota,
+            plan("tres", "Tres", "s-eva", 3),
+            plan("cuatro", "Cuatro", "s-beto", 3),
+        ];
+        let mut m = mando(obra, &["uno", "dos", "tres", "cuatro"]);
+        m.antes = vec!["s-eva".into()];
+        let t = &mesa.tableros(&[de("kiosko", m)], &planes)["1-1"];
+        let dice: Vec<_> = t
+            .plans
+            .iter()
+            .map(|p| (p.agent.as_deref(), p.stuck.clone()))
+            .collect();
+        let suyo = Some("1-1");
+        assert_eq!(
+            dice,
+            [
+                (suyo, None),
+                (suyo, nota),
+                (suyo, None),
+                (Some("1-2"), espera.clone())
+            ]
+        );
+        assert_eq!(t.stuck, espera);
+        // Aunque no corra ninguno; y si ya no espera, nada.
+        let m = mando(obra, &["cuatro"]);
+        let t = mesa.tableros(&[de("kiosko", m.clone())], &planes);
+        assert_eq!(t["1-1"].stuck, espera);
+        mesa.estado("1-1", RunState::Working);
+        let t = mesa.tableros(&[de("kiosko", m)], &planes);
+        assert_eq!(t["1-1"].stuck, None);
     }
 
     #[test]

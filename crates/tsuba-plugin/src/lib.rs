@@ -323,6 +323,9 @@ pub struct TaishoCard {
     /// El contexto que ha usado quien manda, de 0 a 1, si se sabe.
     #[serde(default)]
     pub ctx: Option<f32>,
+    /// Qué espera quien manda. Los planes que corre él mismo no lo repiten.
+    #[serde(default)]
+    pub stuck: Option<Stuck>,
     /// En el orden del mando.
     pub plans: Vec<TaishoPlan>,
     /// Solo mientras se ofrece el mando.
@@ -1428,6 +1431,10 @@ mod tests {
             started: 1_797_100_000,
             taken: Some(1_797_110_000),
             ctx: Some(0.82),
+            stuck: Some(Stuck::Waiting {
+                kind: BlockedKind::Permission,
+                since: 1_797_112_200,
+            }),
             plans: vec![TaishoPlan {
                 name: "Corte de caja".into(),
                 done: 3,
@@ -1467,7 +1474,7 @@ mod tests {
         else {
             panic!("no se lee");
         };
-        assert_eq!((card.taken, card.ctx), (None, None));
+        assert_eq!((card.taken, card.ctx, card.stuck), (None, None, None));
         let plan = &card.plans[0];
         assert_eq!(
             (plan.current, &plan.agent, &plan.stuck),

@@ -1,16 +1,17 @@
 //! El tablero del taisho (将), quien dirige varios planes: un renglón por plan, el contexto que le queda y qué espera de
-//! ti (boceto `tablero-taisho.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va en
-//! el lugar de la tarjeta del plan (`plan_vista.rs`), de la que toma la cabeza, el nombre y la raya.
+//! ti (boceto `tablero-taisho.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va
+//! en el lugar de la tarjeta del plan (`plan_vista.rs`), de la que toma la cabeza, el nombre y la raya.
 
 use std::time::UNIX_EPOCH;
 
 use iced::widget::{Column, button, canvas, column, container, row, space, stack};
 use iced::{Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
-use tsuba_plugin::{RunState, Stuck, TaishoCard, TaishoPlan};
+use tsuba_plugin::{BlockedKind, RunState, Stuck, TaishoCard, TaishoPlan};
 
 use crate::app::{App, Message};
 use crate::dossier::{con_halo_fuerte, lamina, linea, raya};
 use crate::grabados::Grabado;
+use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
@@ -60,7 +61,7 @@ fn llave(card: &TaishoCard) -> String {
 impl App {
     /// El tablero de la pestaña activa, aunque esté escondido.
     pub(crate) fn taisho_a_la_vista(&self) -> Option<&TaishoCard> {
-        self.de_la_pestana(&self.taishos)
+        self.de_la_pestana(&self.taishos).map(|(_, card)| card)
     }
 
     /// El tablero que va en la barra de abajo: el escondido y el que no cabe, como `plan_en_la_barra`.
@@ -74,29 +75,29 @@ impl App {
         (!cerrado && self.forma_del_tablero().is_none()).then_some(card)
     }
 
-    /// El tablero, si se ve y cabe en la ventana.
-    fn forma_del_tablero(&self) -> Option<&TaishoCard> {
-        let card = self.taisho_a_la_vista()?;
+    /// El tablero y el panel de quien manda, si se ve y cabe en la ventana.
+    fn forma_del_tablero(&self) -> Option<(PaneId, &TaishoCard)> {
+        let (panel, card) = self.de_la_pestana(&self.taishos)?;
         let libre = libre(self.window);
         let cabe = W <= libre.width && alto(card) <= libre.height;
         let visto = !matches!(
             self.vista_de_plan(&llave(card)),
             Vista::Pastilla | Vista::Cerrada
         );
-        (visto && cabe).then_some(card)
+        (visto && cabe).then_some((panel, card))
     }
 
     pub(crate) fn tamano_del_tablero(&self) -> Option<Size> {
         self.forma_del_tablero()
-            .map(|card| Size::new(W, alto(card)))
+            .map(|(_, card)| Size::new(W, alto(card)))
     }
 
     pub(crate) fn taisho_view(&self) -> Option<Element<'_, Message>> {
-        let card = self.forma_del_tablero()?;
-        Some(en_su_lugar(self.tablero(card)))
+        let (panel, card) = self.forma_del_tablero()?;
+        Some(en_su_lugar(self.tablero(panel, card)))
     }
 
-    fn tablero(&self, card: &TaishoCard) -> Element<'_, Message> {
+    fn tablero(&self, panel: PaneId, card: &TaishoCard) -> Element<'_, Message> {
         let (advance, lang) = (self.ui_advance, self.lang);
         // Las de todos, también los que no caben.
         let hechas: u64 = card.plans.iter().map(|p| u64::from(p.done)).sum();
@@ -132,15 +133,16 @@ impl App {
             column![
                 raya(ROOM, 1.0, look::linea_suave()),
                 space().height(ULTIMA_GAP),
-                valor(self.ultima(card), VALOR, look::suave()),
+                valor(self.ultima(panel, card), VALOR, look::suave()),
             ]
             .padding(Padding::from([0.0, MARGEN]).top(ULTIMA_TOP)),
         );
         placa(Size::new(W, alto(card)), fondo(), c)
     }
 
-    /// Lo que el tablero necesita de ti: lo que te espera desde hace más y, si nada, en qué va el relevo.
-    fn ultima(&self, card: &TaishoCard) -> String {
+    /// Lo que el tablero de quien manda en `panel` necesita de ti: lo que te espera desde hace más, sea él o uno de sus
+    /// planes, y, si nada, en qué va el relevo.
+    fn ultima(&self, panel: PaneId, card: &TaishoCard) -> String {
         let (hora, lang) = (self.hora, self.lang);
         let advance = self.ui_advance * VALOR / UI_SIZE;
         // `nombre` en el `hueco` de `frase`, cortado para que quepa lo demás.
@@ -153,28 +155,38 @@ impl App {
             );
             frase.replace(hueco, &nombre)
         };
-        // Una nota no dice desde cuándo: cuenta el último cambio de su plan.
-        let esperan = card.plans.iter().filter_map(|p| match &p.stuck {
-            Some(Stuck::Waiting { since, .. }) => Some((*since, p)),
-            Some(Stuck::Note { .. }) => Some((p.updated, p)),
-            None => None,
+        // Quién espera, en qué panel y desde cuándo. Una nota no lo dice: cuenta el último cambio de su plan.
+        let el = card.stuck.iter().map(|stuck| {
+            let nombre = t(lang, "el-taisho");
+            (stuck, nombre, Some(panel), card.started)
+        });
+        let planes = card.plans.iter().filter_map(|p| {
+            let agente = p.agent.as_deref().and_then(|a| self.our_pane(a));
+            Some((p.stuck.as_ref()?, p.name.as_str(), agente, p.updated))
+        });
+        let esperan = el.chain(planes).map(|(stuck, nombre, panel, cambio)| {
+            let since = match stuck {
+                Stuck::Waiting { since, .. } => *since,
+                Stuck::Note { .. } => cambio,
+            };
+            (since, stuck, nombre, panel)
         });
         let cuantos = esperan.clone().count();
-        if let Some((since, plan)) = esperan.min_by_key(|(since, _)| *since) {
-            let frase = match &plan.stuck {
+        if let Some((since, stuck, nombre, panel)) = esperan.min_by_key(|(since, ..)| *since) {
+            let frase = match stuck {
                 _ if cuantos > 1 => {
                     t(lang, "te-esperan").replace("{n}", &(cuantos - 1).to_string())
                 }
-                Some(Stuck::Note { text }) if !text.trim().is_empty() => {
+                Stuck::Note { text } if !text.trim().is_empty() => {
                     return cortar(&field_text(text), advance, ROOM);
                 }
-                Some(Stuck::Waiting { .. }) if !self.volvio_igual(plan) => {
+                Stuck::Waiting { kind, .. } if !self.volvio_igual(panel, *kind) => {
                     let hace = desde(since, hora, lang);
                     hace_en("te-espera-hace", "te-espera", &hace, lang)
                 }
                 _ => t(lang, "te-espera").to_owned(),
             };
-            return con(&frase, "{plan}", &plan.name);
+            return con(&frase, "{plan}", nombre);
         }
         if card.ctx.is_some_and(poco) && card.relief.is_none() {
             return t(lang, "preparando-el-relevo").to_owned();
@@ -194,13 +206,9 @@ impl App {
         }
     }
 
-    /// Si el agente del plan sigue esperando lo mismo que cuando volvió la app: no se sabe desde cuándo.
-    fn volvio_igual(&self, plan: &TaishoPlan) -> bool {
-        let Some(Stuck::Waiting { kind, .. }) = plan.stuck else {
-            return false;
-        };
-        let agente = plan.agent.as_deref().and_then(|p| self.our_pane(p));
-        agente
+    /// Si el agente de `panel` sigue esperando lo mismo que cuando volvió la app: no se sabe desde cuándo.
+    fn volvio_igual(&self, panel: Option<PaneId>, kind: BlockedKind) -> bool {
+        panel
             .and_then(|id| self.al_volver.get(&id))
             .is_some_and(|v| v.es(RunState::Blocked, kind))
     }
@@ -334,10 +342,9 @@ fn fila<'a>(plan: &TaishoPlan, advance: f32, lang: &str) -> Element<'a, Message>
 pub(crate) mod tests {
     use iced::advanced::widget::Tree;
     use iced::{Theme, mouse};
-    use tsuba_plugin::{BlockedKind, Choice, FromPlugin, Relief};
+    use tsuba_plugin::{Choice, FromPlugin, Relief};
 
     use super::*;
-    use crate::grid::PaneId;
     use crate::header::tests::{px, render, render_a};
     use crate::layers::Layer;
     use crate::look::tests::poner;
@@ -383,6 +390,7 @@ pub(crate) mod tests {
             started: AHORA - 2 * 3600,
             taken: None,
             ctx: Some(0.42),
+            stuck: None,
             plans: vec![
                 un_plan("Pagos con QR", 3, 6, Some(4)),
                 caja,
@@ -447,6 +455,20 @@ pub(crate) mod tests {
         p.iter().zip([r, g, b]).all(|(a, b)| a.abs_diff(b) <= 2)
     }
 
+    /// Si el texto `en` va en ámbar. Sus trazos son de menos de 1 px y ninguno llega a su color: cuenta el matiz del px
+    /// más claro, que en el ámbar lleva mucho menos azul que rojo y en la tinta y sus tonos, casi igual.
+    fn en_ambar(app: &App, en: &str) -> bool {
+        let r = donde(&dice(app), en);
+        let pixels = render(app.view(), app.window);
+        let [rojo, _, azul] = (r.y as u32..(r.y + r.height) as u32)
+            .flat_map(|y| (r.x as u32..(r.x + r.width) as u32).map(move |x| (x, y)))
+            .map(|(x, y)| px(&pixels, app.window.width, x as f32, y as f32).map(u32::from))
+            .max_by_key(|p| p.iter().sum::<u32>())
+            .unwrap();
+        assert!(rojo > 80, "no hay texto: {rojo}");
+        3 * azul < 2 * rojo
+    }
+
     /// El color del punto del renglón de `plan`.
     fn punto_de(app: &App, plan: &str) -> [u8; 3] {
         let r = donde(&dice(app), plan);
@@ -481,6 +503,16 @@ pub(crate) mod tests {
         );
         assert!(cerca(punto_de(&app, "Pagos con QR"), RUST));
         assert!(cerca(punto_de(&app, "Corte de caja"), AMBER));
+        for (texto, ambar) in [
+            ("Corte de caja", true),
+            ("permiso · 6/9", true),
+            ("Pagos con QR", false),
+            ("T4 · 3/6", false),
+            ("queda 58 %", false),
+            ("Corte de caja te espera hace 6 min.", false),
+        ] {
+            assert_eq!(en_ambar(&app, texto), ambar, "{texto}");
+        }
         // 340 px, a 22 de la derecha y 54 de arriba, y los 259 de alto del boceto.
         let pixels = render(app.view(), VENTANA);
         let dentro = |x: f32, y: f32| cerca(px(&pixels, VENTANA.width, x, y), ALZADO);
@@ -593,7 +625,7 @@ pub(crate) mod tests {
         let mut dice = |card: &TaishoCard, es: &str, en: &str| {
             for (lang, esperado) in [("es", es), ("en", en)] {
                 app.lang = lang;
-                assert_eq!(app.ultima(card), esperado);
+                assert_eq!(app.ultima(100, card), esperado);
             }
         };
         let permiso = |min| espera(BlockedKind::Permission, min);
@@ -693,6 +725,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_taisho_waits_like_one_more() {
+        let mut app = mesa(1, VENTANA);
+        let mut ultima = |card: &TaishoCard, es: &str, en: &str| {
+            for (lang, esperado) in [("es", es), ("en", en)] {
+                app.lang = lang;
+                assert_eq!(app.ultima(100, card), esperado);
+            }
+        };
+        let permiso = |min| espera(BlockedKind::Permission, min);
+        let mut card = el_mando_paso();
+        card.stuck = permiso(6);
+        ultima(
+            &card,
+            "El taisho te espera hace 6 min.",
+            "The taisho has been waiting for 6 min.",
+        );
+        card.stuck = permiso(0);
+        ultima(
+            &card,
+            "El taisho te espera.",
+            "The taisho is waiting for you.",
+        );
+        // Con un plan de otro agente, el que lleva más.
+        card.stuck = permiso(6);
+        card.plans[1].stuck = permiso(2);
+        ultima(
+            &card,
+            "El taisho y 1 más te esperan.",
+            "The taisho and 1 more are waiting for you.",
+        );
+        card.plans[1].stuck = permiso(7);
+        ultima(
+            &card,
+            "Corte de caja y 1 más te esperan.",
+            "Corte de caja and 1 more are waiting for you.",
+        );
+        // Sus planes no cambian de color.
+        card.plans[1].stuck = None;
+        let app = con(card);
+        for plan in ["Pagos con QR", "Corte de caja"] {
+            assert!(cerca(punto_de(&app, plan), RUST), "{plan}");
+        }
+        assert!(hay(&dice(&app), "El taisho te espera hace 6 min."));
+    }
+
+    #[test]
+    fn a_board_without_plans_says_so() {
+        let mut card = al_mando();
+        card.plans.clear();
+        let app = con(card);
+        let t: Vec<_> = dice(&app).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(
+            t,
+            [
+                "–",
+                "×",
+                "将 · TAISHO",
+                "kiosko-api",
+                "0/0",
+                "0 planes · empezó hace 2 h",
+                "contexto",
+                "queda 58 %",
+                "Nada te espera.",
+            ]
+        );
+        // Los 259 del boceto sin sus tres renglones de 32.
+        let pixels = render(app.view(), VENTANA);
+        let x = VENTANA.width - 362.0 + 5.0;
+        let dentro = |y: f32| cerca(px(&pixels, VENTANA.width, x, y), ALZADO);
+        assert!(dentro(54.0 + 160.0) && !dentro(54.0 + 164.0));
+    }
+
+    #[test]
     fn what_came_back_waiting_does_not_invent_since_when() {
         let info = tsuba_sesion::PaneInfo {
             pane: 100,
@@ -718,14 +823,27 @@ pub(crate) mod tests {
         app.al_volver.insert(101, volvio);
         let mut card = al_mando();
         card.plans[1].agent = Some(app.pane_ref(101));
-        assert_eq!(app.ultima(&card), "Corte de caja te espera.");
+        assert_eq!(app.ultima(100, &card), "Corte de caja te espera.");
         // Si ya espera otra cosa, o es otro agente, esa hora sí se sabe.
         let hace = "Corte de caja te espera hace 6 min.";
         card.plans[1].stuck = espera(BlockedKind::Question, 6);
-        assert_eq!(app.ultima(&card), hace);
+        assert_eq!(app.ultima(100, &card), hace);
         card.plans[1].stuck = espera(BlockedKind::Permission, 6);
         card.plans[1].agent = Some(app.pane_ref(100));
-        assert_eq!(app.ultima(&card), hace);
+        assert_eq!(app.ultima(100, &card), hace);
+        // Lo mismo el taisho, por el panel donde va su tablero.
+        card.plans[1].stuck = None;
+        card.stuck = espera(BlockedKind::Permission, 6);
+        assert_eq!(app.ultima(101, &card), "El taisho te espera.");
+        let hace = "El taisho te espera hace 6 min.";
+        assert_eq!(app.ultima(100, &card), hace);
+        card.stuck = espera(BlockedKind::Question, 6);
+        assert_eq!(app.ultima(101, &card), hace);
+        // Y así lo dice el tablero de ese panel.
+        card.stuck = espera(BlockedKind::Permission, 6);
+        llega(&mut app, 101, Some(card));
+        let _ = app.update(Message::SelectTab(1));
+        assert!(hay(&dice(&app), "El taisho te espera."));
     }
 
     #[test]
@@ -797,6 +915,10 @@ pub(crate) mod tests {
                 raya.clone()
                     .any(|x| cerca(px(&pixels, VENTANA.width, x as f32, y), c))
             };
+            // Los dos textos van como la raya.
+            for texto in ["contexto", &queda] {
+                assert_eq!(en_ambar(&app, texto), hay(AMBER), "{texto}");
+            }
             (queda, hay(AMBER), hay(RUST))
         };
         assert_eq!(ve(Some(0.79)), ("queda 21 %".into(), false, true));

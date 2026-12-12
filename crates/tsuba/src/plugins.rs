@@ -1087,10 +1087,10 @@ impl App {
         self.inform(text, OFF_NOTICE);
     }
 
-    /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus tableros, sus
-    /// campos del pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias de worktree y
-    /// cómo relanzar sus paneles. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El arranque
-    /// nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
+    /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus tableros,
+    /// sus campos del pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias
+    /// de worktree y cómo relanzar sus paneles. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El
+    /// arranque nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
     fn drop_marks(&mut self, name: &str) {
         self.badges.retain(|_, (by, _)| by != name);
         self.planes.retain(|_, (by, _)| by != name);

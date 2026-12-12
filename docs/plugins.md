@@ -587,19 +587,21 @@ como en `plan_card`. La `card` lleva:
 - `id`, el del mando, que no cambia con quien manda, y `title`;
 - `started`, cuándo empezó, y `taken`, cuándo lo tomó quien manda si lo recibió de otro, o `null`;
 - `ctx`: el contexto que ha usado quien manda, de 0 a 1, o `null` si todavía no se sabe;
+- `stuck`: qué espera quien manda, como en `plan_card`, o `null`;
 - `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
   tiene (`total` en 0: de ese plan no hay avisos); `current`, el número de la que corre, o `null`; `updated`, cuándo cambió;
-  `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`;
+  `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
+  quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
   orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
   espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
   mando, vacío si es un agente nuevo, o `null` si no hay. Que lo tome un agente nuevo siempre se puede, y no viene en
   `choices`.
 
-Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `stuck`, `busy` y `chosen`.
+Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `busy`, `chosen` y los dos `stuck`.
 
 ```json
-{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"plans":[{"name":"Corte de caja","done":3,"total":8,"current":4,"updated":1797112000,"agent":"4127-3","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":4,"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 

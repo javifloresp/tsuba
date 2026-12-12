@@ -186,7 +186,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Current task only",
     ),
     ("ver-las-hechas", "Ver las {n} hechas", "Show the {n} done"),
-    // El tablero del taisho (`taisho_vista.rs`). `{plan}` es el nombre de un plan.
+    // El tablero del taisho (`taisho_vista.rs`). `{plan}` es el nombre de un plan, o `el-taisho`.
+    ("el-taisho", "El taisho", "The taisho"),
     ("un-plan", "1 plan", "1 plan"),
     ("n-planes", "{n} planes", "{n} plans"),
     ("contexto", "contexto", "context"),

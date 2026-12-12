@@ -140,21 +140,20 @@ impl App {
     pub(crate) fn plan_a_la_vista(&self) -> Option<&PlanCard> {
         match self.taisho_a_la_vista() {
             Some(_) => None,
-            None => self.de_la_pestana(&self.planes),
+            None => self.de_la_pestana(&self.planes).map(|(_, card)| card),
         }
     }
 
-    /// De lo que los plugins mandan por panel, lo de la pestaña activa: lo del panel con foco y, si no tiene, lo del
-    /// primero que tenga.
+    /// De lo que los plugins mandan por panel, lo de la pestaña activa y en qué panel está: lo del que tiene el foco
+    /// y, si no tiene, lo del primero que tenga.
     pub(crate) fn de_la_pestana<'a, T>(
         &self,
         por_panel: &'a HashMap<PaneId, (String, T)>,
-    ) -> Option<&'a T> {
+    ) -> Option<(PaneId, &'a T)> {
         let tab = self.tabs.get(self.active)?;
         std::iter::once(tab.focus)
             .chain(tab.root.leaves())
-            .find_map(|id| por_panel.get(&id))
-            .map(|(_, card)| card)
+            .find_map(|id| por_panel.get(&id).map(|(_, card)| (id, card)))
     }
 
     /// Cómo se ve el plan o el tablero `id` en todas sus pestañas.
