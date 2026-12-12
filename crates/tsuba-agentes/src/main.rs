@@ -684,18 +684,23 @@ fn run(
             Input::Avance(nuevos) => {
                 avances = nuevos;
                 recordar(&mut avances, &elecciones);
-                let at = avance::epoca(now);
-                // Una que no se pueda guardar la cierra sola `--relevo`.
-                for (id, m) in avances.mandos.clone() {
-                    let sitios = &mut sitios;
-                    let e = taisho::vencido(&id, &m, &avances, &panes, &relaunches, sitios, at);
-                    if let Some(e) = e {
-                        elige(&estado, id, e, &mut elecciones, &mut avances);
-                    }
-                }
                 Vec::new()
             }
         };
+        // En cada vuelta: el panel de quien manda se puede saber después de que su oferta venció.
+        let at = avance::epoca(now);
+        let vencidas: Vec<(String, Eleccion)> = avances
+            .mandos
+            .iter()
+            .filter_map(|(id, m)| {
+                let sitios = &mut sitios;
+                let e = taisho::vencido(id, m, &avances, &panes, &relaunches, sitios, at)?;
+                Some((id.clone(), e))
+            })
+            .collect();
+        for (id, e) in vencidas {
+            elige(&estado, id, e, &mut elecciones, &mut avances);
+        }
         let tarjetas = avance::tarjetas(&avances.planes, &panes, &relaunches);
         let cambios = avance::cambios(&dichas, &tarjetas);
         dichas = tarjetas;
@@ -1469,10 +1474,9 @@ mod tests {
         let estado = dir.join("estado");
         guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
         if vencido {
-            let mut m = mando::leer(&estado, "kiosko").unwrap();
-            m.relevo.as_mut().unwrap().vencido = true;
-            let path = estado.join(mando::DIR).join("kiosko.json");
-            fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
+            cambia_mando(&estado, "kiosko", |m| {
+                m.relevo.as_mut().unwrap().vencido = true
+            });
         }
         let rutas = Rutas {
             home: Some(dir.join("casa")),
@@ -1503,11 +1507,25 @@ mod tests {
         }
         // Ya arrancó: una captura de antes no se lee.
         assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
-        let mut captura = lineas::parse(br#"{"session_id":"s-1"}"#).unwrap();
-        captura.pane = Some("4127-9".into());
-        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+        captura_de(&estado, "s-1", "4127-9");
         let card = tablero(&mut heard);
         (estado, app, heard, plugin, card)
+    }
+
+    /// Cambia el mando `id`, entero de una vez: el plugin lo está leyendo.
+    fn cambia_mando(estado: &Path, id: &str, cambio: impl FnOnce(&mut Mando)) {
+        let mut m = mando::leer(estado, id).unwrap();
+        cambio(&mut m);
+        let bytes = serde_json::to_vec(&m).unwrap();
+        lineas::write_json(&estado.join(mando::DIR), id, &bytes).unwrap();
+    }
+
+    /// La sesión `session` de Claude Code dice que corre en `pane`.
+    fn captura_de(estado: &Path, session: &str, pane: &str) {
+        let stdin = format!(r#"{{"session_id":"{session}"}}"#);
+        let mut captura = lineas::parse(stdin.as_bytes()).unwrap();
+        captura.pane = Some(pane.into());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
     }
 
     /// El siguiente tablero que manda el plugin. Antes no abre ninguna pestaña.
@@ -1586,6 +1604,33 @@ mod tests {
         toca_tablero(&mut app, &["relevo:kiosko:nuevo", "relevo:kiosko:nuevo"]);
         assert_eq!(pestanas(app, heard, plugin), [la_del_nuevo()]);
         assert_eq!(mando::eleccion(&estado, "kiosko").unwrap().a, A::Nuevo);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn an_expired_offer_waits_for_the_pane_in_command() {
+        let (estado, mut app, mut heard, plugin, _) = con_relevo("vencido-sin-panel", false);
+        // El otro mando venció, pero quien lo lleva no está en ningún panel de esta app.
+        guarda_mando(&estado, "recibos", "s-2", "dos", SystemTime::now());
+        cambia_mando(&estado, "recibos", |m| {
+            m.relevo.as_mut().unwrap().vencido = true
+        });
+        // Con este cambio a la vista, el plugin ya leyó los dos.
+        cambia_mando(&estado, "kiosko", |m| m.title = "Kiosko, la caja".into());
+        assert_eq!(tablero(&mut heard).title, "Kiosko, la caja");
+        assert_eq!(mando::eleccion(&estado, "recibos"), None);
+        // En cuanto se sabe su panel, elige, sin que cambie ningún mando.
+        let abre = ToPlugin::PaneOpened {
+            pane: "4127-10".into(),
+            cwd: None,
+        };
+        app.write_all(encode(&abre).as_bytes()).unwrap();
+        captura_de(&estado, "s-2", "4127-10");
+        assert_eq!(tablero(&mut heard).id, "recibos");
+        let e = mando::eleccion(&estado, "recibos").expect("contestada");
+        assert_eq!(e.a, A::Nadie);
+        assert_eq!(mando::eleccion(&estado, "kiosko"), None, "esa no venció");
+        assert_eq!(pestanas(app, heard, plugin), []);
         let _ = fs::remove_dir_all(estado.parent().unwrap());
     }
 

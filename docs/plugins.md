@@ -735,8 +735,9 @@ FIN
   `at`, cuándo se eligió, y `a`: `{"t":"nuevo"}`, `{"t":"agente","session":…,"name":…,"dir":…}` o `{"t":"nadie"}`. La guarda
   el plugin con el primer clic del tablero que valga: los que siguen no cuentan, salvo después de `nadie`. Con `nuevo` abre
   además una pestaña en `root` (`open_tab`) con el comando escrito.
-- **Si nadie elige:** a los 10 minutos el relevo queda `vencido` y el plugin elige al agente libre con más contexto, si le
-  queda al menos la mitad; si no hay, a `nadie`, y el tablero sigue ofreciendo.
+- **Si nadie elige:** a los 10 minutos el relevo queda `vencido` y el plugin que tiene el panel de quien manda elige al
+  agente libre con más contexto, si le queda al menos la mitad; si no hay, a `nadie`. Sin ese panel no elige, y a los 10
+  segundos `--relevo` contesta `nadie`. Después de `nadie`, el tablero sigue ofreciendo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
   Si una sesión lleva varios mandos, sale el que cambió después.
 - **Cuánto se ve:** hasta 24 h después del último cambio del mando o de alguno de sus planes. Mientras tanto salen todos,

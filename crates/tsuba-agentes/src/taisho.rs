@@ -310,7 +310,9 @@ pub fn clic(
 }
 
 /// A quién le toca el mando `id` si su oferta venció sin respuesta: al libre con más contexto, si tiene al menos la
-/// mitad, o a nadie. A uno nuevo no: su comando espera el Enter de alguien.
+/// mitad, o a nadie. A uno nuevo no: su comando espera el Enter de alguien. Solo si quien manda corre en un panel de
+/// esta app: el plugin de otra, o uno que todavía no conoce sus paneles, diría que no hay nadie. Si ninguno elige,
+/// `--relevo` la cierra solo.
 pub fn vencido(
     id: &str,
     m: &Mando,
@@ -321,7 +323,8 @@ pub fn vencido(
     ahora: u64,
 ) -> Option<Eleccion> {
     let relevo = m.relevo.as_ref().filter(|r| r.vencido)?;
-    if avances.elegidos.contains_key(id) {
+    let aqui = |p: &PaneRef| corre(&m.session, p, panes, relanzar);
+    if avances.elegidos.contains_key(id) || !panes.refs().any(aqui) {
         return None;
     }
     let a = libres(m, avances, panes, relanzar, sitios)
@@ -1137,6 +1140,9 @@ mod tests {
         // Justo la mitad alcanza.
         mesa.claude("1-3", "s-caro", &obra, Some(0.5));
         assert!(matches!(mesa.vencido(&m, None), Some(A::Agente { .. })));
+        // Quien manda ya no está en un panel de esta app: no le toca a este plugin.
+        mesa.dice(ToPlugin::PaneClosed { pane: "1-1".into() });
+        assert_eq!(mesa.vencido(&m, None), None);
     }
 
     #[test]
