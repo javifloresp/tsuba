@@ -59,6 +59,7 @@ mod sheet_spec;
 mod status;
 mod tab_life;
 mod tabs;
+mod taisho_vista;
 mod tema;
 mod temas;
 mod tinte;

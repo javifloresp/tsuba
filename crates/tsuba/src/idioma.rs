@@ -186,6 +186,57 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Current task only",
     ),
     ("ver-las-hechas", "Ver las {n} hechas", "Show the {n} done"),
+    // El tablero del taisho (`taisho_vista.rs`). `{plan}` es el nombre de un plan.
+    ("un-plan", "1 plan", "1 plan"),
+    ("n-planes", "{n} planes", "{n} plans"),
+    ("contexto", "contexto", "context"),
+    ("queda", "queda {n} %", "{n}% left"),
+    ("sin-avisos", "sin avisos", "no updates"),
+    (
+        "te-espera-hace",
+        "{plan} te espera hace {t}.",
+        "{plan} has been waiting for {t}.",
+    ),
+    (
+        "te-espera",
+        "{plan} te espera.",
+        "{plan} is waiting for you.",
+    ),
+    (
+        "te-esperan",
+        "{plan} y {n} más te esperan.",
+        "{plan} and {n} more are waiting for you.",
+    ),
+    (
+        "preparando-el-relevo",
+        "Preparando el relevo.",
+        "Preparing the handoff.",
+    ),
+    (
+        "esperando-al-nuevo",
+        "Esperando al agente nuevo.",
+        "Waiting for the new agent.",
+    ),
+    (
+        "esperando-a",
+        "Esperando a {agente}.",
+        "Waiting for {agente}.",
+    ),
+    (
+        "tomo-el-mando-hace",
+        "Tomó el mando hace {t}.",
+        "Took command {t} ago.",
+    ),
+    (
+        "tomo-el-mando-ahora",
+        "Tomó el mando ahora.",
+        "Took command just now.",
+    ),
+    (
+        "nada-te-espera",
+        "Nada te espera.",
+        "Nothing is waiting for you.",
+    ),
     (
         "mientras-no-estabas",
         "mientras no estabas",
@@ -427,6 +478,7 @@ mod tests {
             // Lo que se llena va en los dos o en ninguno.
             for hueco in [
                 "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
+                "{plan}",
             ] {
                 assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
             }

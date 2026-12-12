@@ -17,7 +17,8 @@ use iced::keyboard::key::Physical;
 use iced::keyboard::{self, Modifiers};
 use iced::{Point, Size, Subscription, Task, Theme, event, mouse, time, window};
 use tsuba_plugin::{
-    Anchor, ButtonId, FromPlugin, LayerId, PaneRef, PlanCard, Row, RunState, Sheet, Summary, Tone,
+    Anchor, ButtonId, FromPlugin, LayerId, PaneRef, PlanCard, Row, RunState, Sheet, Summary,
+    TaishoCard, Tone,
 };
 use tsuba_sesion::{OtraVersion, Spawn};
 use tsuba_term::{
@@ -329,9 +330,9 @@ pub enum Message {
     PanelLeido(u64, ProyectoId, crate::panel_proyecto::Leido),
     /// Un clic en un agente del panel fijo: va a su panel de la terminal, y el del proyecto se cierra.
     IrAlPanel(PaneId),
-    /// Un clic en la tarea que corre un plan: va al panel de su agente.
+    /// Un clic en la tarea que corre un plan, o en un plan del tablero: va al panel de su agente.
     IrAlAgente(PaneRef),
-    /// Cómo se ve el plan de este id, en todas sus pestañas.
+    /// Cómo se ve el plan, o el tablero, de este id, en todas sus pestañas.
     VistaDePlan(String, Vista),
     /// Pasó `panel_proyecto::RELEER` con el panel fijo: se vuelve a leer.
     PanelReleer,
@@ -622,7 +623,10 @@ pub struct App {
     pub(crate) relanzar_de: HashMap<PaneId, String>,
     /// El plan de cada panel, con el plugin que lo mandó (`FromPlugin::PlanCard`).
     pub(crate) planes: HashMap<PaneId, (String, PlanCard)>,
-    /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta.
+    /// El tablero del taisho de cada panel, con el plugin que lo mandó (`FromPlugin::TaishoCard`).
+    pub(crate) taishos: HashMap<PaneId, (String, TaishoCard)>,
+    /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
+    /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
@@ -816,6 +820,7 @@ impl App {
             relanzar: HashMap::new(),
             relanzar_de: HashMap::new(),
             planes: HashMap::new(),
+            taishos: HashMap::new(),
             vistas_de_plan: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,

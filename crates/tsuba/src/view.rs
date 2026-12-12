@@ -129,9 +129,10 @@ impl App {
             }))
             .position(Point::new(header.x, header.y)),
         ];
-        // La tarjeta del plan del agente, bajo todo lo que se abra. Su lugar es fijo, con un hueco si no se ve, por lo
-        // mismo que el del aviso.
-        let frame = frame.push(self.plan_view().unwrap_or_else(|| space().into()));
+        // El tablero del taisho o la tarjeta del plan del agente, bajo todo lo que se abra. Su lugar es uno y fijo, con
+        // un hueco si no se ve ninguno, por lo mismo que el del aviso.
+        let tarjeta = self.taisho_view().or_else(|| self.plan_view());
+        let frame = frame.push(tarjeta.unwrap_or_else(|| space().into()));
         // El aviso al volver, bajo las capas: una hoja que se abra queda encima de él. Si no hay, un hueco en su lugar:
         // se va solo, y sin él las capas cambiarían de lugar y su campo perdería el foco (iced lo guarda por posición).
         let frame = frame.push(self.aviso_view().unwrap_or_else(|| space().into()));
