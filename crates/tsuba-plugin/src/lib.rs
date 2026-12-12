@@ -184,8 +184,11 @@ pub enum FromPlugin {
     OpenUrl {
         url: String,
     },
+    /// Una pestaña nueva en `cwd`, con `text` escrito en su terminal y sin Enter: nada se ejecuta solo.
     OpenTab {
         cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     /// Una línea para el registro del plugin.
     Log {
@@ -1275,6 +1278,7 @@ mod tests {
             },
             FromPlugin::OpenTab {
                 cwd: Some("/Users/ana/Sites/tsuba".into()),
+                text: Some("cargo test".into()),
             },
             FromPlugin::Log {
                 text: "leí 3 sesiones".into(),
@@ -1977,6 +1981,18 @@ mod tests {
                 "la doc no muestra {t:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_tab_without_text_goes_as_before() {
+        // Lo mismo que mandaba un plugin de antes de `text`, y se sigue leyendo.
+        let linea = "{\"t\":\"open_tab\",\"cwd\":\"/Users/ana/Sites/tsuba\"}\n";
+        let sin = FromPlugin::OpenTab {
+            cwd: Some("/Users/ana/Sites/tsuba".into()),
+            text: None,
+        };
+        assert_eq!(encode(&sin), linea);
+        assert_eq!(decode::<FromPlugin>(linea).unwrap(), sin);
     }
 
     #[test]

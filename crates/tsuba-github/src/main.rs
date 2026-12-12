@@ -201,7 +201,10 @@ fn run(
                     }
                     Some(Pide::Aprobacion { org, url }) => cuenta.restringida(&org, &url),
                     Some(Pide::Pestana(cwd)) => {
-                        replies.push(FromPlugin::OpenTab { cwd: Some(cwd) });
+                        replies.push(FromPlugin::OpenTab {
+                            cwd: Some(cwd),
+                            text: None,
+                        });
                         false
                     }
                     None => false,

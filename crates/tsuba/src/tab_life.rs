@@ -69,37 +69,43 @@ impl App {
     /// carpeta). La primera, en «Sueltas».
     pub fn new_tab(&mut self) -> Task<Message> {
         let cwd = self.focused.and_then(|id| self.cwd_of(id));
-        self.new_tab_in(cwd)
+        self.new_tab_in(cwd, None)
     }
 
     /// Una pestaña nueva en `cwd` y en el proyecto activo; sin carpeta, en la casa. Hereda también la rama de la
     /// pestaña activa, si se abrió en un worktree (Ruling R15). Sin pestañas no hay proyecto que heredar: va a
     /// «Sueltas» (Ruling R16). «Sueltas» tampoco se hereda: con carpeta, se ubica como la del cajón (`abrir_en`) y
-    /// la pestaña nace en el proyecto de esa carpeta, que sigue siendo «Sueltas» fuera de un repo (Ruling R22).
-    pub(crate) fn new_tab_in(&mut self, cwd: Option<PathBuf>) -> Task<Message> {
+    /// la pestaña nace en el proyecto de esa carpeta, que sigue siendo «Sueltas» fuera de un repo (Ruling R22). Con
+    /// `texto` escrito, como en `open_tab`.
+    pub(crate) fn new_tab_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        texto: Option<String>,
+    ) -> Task<Message> {
         let (proyecto, rama) = match self.tabs.get(self.active) {
             Some(tab) => (self.proyecto_activo.clone(), tab.rama.clone()),
             None => (ProyectoId::Sueltas, None),
         };
         match cwd {
             Some(dir) if proyecto == ProyectoId::Sueltas && !self.tabs.is_empty() => {
-                self.abrir_en(dir)
+                self.abrir_en(dir, texto)
             }
-            cwd => self.open_tab(cwd, proyecto, rama, None),
+            cwd => self.open_tab(cwd, proyecto, rama, None, texto),
         }
     }
 
     /// Ubica `dir` en un hilo (su proyecto, su worktree y el `origin`, que leen git) y luego abre ahí una pestaña de
     /// ese proyecto (`Message::Ubicada`). Es lo que abre una carpeta que no viene del panel con foco (el cajón y el
-    /// `open_tab` de un plugin) y el ⌘T desde «Sueltas». Mientras la app se conecta, nada, como `new_tab_in`.
-    pub fn abrir_en(&mut self, dir: PathBuf) -> Task<Message> {
+    /// `open_tab` de un plugin, que puede traer un `texto`) y el ⌘T desde «Sueltas». Mientras la app se conecta, nada,
+    /// como `new_tab_in`.
+    pub fn abrir_en(&mut self, dir: PathBuf, texto: Option<String>) -> Task<Message> {
         if !self.terminals_known() {
             return Task::none();
         }
         Task::perform(
             async move {
-                let at = dir.clone();
-                tokio::task::spawn_blocking(move || ubicada(at))
+                let (at, escribe) = (dir.clone(), texto.clone());
+                tokio::task::spawn_blocking(move || ubicada(at, escribe))
                     .await
                     .unwrap_or_else(|_| Message::Ubicada {
                         dir,
@@ -108,6 +114,7 @@ impl App {
                             worktree: None,
                         },
                         origin: None,
+                        texto,
                     })
             },
             |m| m,
@@ -187,33 +194,41 @@ impl App {
     }
 
     /// Volvió la ubicación de `abrir_en`: la pestaña nace en `dir`, del proyecto de la carpeta y, en un worktree, con su
-    /// rama.
+    /// rama. Con `texto` escrito, como en `open_tab`.
     pub(crate) fn abrir_ubicada(
         &mut self,
         dir: PathBuf,
         ubicacion: Ubicacion,
         origin: Option<String>,
+        texto: Option<String>,
     ) -> Task<Message> {
         let rama = ubicacion
             .worktree
             .map(|(_, rama)| rama)
             .filter(|r| !r.is_empty());
-        self.open_tab(Some(dir), ubicacion.proyecto, rama, origin)
+        self.open_tab(Some(dir), ubicacion.proyecto, rama, origin, texto)
     }
 
     /// Abre una pestaña en `cwd`, de `proyecto`, y la elige: si es de otro proyecto, la fila cambia a él. El proyecto
     /// se toca en la lista (`Proyectos::tocar`) con el `origin` que se leyó, si se leyó. Mientras la app se conecta,
     /// ninguna: la primera la abre `first_tab` al llegar el resultado. Sin pestañas tampoco se puede dividir, así que
-    /// ningún panel se adelanta.
+    /// ningún panel se adelanta. Con `texto`, queda escrito en su panel, sin Enter; uno que no se puede escribir
+    /// (`escribir_sin_enter`) no se escribe, y la pestaña se abre igual.
     fn open_tab(
         &mut self,
         cwd: Option<PathBuf>,
         proyecto: ProyectoId,
         rama: Option<String>,
         origin: Option<String>,
+        texto: Option<String>,
     ) -> Task<Message> {
         match self.abrir_arbol(&NodoGuardado::Leaf(cwd), proyecto, rama, None, origin) {
-            Ok(_) => Task::none(),
+            Ok(t) => {
+                if let Some((t, texto)) = t.zip(texto) {
+                    self.escribir_sin_enter(self.tabs[t].focus, &texto);
+                }
+                Task::none()
+            }
             Err(err) => self.no_se_abrio(&err),
         }
     }
@@ -676,14 +691,15 @@ impl App {
     }
 }
 
-/// Lo que hace el hilo de `abrir_en`: ubica `dir` y lee el `origin` de su proyecto. Lee git: nunca en el hilo de la
-/// interfaz.
-pub(crate) fn ubicada(dir: PathBuf) -> Message {
+/// Lo que hace el hilo de `abrir_en`: ubica `dir` y lee el `origin` de su proyecto. `texto` pasa tal cual. Lee git:
+/// nunca en el hilo de la interfaz.
+pub(crate) fn ubicada(dir: PathBuf, texto: Option<String>) -> Message {
     let (ubicacion, origin) = ubicar_con_origin(&dir);
     Message::Ubicada {
         dir,
         ubicacion,
         origin,
+        texto,
     }
 }
 
@@ -1106,7 +1122,7 @@ pub(crate) mod tests {
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 2);
         // Lo que vuelve del hilo abre la pestaña en el proyecto del repo, la fila cambia a él y entra a la lista.
-        let _ = app.update(ubicada(nuevo.clone()));
+        let _ = app.update(ubicada(nuevo.clone(), None));
         assert_eq!(app.tabs.len(), 3);
         let proyecto = ProyectoId::Repo(nuevo.clone());
         assert_eq!(app.tabs[app.active].proyecto, proyecto);
@@ -1137,7 +1153,7 @@ pub(crate) mod tests {
         suelta_en(&mut app, &fuera);
         let ubicar = app.action(crate::bindings::Action::NewTab);
         assert_eq!(ubicar.units(), 1);
-        let _ = app.update(ubicada(fuera.clone()));
+        let _ = app.update(ubicada(fuera.clone(), None));
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(app.tabs[app.active].proyecto, ProyectoId::Sueltas);
         assert_eq!(app.cwd_of(app.tabs[app.active].focus), Some(fuera));
@@ -1269,7 +1285,7 @@ pub(crate) mod tests {
         assert_eq!(app.tabs.len(), 1, "la primera, en «Sueltas»");
         assert_eq!(app.tabs[0].proyecto, ProyectoId::Sueltas);
         // `abrir_en` no abre nada todavía: ubica la carpeta en un hilo.
-        let ubicar = app.abrir_en(wt.clone());
+        let ubicar = app.abrir_en(wt.clone(), None);
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 1);
         // Tampoco el `open_tab` de un plugin: su carpeta se ubica igual.
@@ -1277,12 +1293,13 @@ pub(crate) mod tests {
             "agentes".into(),
             tsuba_plugin::FromPlugin::OpenTab {
                 cwd: Some(wt.clone()),
+                text: None,
             },
         );
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 1);
         // Lo que vuelve del hilo abre la pestaña: del proyecto principal, con la rama por nombre.
-        let _ = app.update(ubicada(wt.clone()));
+        let _ = app.update(ubicada(wt.clone(), None));
         assert_eq!(app.tabs.len(), 2);
         let principal = ProyectoId::Repo(root);
         let tab = &app.tabs[app.active];
@@ -1435,5 +1452,55 @@ pub(crate) mod tests {
         assert!(vio_salida, "se escribió por el tope, no tras la salida");
         assert!(antes.elapsed() < SIN_SALIDA, "{:?}", antes.elapsed());
         assert!(app.por_escribir.is_empty());
+    }
+
+    /// Lo que espera a la shell de la pestaña que abre un `open_tab` con `text`, ya de vuelta de su hilo.
+    fn espera(app: &mut App, cwd: Option<PathBuf>, text: &str) -> Option<String> {
+        let tabs = app.tabs.len();
+        let abre = tsuba_plugin::FromPlugin::OpenTab {
+            cwd,
+            text: Some(text.into()),
+        };
+        let abre = app.on_plugin("agentes".into(), abre);
+        if let Some(m) = crate::ajustes::temas::tests::primer_mensaje(abre) {
+            let _ = app.update(m);
+        }
+        assert_eq!(app.tabs.len(), tabs + 1, "la pestaña se abre");
+        let nueva = app.tabs[app.active].focus;
+        assert!(app.por_escribir.keys().all(|pane| *pane == nueva));
+        app.por_escribir.remove(&nueva).map(|p| p.texto)
+    }
+
+    #[test]
+    fn a_tab_of_a_plugin_writes_without_enter() {
+        let tmp = crate::proyecto::tests::TempDir::new();
+        let obra = crate::proyecto::tests::repo(&tmp, "kiosko-api");
+        let texto = "claude 'Toma el mando kiosko'";
+        let mut app = app();
+        ready(&mut app);
+        let dice = espera(&mut app, Some(obra.clone()), texto);
+        assert_eq!(dice.as_deref(), Some(texto), "tal cual, sin salto de línea");
+        let tab = &app.tabs[app.active];
+        assert_eq!(app.cwd_of(tab.focus), Some(obra.clone()));
+        assert_eq!(tab.proyecto, ProyectoId::Repo(obra));
+        // En una carpeta que ya no existe la pestaña se abre igual, con su texto.
+        let borrada = tmp.dir("borrada");
+        std::fs::remove_dir(&borrada).unwrap();
+        let dice = espera(&mut app, Some(borrada), texto);
+        assert_eq!(dice.as_deref(), Some(texto));
+        // Sin carpeta y sin casa, la pestaña se abre aquí mismo.
+        app.home = None;
+        assert_eq!(espera(&mut app, None, texto).as_deref(), Some(texto));
+    }
+
+    #[test]
+    fn a_text_with_controls_is_not_written() {
+        let tmp = crate::proyecto::tests::TempDir::new();
+        let obra = tmp.dir("kiosko-api");
+        let mut app = app();
+        ready(&mut app);
+        for texto in ["ls\n", "ls\r", "a\x1b[2J", "a\u{202e}b"] {
+            assert_eq!(espera(&mut app, Some(obra.clone()), texto), None);
+        }
     }
 }

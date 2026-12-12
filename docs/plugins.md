@@ -12,13 +12,16 @@ tal cual; uno en otro lenguaje solo tiene que leer y escribir las líneas de est
 Puede:
 - mostrar una marca de estado en la ficha de cada panel y campos en el pie;
 - mostrar capas con botones y recibir un mensaje cuando se pulsa uno;
-- pedirle a la app que abra una URL, una pestaña nueva o la vista previa de un archivo;
+- pedirle a la app que abra una URL, la vista previa de un archivo o una pestaña nueva, que puede traer un texto
+  escrito, sin Enter;
 - llenar secciones del panel del proyecto, marcar sus worktrees y decirle a la app cómo relanzar el programa de un
   panel;
 - llenar su sección de la ventana de ajustes y poner un texto en el portapapeles.
 
-**No puede escribir en la terminal ni lanzar comandos en un panel.** El protocolo no tiene ningún mensaje para eso:
-`relaunch` no ejecuta nada, solo dice qué texto escribir, sin Enter, si la persona relanza ese panel.
+**No puede escribir en un panel que ya está abierto ni lanzar comandos en ninguno.** El protocolo no tiene ningún mensaje
+para eso. `open_tab` solo deja un texto escrito en la pestaña nueva que abre, sin Enter y sin caracteres de control: si se
+ejecuta o no, lo decide la persona. `relaunch` tampoco ejecuta nada, solo dice qué texto escribir, sin Enter, si la persona
+relanza ese panel.
 
 ## Transporte
 
@@ -120,6 +123,9 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
   `clicked` con `layer: "footer"`. Un plugin no debe usar `"footer"` como id de sus capas.
 - **Los ids que empiezan con `settings:` también.** Son los de las secciones de la ventana de ajustes: un clic en un
   botón del dossier de la sección `github` llega como `clicked` con `layer: "settings:github"`.
+- **El id de capa `"taisho"` también.** Es el del tablero del taisho (`taisho_card`), que dibuja la app: elegir a quién se le
+  pasa el mando llega como `clicked` con `layer: "taisho"` y el botón `relevo:<id del mando>:<a quién>`. A quién es `nuevo`,
+  un agente nuevo, o el `id` de uno de `choices`.
 
 ## De la app al plugin
 
@@ -201,12 +207,15 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 ```
 
 **`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
-dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`).
+dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), o se eligió a alguien en el tablero del
+taisho (`layer: "taisho"`).
 
 ```json
 {"t":"clicked","layer":"agente","button":"si"}
 {"t":"clicked","layer":"footer","button":"ev-1"}
 {"t":"clicked","layer":"settings:github","button":"copiar"}
+{"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:nuevo"}
+{"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:00000000-0000-4000-8000-000000000002"}
 ```
 
 **`layer_closed`.** La capa del plugin dejó de estar abierta sin que el plugin lo pidiera: la persona la cerró con Esc
@@ -449,10 +458,15 @@ app (`git-pull-request`, `record`, `git-merge`, `check`, `git-branch`, `terminal
 
 **`open_tab`.** Abre una pestaña nueva, en `cwd` si no es `null`. Si la ventana de ajustes tiene el foco, trae la
 principal al frente, salvo con el campo del token abierto: ahí la pestaña se abre detrás, para no quitarle el foco a lo
-que se escribe.
+que se escribe. Si `cwd` ya no existe, nace en la casa.
+
+`text`, que se puede omitir, queda escrito en la terminal de esa pestaña cuando su shell ya mostró el prompt, sin Enter: la
+app no ejecuta nada. Uno con caracteres de control (un salto de línea, un tabulador, un escape) o que cambian la dirección del
+texto no se escribe, y la pestaña se abre igual.
 
 ```json
 {"t":"open_tab","cwd":"/Users/ana/Sites/tsuba"}
+{"t":"open_tab","cwd":"/Users/ana/Sites/kiosko-api","text":"claude 'Toma el mando 2026-12-12-kiosko con el skill tsuba-taisho. Traspaso: /Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md'"}
 ```
 
 **`log`.** Una línea para el registro del plugin, el mismo archivo que su stderr.
@@ -718,7 +732,11 @@ FIN
   ```
 
 - **A quién se eligió:** va aparte, en `taisho/eleccion/<id>.json`: `desde`, el del relevo que contesta (con otro no cuenta),
-  `at`, cuándo se eligió, y `a`: `{"t":"nuevo"}`, `{"t":"agente","session":…,"name":…,"dir":…}` o `{"t":"nadie"}`.
+  `at`, cuándo se eligió, y `a`: `{"t":"nuevo"}`, `{"t":"agente","session":…,"name":…,"dir":…}` o `{"t":"nadie"}`. La guarda
+  el plugin con el primer clic del tablero que valga: los que siguen no cuentan, salvo después de `nadie`. Con `nuevo` abre
+  además una pestaña en `root` (`open_tab`) con el comando escrito.
+- **Si nadie elige:** a los 10 minutos el relevo queda `vencido` y el plugin elige al agente libre con más contexto, si le
+  queda al menos la mitad; si no hay, a `nadie`, y el tablero sigue ofreciendo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
   Si una sesión lleva varios mandos, sale el que cambió después.
 - **Cuánto se ve:** hasta 24 h después del último cambio del mando o de alguno de sus planes. Mientras tanto salen todos,

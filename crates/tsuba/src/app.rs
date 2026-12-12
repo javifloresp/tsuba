@@ -199,11 +199,12 @@ pub enum Message {
         name: Option<String>,
     },
     /// Volvió la ubicación de una carpeta que se abre en una pestaña nueva, hecha fuera del hilo de la interfaz
-    /// (`App::abrir_en`): su proyecto, su worktree y el `origin` del proyecto.
+    /// (`App::abrir_en`): su proyecto, su worktree y el `origin` del proyecto, y lo que hay que dejar escrito en ella.
     Ubicada {
         dir: PathBuf,
         ubicacion: Ubicacion,
         origin: Option<String>,
+        texto: Option<String>,
     },
     /// La × de un proyecto del cajón, o ⌘D: la segunda vez lo quita de la lista (`App::cajon_quitar`).
     CajonQuitar(ProyectoId),
@@ -1068,7 +1069,8 @@ impl App {
                 dir,
                 ubicacion,
                 origin,
-            } => return self.abrir_ubicada(dir, ubicacion, origin),
+                texto,
+            } => return self.abrir_ubicada(dir, ubicacion, origin, texto),
             Message::CarasListas(pedido, caras) => self.caras_listas(pedido, caras),
             Message::GenericasListas(genericas) => self.genericas_listas(genericas),
             Message::DelSistema { lang, reducir } => {

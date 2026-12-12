@@ -554,6 +554,7 @@ mod tests {
                 worktree: None,
             },
             origin: None,
+            texto: None,
         });
     }
 

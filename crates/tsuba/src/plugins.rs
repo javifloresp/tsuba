@@ -988,11 +988,12 @@ impl App {
                     (self.opener)(&url);
                 }
             }
-            // La carpeta se ubica en un hilo y la pestaña nace en su proyecto; sin carpeta, en la casa.
-            FromPlugin::OpenTab { cwd } => {
+            // La carpeta se ubica en un hilo y la pestaña nace en su proyecto; sin carpeta, en la casa. El texto solo se
+            // escribe en ella, sin Enter.
+            FromPlugin::OpenTab { cwd, text } => {
                 let abre = match cwd.or_else(|| self.home.clone()) {
-                    Some(dir) => self.abrir_en(dir),
-                    None => self.new_tab_in(None),
+                    Some(dir) => self.abrir_en(dir, text),
+                    None => self.new_tab_in(None, text),
                 };
                 // Con los ajustes al frente no se vería: la principal pasa al frente. Con el campo del token abierto,
                 // no: el resto de lo que se escribe caería en la shell.

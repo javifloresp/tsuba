@@ -1,5 +1,6 @@
 //! El tablero del taisho (docs/plugins.md, `taisho_card`): junta cada mando (mando.rs) con los avances de sus planes
-//! (avance.rs) y con lo que se sabe de los paneles, y dice quién más puede tomarlo.
+//! (avance.rs) y con lo que se sabe de los paneles, y dice quién más puede tomarlo. Un clic en él, o que nadie elija a
+//! tiempo, dice a quién se le pasa.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,11 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use tsuba_plugin::{Choice, FromPlugin, PaneRef, Relief, RunState, TaishoCard, TaishoPlan};
 
+use crate::Avances;
 use crate::avance::{Estado, MAX_FILE, MAX_TEXTO, Plan, archivos, corre, epoca};
 use crate::estado::{Agent, Panes};
 use crate::lineas::{Relaunches, read_upto};
-use crate::mando::{A, Mando};
+use crate::mando::{A, Eleccion, Mando};
 use crate::transcripcion::one_line;
 
 /// Dónde está cada carpeta que se miró para ofrecer el mando, por el `desde` de su oferta: se lee del disco una vez por
@@ -265,6 +267,115 @@ fn renglones(
     renglones
 }
 
+/// La capa de los clics del tablero, que dibuja la app.
+pub const CAPA: &str = "taisho";
+
+/// Con esta parte de su contexto libre, o más, le puede caer el mando a un agente sin que nadie lo elija.
+const MITAD: f32 = 0.5;
+
+/// El clic en el botón `relevo:<id del mando>:<nuevo | sesión>`: el mando, a quién se le pasa y, si es a uno nuevo, la
+/// pestaña que hay que abrir cuando la elección ya esté guardada. `None` si ya no vale: el mando no se ofrece, ya se
+/// eligió a alguien, o esa sesión no puede tomarlo ahora.
+pub fn clic(
+    button: &str,
+    avances: &Avances,
+    panes: &Panes,
+    relanzar: &Relaunches,
+    sitios: &mut Sitios,
+    ahora: u64,
+) -> Option<(String, Eleccion, Option<FromPlugin>)> {
+    let (id, a) = button.strip_prefix("relevo:")?.split_once(':')?;
+    let (_, m) = avances.mandos.iter().find(|(otro, _)| otro == id)?;
+    let relevo = m.relevo.as_ref()?;
+    // Después de «Nadie» el tablero sigue ofreciendo.
+    if avances.elegidos.get(id).is_some_and(|a| *a != A::Nadie) {
+        return None;
+    }
+    let (a, abre) = if a == "nuevo" {
+        let abre = FromPlugin::OpenTab {
+            cwd: Some(m.root.clone()),
+            text: Some(comando(id, &relevo.traspaso)),
+        };
+        (A::Nuevo, Some(abre))
+    } else {
+        libres(m, avances, panes, relanzar, sitios).find(|c| c.id == a)?;
+        (agente(a, avances, panes, relanzar)?, None)
+    };
+    let e = Eleccion {
+        desde: relevo.desde,
+        a,
+        at: ahora,
+    };
+    Some((id.to_owned(), e, abre))
+}
+
+/// A quién le toca el mando `id` si su oferta venció sin respuesta: al libre con más contexto, si tiene al menos la
+/// mitad, o a nadie. A uno nuevo no: su comando espera el Enter de alguien.
+pub fn vencido(
+    id: &str,
+    m: &Mando,
+    avances: &Avances,
+    panes: &Panes,
+    relanzar: &Relaunches,
+    sitios: &mut Sitios,
+    ahora: u64,
+) -> Option<Eleccion> {
+    let relevo = m.relevo.as_ref().filter(|r| r.vencido)?;
+    if avances.elegidos.contains_key(id) {
+        return None;
+    }
+    let a = libres(m, avances, panes, relanzar, sitios)
+        .next()
+        .filter(|c| c.free >= MITAD)
+        .and_then(|c| agente(&c.id, avances, panes, relanzar))
+        .unwrap_or(A::Nadie);
+    Some(Eleccion {
+        desde: relevo.desde,
+        a,
+        at: ahora,
+    })
+}
+
+/// Los candidatos de `m` que no están ocupados, primero el que tiene más contexto.
+fn libres(
+    m: &Mando,
+    avances: &Avances,
+    panes: &Panes,
+    relanzar: &Relaunches,
+    sitios: &mut Sitios,
+) -> impl Iterator<Item = Choice> {
+    let Avances {
+        planes,
+        mandos,
+        nombres,
+        ..
+    } = avances;
+    candidatos(m, mandos, planes, panes, relanzar, nombres, sitios)
+        .into_iter()
+        .filter(|c| !c.busy)
+}
+
+/// La sesión `session`, que corre en algún panel, como se guarda en una elección. Con el nombre de su sesión o ninguno:
+/// el de la carpeta, con el que sale en el tablero, no sirve para escribirle.
+fn agente(session: &str, avances: &Avances, panes: &Panes, relanzar: &Relaunches) -> Option<A> {
+    let pane = panes.refs().find(|p| corre(session, p, panes, relanzar))?;
+    Some(A::Agente {
+        session: session.to_owned(),
+        name: avances.nombres.get(session).cloned(),
+        dir: panes.dir(pane)?.to_path_buf(),
+    })
+}
+
+/// Lo que se deja escrito para que un Claude Code nuevo tome el mando `id`. Va entre comillas simples, con `'` escrita
+/// `'\''`: la shell lo lee como una sola palabra y no expande nada de la ruta.
+pub fn comando(id: &str, traspaso: &Path) -> String {
+    let dice = format!(
+        "Toma el mando {id} con el skill tsuba-taisho. Traspaso: {}",
+        traspaso.display()
+    );
+    format!("claude '{}'", dice.replace('\'', r"'\''"))
+}
+
 /// Lo que hay que decirle a la app para pasar de los tableros `antes` a los de `ahora`.
 pub fn cambios(
     antes: &BTreeMap<PaneRef, TaishoCard>,
@@ -443,6 +554,42 @@ mod tests {
                 &self.nombres,
                 &mut self.sitios,
             )
+        }
+
+        /// Lo que se leyó: el mando «kiosko», `m`, con `elegido` ya elegido.
+        fn lee(&self, m: &Mando, elegido: Option<A>) -> Avances {
+            Avances {
+                mandos: vec![de("kiosko", m.clone())],
+                elegidos: elegido
+                    .map(|a| ("kiosko".to_owned(), a))
+                    .into_iter()
+                    .collect(),
+                nombres: self.nombres.clone(),
+                ..Avances::default()
+            }
+        }
+
+        /// Lo que hace, en el segundo 950, un clic en `a` del tablero de `m`.
+        fn clic(
+            &mut self,
+            m: &Mando,
+            a: &str,
+            elegido: Option<A>,
+        ) -> Option<(String, Eleccion, Option<FromPlugin>)> {
+            let avances = self.lee(m, elegido);
+            let (panes, relanzar) = (&self.panes, &self.relanzar);
+            let button = format!("relevo:kiosko:{a}");
+            clic(&button, &avances, panes, relanzar, &mut self.sitios, 950)
+        }
+
+        /// A quién le toca la oferta de `m`, si ya venció.
+        fn vencido(&mut self, m: &Mando, elegido: Option<A>) -> Option<A> {
+            let avances = self.lee(m, elegido);
+            let (panes, relanzar) = (&self.panes, &self.relanzar);
+            let sitios = &mut self.sitios;
+            let e = vencido("kiosko", m, &avances, panes, relanzar, sitios, 950)?;
+            assert_eq!((e.desde, e.at), (900, 950));
+            Some(e.a)
         }
     }
 
@@ -852,6 +999,144 @@ mod tests {
             let relief = t["1-1"].relief.as_ref().unwrap();
             assert_eq!(relief.chosen.as_deref(), chosen, "{a:?}");
         }
+    }
+
+    #[test]
+    fn a_new_agent_opens_a_tab_with_the_command() {
+        let m = mando(Path::new("/Users/ana/Sites/kiosko-api"), &[]);
+        let (id, e, abre) = Mesa::default().clic(&m, "nuevo", None).unwrap();
+        assert_eq!(id, "kiosko");
+        let nuevo = Eleccion {
+            desde: 900,
+            a: A::Nuevo,
+            at: 950,
+        };
+        assert_eq!(e, nuevo);
+        assert_eq!(
+            abre,
+            Some(FromPlugin::OpenTab {
+                cwd: Some(m.root.clone()),
+                text: Some(comando("kiosko", Path::new("/r/kiosko.md"))),
+            })
+        );
+    }
+
+    #[test]
+    fn the_command_survives_odd_paths() {
+        assert_eq!(
+            comando("kiosko", Path::new("/a b/l'$x.md")),
+            r#"claude 'Toma el mando kiosko con el skill tsuba-taisho. Traspaso: /a b/l'\''$x.md'"#
+        );
+    }
+
+    #[test]
+    fn an_open_agent_gets_no_tab() {
+        let casa = Casa::new("ya-abierto");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", &obra, Some(0.8));
+        mesa.claude("1-2", "s-beto", &obra, Some(0.2));
+        mesa.claude("1-3", "s-caro", &obra.join("src"), Some(0.3));
+        mesa.nombres = BTreeMap::from([("s-beto".to_owned(), "recibos".to_owned())]);
+        let m = mando(&obra, &[]);
+        // El nombre es el de su sesión: sin uno no se inventa el de la carpeta, que SendMessage no conoce.
+        for (session, name, dir) in [
+            ("s-beto", Some("recibos".to_owned()), obra.clone()),
+            ("s-caro", None, obra.join("src")),
+        ] {
+            let (_, e, abre) = mesa.clic(&m, session, None).unwrap();
+            let a = A::Agente {
+                session: session.into(),
+                name,
+                dir,
+            };
+            assert_eq!((e.a, abre), (a, None));
+        }
+    }
+
+    #[test]
+    fn a_stale_choice_is_ignored() {
+        let casa = Casa::new("clic-viejo");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", &obra, Some(0.8));
+        mesa.claude("1-2", "s-beto", &obra, Some(0.2));
+        mesa.claude("1-3", "s-caro", &obra, Some(0.2));
+        let m = mando(&obra, &[]);
+        assert!(mesa.clic(&m, "s-beto", None).is_some());
+        // Se puso a trabajar, y el otro se cerró.
+        mesa.estado("1-2", RunState::Working);
+        mesa.dice(ToPlugin::PaneClosed { pane: "1-3".into() });
+        for session in ["s-beto", "s-caro", "s-nadie", "s-ana", ""] {
+            assert_eq!(mesa.clic(&m, session, None), None, "{session}");
+        }
+        // Ya no se ofrece, o no es un mando que se vea.
+        let avances = mesa.lee(&m, None);
+        for button in ["relevo:otro:nuevo", "relevo:kiosko", "kiosko:nuevo", ""] {
+            let (panes, relanzar) = (&mesa.panes, &mesa.relanzar);
+            let hace = clic(button, &avances, panes, relanzar, &mut mesa.sitios, 950);
+            assert_eq!(hace, None, "{button}");
+        }
+        let sin = Mando { relevo: None, ..m };
+        assert_eq!(mesa.clic(&sin, "nuevo", None), None);
+    }
+
+    #[test]
+    fn a_second_click_does_nothing() {
+        let casa = Casa::new("otro-clic");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-2", "s-beto", &obra, Some(0.2));
+        let m = mando(&obra, &[]);
+        let beto = mesa.clic(&m, "s-beto", None).unwrap().1.a;
+        for ya in [A::Nuevo, beto] {
+            assert_eq!(mesa.clic(&m, "nuevo", Some(ya.clone())), None);
+            assert_eq!(mesa.clic(&m, "s-beto", Some(ya)), None);
+        }
+    }
+
+    #[test]
+    fn a_click_after_nobody_still_counts() {
+        let casa = Casa::new("tras-nadie");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-2", "s-beto", &obra, Some(0.9));
+        let m = mando(&obra, &[]);
+        for a in ["nuevo", "s-beto"] {
+            assert!(mesa.clic(&m, a, Some(A::Nadie)).is_some(), "{a}");
+        }
+    }
+
+    #[test]
+    fn expired_goes_to_the_freest_with_half() {
+        let casa = Casa::new("vencido");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", &obra, Some(0.8));
+        mesa.claude("1-2", "s-beto", &obra, Some(0.45));
+        mesa.claude("1-3", "s-caro", &obra, Some(0.38));
+        mesa.claude("1-4", "s-dani", &obra, Some(0.05));
+        mesa.estado("1-4", RunState::Working);
+        let mut m = mando(&obra, &[]);
+        assert_eq!(mesa.vencido(&m, None), None, "todavía no vence");
+        m.relevo.as_mut().unwrap().vencido = true;
+        let caro = A::Agente {
+            session: "s-caro".into(),
+            name: None,
+            dir: obra.clone(),
+        };
+        assert_eq!(mesa.vencido(&m, None), Some(caro));
+        // Ya contestada, aunque sea con «Nadie», no se repite.
+        for ya in [A::Nuevo, A::Nadie] {
+            assert_eq!(mesa.vencido(&m, Some(ya)), None);
+        }
+        // El mejor de los libres no llega a la mitad.
+        mesa.claude("1-2", "s-beto", &obra, Some(0.6));
+        mesa.claude("1-3", "s-caro", &obra, Some(0.51));
+        assert_eq!(mesa.vencido(&m, None), Some(A::Nadie));
+        // Justo la mitad alcanza.
+        mesa.claude("1-3", "s-caro", &obra, Some(0.5));
+        assert!(matches!(mesa.vencido(&m, None), Some(A::Agente { .. })));
     }
 
     #[test]

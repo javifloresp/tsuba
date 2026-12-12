@@ -1558,7 +1558,10 @@ pub(crate) mod tests {
         let id = abierta(&mut app);
         let abre = |app: &mut App| {
             let antes = app.tabs.len();
-            let m = FromPlugin::OpenTab { cwd: None };
+            let m = FromPlugin::OpenTab {
+                cwd: None,
+                text: None,
+            };
             let hechas = acciones(app.update(Message::Plugin("agentes".into(), m)));
             assert_eq!(app.tabs.len(), antes + 1);
             hechas
@@ -1575,6 +1578,7 @@ pub(crate) mod tests {
         // Con carpeta, además de ubicarla en su hilo.
         let m = FromPlugin::OpenTab {
             cwd: Some("/no/existe".into()),
+            text: None,
         };
         assert_eq!(app.on_plugin("agentes".into(), m).units(), 2);
         // Con el campo del token abierto, no: el resto de lo que se escribe caería en la shell.

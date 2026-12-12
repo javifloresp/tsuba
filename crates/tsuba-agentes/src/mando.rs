@@ -125,7 +125,6 @@ pub fn eleccion(state_dir: &Path, id: &str) -> Option<Eleccion> {
 }
 
 /// Guarda la elección `e` del mando `id`, en lugar de la que hubiera: un clic después de «Nadie» también cuenta.
-#[cfg_attr(not(test), expect(dead_code, reason = "la escribe el tablero"))]
 pub fn elegir(state_dir: &Path, id: &str, e: &Eleccion) -> io::Result<()> {
     let candado = candado(state_dir)?;
     escribir(&state_dir.join(ELECCION), id, e)?;

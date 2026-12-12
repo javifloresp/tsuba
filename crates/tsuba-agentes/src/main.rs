@@ -49,7 +49,7 @@ use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
 use crate::estado::Panes;
 use crate::lineas::{Capture, Relaunches, Watcher};
-use crate::mando::{A, Mando};
+use crate::mando::{A, Eleccion, Mando};
 use crate::panel::Panel;
 use crate::permisos::{Asks, Concedidas};
 use crate::taisho::Sitios;
@@ -426,11 +426,12 @@ enum Pedido {
 /// app sin `bye`), y escribe sus respuestas en `out`. Los rollouts de Codex en `sessions` y las capturas de la línea de
 /// estado (en la carpeta de estado del `hello`) y las transcripciones de Claude Code se leen en otros hilos: este no
 /// espera al disco, salvo mientras un taisho ofrece el mando: entonces lee el `.git` de la carpeta de cada agente, una
-/// vez por oferta (`taisho::Sitios`). En otros hilos van también el consumo y «Uso», de `sessions` y de `projects` (la
-/// carpeta de las transcripciones), con los commits de cada proyecto, y el socket de los permisos, que lee `settings`
-/// (el `settings.json` de Claude Code) para saber si Raccoon también pregunta. Los avances de los planes, de la carpeta
-/// de estado y de la de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones. Y las secciones de los
-/// ajustes, de `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
+/// vez por oferta (`taisho::Sitios`), y guarda a quién se eligió (`elige`). En otros hilos van también el consumo y
+/// «Uso», de `sessions` y de `projects` (la carpeta de las transcripciones), con los commits de cada proyecto, y el
+/// socket de los permisos, que lee `settings` (el `settings.json` de Claude Code) para saber si Raccoon también pregunta.
+/// Los avances de los planes, de la carpeta de estado y de la de Raccoon, con los mandos, sus elecciones y los nombres
+/// de las sesiones. Y las secciones de los ajustes, de `rutas`; la de los permisos, además, cambia `settings` si se lo
+/// piden sus botones.
 fn run(
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
@@ -475,6 +476,9 @@ fn run(
     let mut dichas = BTreeMap::new();
     let mut dichos = BTreeMap::new();
     let mut sitios = Sitios::default();
+    // La carpeta de estado del `hello`, y la última elección que guardó este plugin en cada mando.
+    let mut estado = PathBuf::new();
+    let mut elecciones = BTreeMap::new();
     for got in rx {
         let now = SystemTime::now();
         let replies = match got {
@@ -483,6 +487,7 @@ fn run(
                 state_dir, lang, ..
             }) => {
                 eprintln!("agentes: carpeta de estado {}", state_dir.display());
+                estado.clone_from(&state_dir);
                 let lang = idioma::del_hello(&lang);
                 panes.lang = lang;
                 if let Some(tx) = captures_tx.take() {
@@ -551,6 +556,18 @@ fn run(
                     shortcuts: vec!["agent-panel".into(), "usage".into()],
                 }]
             }
+            Input::Msg(ToPlugin::Clicked { layer, button }) if layer == taisho::CAPA => {
+                let at = avance::epoca(now);
+                let clic = taisho::clic(&button, &avances, &panes, &relaunches, &mut sitios, at);
+                // La pestaña se abre solo si la elección quedó guardada.
+                clic.and_then(|(id, e, abre)| {
+                    elige(&estado, id, e, &mut elecciones, &mut avances)
+                        .then_some(abre)
+                        .flatten()
+                })
+                .into_iter()
+                .collect()
+            }
             Input::Msg(msg) => {
                 if let (ToPlugin::PaneOpened { pane, .. }, Some(opened)) = (&msg, &opened) {
                     let _ = opened.send(pane.clone());
@@ -582,7 +599,7 @@ fn run(
                             && dir.is_dir()
                         {
                             let cwd = Some(dir.to_path_buf());
-                            out.push(FromPlugin::OpenTab { cwd });
+                            out.push(FromPlugin::OpenTab { cwd, text: None });
                         }
                         match button.as_str() {
                             INSTALAR | QUITAR | COPIAR if id == Some(ajustes_permisos::ID) => {
@@ -666,6 +683,16 @@ fn run(
             Input::Section(section) => vec![section],
             Input::Avance(nuevos) => {
                 avances = nuevos;
+                recordar(&mut avances, &elecciones);
+                let at = avance::epoca(now);
+                // Una que no se pueda guardar la cierra sola `--relevo`.
+                for (id, m) in avances.mandos.clone() {
+                    let sitios = &mut sitios;
+                    let e = taisho::vencido(&id, &m, &avances, &panes, &relaunches, sitios, at);
+                    if let Some(e) = e {
+                        elige(&estado, id, e, &mut elecciones, &mut avances);
+                    }
+                }
                 Vec::new()
             }
         };
@@ -898,6 +925,34 @@ fn leer_avances(
     }
 }
 
+/// Guarda la elección `e` del mando `id` en la carpeta `estado` y la recuerda en `elecciones` y en `avances`. `false` si
+/// no se pudo guardar: entonces no se recuerda nada.
+fn elige(
+    estado: &Path,
+    id: String,
+    e: Eleccion,
+    elecciones: &mut BTreeMap<String, Eleccion>,
+    avances: &mut Avances,
+) -> bool {
+    if let Err(err) = mando::elegir(estado, &id, &e) {
+        eprintln!("agentes: no pude guardar a quién se le pasa el mando «{id}»: {err}");
+        return false;
+    }
+    elecciones.insert(id, e);
+    recordar(avances, elecciones);
+    true
+}
+
+/// Lo último que eligió este plugin gana a lo que se leyó, si es de la oferta de ahora: el hilo que lee los archivos
+/// pudo leerlos antes de que se guardara.
+fn recordar(avances: &mut Avances, elecciones: &BTreeMap<String, Eleccion>) {
+    for (id, m) in &avances.mandos {
+        if let Some((_, e)) = mando::respuesta(m, elecciones.get(id)) {
+            avances.elegidos.insert(id.clone(), e.a.clone());
+        }
+    }
+}
+
 /// Cada conexión al socket de los avances es un aviso de que hay algo nuevo en la carpeta. No se lee nada de ella.
 fn listen_plans(listener: &UnixListener, toques: &Sender<()>) {
     for conn in listener.incoming() {
@@ -1002,7 +1057,7 @@ mod tests {
     use std::io::Cursor;
     use std::thread::JoinHandle;
 
-    use tsuba_plugin::{FromPlugin, RunState, ToPlugin, VERSION, decode, encode};
+    use tsuba_plugin::{FromPlugin, RunState, TaishoCard, ToPlugin, VERSION, decode, encode};
 
     use super::*;
 
@@ -1315,7 +1370,6 @@ mod tests {
 
     #[test]
     fn a_choice_counts_only_for_its_offer() {
-        use crate::mando::Eleccion;
         use crate::transcripcion::tests::scratch;
 
         let dir = scratch("eleccion-de-su-oferta");
@@ -1373,6 +1427,8 @@ mod tests {
             pane: pane.clone(),
             cwd: None,
         });
+        // Ya arrancó: una captura de antes no se lee.
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
         let mut tablero = || loop {
             match heard.next(Duration::from_secs(10)) {
                 Some(FromPlugin::TaishoCard { pane, card }) => return (pane, card),
@@ -1394,6 +1450,208 @@ mod tests {
         assert_eq!(tablero(), (pane, None));
         send(ToPlugin::Bye);
         plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// El plugin con el mando «kiosko» de la sesión «s-1» en el panel «4127-9», ofrecido y, con `vencido`, sin que
+    /// nadie eligiera a tiempo. Ya mandó su tablero, que va al final.
+    fn con_relevo(
+        name: &str,
+        vencido: bool,
+    ) -> (
+        PathBuf,
+        io::PipeWriter,
+        Heard,
+        JoinHandle<io::Result<()>>,
+        TaishoCard,
+    ) {
+        let dir = crate::transcripcion::tests::scratch(name);
+        let estado = dir.join("estado");
+        guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
+        if vencido {
+            let mut m = mando::leer(&estado, "kiosko").unwrap();
+            m.relevo.as_mut().unwrap().vencido = true;
+            let path = estado.join(mando::DIR).join("kiosko.json");
+            fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        let rutas = Rutas {
+            home: Some(dir.join("casa")),
+            ..Rutas::default()
+        };
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            let input = BufReader::new(input);
+            run(input, Lines(out), None, None, None, rutas)
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        for m in [
+            ToPlugin::Hello {
+                version: VERSION,
+                state_dir: estado.clone(),
+                lang: "es".into(),
+            },
+            ToPlugin::PaneOpened {
+                pane: "4127-9".into(),
+                cwd: None,
+            },
+        ] {
+            app.write_all(encode(&m).as_bytes()).unwrap();
+        }
+        // Ya arrancó: una captura de antes no se lee.
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        let mut captura = lineas::parse(br#"{"session_id":"s-1"}"#).unwrap();
+        captura.pane = Some("4127-9".into());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+        let card = tablero(&mut heard);
+        (estado, app, heard, plugin, card)
+    }
+
+    /// El siguiente tablero que manda el plugin. Antes no abre ninguna pestaña.
+    fn tablero(heard: &mut Heard) -> TaishoCard {
+        loop {
+            match heard.next(PLAZO).expect("un tablero") {
+                FromPlugin::TaishoCard { card, .. } => return *card.expect("con algo"),
+                m => assert!(!matches!(m, FromPlugin::OpenTab { .. }), "{m:?}"),
+            }
+        }
+    }
+
+    /// Clics en el tablero, en estos botones, de una vez.
+    fn toca_tablero(app: &mut impl Write, buttons: &[&str]) {
+        let clics = buttons.iter().map(|b| {
+            encode(&ToPlugin::Clicked {
+                layer: "taisho".into(),
+                button: (*b).into(),
+            })
+        });
+        app.write_all(clics.collect::<String>().as_bytes()).unwrap();
+    }
+
+    /// Cierra el plugin y da las pestañas que abrió en lo que no se había leído.
+    fn pestanas(
+        app: impl Write,
+        mut heard: Heard,
+        plugin: JoinHandle<io::Result<()>>,
+    ) -> Vec<FromPlugin> {
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        std::iter::from_fn(|| heard.next(PLAZO))
+            .filter(|m| matches!(m, FromPlugin::OpenTab { .. }))
+            .collect()
+    }
+
+    /// La que abre «Agente nuevo» en el mando de `guarda_mando`.
+    fn la_del_nuevo() -> FromPlugin {
+        FromPlugin::OpenTab {
+            cwd: Some("/r/kiosko-api".into()),
+            text: Some(taisho::comando("kiosko", Path::new("/r/kiosko.md"))),
+        }
+    }
+
+    #[test]
+    fn a_click_is_saved_and_opens_one_tab() {
+        let (estado, mut app, mut heard, plugin, card) = con_relevo("clic-nuevo", false);
+        assert_eq!(card.relief.unwrap().chosen, None);
+        // El de otra capa no es suyo, y el segundo clic llega antes de que se vea el primero.
+        let otra = ToPlugin::Clicked {
+            layer: "otra".into(),
+            button: "relevo:kiosko:nuevo".into(),
+        };
+        app.write_all(encode(&otra).as_bytes()).unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nadie", "relevo:kiosko:nuevo"]);
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        let abre = std::iter::from_fn(|| heard.next(PLAZO))
+            .find(|m| matches!(m, FromPlugin::OpenTab { .. }));
+        assert_eq!(abre, Some(la_del_nuevo()));
+        // Cuando se abre la pestaña, ya está guardada, y el tablero lo dice enseguida.
+        let m = mando::leer(&estado, "kiosko").unwrap();
+        let e = mando::eleccion(&estado, "kiosko").expect("guardada");
+        assert_eq!((e.a, e.desde), (A::Nuevo, m.relevo.unwrap().desde));
+        let relief = tablero(&mut heard).relief.unwrap();
+        assert_eq!(relief.chosen.as_deref(), Some(""));
+        assert_eq!(pestanas(app, heard, plugin), []);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn an_expired_offer_without_anyone_says_nobody() {
+        let (estado, mut app, heard, plugin, _) = con_relevo("vencido-sin-nadie", true);
+        // El tablero ya salió: la oferta ya se contestó, y sigue en pie.
+        let e = mando::eleccion(&estado, "kiosko").expect("contestada");
+        assert_eq!(e.a, A::Nadie);
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo", "relevo:kiosko:nuevo"]);
+        assert_eq!(pestanas(app, heard, plugin), [la_del_nuevo()]);
+        assert_eq!(mando::eleccion(&estado, "kiosko").unwrap().a, A::Nuevo);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn a_choice_that_is_not_saved_opens_nothing() {
+        let (estado, mut app, mut heard, plugin, _) = con_relevo("sin-guardar", false);
+        // Donde va la carpeta de las elecciones hay un archivo.
+        let carpeta = estado.join(mando::ELECCION);
+        fs::write(&carpeta, "").unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        // Contesta en orden: con la marca de lo que sigue, ya pasó por el clic.
+        let trabaja = ToPlugin::ProgramStatus {
+            pane: "4127-9".into(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state: RunState::Working,
+            kind: tsuba_plugin::BlockedKind::None,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        };
+        app.write_all(encode(&trabaja).as_bytes()).unwrap();
+        loop {
+            match heard.next(PLAZO).expect("la marca") {
+                FromPlugin::Badge { .. } => break,
+                FromPlugin::OpenTab { .. } => panic!("no se guardó"),
+                FromPlugin::TaishoCard { card, .. } => {
+                    assert_eq!(card.unwrap().relief.unwrap().chosen, None);
+                }
+                _ => {}
+            }
+        }
+        // No se recordó: el siguiente clic sí cuenta.
+        fs::remove_file(&carpeta).unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        assert_eq!(pestanas(app, heard, plugin), [la_del_nuevo()]);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn the_last_choice_wins_over_what_was_read() {
+        let dir = crate::transcripcion::tests::scratch("eleccion-recordada");
+        guarda_mando(&dir, "kiosko", "s-1", "uno", SystemTime::now());
+        let mandos = mando::todos(&dir);
+        let desde = mandos[0].1.relevo.as_ref().unwrap().desde;
+        // Lo que se leyó antes de que se guardara: nada, o un «Nadie».
+        for leido in [None, Some(A::Nadie)] {
+            for (de, queda) in [(desde, Some(A::Nuevo)), (desde - 60, leido.clone())] {
+                let mut avances = Avances {
+                    mandos: mandos.clone(),
+                    elegidos: leido
+                        .clone()
+                        .map(|a| ("kiosko".into(), a))
+                        .into_iter()
+                        .collect(),
+                    ..Avances::default()
+                };
+                let e = Eleccion {
+                    desde: de,
+                    a: A::Nuevo,
+                    at: de,
+                };
+                recordar(&mut avances, &BTreeMap::from([("kiosko".to_owned(), e)]));
+                assert_eq!(avances.elegidos.get("kiosko"), queda.as_ref());
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1932,7 +2190,8 @@ mod tests {
             assert_eq!(
                 heard.next(PLAZO),
                 Some(FromPlugin::OpenTab {
-                    cwd: Some(dir.join(id))
+                    cwd: Some(dir.join(id)),
+                    text: None,
                 })
             );
         }
@@ -1979,7 +2238,8 @@ mod tests {
         fs::create_dir(&claude).unwrap();
         abrir_y_releer();
         let cwd = Some(claude);
-        assert_eq!(heard.next(PLAZO), Some(FromPlugin::OpenTab { cwd }));
+        let abre = FromPlugin::OpenTab { cwd, text: None };
+        assert_eq!(heard.next(PLAZO), Some(abre));
         assert_eq!(off(&mut heard), None);
         drop(app);
         plugin.join().unwrap().unwrap();
