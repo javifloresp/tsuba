@@ -25,6 +25,7 @@ use crate::look::{self, DISPLAY_FONT, UI_FONT, UI_SIZE};
 use crate::panel_vista::{cortado, placa_estilo};
 use crate::salir::AlVolver;
 use crate::status::desde;
+use crate::taisho_vista::llave;
 
 // Las medidas del boceto.
 
@@ -185,12 +186,16 @@ impl App {
         }
     }
 
-    /// Esconde la tarjeta del plan a la vista; escondida, cerrada o sin lugar, la trae completa.
+    /// Esconde el tablero o la tarjeta del plan de la pestaña; escondido, cerrado o sin lugar, lo trae completo.
     pub(crate) fn alternar_plan(&mut self) {
-        let Some(id) = self.plan_a_la_vista().map(|card| card.id.clone()) else {
+        let (id, se_ve) = if let Some(card) = self.taisho_a_la_vista() {
+            (llave(card), self.tamano_del_tablero().is_some())
+        } else if let Some(card) = self.plan_a_la_vista() {
+            (card.id.clone(), self.forma_del_plan().is_some())
+        } else {
             return;
         };
-        let otra = if self.forma_del_plan().is_some() {
+        let otra = if se_ve {
             Vista::Pastilla
         } else {
             Vista::Completa

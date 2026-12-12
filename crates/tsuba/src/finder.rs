@@ -266,7 +266,7 @@ impl App {
         let hay = |action: &Action| match action {
             Action::GithubPrs => self.con_github("github-prs"),
             Action::GithubIssues => self.con_github("github-issues"),
-            Action::Plan => self.plan_a_la_vista().is_some(),
+            Action::Plan => self.taisho_a_la_vista().is_some() || self.plan_a_la_vista().is_some(),
             _ => true,
         };
         entries.extend(ACTIONS.into_iter().filter(hay).map(|action| Entry {
@@ -576,6 +576,14 @@ pub(crate) mod tests {
         assert!(!ofrece(&app));
         llega(&mut app, 100, Some(plan_7()));
         assert!(ofrece(&app));
+        // Un tablero del taisho también, con su plan o sin él.
+        use crate::taisho_vista::tests::{al_mando, llega as llega_tablero};
+        llega_tablero(&mut app, 100, Some(al_mando()));
+        assert!(ofrece(&app));
+        llega(&mut app, 100, None);
+        assert!(ofrece(&app));
+        llega_tablero(&mut app, 100, None);
+        assert!(!ofrece(&app));
     }
 
     #[test]

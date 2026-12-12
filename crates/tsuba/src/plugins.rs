@@ -1057,7 +1057,10 @@ impl App {
             FromPlugin::TaishoCard { pane, card } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match card {
-                        Some(card) => _ = self.taishos.insert(id, (name, *card)),
+                        Some(card) => {
+                            self.revisar_relevo(&card);
+                            self.taishos.insert(id, (name, *card));
+                        }
                         None => _ = self.taishos.remove(&id),
                     }
                 }

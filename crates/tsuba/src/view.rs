@@ -99,9 +99,13 @@ impl App {
             os: self.os,
         };
         let header = self.chrome.header;
+        // El tablero del taisho o la tarjeta del plan del agente, bajo todo lo que se abra y bajo el pie, que su sombra
+        // oscurecería. Su lugar es uno y fijo, con un hueco si no se ve ninguno, por lo mismo que el del aviso.
+        let tarjeta = self.taisho_view().or_else(|| self.plan_view());
         let frame = stack![
             canvas(plate).width(Fill).height(Fill),
             self.panes_view(),
+            tarjeta.unwrap_or_else(|| space().into()),
             // El riel y el pie van pegados a las orillas de la ventana, no en el lugar que dice `chrome`: al arrastrar
             // el borde, iced dibuja esta vista en el tamaño nuevo antes de que llegue `Resized`, y con un lugar fijo
             // irían siempre un cuadro atrás.
@@ -129,10 +133,6 @@ impl App {
             }))
             .position(Point::new(header.x, header.y)),
         ];
-        // El tablero del taisho o la tarjeta del plan del agente, bajo todo lo que se abra. Su lugar es uno y fijo, con
-        // un hueco si no se ve ninguno, por lo mismo que el del aviso.
-        let tarjeta = self.taisho_view().or_else(|| self.plan_view());
-        let frame = frame.push(tarjeta.unwrap_or_else(|| space().into()));
         // El aviso al volver, bajo las capas: una hoja que se abra queda encima de él. Si no hay, un hueco en su lugar:
         // se va solo, y sin él las capas cambiarían de lugar y su campo perdería el foco (iced lo guarda por posición).
         let frame = frame.push(self.aviso_view().unwrap_or_else(|| space().into()));
@@ -213,7 +213,7 @@ impl App {
     }
 
     /// Lo que se ve en la barra de abajo: lo del panel con foco.
-    fn pie(&self) -> Pie<'_> {
+    pub(crate) fn pie(&self) -> Pie<'_> {
         Pie {
             carpeta: self
                 .tabs
@@ -222,6 +222,9 @@ impl App {
             rama: self.branch.name(),
             fields: self.footer_fields(),
             plan: self.plan_en_la_barra(),
+            taisho: self
+                .taisho_en_la_barra()
+                .map(|(panel, card)| (card, self.ultima(panel, card))),
             notice: self.notice_text(),
             clock: &self.clock,
             hora: self.hora,

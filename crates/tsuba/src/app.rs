@@ -334,6 +334,10 @@ pub enum Message {
     IrAlAgente(PaneRef),
     /// Cómo se ve el plan, o el tablero, de este id, en todas sus pestañas.
     VistaDePlan(String, Vista),
+    /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
+    RelevoElegir(String, String),
+    /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
+    PasarElMando(String),
     /// Pasó `panel_proyecto::RELEER` con el panel fijo: se vuelve a leer.
     PanelReleer,
     /// Un clic en el worktree con este lugar en el panel fijo: va a su pestaña o abre una ahí, como en el cajón.
@@ -628,6 +632,8 @@ pub struct App {
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
+    /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
+    pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
@@ -822,6 +828,7 @@ impl App {
             planes: HashMap::new(),
             taishos: HashMap::new(),
             vistas_de_plan: HashMap::new(),
+            relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
             paneles: HashMap::new(),
@@ -1146,6 +1153,8 @@ impl App {
             Message::DejarDeAsomar => self.dejar_de_asomar(),
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
+            Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
+            Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),
             Message::PanelLeido(pedido, id, leido) => self.panel_leido(pedido, &id, leido),
             Message::IrAlPanel(pane) => self.ir_al_panel(pane),

@@ -223,6 +223,16 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Esperando a {agente}.",
         "Waiting for {agente}.",
     ),
+    // La lista del relevo. `{n}` es el contexto que tiene libre un agente.
+    (
+        "a-quien-el-mando",
+        "¿A quién le paso el mando?",
+        "Who takes command?",
+    ),
+    ("agente-nuevo", "Agente nuevo", "New agent"),
+    ("n-libre", "{n} % libre", "{n}% free"),
+    ("trabajando", "trabajando", "working"),
+    ("pasar-el-mando", "Pasar el mando", "Hand over command"),
     (
         "tomo-el-mando-hace",
         "Tomó el mando hace {t}.",
