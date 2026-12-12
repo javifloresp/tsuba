@@ -31,7 +31,7 @@ use crate::plan_vista::{self, NODO, Vista, hechas, listo, punto};
 use crate::rail::{Glyph, boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
-use crate::taisho_vista::{self, cuantos, llave, poco, queda, van};
+use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
 
 /// Lo que se ve si la hora local no se puede saber.
 const NO_CLOCK: &str = "--:--";
@@ -700,8 +700,10 @@ struct Pastilla {
     asoma: String,
     /// Lo que mide su punto.
     lado: f32,
-    /// El color del punto; `None` es ámbar, y entonces también la letra y el borde.
-    tono: Option<Color>,
+    /// El color del punto, si nada espera a la persona.
+    tono: Color,
+    /// Algo espera a la persona o queda poco contexto: toda en ámbar.
+    ambar: bool,
 }
 
 impl Pastilla {
@@ -717,15 +719,18 @@ impl Pastilla {
             dice: dice_el_plan(card, lang),
             asoma: asoma_del_plan(card),
             lado: PLAN_PUNTO,
-            tono: card.stuck.is_none().then_some(tono),
+            tono,
+            ambar: card.stuck.is_some(),
         }
     }
 
     /// La del tablero `card`, con su última línea: cuántos planes y cómo van o, si le queda poco contexto, cuánto. En
-    /// ámbar, por eso o porque algo espera a la persona.
+    /// ámbar, por eso o porque algo espera a la persona, también su respuesta a quién pasarle el mando.
     fn del_tablero(card: &TaishoCard, ultima: &str, lang: &str) -> Pastilla {
         let poco = card.ctx.filter(|ctx| poco(*ctx));
-        let espera = card.stuck.is_some() || card.plans.iter().any(|p| p.stuck.is_some());
+        let espera = card.stuck.is_some()
+            || oferta(card).is_some()
+            || card.plans.iter().any(|p| p.stuck.is_some());
         Pastilla {
             id: llave(card),
             kanji: taisho_vista::KANJI,
@@ -735,18 +740,18 @@ impl Pastilla {
             ),
             asoma: ultima.to_owned(),
             lado: NODO,
-            tono: (poco.is_none() && !espera).then(look::oxido),
+            tono: look::oxido(),
+            ambar: poco.is_some() || espera,
         }
     }
 
     /// De `w` px: un clic trae completo lo que esconde.
     fn vista<'a>(self, w: f32) -> Element<'a, Message> {
-        let (tono, letra, borde) = match self.tono {
-            Some(tono) => (tono, look::tinta(), look::linea_fuerte()),
-            None => {
-                let ambar = look::ambar();
-                (ambar, ambar, fade(ambar, PLAN_BORDE))
-            }
+        let (tono, letra, borde) = if self.ambar {
+            let ambar = look::ambar();
+            (ambar, ambar, fade(ambar, PLAN_BORDE))
+        } else {
+            (self.tono, look::tinta(), look::linea_fuerte())
         };
         let dentro = row![
             punto(self.lado, tono),
@@ -1144,6 +1149,10 @@ mod tests {
         assert_eq!(asoma_del_plan(&plan), "T8 · La ventana de ajustes");
         plan.current = None;
         assert_eq!(asoma_del_plan(&plan), "GitHub, nativo");
+        // La de un tablero dice su última línea, entera.
+        let ultima = "Corte de caja te espera hace 6 min.";
+        let pastilla = Pastilla::del_tablero(&al_mando(), ultima, "es");
+        assert_eq!(pastilla.asoma, ultima);
     }
 
     /// `fields` con el plan del boceto en su pastilla.
@@ -1347,10 +1356,21 @@ mod tests {
 
     #[test]
     fn the_pill_is_amber_if_something_waits() {
-        // El taisho o uno de sus planes: el texto no cambia.
+        // El taisho, uno de sus planes o la respuesta a su oferta: el texto no cambia.
         let mut el = al_mando();
         el.stuck = el.plans[1].stuck.take();
-        for card in [al_mando(), el] {
+        let mut ofrece = al_mando();
+        ofrece.plans[1].stuck = None;
+        ofrece.relief = Some(tsuba_plugin::Relief {
+            choices: Vec::new(),
+            chosen: None,
+        });
+        let mut contestada = ofrece.clone();
+        contestada.relief.as_mut().unwrap().chosen = Some(String::new());
+        let (texto, [punto, ..]) = pastilla_de(&contestada);
+        assert_eq!(texto, "3 planes · 17/23");
+        assert!(es_de(punto, look::oxido()), "{punto:?}");
+        for card in [al_mando(), el, ofrece] {
             let (texto, [punto, letra, borde]) = pastilla_de(&card);
             assert_eq!(texto, "3 planes · 17/23");
             assert!(es_de(punto, look::ambar()), "{punto:?}");

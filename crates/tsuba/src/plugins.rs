@@ -1057,12 +1057,10 @@ impl App {
             FromPlugin::TaishoCard { pane, card } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match card {
-                        Some(card) => {
-                            self.revisar_relevo(&card);
-                            self.taishos.insert(id, (name, *card));
-                        }
+                        Some(card) => _ = self.taishos.insert(id, (name, *card)),
                         None => _ = self.taishos.remove(&id),
                     }
+                    self.revisar_relevos();
                 }
             }
             FromPlugin::Relaunch { pane, command } => {
@@ -1098,6 +1096,7 @@ impl App {
         self.badges.retain(|_, (by, _)| by != name);
         self.planes.retain(|_, (by, _)| by != name);
         self.taishos.retain(|_, (by, _)| by != name);
+        self.revisar_relevos();
         for campos in self.fields.values_mut() {
             campos.poner(name.to_owned(), Vec::new());
         }
@@ -1199,6 +1198,7 @@ impl App {
         self.badges.remove(&id);
         self.planes.remove(&id);
         self.taishos.remove(&id);
+        self.revisar_relevos();
         self.fields.remove(&id);
         self.told.remove(&id);
         self.al_volver.remove(&id);

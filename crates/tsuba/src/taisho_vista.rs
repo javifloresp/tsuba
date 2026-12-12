@@ -147,12 +147,14 @@ impl App {
         }
     }
 
-    /// Llegó `card`: si a quien se eligió ya no se le puede pasar el mando, se olvida. Aunque vuelva, no se elige solo:
-    /// la persona ya pudo leer «Agente nuevo».
-    pub(crate) fn revisar_relevo(&mut self, card: &TaishoCard) {
-        if !se_ofrece(card, self.elegido(card)) {
-            self.relevo_elegido.remove(&card.id);
-        }
+    /// Cambiaron los tableros: si uno se fue, o a quien se eligió en él ya no se le puede pasar el mando, se olvida a
+    /// quién se eligió. Aunque vuelva, no se elige solo: la persona ya pudo leer «Agente nuevo».
+    pub(crate) fn revisar_relevos(&mut self) {
+        let taishos = &self.taishos;
+        self.relevo_elegido.retain(|id, opcion| {
+            let mut cards = taishos.values().map(|(_, card)| card);
+            cards.any(|card| card.id == *id && se_ofrece(card, opcion))
+        });
     }
 
     /// «Pasar el mando» del tablero `id`: va al plugin que lo mandó. No apaga el botón: si el plugin no hace caso,
@@ -297,7 +299,7 @@ impl App {
 }
 
 /// El relevo de `card`, mientras espera que la persona elija.
-fn oferta(card: &TaishoCard) -> Option<&Relief> {
+pub(crate) fn oferta(card: &TaishoCard) -> Option<&Relief> {
     card.relief.as_ref().filter(|r| r.chosen.is_none())
 }
 
@@ -325,25 +327,30 @@ fn alto(filas: usize, relevo: Option<&Relief>) -> f32 {
     CABECERA_H + CTX_TOP + VALOR + CTX_BOTTOM + filas as f32 * FILA_H + abajo + 2.0
 }
 
-/// Los planes que se ven en `libre` px de alto; `None` si el tablero no cabe. Son los primeros `FILAS`; con la lista
-/// del relevo se ven menos antes que irse a la barra, donde no se podría pasar el mando, y los que esperan a la persona
-/// son los últimos en esconderse.
+/// Los planes que se ven en `libre` px de alto, en su orden; `None` si el tablero no cabe. Son los primeros `FILAS`.
+/// Con la lista del relevo se ven menos antes que irse a la barra, donde no se podría pasar el mando; y como entonces
+/// ninguna línea dice quién espera a la persona, esos son los últimos en esconderse.
 fn caben(card: &TaishoCard, libre: f32) -> Option<Vec<&TaishoPlan>> {
     let relevo = oferta(card);
     // Con más de los que caben, el renglón que dice cuántos faltan.
     let todas = card.plans.len().min(FILAS + 1);
-    if alto(todas, relevo) <= libre {
-        return Some(card.plans.iter().take(FILAS).collect());
+    let n = if alto(todas, relevo) <= libre {
+        FILAS
+    } else {
+        let filas = (libre - alto(0, Some(relevo?))) / FILA_H;
+        if filas < 1.0 {
+            return None;
+        }
+        // Uno de los renglones es el que dice cuántos faltan.
+        filas as usize - 1
+    };
+    let mut planes: Vec<(usize, &TaishoPlan)> = card.plans.iter().enumerate().collect();
+    if relevo.is_some() {
+        planes.sort_by_key(|(_, plan)| plan.stuck.is_none());
     }
-    let filas = ((libre - alto(0, relevo)) / FILA_H).floor();
-    if relevo.is_none() || filas < 1.0 {
-        return None;
-    }
-    let mut quedan: Vec<(usize, &TaishoPlan)> = card.plans.iter().enumerate().collect();
-    quedan.sort_by_key(|(_, plan)| plan.stuck.is_none());
-    quedan.truncate(filas as usize - 1);
-    quedan.sort_by_key(|(i, _)| *i);
-    Some(quedan.into_iter().map(|(_, plan)| plan).collect())
+    planes.truncate(n);
+    planes.sort_by_key(|(i, _)| *i);
+    Some(planes.into_iter().map(|(_, plan)| plan).collect())
 }
 
 /// Cuántos planes lleva: «3 planes».
@@ -689,6 +696,13 @@ pub(crate) mod tests {
                 un_plan("Corte de caja", 7, 9, Some(8)),
                 un_plan("Impresora", 8, 8, None),
             ],
+            ..al_mando()
+        }
+    }
+
+    fn al_mando_de(id: &str) -> TaishoCard {
+        TaishoCard {
+            id: id.into(),
             ..al_mando()
         }
     }
@@ -1204,6 +1218,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_choice_goes_away_with_its_board() {
+        type SeVa = (&'static str, fn(&mut App));
+        let se_van: [SeVa; 4] = [
+            ("sin tarjeta", |app| llega(app, 101, None)),
+            ("el plugin se apagó", |app| {
+                app.plugin_off("agentes", "agentes se apagó".into());
+            }),
+            ("otro mando en su panel", |app| {
+                llega(app, 101, Some(al_mando_de("otro")));
+            }),
+            ("el panel se cerró", |app| app.pane_closed(101)),
+        ];
+        for (que, se_va) in se_van {
+            let mut app = mesa(2, VENTANA);
+            let _ = app.update(Message::SelectTab(1));
+            llega(&mut app, 101, Some(el_relevo()));
+            clic(&mut app, "claude · docs");
+            // El de otro panel que se va no lo toca.
+            llega(&mut app, 100, Some(al_mando_de("ajeno")));
+            llega(&mut app, 100, None);
+            assert_eq!(elegido(&app), "claude · docs", "{que}");
+            se_va(&mut app);
+            assert!(app.relevo_elegido.is_empty(), "{que}");
+            llega(&mut app, 101, Some(el_relevo()));
+            assert_eq!(elegido(&app), "Agente nuevo", "{que}");
+        }
+    }
+
+    #[test]
     fn passing_the_command_tells_the_plugin() {
         let mut app = con(el_relevo());
         // Otro plugin tiene su tablero en la misma pestaña.
@@ -1270,11 +1313,11 @@ pub(crate) mod tests {
             Some(planes.join(", "))
         };
         let con = |renglones: f32| ve(&card, sin + renglones * 32.0);
-        // Con lugar, los seis de siempre.
-        let seis = "plan 1, plan 2, plan 3, plan 4, plan 5, plan 6, y 2 más";
+        // Los que esperan son los últimos en esconderse, aunque vayan al final y haya lugar: ninguna línea dice quién
+        // espera. Todos guardan su orden.
+        let seis = "plan 1, plan 2, plan 3, plan 4, plan 5, plan 8, y 2 más";
         assert_eq!(con(9.0).as_deref(), Some(seis));
         assert_eq!(con(7.0).as_deref(), Some(seis));
-        // Sin él, los que esperan son los últimos en esconderse, aunque vayan al final, y todos guardan su orden.
         let cinco = "plan 1, plan 2, plan 3, plan 4, plan 8, y 3 más";
         assert_eq!(con(6.0).as_deref(), Some(cinco));
         let tres = "plan 1, plan 4, plan 8, y 5 más";
@@ -1283,7 +1326,8 @@ pub(crate) mod tests {
         assert_eq!(con(2.0).as_deref(), Some("plan 4, y 7 más"));
         assert_eq!(con(1.0).as_deref(), Some("y 8 más"));
         assert_eq!(con(0.9), None);
-        // Sin la lista no se encoge: el que no cabe va a la barra.
+        // Sin la lista, los seis primeros, y no se encoge: el que no cabe va a la barra.
+        let seis = "plan 1, plan 2, plan 3, plan 4, plan 5, plan 6, y 2 más";
         let mut sin_lista = card.clone();
         sin_lista.relief = None;
         assert_eq!(ve(&sin_lista, 488.0), None);
@@ -1726,7 +1770,8 @@ pub(crate) mod tests {
 
     /// Guarda la orilla derecha de la ventana en PNG en la ruta de `TSUBA_TAISHO_PNG`, a 2x, para compararla a ojo con
     /// el boceto: `TSUBA_TAISHO_PNG=tablero.png cargo test -p tsuba paints_the_board -- --ignored`. `TSUBA_TAISHO_CASO`
-    /// elige cuál: `al-mando`, el de fábrica, `paso`, `relevo`, `pastilla` o `pastilla-poco`.
+    /// elige cuál: `al-mando`, el de fábrica, `paso`, `relevo`, `pastilla`,
+    /// `pastilla-poco` o `pastilla-espera`.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
     fn paints_the_board() {
@@ -1739,12 +1784,13 @@ pub(crate) mod tests {
             "paso" => (el_mando_paso(), 400.0),
             "relevo" => (el_relevo(), 560.0),
             "pastilla" => (al_mando(), 180.0),
+            "pastilla-espera" => (al_mando(), 180.0),
             "pastilla-poco" => (el_relevo(), 180.0),
             _ => (al_mando(), 400.0),
         };
         let ventana = Size::new(1200.0, alto);
         let mut app = mesa(1, ventana);
-        if caso.starts_with("pastilla") {
+        if caso == "pastilla" {
             // En el boceto va en óxido: nada espera.
             card.plans[1].stuck = None;
         }
