@@ -1,4 +1,4 @@
-//! Los grabados del panel del proyecto (spec principal 6.6, «Qué grabado lleva cada proyecto»): doce grabados de línea,
+//! Los grabados del panel del proyecto (spec principal 6.6, «Qué grabado lleva cada proyecto»): trece grabados de línea,
 //! una sola tinta sobre transparente, que se pintan con la del tema (`Grabado::handle_en`). Están hechos con obras de
 //! dominio público del Met y con imágenes que Javier generó con Gemini (`assets/arte/FUENTES.md`). Cada proyecto lleva
 //! el que se eligió en «Nombre y cara» o, en «Automático», el de su nombre (`por_nombre`), siempre el mismo.
@@ -29,10 +29,11 @@ pub enum Grabado {
     Oni,
     Ronin,
     Kabuto,
+    Taisho,
 }
 
-/// Los doce, en el orden en que los elige `por_nombre` y en que se ven en «Nombre y cara».
-pub const TODOS: [Grabado; 12] = [
+/// Los trece, en el orden en que se ven en «Nombre y cara».
+pub const TODOS: [Grabado; 13] = [
     Grabado::Crisipo,
     Grabado::Seneca,
     Grabado::Quilon,
@@ -45,10 +46,15 @@ pub const TODOS: [Grabado; 12] = [
     Grabado::Oni,
     Grabado::Ronin,
     Grabado::Kabuto,
+    Grabado::Taisho,
 ];
 
+/// De cuántos elige `por_nombre`, los primeros. El taisho es el de su tablero y solo se elige a mano: con él, casi todos
+/// los proyectos en «Automático» cambiarían de grabado.
+const AUTOMATICOS: usize = 12;
+
 /// Los PNG, en el orden de `TODOS`.
-static PNGS: [&[u8]; 12] = [
+static PNGS: [&[u8]; 13] = [
     include_bytes!("../assets/arte/grabado-crisipo.png"),
     include_bytes!("../assets/arte/grabado-seneca.png"),
     include_bytes!("../assets/arte/grabado-quilon.png"),
@@ -61,6 +67,7 @@ static PNGS: [&[u8]; 12] = [
     include_bytes!("../assets/arte/grabado-oni.png"),
     include_bytes!("../assets/arte/grabado-ronin.png"),
     include_bytes!("../assets/arte/grabado-kabuto.png"),
+    include_bytes!("../assets/arte/grabado-taisho.png"),
 ];
 
 /// La forma de cada uno: se decodifica una vez, la primera que se pide.
@@ -103,6 +110,7 @@ impl Grabado {
             Grabado::Oni => 0.34,
             Grabado::Ronin => 0.13,
             Grabado::Kabuto => 0.44,
+            Grabado::Taisho => 0.47,
         }
     }
 
@@ -115,9 +123,9 @@ impl Grabado {
 }
 
 /// El grabado «automático» de un proyecto llamado `nombre`: el mismo hash que el kanji genérico
-/// (`caras::kanji_generico`), módulo 12.
+/// (`caras::kanji_generico`), módulo `AUTOMATICOS`.
 pub fn por_nombre(nombre: &str) -> Grabado {
-    TODOS[(hash_del_nombre(nombre) % TODOS.len() as u64) as usize]
+    TODOS[(hash_del_nombre(nombre) % AUTOMATICOS as u64) as usize]
 }
 
 /// El grabado que nombra un plugin (`Art::image`, `Dossier::image`), en minúsculas como los nombra la app (`"casco"`,
@@ -200,6 +208,7 @@ mod tests {
             .map(|n| por_nombre(&format!("proyecto-{n}")))
             .collect();
         assert!(vistos.len() >= 8, "{vistos:?}");
+        assert!(!vistos.contains(&Grabado::Taisho));
     }
 
     #[test]

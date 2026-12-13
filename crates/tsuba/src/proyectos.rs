@@ -511,6 +511,7 @@ mod tests {
             (r#""oni""#, Grabado::Oni),
             (r#""ronin""#, Grabado::Ronin),
             (r#""kabuto""#, Grabado::Kabuto),
+            (r#""taisho""#, Grabado::Taisho),
         ] {
             assert_eq!(serde_json::from_str::<Grabado>(texto).unwrap(), g);
         }

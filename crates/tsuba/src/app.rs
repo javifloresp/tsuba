@@ -272,7 +272,7 @@ pub enum Message {
     EdAbrirRuta,
     /// Un clic en una cara de la hoja: la del repo o un kanji de Bushidō.
     EdCara(Cara),
-    /// Un clic en el grabado de la hoja: uno de los doce, o `None`, «Automático».
+    /// Un clic en el grabado de la hoja: uno de los trece, o `None`, «Automático».
     EdGrabado(Option<Grabado>),
     /// Volvió la imagen de «Tu imagen», tramada fuera del hilo de la interfaz (`nombre_y_cara::vista`): el número de su
     /// pedido, su ruta y su cara, o `None` si no se pudo leer. La de un pedido anterior se descarta.

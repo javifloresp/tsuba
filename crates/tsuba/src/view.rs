@@ -245,7 +245,7 @@ impl App {
             plan: self.plan_en_la_barra(),
             taisho: self
                 .taisho_en_la_barra()
-                .map(|(panel, card)| (card, self.ultima(panel, card))),
+                .map(|(panel, card)| (card, self.ultima(panel, card, true))),
             notice: self.notice_text(),
             clock: &self.clock,
             hora: self.hora,

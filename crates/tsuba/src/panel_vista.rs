@@ -1428,12 +1428,12 @@ impl Fundido {
         }
     }
 
-    /// El del tablero del taisho (su `.arte`): solo abajo.
+    /// El del tablero del taisho (su `.arte`): abajo y a la izquierda, donde van las letras.
     pub(crate) fn tablero(arte: Rectangle) -> Fundido {
         Fundido {
             arte,
             alto: [0.0, 0.62],
-            ancho: [0.0, 1.0],
+            ancho: [0.45, 1.0],
             alpha: 1.0,
         }
     }
@@ -2606,6 +2606,7 @@ mod tests {
             (Grabado::Oni, 357.0),
             (Grabado::Ronin, 118.0),
             (Grabado::Kabuto, 425.0),
+            (Grabado::Taisho, 465.0),
         ];
         assert_eq!(ojos.len() + 1, TODOS.len());
         // Caen en el tercio de en medio del encabezado.

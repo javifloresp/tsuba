@@ -1,6 +1,6 @@
 # De dónde salen los grabados
 
-Los doce grabados del panel del proyecto (`grabado-*.png`, spec principal §6.6) son grabados de línea. Tsuba se
+Los trece grabados del panel del proyecto (`grabado-*.png`, spec principal §6.6) son grabados de línea. Tsuba se
 publica, así que solo entra arte de dominio público o propio. Siete salen de fotos de la colección del Metropolitan
 Museum of Art: cada obra va con su página en el Met, y su licencia se revisó contra la API del Met
 (`collectionapi.metmuseum.org/public/collection/v1/objects/<número>`).
@@ -17,7 +17,7 @@ Museum of Art: cada obra va con su página en el Met, y su licencia se revisó c
 
 ## Generadas con Gemini por Javier
 
-Cinco salen de imágenes que Javier generó con Gemini. Google no reclama la propiedad de lo que se genera (términos de
+Seis salen de imágenes que Javier generó con Gemini. Google no reclama la propiedad de lo que se genera (términos de
 la API de Gemini). El grabado sale del original con `scripts/grabado.py`; en el comando, `…` es la carpeta del
 original. Los originales no van en el repo.
 
@@ -28,6 +28,8 @@ original. Los originales no van en el repo.
 | `grabado-oni.png` | `gemini-oni.jpg` | `uv run scripts/grabado.py …/gemini-oni.jpg grabado-oni.png --invertir --suelo 0.55 --gamma 1.5 --vineta 0.35` |
 | `grabado-ronin.png` | `gemini-ronin.jpg` | `uv run scripts/grabado.py …/gemini-ronin.jpg grabado-ronin.png --invertir --suelo 0.45 --gamma 1.5 --vineta 0.3 --recorte 0.3,0.05,1,1 --desenfoque 1.5` |
 | `grabado-kabuto.png` | `gemini-kabuto.jpg` | `uv run scripts/grabado.py …/gemini-kabuto-recortado.png grabado-kabuto.png --suelo 0.2 --gamma 1.2` |
+| `grabado-taisho.png` | `gemini-taisho.jpg` | `uv run scripts/grabado.py …/gemini-taisho-recortado.png grabado-taisho.png --suelo 0.16 --gamma 1.05 --alto 1130` |
 
 El del kabuto sale de `gemini-kabuto-recortado.png`, en la misma carpeta: la figura recortada a mano del original, en su
-canal rojo, para que el dorado y la máscara den luz y el papel no.
+canal rojo, para que el dorado y la máscara den luz y el papel no. El del taisho, igual, de `gemini-taisho-recortado.png`,
+con más luz en la máscara, que es negra.

@@ -428,7 +428,7 @@ fn avisos(
                 Some(que) => format!("{que} · {desde}"),
             }]
         }
-        Some(Stuck::Note { text }) => partido(text, advance * VALOR / UI_SIZE),
+        Some(Stuck::Note { text }) => partido(text, advance * VALOR / UI_SIZE, ROOM),
         None => {
             let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let parado = card.working && ahora.saturating_sub(card.updated) >= SIN_AVANCE;
@@ -460,20 +460,20 @@ pub(crate) fn hace_en(clave: &'static str, ahora: &'static str, hace: &str, lang
     }
 }
 
-/// `texto` en hasta `AVISOS` renglones, partido entre palabras; lo que sobra se corta con «…».
-fn partido(texto: &str, advance: f32) -> Vec<String> {
+/// `texto` en hasta `AVISOS` renglones de `room` px, partido entre palabras; lo que sobra se corta con «…».
+pub(crate) fn partido(texto: &str, advance: f32, room: f32) -> Vec<String> {
     let mut renglones: Vec<String> = Vec::new();
     for palabra in texto.split_whitespace() {
         if let Some(r) = renglones.last_mut() {
             let junto = format!("{r} {palabra}");
-            if renglones.len() == AVISOS || text_width(cells(&junto), advance) <= ROOM {
+            if renglones.len() == AVISOS || text_width(cells(&junto), advance) <= room {
                 *renglones.last_mut().expect("hay uno") = junto;
                 continue;
             }
         }
         renglones.push(palabra.to_owned());
     }
-    renglones.iter().map(|r| cortar(r, advance, ROOM)).collect()
+    renglones.iter().map(|r| cortar(r, advance, room)).collect()
 }
 
 fn tarjeta<'a>(app: &App, forma: Forma<'_>) -> Element<'a, Message> {

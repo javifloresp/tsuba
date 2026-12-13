@@ -296,6 +296,20 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("contexto", "contexto", "context"),
     ("queda", "queda {n} %", "{n}% left"),
     ("sin-avisos", "sin avisos", "no updates"),
+    // En qué anda un plan. `{tarea}` es el nombre de una de las suyas.
+    ("construye", "Construye: {tarea}", "Building: {tarea}"),
+    ("en-revision", "En revisión: {tarea}", "In review: {tarea}"),
+    ("corrige", "Corrige: {tarea}", "Fixing: {tarea}"),
+    ("sigue", "Sigue: {tarea}", "Next: {tarea}"),
+    ("hecha", "Hecha: {tarea}", "Last done: {tarea}"),
+    ("termino", "Terminó", "Finished"),
+    ("pide-permiso", "Te pide un permiso", "Asks for permission"),
+    ("pregunta", "Te hizo una pregunta", "Asked you a question"),
+    (
+        "pide-sesion",
+        "Te pide iniciar sesión",
+        "Asks you to sign in",
+    ),
     (
         "te-espera-hace",
         "{plan} te espera hace {t}.",
