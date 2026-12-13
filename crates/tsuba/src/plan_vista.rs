@@ -31,7 +31,8 @@ use crate::taisho_vista::llave;
 
 // Las medidas del boceto.
 
-/// La tarjeta (`.plan`): su ancho, dónde va desde la orilla derecha y desde arriba, y lo que deja libre sobre la barra.
+/// La tarjeta (`.plan`): su ancho, dónde va desde la derecha (la orilla, o el explorador) y desde arriba, y lo que deja
+/// libre sobre la barra.
 const W: f32 = 320.0;
 const DERECHA: f32 = 22.0;
 const ARRIBA: f32 = 54.0;
@@ -261,7 +262,7 @@ impl App {
         let agente = card.agent.as_deref().and_then(|p| self.our_pane(p));
         let volvio = agente.and_then(|id| self.al_volver.get(&id));
         let avisos = avisos(card, volvio, self.hora, self.ui_advance, self.lang);
-        let libre = libre(self.window);
+        let libre = self.libre();
         if W > libre.width || alto(card, Listas::default(), avisos.len()) > libre.height {
             return None;
         }
@@ -285,7 +286,7 @@ impl App {
 
     pub(crate) fn plan_view(&self) -> Option<Element<'_, Message>> {
         let forma = self.forma_del_plan()?;
-        Some(en_su_lugar(tarjeta(self, forma)))
+        Some(self.en_su_lugar(tarjeta(self, forma)))
     }
 
     /// Dónde está la tarjeta del plan o el tablero, que va en su lugar.
@@ -294,11 +295,31 @@ impl App {
             .forma_del_plan()
             .map(|f| Size::new(W, alto(f.card, f.listas, f.avisos.len())));
         plan.or_else(|| self.tamano_del_tablero()).map(|size| Rect {
-            x: self.window.width - DERECHA - size.width,
+            x: self.window.width - self.lado_de_la_pagina() - DERECHA - size.width,
             y: ARRIBA,
             w: size.width,
             h: size.height,
         })
+    }
+
+    /// Lo que le deja a la tarjeta o al tablero el panel de la terminal, que con el explorador abierto no llega a la
+    /// orilla.
+    pub(crate) fn libre(&self) -> Size {
+        Size::new(
+            self.window.width - self.lado_de_la_pagina() - RAIL - 2.0 * DERECHA,
+            self.window.height - ARRIBA - FOOT - ABAJO,
+        )
+    }
+
+    /// La tarjeta o el tablero, arriba a la derecha de la terminal: pegados a la orilla de la ventana, menos el
+    /// explorador, y no en un lugar que dice `chrome`, como la barra de abajo (`App::view`). Se quedan con los clics que
+    /// caen en ellos.
+    pub(crate) fn en_su_lugar<'a>(&self, tarjeta: Element<'a, Message>) -> Element<'a, Message> {
+        let derecha = self.lado_de_la_pagina() + DERECHA;
+        container(opaque(tarjeta))
+            .padding(Padding::ZERO.top(ARRIBA).right(derecha))
+            .align_right(Fill)
+            .into()
     }
 
     /// Si el mouse está sobre ella.
@@ -306,23 +327,6 @@ impl App {
         self.tarjeta_rect()
             .is_some_and(|r| crate::frame::contains(&r, self.pointer))
     }
-}
-
-/// Lo que le deja la ventana a la tarjeta o al tablero.
-pub(crate) fn libre(ventana: Size) -> Size {
-    Size::new(
-        ventana.width - RAIL - 2.0 * DERECHA,
-        ventana.height - ARRIBA - FOOT - ABAJO,
-    )
-}
-
-/// La tarjeta o el tablero, arriba a la derecha: pegados a la orilla de la ventana y no en un lugar que dice `chrome`,
-/// como la barra de abajo (`App::view`). Se quedan con los clics que caen en ellos.
-pub(crate) fn en_su_lugar<'a>(tarjeta: Element<'a, Message>) -> Element<'a, Message> {
-    container(opaque(tarjeta))
-        .padding(Padding::ZERO.top(ARRIBA).right(DERECHA))
-        .align_right(Fill)
-        .into()
 }
 
 /// La placa de `size`, con su borde: `fondo` detrás y `c` encima, cortados en la orilla.
@@ -1048,6 +1052,32 @@ pub(crate) mod tests {
         let app = con(plan_7());
         let pixels = render(app.view(), Size::new(1300.0, 560.0));
         assert!(cerca(px(&pixels, 1300.0, 1300.0 - 25.0, 60.0), ALZADO));
+    }
+
+    /// Con el explorador abierto va sobre la terminal, con el mismo margen, y no tapa la página.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn with_a_page_it_sits_on_the_terminal() {
+        let mut app = mesa(1, VENTANA);
+        app.os = crate::bindings::Os::Mac;
+        llega(&mut app, 100, Some(plan_7()));
+        let sola = app.tarjeta_rect().unwrap();
+        let _ = app.action(Action::Pagina);
+        let terminal = app.panel_de_la_terminal();
+        assert!(app.lado_de_la_pagina() > 0.0);
+        let r = app.tarjeta_rect().unwrap();
+        let margen = |r: Rect, orilla: f32| orilla - (r.x + r.w);
+        let antes = margen(sola, VENTANA.width - crate::chrome::PANEL_GAP);
+        assert_eq!(margen(r, terminal.x + terminal.w), antes);
+        assert_eq!((r.y, r.w, r.h), (sola.y, sola.w, sola.h));
+        // Se dibuja donde dice.
+        let nombre = donde(&textos(&app), "GitHub, nativo");
+        assert!(nombre.x > r.x && nombre.x < r.x + 40.0, "{nombre:?}");
+        // Si en la terminal no cabe, es la pastilla.
+        let size = Size::new(700.0, VENTANA.height);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
+        assert!(app.lado_de_la_pagina() > 0.0);
+        assert!(app.plan_view().is_none() && app.plan_en_la_barra().is_some());
     }
 
     #[test]

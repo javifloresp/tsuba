@@ -23,7 +23,7 @@ use crate::look::{self, UI_FONT, UI_SIZE};
 use crate::panel_vista::Fundido;
 use crate::plan_vista::{
     CABECERA_H, CHECK, CHECK_ICONO, GAP, LINEA_MIN, MARGEN, NODO, TITULO, TITULO_H, VALOR, Vista,
-    cabeza, en_su_lugar, hace_en, libre, placa, punto, que_espera, raya_con_nodo, sub, titulo,
+    cabeza, hace_en, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
 
@@ -113,7 +113,7 @@ impl App {
     fn forma_del_tablero(&self) -> Option<Forma<'_>> {
         let (panel, card) = self.de_la_pestana(&self.taishos)?;
         let vista = self.vista_de_plan(&llave(card));
-        let libre = libre(self.window);
+        let libre = self.libre();
         if matches!(vista, Vista::Pastilla | Vista::Cerrada) || W > libre.width {
             return None;
         }
@@ -131,7 +131,7 @@ impl App {
 
     pub(crate) fn taisho_view(&self) -> Option<Element<'_, Message>> {
         let forma = self.forma_del_tablero()?;
-        Some(en_su_lugar(self.tablero(forma)))
+        Some(self.en_su_lugar(self.tablero(forma)))
     }
 
     /// A quién se le pasaría el mando de `card`: a quien eligió la persona o, de entrada, a un agente nuevo.
