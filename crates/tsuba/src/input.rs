@@ -269,6 +269,7 @@ impl App {
             ev,
             window::Event::Opened { .. } | window::Event::Focused | window::Event::Rescaled(_)
         ) {
+            fichas_sin_arrastre();
             free_cmd_q();
             crate::menu::poner(self.lang);
             lower_lights();
@@ -738,6 +739,53 @@ pub fn menu_quits() -> impl iced::futures::Stream<Item = Message> {
             }
         }
     })
+}
+
+/// Las fichas van en lo que para macOS es la barra de título. Ahí, sobre una vista que no es opaca, el arrastre mueve la
+/// ventana sin pasar por la app: el clic llega y el movimiento no. winit no dice otra cosa, así que a su vista se le agrega
+/// `mouseDownCanMoveWindow` con «no». El hueco del encabezado sigue moviendo la ventana, porque eso lo hace
+/// `watch_presses`.
+///
+/// Solo corre en el hilo principal; repetirlo no hace nada.
+#[cfg(target_os = "macos")]
+fn fichas_sin_arrastre() {
+    use std::sync::Once;
+
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{ffi, sel};
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::MainThreadMarker;
+
+    unsafe extern "C" fn no(_: *mut AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+
+    static ONCE: Once = Once::new();
+    let (Some(mtm), Some(vista)) = (MainThreadMarker::new(), AnyClass::get("WinitView")) else {
+        return;
+    };
+    ONCE.call_once(|| {
+        // SAFETY: la firma es la de `mouseDownCanMoveWindow` (`B@:`), y la función vive lo que el proceso. Si winit ya
+        // trajera el suyo, `class_addMethod` no lo cambia.
+        unsafe {
+            let no: unsafe extern "C" fn(*mut AnyObject, Sel) -> Bool = no;
+            let imp: Imp = std::mem::transmute(no);
+            let clase = std::ptr::from_ref(vista).cast_mut().cast();
+            ffi::class_addMethod(
+                clase,
+                sel!(mouseDownCanMoveWindow).as_ptr(),
+                Some(imp),
+                c"B@:".as_ptr(),
+            );
+        }
+        // macOS ya apuntó por dónde se arrastra cada ventana: al cambiar si se mueven, lo vuelve a leer.
+        for window in NSApplication::sharedApplication(mtm).windows() {
+            // SAFETY: solo lee una propiedad, en el hilo principal.
+            let movible = unsafe { window.isMovable() };
+            window.setMovable(!movible);
+            window.setMovable(movible);
+        }
+    });
 }
 
 /// En la Mac, baja los semáforos de la ventana principal a `chrome::AXIS`: con una barra de herramientas vacía de estilo

@@ -1350,6 +1350,34 @@ pub(crate) mod tests {
         assert_eq!(row(&app), ["a", "b", "c"]);
     }
 
+    /// Como lo reparte iced, con la ventana dibujada: la ficha se elige y se arrastra con el mismo clic.
+    #[test]
+    fn a_tab_is_dragged_through_the_widgets() {
+        use iced::mouse::Event::{ButtonPressed, CursorMoved};
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        app.window = iced::Size::new(1_200.0, 700.0);
+        app.chrome = crate::chrome::Chrome::new(app.window, app.os);
+        let _ = app.update(Message::Expire);
+        let mut ui = crate::palette::tests::Ui::new(&app);
+        let still = app.header_layout(&Growth::default());
+        let en = |r: usize| {
+            let x = still.xs[r] + still.widths[r] / 2.0;
+            iced::Point::new(x, crate::chrome::AXIS)
+        };
+        ui.mouse(&mut app, CursorMoved { position: en(1) });
+        ui.mouse(&mut app, ButtonPressed(iced::mouse::Button::Left));
+        assert_eq!(app.active, 1);
+        let x = en(1).x;
+        for paso in 1..=20 {
+            let x = x + paso as f32 * (en(2).x + 20.0 - x) / 20.0;
+            let position = iced::Point::new(x, crate::chrome::AXIS);
+            ui.mouse(&mut app, CursorMoved { position });
+        }
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        ui.mouse(&mut app, SUELTA);
+        assert!(app.arrastre.is_none());
+    }
+
     #[test]
     fn dragging_stays_in_its_project() {
         let (a, b) = (repo_id("a"), repo_id("b"));

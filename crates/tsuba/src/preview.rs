@@ -27,7 +27,7 @@ use crate::look::{self, UI_FONT, UI_SIZE, fade};
 use crate::md;
 use crate::palette::PALETTE;
 use crate::panel_proyecto::RAMA;
-use crate::paths::{Target, path_at, url_at};
+use crate::paths::{Direccion, Target, path_at, url_at};
 use crate::plugins::web_url;
 
 /// Lo más que se lee de un texto o un markdown.
@@ -399,7 +399,9 @@ impl App {
         let (col, line) = input.cell;
         let slot = self.panes.get(&pane)?;
         let rows: Vec<&[Cell]> = slot.screen.rows.iter().map(|(_, r)| &**r).collect();
-        if let Some(url) = url_at(&rows, usize::from(line), col).filter(|url| web_url(url)) {
+        if let Some(Direccion { url, .. }) =
+            url_at(&rows, usize::from(line), col).filter(|d| web_url(&d.url))
+        {
             if input.clicks == 1 {
                 (self.opener)(&url);
             }
@@ -425,6 +427,24 @@ impl App {
         };
         self.eaten = Some((pane, MouseButton::Left));
         Some(self.show_preview(targets, row, cell_w))
+    }
+
+    /// La dirección web que abriría un clic ahora: la que tiene el mouse encima con la tecla de `opens_preview` apretada, y
+    /// su panel. Con una capa abierta, ninguna.
+    pub(crate) fn direccion_a_la_vista(&self) -> Option<(PaneId, Rect, Direccion)> {
+        if !opens_preview(self.os, crate::keys::mods(self.modifiers)) || self.layers.top().is_some()
+        {
+            return None;
+        }
+        let p = self.pointer;
+        let dentro = |r: &Rect| p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+        let (id, r) = self.visible().into_iter().find(|(_, r)| dentro(r))?;
+        let (cell_w, cell_h) = self.min_cell();
+        let (col, line) = ((p.x - r.x) / cell_w, (p.y - r.y) / cell_h);
+        let slot = self.panes.get(&id)?;
+        let rows: Vec<&[Cell]> = slot.screen.rows.iter().map(|(_, r)| &**r).collect();
+        let direccion = url_at(&rows, line as usize, col as u16).filter(|d| web_url(&d.url))?;
+        Some((id, r, direccion))
     }
 
     /// La vista previa de `path` que pide un plugin, en la línea `line`: junto al primer renglón del panel con foco
@@ -1112,6 +1132,16 @@ pub(crate) mod tests {
             let _ = app.update(press((8, 0), mods, action));
         }
         assert_eq!(*ABIERTAS.lock().unwrap(), ["https://x.dev/a"]);
+        // Con la tecla y el mouse encima se sabe dónde subrayar; sin la tecla, o en otro lado, no.
+        let (cell_w, cell_h) = app.min_cell();
+        let r = app.visible()[0].1;
+        app.pointer = iced::Point::new(r.x + 8.5 * cell_w, r.y + 0.5 * cell_h);
+        assert!(app.direccion_a_la_vista().is_none());
+        app.modifiers = iced::keyboard::Modifiers::LOGO;
+        let (_, _, d) = app.direccion_a_la_vista().expect("la dirección");
+        assert_eq!(d.tramos, [(0, 4, 18)]);
+        app.pointer.x = r.x + 1.5 * cell_w;
+        assert!(app.direccion_a_la_vista().is_none());
         // Ni vista previa ni clic para el programa; sin la tecla, el clic es suyo.
         assert_eq!(app.layers.top(), None);
         assert_eq!(clicks(&app), 0);

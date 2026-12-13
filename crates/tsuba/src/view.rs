@@ -18,6 +18,7 @@ use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::keys::mods;
 use crate::layout::Rect;
 use crate::look;
+use crate::paths::Direccion;
 use crate::rail;
 use crate::status::{self, NoticeKind, Pie};
 use crate::tabs::{Tab, folder_name, tab_label};
@@ -281,6 +282,7 @@ impl App {
         let mods = mods(self.modifiers);
         // Sin parpadeo el cursor se ve siempre, aunque el último tick lo haya dejado apagado.
         let cursor_on = self.cursor_on || !self.blinks();
+        let direccion = self.direccion_a_la_vista();
         let mut layers: Vec<Element<'_, Message>> = Vec::new();
         for (id, r) in self.visible() {
             let Some(slot) = self.panes.get(&id) else {
@@ -296,6 +298,7 @@ impl App {
                 cursor_on,
                 family: self.family.clone(),
                 mods,
+                enlace: direccion.as_ref().is_some_and(|d| d.0 == id),
             };
             layers.push(
                 pin(shader(grid).width(r.w).height(r.h))
@@ -313,6 +316,22 @@ impl App {
             .height(Fill)
             .into(),
         );
+        // El subrayado de la dirección que un clic abriría. Va al final, para que nada de lo de antes cambie de lugar.
+        if let Some((_, r, Direccion { tramos, .. })) = direccion {
+            let (w, h) = self.min_cell();
+            for (line, first, last) in tramos {
+                let raya = container(space())
+                    .width(f32::from(last - first + 1) * w)
+                    .height(1)
+                    .style(|_| container::Style::default().background(look::acento()));
+                let y = r.y + (line as f32 + 1.0) * h - 2.0;
+                layers.push(
+                    pin(raya)
+                        .position(Point::new(r.x + f32::from(first) * w, y))
+                        .into(),
+                );
+            }
+        }
         stack(layers).width(Fill).height(Fill).into()
     }
 }

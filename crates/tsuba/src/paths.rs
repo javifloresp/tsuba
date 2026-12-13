@@ -40,10 +40,18 @@ struct Unit<'a> {
 /// Cuántos renglones se juntan, arriba y abajo del clic, para leer una dirección partida.
 const PARTIDA: usize = 8;
 
-/// La dirección web bajo el clic en (`col`, `line`), entera aunque siga en el renglón de abajo: un renglón lleno hasta su
+/// Una dirección web de la pantalla y dónde se ve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Direccion {
+    pub url: String,
+    /// Por cada renglón que ocupa: cuál es, y su primera y su última columna.
+    pub tramos: Vec<(usize, u16, u16)>,
+}
+
+/// La dirección web bajo el mouse en (`col`, `line`), entera aunque siga en el renglón de abajo: un renglón lleno hasta su
 /// última columna continúa en el siguiente. La que un programa parte por su cuenta, con margen, se lee hasta donde la
 /// cortó.
-pub fn url_at(rows: &[&[Cell]], line: usize, col: u16) -> Option<String> {
+pub fn url_at(rows: &[&[Cell]], line: usize, col: u16) -> Option<Direccion> {
     let lleno = |i: usize| {
         let ultima = rows[i].last();
         ultima.is_some_and(|c| c.width == Width::Spacer || !c.text.trim().is_empty())
@@ -58,12 +66,15 @@ pub fn url_at(rows: &[&[Cell]], line: usize, col: u16) -> Option<String> {
         hasta += 1;
     }
     let mut texto = String::new();
+    // Dónde empieza en `texto` cada unidad, y dónde se ve.
+    let mut donde = Vec::new();
     let mut clic = None;
     for (i, row) in rows.iter().enumerate().take(hasta + 1).skip(desde) {
         for unit in units(row) {
             if i == line && unit.first <= col && col <= unit.last {
                 clic = Some(texto.len());
             }
+            donde.push((texto.len(), i, unit.first, unit.last));
             texto.push_str(if unit.text.is_empty() { " " } else { unit.text });
         }
     }
@@ -71,7 +82,17 @@ pub fn url_at(rows: &[&[Cell]], line: usize, col: u16) -> Option<String> {
     let mut resto = 0..texto.len();
     while let Some(url) = md::url(&texto, resto.clone()) {
         if url.contains(&clic) {
-            return Some(texto[url].to_owned());
+            let mut tramos: Vec<(usize, u16, u16)> = Vec::new();
+            for &(_, i, first, last) in donde.iter().filter(|d| url.contains(&d.0)) {
+                match tramos.last_mut() {
+                    Some(tramo) if tramo.0 == i => tramo.2 = last,
+                    _ => tramos.push((i, first, last)),
+                }
+            }
+            return Some(Direccion {
+                url: texto[url].to_owned(),
+                tramos,
+            });
         }
         if url.start > clic {
             return None;
@@ -353,7 +374,7 @@ mod tests {
         let abre = |filas: &[&str], line: usize, col: u16| {
             let filas: Vec<Vec<Cell>> = filas.iter().map(|f| row(f)).collect();
             let filas: Vec<&[Cell]> = filas.iter().map(Vec::as_slice).collect();
-            url_at(&filas, line, col)
+            url_at(&filas, line, col).map(|d| d.url)
         };
         let s = "ver https://x.dev/a_(b)?q=1,2. ya";
         for donde in ["https", "x.dev", "q=1"] {
@@ -380,6 +401,13 @@ mod tests {
         // Un renglón que no llega al borde no sigue en el de abajo.
         let url = abre(&["https://x.dev   ", "otra cosa"], 0, 2);
         assert_eq!(url.as_deref(), Some("https://x.dev"));
+        // Dónde se subraya: un tramo por renglón.
+        let filas: Vec<Vec<Cell>> = partida.iter().map(|f| row(f)).collect();
+        let filas: Vec<&[Cell]> = filas.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            url_at(&filas, 1, 3).map(|d| d.tramos),
+            Some(vec![(0, 5, 15), (1, 0, 15), (2, 0, 4)])
+        );
         assert_eq!(abre(&["file:///tmp/a.rs"], 0, 9), None);
         assert_eq!(abre(&["https://x.dev"], 3, 0), None);
     }
