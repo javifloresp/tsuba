@@ -41,10 +41,11 @@ use crate::git::{Branch, branch_of};
 use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
-use crate::input::{por_ventana, shortcut};
+use crate::input::{ctrl_v, por_ventana, shortcut};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
+use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::Slide;
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
@@ -60,6 +61,7 @@ use crate::proyectos::{Cara, Guardador, Proyectos};
 use crate::salir::{AlVolver, Aviso, Vivas};
 use crate::screen::Screen;
 use crate::status::clock;
+use crate::tab_life::Arrastre;
 use crate::tabs::{Tab, Title};
 use crate::tema::{Tema, opacidad_efectiva};
 use crate::temas;
@@ -176,6 +178,8 @@ pub enum Message {
     RenameFocus(bool),
     /// Un clic en la ficha con este lugar en la fila (`App::visibles`).
     SelectTab(usize),
+    /// Doble clic en la ficha `i` de la fila: su nombre se edita ahí mismo.
+    RenombrarFicha(usize),
     /// El mouse entró a una ficha (por su lugar en la fila): la ficha muestra su ×.
     HoverTab(usize),
     /// El mouse salió de una ficha. Lleva cuál: si salta de una ficha a la de su izquierda en un solo evento, la
@@ -318,6 +322,8 @@ pub enum Message {
     /// «Quit» del menú de la app en la Mac: lo mismo que ⌘Q (`input::free_cmd_q`).
     #[cfg(target_os = "macos")]
     MenuQuit,
+    /// Otro renglón del menú de la Mac (`menu.rs`).
+    Menu(DelMenu),
     /// El mouse entró a la cara de un proyecto en el riel: su resumen se asoma junto a ella (`panel_proyecto.rs`).
     AsomarProyecto(ProyectoId),
     /// El mouse salió de la cara o del resumen: el resumen se va si el mouse ya no está en ninguno de los dos.
@@ -526,6 +532,8 @@ pub struct App {
     #[cfg(target_os = "macos")]
     pub hits: Arc<std::sync::Mutex<Option<crate::input::Hits>>>,
     pub drag: Option<Divider>,
+    /// La ficha que se arrastra.
+    pub(crate) arrastre: Option<Arrastre>,
     /// La pestaña que se renombra (en `tabs`) y lo escrito hasta ahora.
     pub renaming: Option<(usize, String)>,
     /// La ficha que tiene el mouse encima, por su lugar en la fila.
@@ -768,6 +776,7 @@ impl App {
             #[cfg(target_os = "macos")]
             hits: Arc::default(),
             drag: None,
+            arrastre: None,
             renaming: None,
             hover: None,
             ui_advance: ui_advance(),
@@ -1009,11 +1018,15 @@ impl App {
             Message::Pointer(ev, status) => return self.pointer(ev, status),
             // Un pegado que se pidió antes de abrir la paleta no llega con ella arriba: pegar es de las acciones que
             // espera (Ruling R6).
-            Message::Pasted(text) => {
-                if let Some(text) = text
-                    && !self.capa_con_teclas()
-                {
-                    self.send_to(self.focused, Cmd::Paste { text, force: false });
+            Message::Pasted(_) if self.capa_con_teclas() => {}
+            Message::Pasted(Some(text)) => {
+                self.send_to(self.focused, Cmd::Paste { text, force: false });
+            }
+            // Sin texto, lo copiado puede ser una imagen, y una terminal no lleva imágenes: los agentes la leen ellos del
+            // portapapeles con Ctrl+V. A los demás programas no les llega nada.
+            Message::Pasted(None) => {
+                if self.focused.is_some_and(|id| self.agente_en(id).is_some()) {
+                    self.send_to(self.focused, Cmd::Key(ctrl_v()));
                 }
             }
             Message::BlinkTick => self.cursor_on = !self.cursor_on,
@@ -1049,6 +1062,12 @@ impl App {
             Message::PaletteChoose => return self.palette_choose(),
             Message::RenameFocus(true) => {}
             Message::SelectTab(i) => self.select_tab(i),
+            Message::RenombrarFicha(i) => {
+                self.select_tab(i);
+                self.arrastre = None;
+                return self.action(Action::RenameTab);
+            }
+            Message::Menu(de) => return self.del_menu(de),
             Message::HoverTab(i) => self.hover = Some(i),
             Message::LeaveTab(i) => {
                 if self.hover == Some(i) {

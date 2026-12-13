@@ -36,6 +36,7 @@ mod look;
 mod md;
 #[cfg(feature = "medir")]
 mod medir;
+mod menu;
 mod mesa;
 mod metrics;
 mod motion;

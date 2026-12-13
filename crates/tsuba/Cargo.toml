@@ -58,5 +58,5 @@ medir = ["tsuba-term/medir"]
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.5"
 objc2 = "0.5.2"
-objc2-app-kit = { version = "0.2.2", features = ["block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSToolbar", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.2.2", features = ["block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSToolbar", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.2.2", features = ["block2", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSThread", "NSURL"] }

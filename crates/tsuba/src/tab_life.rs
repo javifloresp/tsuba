@@ -14,6 +14,7 @@ use tsuba_term::Cmd;
 use tsuba_term::CommandSpec;
 
 use crate::acomodo::{NodoGuardado, prune};
+use crate::agente_dibujo::Agente;
 use crate::app::{App, Message};
 use crate::comandos::escribible;
 use crate::dividers::snap;
@@ -62,6 +63,18 @@ impl PorEscribir {
             .is_some_and(|s| now.saturating_duration_since(s) >= SILENCIO)
             || now.saturating_duration_since(self.desde) >= SIN_SALIDA
     }
+}
+
+/// Lo que se mueve el mouse, en px, antes de que un clic en una ficha la arrastre.
+const ARRASTRA: f32 = 5.0;
+
+/// Una ficha que se lleva con el mouse: su pestaña (`Tab::serie`) y dónde empezó el clic.
+#[derive(Clone, Copy, Debug)]
+pub struct Arrastre {
+    pub serie: u64,
+    pub desde: f32,
+    /// Ya cambió de lugar.
+    pub movida: bool,
 }
 
 impl App {
@@ -355,6 +368,68 @@ impl App {
     /// El lugar en la fila de la pestaña `t`; `None` si es de otro proyecto.
     pub(crate) fn en_fila(&self, t: usize) -> Option<usize> {
         self.visibles().iter().position(|&v| v == t)
+    }
+
+    /// El agente que corre en el panel `id`, por su programa en primer plano.
+    pub(crate) fn agente_en(&self, id: PaneId) -> Option<Agente> {
+        Agente::de(self.told.get(&id)?.1.as_deref()?)
+    }
+
+    /// El agente de la pestaña `tab`: el de su panel con foco y, si no tiene, el del primero que tenga.
+    pub(crate) fn agente_de(&self, tab: &Tab) -> Option<Agente> {
+        std::iter::once(tab.focus)
+            .chain(tab.root.leaves())
+            .find_map(|id| self.agente_en(id))
+    }
+
+    /// La ficha que queda lista para arrastrarse con este clic: la que tiene el mouse encima, que el mismo clic acaba de
+    /// elegir. La × no elige la suya, y la que se renombra no se mueve.
+    pub(crate) fn ficha_pulsada(&self, status: iced::event::Status) -> Option<Arrastre> {
+        let t = *self.visibles().get(self.hover?)?;
+        let elegida = status == iced::event::Status::Captured && t == self.active;
+        (elegida && self.renaming.is_none()).then(|| Arrastre {
+            serie: self.tabs[t].serie,
+            desde: self.pointer.x,
+            movida: false,
+        })
+    }
+
+    /// Lleva la ficha que se arrastra hasta debajo del mouse, en `x` de la ventana: cambia de lugar con su vecina cuando
+    /// el mouse pasa la mitad de ella. Las de otros proyectos no se mueven.
+    pub(crate) fn arrastrar_ficha(&mut self, x: f32) {
+        let Some(Arrastre { serie, desde, .. }) = self.arrastre else {
+            return;
+        };
+        if (x - desde).abs() < ARRASTRA && !self.arrastre.is_some_and(|a| a.movida) {
+            return;
+        }
+        loop {
+            let fila = self.visibles();
+            let still = self.header_layout(&Growth::default());
+            let Some(r) = fila.iter().position(|&t| self.tabs[t].serie == serie) else {
+                self.arrastre = None;
+                return;
+            };
+            let mitad = |r: usize| Some(still.xs.get(r)? + still.widths.get(r)? / 2.0);
+            let con = if mitad(r + 1).is_some_and(|m| x > m) {
+                r + 1
+            } else if r > 0 && mitad(r - 1).is_some_and(|m| x < m) {
+                r - 1
+            } else {
+                return;
+            };
+            let (a, b) = (fila[r], fila[con]);
+            self.tabs.swap(a, b);
+            if self.active == a {
+                self.active = b;
+            } else if self.active == b {
+                self.active = a;
+            }
+            self.hover = Some(con);
+            if let Some(arrastre) = &mut self.arrastre {
+                arrastre.movida = true;
+            }
+        }
     }
 
     /// Elegir la ficha `i` de la fila (un clic, ⌘1–9), aunque sea la misma, termina el renombrado: el `text_input` ya
@@ -1223,6 +1298,103 @@ pub(crate) mod tests {
             !differs((after, top + 2.0, right - 30.0 - after, PILL_H - 4.0)),
             "algo se dibuja tras el `+`"
         );
+    }
+
+    fn raton(app: &mut App, ev: iced::mouse::Event) {
+        let _ = app.update(Message::Pointer(ev, iced::event::Status::Captured));
+    }
+
+    fn mover(app: &mut App, x: f32) {
+        let position = iced::Point::new(x, 20.0);
+        raton(app, iced::mouse::Event::CursorMoved { position });
+    }
+
+    /// Aprieta el botón sobre la ficha `i`, con los mensajes de iced en su orden.
+    fn apretar(app: &mut App, i: usize) {
+        let still = app.header_layout(&Growth::default());
+        mover(app, still.xs[i] + still.widths[i] / 2.0);
+        let _ = app.update(Message::HoverTab(i));
+        let _ = app.update(Message::SelectTab(i));
+        raton(
+            app,
+            iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+        );
+    }
+
+    const SUELTA: iced::mouse::Event =
+        iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left);
+
+    #[test]
+    fn a_tab_is_dragged_to_its_place() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        apretar(&mut app, 0);
+        // Un temblor no la mueve; pasar la mitad de las otras dos, sí, y sigue siendo la activa.
+        let x = app.pointer.x;
+        mover(&mut app, x + 3.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["b", "c", "a"]);
+        assert_eq!(app.active, 2);
+        raton(&mut app, SUELTA);
+        // Ya suelta, el mouse no la lleva.
+        mover(&mut app, 0.0);
+        assert_eq!(row(&app), ["b", "c", "a"]);
+        // Y de regreso, hasta el principio.
+        apretar(&mut app, 2);
+        mover(&mut app, 0.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+        assert_eq!(app.active, 0);
+        // Si el botón se suelta en otra app, aquí no se supo: al irse la ventana, deja de seguirlo.
+        let _ = app.update(Message::Window(iced::window::Event::Unfocused));
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn dragging_stays_in_its_project() {
+        let (a, b) = (repo_id("a"), repo_id("b"));
+        let mut app = with_projects(&[("a1", &a), ("b1", &b), ("a2", &a)], 0);
+        apretar(&mut app, 0);
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["a2", "a1"]);
+        assert_eq!(app.tabs[1].proyecto, b, "la del otro proyecto no se movió");
+        assert_eq!(app.active, 2);
+    }
+
+    #[test]
+    fn a_double_click_renames_the_tab() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let series: Vec<u64> = app.tabs.iter().map(|t| t.serie).collect();
+        apretar(&mut app, 1);
+        raton(&mut app, SUELTA);
+        let _ = app.update(Message::SelectTab(1));
+        let _ = app.update(Message::RenombrarFicha(1));
+        raton(
+            &mut app,
+            iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+        );
+        assert_eq!(app.renaming.as_ref().map(|(t, _)| *t), Some(1));
+        // El mouse que sigue moviéndose no arrastra la ficha que se renombra.
+        mover(&mut app, 0.0);
+        assert_eq!(app.tabs.iter().map(|t| t.serie).collect::<Vec<_>>(), series);
+    }
+
+    #[test]
+    fn a_tab_wears_its_agent() {
+        let mut app = with_tabs(&["a"], 0);
+        let pane = app.tabs[0].focus;
+        let de = |app: &App| app.agente_de(&app.tabs[0]);
+        assert_eq!(de(&app), None);
+        for (programa, agente) in [
+            ("claude", Some(Agente::Claude)),
+            ("2.1.346", Some(Agente::Claude)),
+            ("codex", Some(Agente::Codex)),
+            ("agy", Some(Agente::Antigravity)),
+            ("nvim", None),
+        ] {
+            app.told.insert(pane, (None, Some(programa.into())));
+            assert_eq!(de(&app), agente, "{programa}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use iced::keyboard::{self, Key};
 use iced::{Point, Size, Task, event, mouse, window};
 #[cfg(target_os = "macos")]
 use objc2::{ClassType, DeclaredClass, declare_class};
-use tsuba_term::{Cmd, MouseAction, MouseInput, WheelInput};
+use tsuba_term::{Cmd, KeyInput, Mods, MouseAction, MouseInput, WheelInput};
 
 use crate::app::{App, Message};
 use crate::bindings::{Action, Os, Resolved};
@@ -21,6 +21,8 @@ use crate::header::Growth;
 use crate::keys::{key_input, mods};
 use crate::layers::Layer;
 use crate::layout::{Dir, GAP, Rect, Toward};
+#[cfg(target_os = "macos")]
+use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::palette::palette_key;
@@ -157,6 +159,10 @@ impl App {
                 if let Some(Pending::Paste { pane, text }) = self.confirmed(Action::Paste, now) {
                     self.send_to(Some(pane), Cmd::Paste { text, force: true });
                 } else {
+                    let archivos = archivos_copiados();
+                    if !archivos.is_empty() {
+                        return Task::done(Message::Pasted(Some(rutas(&archivos))));
+                    }
                     return iced::clipboard::read().map(Message::Pasted);
                 }
             }
@@ -264,6 +270,7 @@ impl App {
             window::Event::Opened { .. } | window::Event::Focused | window::Event::Rescaled(_)
         ) {
             free_cmd_q();
+            crate::menu::poner(self.lang);
             lower_lights();
             self.desenfocar();
             watch_presses(&self.hits);
@@ -287,6 +294,7 @@ impl App {
             }
             window::Event::Unfocused => {
                 self.window_focused = false;
+                self.arrastre = None;
                 self.send_to(self.focused, Cmd::Focus(false));
             }
             _ => {}
@@ -379,6 +387,7 @@ impl App {
                 self.pointer = position;
                 // El resumen de un proyecto se va cuando el mouse deja su cara y el resumen.
                 self.dejar_de_asomar();
+                self.arrastrar_ficha(position.x);
                 let Some(drag) = &self.drag else {
                     return Task::none();
                 };
@@ -397,6 +406,7 @@ impl App {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 self.press_outside(status);
+                self.arrastre = self.ficha_pulsada(status);
                 // La tarjeta de un plan tapa el divisor que le queda debajo.
                 self.drag = self
                     .dividers()
@@ -437,6 +447,7 @@ impl App {
             // Al soltar un divisor, la fracción nueva queda en el acomodo.
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 self.layout_changed |= self.drag.take().is_some();
+                self.layout_changed |= self.arrastre.take().is_some_and(|a| a.movida);
             }
             _ => {}
         }
@@ -677,7 +688,7 @@ declare_class!(
         #[method(tsubaQuit:)]
         fn quit(&self, _sender: Option<&objc2::runtime::AnyObject>) {
             // Si la app todavía no escucha (no debería pasar: el menú llega con la ventana), sale como antes.
-            if !menu_quit() {
+            if !del_menu(None) {
                 let mtm = objc2_foundation::MainThreadMarker::from(self);
                 // SAFETY: en el hilo principal, como pide `terminate:`.
                 unsafe { objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None) };
@@ -695,31 +706,34 @@ impl MenuQuit {
     }
 }
 
-/// Por dónde llega a la app el «Quit» del menú: lo pone `menu_quits` al arrancar.
+/// Por dónde llega a la app lo que se elige en el menú (`None`: «Quit»): lo pone `menu_quits` al arrancar.
 #[cfg(target_os = "macos")]
-static MENU_QUIT: Mutex<Option<iced::futures::channel::mpsc::UnboundedSender<()>>> =
+static MENU: Mutex<Option<iced::futures::channel::mpsc::UnboundedSender<Option<DelMenu>>>> =
     Mutex::new(None);
 
-/// Avisa a la app que se eligió «Quit» en el menú. `false` si la app todavía no escucha.
+/// Avisa a la app lo que se eligió en el menú (`None`: «Quit»). `false` si la app todavía no escucha.
 #[cfg(target_os = "macos")]
-fn menu_quit() -> bool {
-    MENU_QUIT
-        .lock()
+pub(crate) fn del_menu(de: Option<DelMenu>) -> bool {
+    MENU.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|tx| tx.unbounded_send(()).is_ok())
+        .is_some_and(|tx| tx.unbounded_send(de).is_ok())
 }
 
-/// Los «Quit» del menú de la app, como `Message::MenuQuit`.
+/// Lo que se elige en el menú de la app: «Quit» como `Message::MenuQuit`, y lo demás como `Message::Menu`.
 #[cfg(target_os = "macos")]
 pub fn menu_quits() -> impl iced::futures::Stream<Item = Message> {
     use iced::futures::{SinkExt, StreamExt};
 
     iced::stream::channel(1, async |mut out| {
         let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
-        *MENU_QUIT.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
-        while rx.next().await.is_some() {
-            if out.send(Message::MenuQuit).await.is_err() {
+        *MENU.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        while let Some(de) = rx.next().await {
+            if out
+                .send(de.map_or(Message::MenuQuit, Message::Menu))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -802,6 +816,51 @@ fn set_toolbar(
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
     }
+}
+
+/// Ctrl+V, como lo mandaría el teclado.
+pub fn ctrl_v() -> KeyInput {
+    KeyInput {
+        key: tsuba_term::Key::V,
+        mods: Mods(Mods::CTRL),
+        action: tsuba_term::KeyAction::Press,
+        text: None,
+        unshifted: Some('v'),
+    }
+}
+
+/// `archivos` como los escribiría la persona: una sola palabra cada uno, separados por espacios.
+fn rutas(archivos: &[std::path::PathBuf]) -> String {
+    let rutas: Vec<String> = archivos
+        .iter()
+        .map(|a| crate::comandos::comillas(&a.to_string_lossy()))
+        .collect();
+    rutas.join(" ")
+}
+
+/// Los archivos que se copiaron en el Finder. Como texto, el portapapeles solo daría sus nombres.
+#[cfg(all(target_os = "macos", not(test)))]
+fn archivos_copiados() -> Vec<std::path::PathBuf> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+    use objc2_foundation::NSURL;
+
+    // SAFETY: solo se lee el portapapeles general, desde el hilo principal (`App::update`).
+    unsafe {
+        let Some(items) = NSPasteboard::generalPasteboard().pasteboardItems() else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| item.stringForType(NSPasteboardTypeFileURL))
+            .filter_map(|url| NSURL::URLWithString(&url)?.path())
+            .map(|path| path.to_string().into())
+            .collect()
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn archivos_copiados() -> Vec<std::path::PathBuf> {
+    Vec::new()
 }
 
 /// El selector de carpetas de la Mac: lo que devuelve trae la elegida, o nada si se canceló. No bloquea: correrlo como
@@ -1018,11 +1077,11 @@ mod tests {
         use iced::futures::{FutureExt, StreamExt};
 
         // Sin la app escuchando, el renglón sale como antes (`terminate:`).
-        assert!(!menu_quit());
+        assert!(!del_menu(None));
         let mut quits = Box::pin(menu_quits());
         // El primer sondeo pone el canal; todavía no hay nada.
         assert!(quits.next().now_or_never().is_none());
-        assert!(menu_quit());
+        assert!(del_menu(None));
         let got = (0..10).find_map(|_| quits.next().now_or_never().flatten());
         assert!(matches!(got, Some(Message::MenuQuit)), "{got:?}");
     }

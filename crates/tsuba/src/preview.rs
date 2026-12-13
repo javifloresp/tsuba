@@ -16,7 +16,7 @@ use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{Fragment, LineHeight, Wrapping};
 use iced::widget::{column, container, image, row, scrollable, space, text};
 use iced::{Background, Color, Element, Fill, Font, Padding, Size, Task};
-use tsuba_term::{Mods, MouseAction, MouseButton, MouseInput};
+use tsuba_term::{Cell, Mods, MouseAction, MouseButton, MouseInput};
 
 use crate::app::{App, Message};
 use crate::bindings::Os;
@@ -27,7 +27,8 @@ use crate::look::{self, UI_FONT, UI_SIZE, fade};
 use crate::md;
 use crate::palette::PALETTE;
 use crate::panel_proyecto::RAMA;
-use crate::paths::{Target, path_at};
+use crate::paths::{Target, path_at, url_at};
+use crate::plugins::web_url;
 
 /// Lo más que se lee de un texto o un markdown.
 pub const MAX_TEXT: u64 = 512 * 1024;
@@ -383,7 +384,8 @@ fn read_preview(id: PreviewId, targets: Vec<Target>) -> Task<Message> {
 }
 
 impl App {
-    /// ⌘+clic (Ctrl+Shift+clic en Linux) sobre un panel: si hay una ruta bajo el clic, abre una vista previa nueva
+    /// ⌘+clic (Ctrl+Shift+clic en Linux) sobre un panel: si hay una dirección web bajo el clic, la abre en el navegador;
+    /// si hay una ruta, abre una vista previa nueva
     /// (la que estuviera arriba se va), «leyendo…», y devuelve la lectura. Ese clic, su arrastre y su suelta no van al
     /// PTY (`App::eats`). Sin ruta, `None`, y el clic sigue como siempre. El segundo clic de un doble clic (y los que
     /// le siguen) sobre la ruta no abre otra: se lo come, como al primero.
@@ -396,7 +398,15 @@ impl App {
         }
         let (col, line) = input.cell;
         let slot = self.panes.get(&pane)?;
-        let cells = &slot.screen.rows.get(usize::from(line))?.1;
+        let rows: Vec<&[Cell]> = slot.screen.rows.iter().map(|(_, r)| &**r).collect();
+        if let Some(url) = url_at(&rows, usize::from(line), col).filter(|url| web_url(url)) {
+            if input.clicks == 1 {
+                (self.opener)(&url);
+            }
+            self.eaten = Some((pane, MouseButton::Left));
+            return Some(Task::none());
+        }
+        let cells = rows.get(usize::from(line))?;
         let cwd = slot.pwd.as_deref().or(slot.proc_cwd.as_deref());
         let targets = path_at(cells, col, cwd, self.home.as_deref());
         if targets.is_empty() {
@@ -1087,6 +1097,27 @@ pub(crate) mod tests {
         assert!(!opens_preview(Os::Mac, Mods(Mods::CTRL | Mods::SHIFT)));
         assert!(!opens_preview(Os::Linux, Mods(Mods::SUPER)));
         assert!(!opens_preview(Os::Linux, Mods(Mods::CTRL)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cmd_click_opens_a_web_address() {
+        static ABIERTAS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let dir = scratch("direccion");
+        let mut app = with_row("ver https://x.dev/a ya", &dir);
+        app.os = Os::Mac;
+        app.opener = |url| ABIERTAS.lock().unwrap().push(url.to_owned());
+        let mods = Mods(Mods::SUPER);
+        for action in [MouseAction::Press, MouseAction::Release] {
+            let _ = app.update(press((8, 0), mods, action));
+        }
+        assert_eq!(*ABIERTAS.lock().unwrap(), ["https://x.dev/a"]);
+        // Ni vista previa ni clic para el programa; sin la tecla, el clic es suyo.
+        assert_eq!(app.layers.top(), None);
+        assert_eq!(clicks(&app), 0);
+        let _ = app.update(press((8, 0), Mods::default(), MouseAction::Press));
+        assert_eq!(clicks(&app), 1);
+        assert_eq!(ABIERTAS.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

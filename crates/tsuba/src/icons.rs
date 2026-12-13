@@ -72,6 +72,29 @@ static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
     .collect()
 });
 
+/// El lado del `viewBox` de los logos de los agentes: `0 0 24 24`.
+const VIEW_AGENTES: f32 = 24.0;
+
+/// Los logos de los agentes (Lobe Icons, MIT: `assets/icons/agentes/LICENSE`). Cada uno se lee una vez.
+static AGENTES: LazyLock<Vec<Icon>> = LazyLock::new(|| {
+    [
+        ("claude", include_str!("../assets/icons/agentes/claude.svg")),
+        ("codex", include_str!("../assets/icons/agentes/codex.svg")),
+        (
+            "antigravity",
+            include_str!("../assets/icons/agentes/antigravity.svg"),
+        ),
+        ("gemini", include_str!("../assets/icons/agentes/gemini.svg")),
+        (
+            "opencode",
+            include_str!("../assets/icons/agentes/opencode.svg"),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, svg)| (name, path_data(svg).and_then(|d| parse(d).ok())))
+    .collect()
+});
+
 /// El `d` del primer `<path>` de un SVG.
 fn path_data(svg: &str) -> Option<&str> {
     let start = svg.find(" d=\"")? + 4;
@@ -82,11 +105,40 @@ fn path_data(svg: &str) -> Option<&str> {
 /// El ícono `name` en una caja de `size` px de lado, relleno de `color`. Un nombre que no está (como uno que manda un
 /// plugin y la app no trae), o uno que no se pudo leer, da la caja vacía.
 pub fn icon<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
-    match ICONS.iter().find(|(n, _)| *n == name) {
-        Some((_, Some(segs))) => canvas::Canvas::new(Shape { segs, color })
-            .width(size)
-            .height(size)
-            .into(),
+    de(&ICONS, name, size, color, VIEW, fill::Rule::NonZero)
+}
+
+/// El logo del agente `name`, como `icon`.
+pub fn logo<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
+    // Sus huecos (los ojos de Claude) van en el mismo trazo, sin importar hacia dónde giran.
+    de(
+        &AGENTES,
+        name,
+        size,
+        color,
+        VIEW_AGENTES,
+        fill::Rule::EvenOdd,
+    )
+}
+
+fn de<'a>(
+    de: &'static [Icon],
+    name: &str,
+    size: f32,
+    color: Color,
+    view: f32,
+    rule: fill::Rule,
+) -> Element<'a, Message> {
+    match de.iter().find(|(n, _)| *n == name) {
+        Some((_, Some(segs))) => canvas::Canvas::new(Shape {
+            segs,
+            color,
+            view,
+            rule,
+        })
+        .width(size)
+        .height(size)
+        .into(),
         _ => space().width(size).height(size).into(),
     }
 }
@@ -95,6 +147,8 @@ pub fn icon<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
 struct Shape {
     segs: &'static [Seg],
     color: Color,
+    view: f32,
+    rule: fill::Rule,
 }
 
 impl canvas::Program<Message> for Shape {
@@ -109,13 +163,13 @@ impl canvas::Program<Message> for Shape {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let k = bounds.width.min(bounds.height) / VIEW;
+        let k = bounds.width.min(bounds.height) / self.view;
         let path = build(self.segs, |p| Point::new(p.x * k, p.y * k));
         frame.fill(
             &path,
             Fill {
                 style: canvas::Style::Solid(self.color),
-                rule: fill::Rule::NonZero,
+                rule: self.rule,
             },
         );
         vec![frame.into_geometry()]
@@ -457,6 +511,18 @@ mod tests {
                 .count();
             assert!(full > 60, "{name}: {full} px llenos");
         }
+    }
+
+    #[test]
+    fn logos_draw_with_their_holes() {
+        for (name, _) in AGENTES.iter() {
+            let pixels = render(logo(name, 14.0, INK), Size::new(14.0, 14.0));
+            assert!(lit(&pixels, 14, 0, 14) > 20, "{name}");
+        }
+        // Los ojos de Claude son huecos: en su renglón hay tinta, hueco y tinta.
+        let pixels = render(logo("claude", 96.0, INK), Size::new(96.0, 96.0));
+        let en = |x: usize| pixels[(38 * 96 + x) * 4] > 100;
+        assert!(en(16) && !en(27) && en(48) && !en(69) && en(78));
     }
 
     #[test]

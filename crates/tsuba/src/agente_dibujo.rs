@@ -5,8 +5,47 @@ use iced::widget::container;
 use iced::{Color, Element, Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::app::Message;
-use crate::icons::icon;
+use crate::icons::{icon, logo};
 use crate::look::{self, fade};
+use crate::salir::es_version;
+
+/// Un agente que Tsuba reconoce por su programa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agente {
+    Claude,
+    Codex,
+    Antigravity,
+    Gemini,
+    OpenCode,
+}
+
+impl Agente {
+    /// El del programa en primer plano `programa`. Claude también se llama como su versión («2.1.341»).
+    pub fn de(programa: &str) -> Option<Agente> {
+        match programa {
+            "claude" => Some(Agente::Claude),
+            "codex" => Some(Agente::Codex),
+            "agy" | "antigravity" => Some(Agente::Antigravity),
+            "gemini" => Some(Agente::Gemini),
+            "opencode" => Some(Agente::OpenCode),
+            p => es_version(p).then_some(Agente::Claude),
+        }
+    }
+}
+
+/// La marca de una ficha, de `lado` px: el logo de su agente o, sin agente, una terminal. Claude va en su color y los
+/// demás en `color`.
+pub fn marca<'a>(agente: Option<Agente>, lado: f32, color: Color) -> Element<'a, Message> {
+    let (nombre, color) = match agente {
+        None => return icon("terminal-window", lado, color),
+        Some(Agente::Claude) => ("claude", CLAUDE),
+        Some(Agente::Codex) => ("codex", color),
+        Some(Agente::Antigravity) => ("antigravity", color),
+        Some(Agente::Gemini) => ("gemini", color),
+        Some(Agente::OpenCode) => ("opencode", color),
+    };
+    logo(nombre, lado, color)
+}
 
 /// Lo que ocupa un dibujo, en px (`.cl` del boceto).
 pub const ANCHO: f32 = 22.0;

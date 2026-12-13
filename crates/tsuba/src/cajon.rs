@@ -1421,7 +1421,7 @@ fn pastilla<'a>(
 
 /// Pide una carpeta con el selector de la Mac y abre ahí una pestaña, del proyecto de la carpeta (`Message::Ubicada`,
 /// como `App::abrir_en`). Fuera de git va a «Sueltas», y se dice: no es lo que se espera de «abrir un proyecto».
-fn elegir_carpeta() -> Task<Message> {
+pub(crate) fn elegir_carpeta() -> Task<Message> {
     // Aquí y no dentro del `async`, que corre en otro hilo.
     let elegida = crate::input::pick_folder();
     Task::future(async move {

@@ -704,6 +704,36 @@ mod tests {
     }
 
     #[test]
+    fn pasting_an_image_is_for_the_agent() {
+        let mut app = with_tabs(&["a"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let manda = |app: &App| {
+            let sent = app.sent.borrow();
+            let de = sent.iter().filter(|(id, _)| *id == pane);
+            de.map(|(_, cmd)| cmd.clone()).collect::<Vec<_>>()
+        };
+        // Sin texto en el portapapeles y con la shell: nada.
+        let antes = manda(&app).len();
+        let _ = app.update(Message::Pasted(None));
+        assert_eq!(manda(&app).len(), antes);
+        // Con Claude, también por su versión, un Ctrl+V: él lee la imagen.
+        for programa in ["claude", "2.1.346", "codex"] {
+            app.told.insert(pane, (None, Some(programa.into())));
+            let _ = app.update(Message::Pasted(None));
+            let ultimo = manda(&app).pop();
+            assert!(
+                matches!(ultimo, Some(Cmd::Key(k)) if k == crate::input::ctrl_v()),
+                "{programa}"
+            );
+        }
+        // Con la paleta arriba, no.
+        let antes = manda(&app).len();
+        app.layers.open(Layer::Palette, app.now);
+        let _ = app.update(Message::Pasted(None));
+        assert_eq!(manda(&app).len(), antes);
+    }
+
+    #[test]
     fn the_palette_keeps_the_wheel() {
         let mut app = with_tabs(&["a"], 0);
         let pane = app.focused.expect("panel con foco");

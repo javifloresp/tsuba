@@ -78,6 +78,10 @@ impl App {
             .iter()
             .map(|&t| self.tab_badge(&self.tabs[t]))
             .collect();
+        let agentes: Vec<_> = fila
+            .iter()
+            .map(|&t| self.agente_de(&self.tabs[t]))
+            .collect();
         let controls = header::controls(&geometry, &self.chrome);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
         #[cfg(target_os = "macos")]
@@ -123,6 +127,7 @@ impl App {
                 layout: &geometry,
                 panes: &panes,
                 badges: &badges,
+                agentes: &agentes,
                 // Sin pestañas en la fila, ninguna ficha es la activa.
                 active: self.en_fila(self.active).unwrap_or(usize::MAX),
                 hover: self.hover,
