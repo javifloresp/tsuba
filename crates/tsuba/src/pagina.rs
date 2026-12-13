@@ -97,8 +97,10 @@ const TITULO_GAP: f32 = 26.0;
 const DATO_W: f32 = 360.0;
 const DATO_GAP: f32 = 7.0;
 const ACCION_TOP: f32 = 22.0;
-/// Su grabado: el alto, lo que se sale a la derecha y abajo, y su opacidad.
+/// Su grabado: lo menos que mide de alto, la parte del panel que ocupa si cabe (el alto, y a lo más el ancho), lo que se
+/// sale a la derecha y abajo, y su opacidad.
 const ARTE_H: f32 = 330.0;
+const ARTE_PARTE: (f32, f32) = (0.66, 0.8);
 const ARTE_FUERA: (f32, f32) = (24.0, 10.0);
 const ARTE_ALPHA: f32 = 0.34;
 
@@ -1138,7 +1140,7 @@ impl App {
         } else {
             look::apagado()
         };
-        let boton = button(container(icon("browser", ABRIR_ICONO, color)).center(Fill))
+        let boton = button(container(icon("globe", ABRIR_ICONO, color)).center(Fill))
             .width(ABRIR.width)
             .height(ABRIR.height)
             .padding(0)
@@ -1347,11 +1349,10 @@ impl App {
             act(None, accion, true, Message::Pagina(aviso), 1.0),
         ]
         .padding(Padding::from([HOJA_TOP, HOJA_X]));
-        let (iw, ih) = grabado.tamano();
-        let w = ARTE_H * iw / ih;
+        let Size { width, height } = arte_de_hoja(grabado, at);
         let lugar = Rectangle::new(
-            Point::new(at.w + ARTE_FUERA.0 - w, at.h + ARTE_FUERA.1 - ARTE_H),
-            Size::new(w, ARTE_H),
+            Point::new(at.w + ARTE_FUERA.0 - width, at.h + ARTE_FUERA.1 - height),
+            Size::new(width, height),
         );
         let arte = lamina_de(enmascarado(grabado, look::tinta()), lugar, ARTE_ALPHA);
         container(stack![space().width(Fill).height(Fill), arte, letras])
@@ -1467,6 +1468,14 @@ impl Pagina {
             (url, None) => url.to_owned(),
         }
     }
+}
+
+/// Lo que mide el grabado de una hoja en `at`: crece con ella.
+fn arte_de_hoja(grabado: Grabado, at: Rect) -> Size {
+    let (iw, ih) = grabado.tamano();
+    let h = (at.h * ARTE_PARTE.0).min(at.w * ARTE_PARTE.1 * ih / iw);
+    let h = h.max(ARTE_H);
+    Size::new(h * iw / ih, h)
 }
 
 /// El color a `parte` del camino de `a` a `b`.

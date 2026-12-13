@@ -1462,6 +1462,29 @@ fn the_plan_card_never_reaches_the_page_nor_its_divider() {
     assert!(vistas > 20, "{vistas}");
 }
 
+#[test]
+fn the_engraving_grows_with_its_panel() {
+    let en = |w, h| {
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+        [Grabado::Estoico, Grabado::Casco].map(|g| arte_de_hoja(g, at))
+    };
+    // En un panel alto ocupa dos tercios; en uno angosto no pasa de su ancho; y en uno bajo, lo de siempre.
+    for s in en(1200.0, 1300.0) {
+        assert!((s.height - 858.0).abs() < 1.0, "{s:?}");
+    }
+    for s in en(400.0, 1300.0) {
+        assert!(s.width <= 321.0 && s.height > ARTE_H, "{s:?}");
+    }
+    for s in en(600.0, 400.0) {
+        assert_eq!(s.height, ARTE_H);
+    }
+}
+
 /// `TSUBA_PAGINA_PNG=p.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con el explorador, a 2x. Con
 /// `TSUBA_PAGINA_CASO=terminal`, `vacia` o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
 /// `TSUBA_PAGINA_FOTO`, esa imagen donde iría la página, que es de WebKit y aquí no sale.
