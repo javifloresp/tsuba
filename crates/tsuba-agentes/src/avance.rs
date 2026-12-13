@@ -273,7 +273,7 @@ fn hora(v: &Value, clave: &str) -> Option<SystemTime> {
 }
 
 /// Una carpeta como la escribe el orquestador, con `~` por la casa. Una relativa no dice cuál es, y una que contiene a
-/// la casa pondría la tarjeta en todas las pestañas.
+/// la casa le daría el plan a cualquier agente.
 fn carpeta(s: &str, home: &Path) -> Option<PathBuf> {
     let carpeta = match s.strip_prefix("~/") {
         Some(rest) => home.join(rest),
@@ -446,8 +446,9 @@ pub fn corre(session: &str, pane: &str, panes: &Panes, relanzar: &Relaunches) ->
 }
 
 /// La tarjeta de cada panel cuyo agente lleva un plan (`Plan::agente`): el de la sesión de Claude Code que corre en él
-/// (la sabe `relanzar`) va antes que el de su carpeta. Los demás paneles de la carpeta no la tienen. De varios, el que cambió después; si empatan (los de un archivo), uno
-/// al que le falte algo, el de la tarea en curso que empezó después y, si no, el primero.
+/// (la sabe `relanzar`) va antes que el de su carpeta. Los demás paneles de la carpeta no la tienen. De varios, el que
+/// cambió después; si empatan (los de un archivo), uno al que le falte algo, el de la tarea en curso que empezó después
+/// y, si no, el primero.
 pub fn tarjetas(
     planes: &[Plan],
     panes: &Panes,

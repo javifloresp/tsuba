@@ -560,9 +560,9 @@ marca, y una lista vacía las quita todas. Si el plugin se apaga o se reinicia, 
 ```
 
 **`plan_card`.** El plan que lleva el agente de un panel: su tarjeta arriba a la derecha y su pastilla en el pie. Las
-terminales y los demás agentes de la carpeta no la tienen. `null` lo quita. Se ignora si el panel no es de esta app o ya se cerró, y se borra cuando el panel
-se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con
-su propio reloj. La `card` lleva:
+terminales y los demás agentes de la carpeta no la tienen. `null` lo quita. Se ignora si el panel no es de esta app o ya
+se cerró, y se borra cuando el panel se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la
+época (UTC): la app dice cuánto hace con su propio reloj. La `card` lleva:
 - `id`: el mismo en todos los paneles donde sale el plan. Esconderlo o cerrarlo en una pestaña es para todas;
 - `number`: «7» o «6c», o `null`; `name` y `branch`;
 - `started` (o `null`), cuándo empezó, y `updated`, cuándo cambió por última vez;
@@ -707,8 +707,9 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
   cuando deja `pending` y su `finished` al pasar a `approved`. Las horas que trae el contrato se respetan; las que no
   trae, y el `sha`, son las que esa tarea ya tenía. Lo que no se sabe no se inventa: una tarea que se aprueba sin haber
   empezado no dice cuánto tardó. Al cambiar una tarea, la `note` que no se repite se quita.
-- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta (`tsuba-agentes
-  instalar`), y en los de la carpeta `worktree`. Sin la línea envuelta, solo en estos.
+- **En qué panel sale:** solo en el del agente que lleva el plan. Es el de la `session`, que el plugin conoce por la línea
+  de estado envuelta (`tsuba-agentes instalar`); si no la conoce o ya no está abierta, el primero que corra un agente en
+  la carpeta `worktree`. Al pasar un mando, sus planes son de la sesión que lo tomó, aunque el archivo diga la de antes.
 - **Al instante:** después de escribir, el comando se conecta a `agentes/avance.sock` (0600) y el plugin relee la
   carpeta. Por el socket no viaja nada. Si nadie contesta en 200 ms, sigue: el plugin también revisa cada 2 s.
 - **Los de Raccoon:** el plugin lee además `~/.local/state/raccoon/progress/` y su `archivo/`, y nunca escribe ahí.

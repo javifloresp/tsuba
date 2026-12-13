@@ -1,6 +1,7 @@
 //! La tarjeta del plan que corre un agente, arriba a la derecha (bocetos `plan-del-agente.html` y, la lista de lo que
-//! falta, `plan-lo-que-falta.html`): la tarea que corre, las que faltan, las hechas y por qué está parado. La manda un plugin para cada panel (`FromPlugin::PlanCard`); cómo se ve la de
-//! cada plan es de la app, y es la misma en todas las pestañas.
+//! falta, `plan-lo-que-falta.html`): la tarea que corre, las que faltan, las hechas y por qué está parado. La manda un
+//! plugin para cada panel (`FromPlugin::PlanCard`); cómo se ve la de cada plan es de la app, y es la misma en todas las
+//! pestañas.
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -264,16 +265,20 @@ impl App {
         if W > libre.width || alto(card, Listas::default(), avisos.len()) > libre.height {
             return None;
         }
+        let listas = |abierta| caben(card, abierta, avisos.len(), libre.height);
+        // Sin hechas que esconder no se encoge: no habría pie para regresarla.
+        let encogida = vista == Vista::Encogida && listas(false).hechas.is_some();
         let abierta = self.faltan_abiertas.contains(&card.id);
-        let caben = caben(card, abierta, avisos.len(), libre.height);
+        let listas = if encogida {
+            Listas::default()
+        } else {
+            listas(abierta)
+        };
         Some(Forma {
             card,
-            listas: match vista {
-                Vista::Completa => caben,
-                _ => Listas::default(),
-            },
+            listas,
             abierta,
-            caben: caben.hechas.is_some(),
+            caben: encogida || listas.hechas.is_some(),
             avisos,
         })
     }
@@ -356,20 +361,18 @@ pub(crate) fn listo(card: &PlanCard) -> bool {
     hechas(card) >= card.total as usize
 }
 
-/// Las listas que se ven en `libre` px de alto. Las que faltan, abiertas, dejan lugar para alguna hecha; si no hay para
-/// las dos, se ven ellas, que se pidieron con un clic.
+/// Las listas que se ven en `libre` px de alto. Las que faltan solo salen si abiertas cabe alguna: el clic siempre hace
+/// algo. Abiertas, dejan lugar para una hecha; si no hay para las dos, se ven ellas, que se pidieron con un clic.
 fn caben(card: &PlanCard, abierta: bool, avisos: usize, libre: f32) -> Listas {
     let sobra = |faltan, hechas| libre - alto(card, Listas { faltan, hechas }, avisos);
     let titulo = Some(Renglones::default());
     let hay_hechas = hechas(card) > 0;
-    let faltan = titulo.filter(|_| !card.pending.is_empty() && sobra(titulo, None) >= 0.0);
-    let faltan = faltan.filter(|_| abierta).map_or(faltan, |_| {
-        let n = card.pending.len();
-        let hechas = hay_hechas.then(|| Renglones::pocos(card.finished.len()));
-        Renglones::en(n, sobra(titulo, hechas))
-            .or_else(|| Renglones::en(n, sobra(titulo, None)))
-            .or(faltan)
-    });
+    let n = card.pending.len();
+    let pocas = hay_hechas.then(|| Renglones::pocos(card.finished.len()));
+    let faltan = Renglones::en(n, sobra(titulo, pocas))
+        .or_else(|| Renglones::en(n, sobra(titulo, None)))
+        .filter(|_| n > 0)
+        .map(|r| if abierta { r } else { Renglones::default() });
     let hechas = hay_hechas
         .then(|| Renglones::en(card.finished.len(), sobra(faltan, titulo)))
         .flatten();
@@ -1268,6 +1271,43 @@ pub(crate) mod tests {
             // Abrir las que faltan no se lleva las hechas mientras haya lugar.
             assert_eq!(hay(&t, "HECHAS"), hechas > 0 && alto > 500.0);
         }
+    }
+
+    #[test]
+    fn what_is_left_opens_whenever_it_shows() {
+        // En una ventana baja, el título solo sale si al abrirlo cabe algún renglón.
+        for alto in (240..460).step_by(5) {
+            let mut app = mesa(1, Size::new(1200.0, alto as f32));
+            let mut card = plan_7();
+            card.pending = faltan(9, 6);
+            llega(&mut app, 100, Some(card));
+            if app.plan_view().is_some() && hay(&textos(&app), "FALTAN") {
+                clic(&mut app, "FALTAN");
+                assert!(hay(&textos(&app), "falta 9"), "{alto}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_small_card_always_has_a_way_back() {
+        // Con la lista abierta no caben las hechas, pero encogida no se ve: el pie sigue.
+        let mut app = mesa(1, VENTANA);
+        let mut card = plan_7();
+        card.pending = faltan(9, 6);
+        llega(&mut app, 100, Some(card.clone()));
+        clic(&mut app, "FALTAN");
+        clic(&mut app, "↑ SOLO LA TAREA ACTUAL");
+        for alto in [560.0, 440.0, 420.0, 400.0, 385.0] {
+            let size = Size::new(1200.0, alto);
+            let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
+            assert!(hay(&textos(&app), "↓ VER LAS 7 HECHAS"), "{alto}");
+        }
+        // Sin hechas no hay nada que encoger: las que faltan salen.
+        card.finished.truncate(1);
+        card.finished[0].failed = true;
+        llega(&mut app, 100, Some(card));
+        let _ = app.update(Message::Window(iced::window::Event::Resized(VENTANA)));
+        assert!(hay(&textos(&app), "FALTAN"));
     }
 
     #[test]
