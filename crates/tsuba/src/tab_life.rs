@@ -19,10 +19,10 @@ use crate::app::{App, Message};
 use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
-use crate::header::{Growth, Leaving, ficha_width};
+use crate::header::{Growth, Layout, Leaving, ficha_width};
 use crate::layers::Layer;
 use crate::layout::Toward;
-use crate::motion::{Grow, Slide};
+use crate::motion::{Desvio, Grow, Slide};
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::panel_proyecto::leido;
 use crate::proyecto::{ProyectoId, Ubicacion, ubicar_con_origin};
@@ -65,14 +65,24 @@ impl PorEscribir {
     }
 }
 
-/// Lo que se mueve el mouse, en px, antes de que un clic en una ficha la arrastre.
-const ARRASTRA: f32 = 5.0;
+/// Lo que se mueve el mouse, en px, antes de que un clic en una ficha la levante.
+const ARRASTRA: f32 = 4.0;
+/// La parte de una vecina que la ficha levantada tiene que tapar para tomar su lugar. Es más de la mitad: así, un temblor
+/// justo en la orilla no las cambia de ida y vuelta.
+const TOMA: f32 = 0.6;
+/// Lo que una ficha levantada se puede pasar de cada punta de la fila, en px.
+const ORILLA: f32 = 6.0;
 
-/// Una ficha que se lleva con el mouse: su pestaña (`Tab::serie`) y dónde empezó el clic.
+/// Una ficha que se lleva con el mouse.
 #[derive(Clone, Copy, Debug)]
 pub struct Arrastre {
+    /// Su pestaña (`Tab::serie`).
     pub serie: u64,
+    /// Dónde empezó el clic, y a cuánto de la orilla izquierda de la ficha.
     pub desde: f32,
+    pub agarre: f32,
+    /// Ya sigue al mouse.
+    pub levantada: bool,
     /// Ya cambió de lugar.
     pub movida: bool,
 }
@@ -385,51 +395,107 @@ impl App {
     /// La ficha que queda lista para arrastrarse con este clic: la que tiene el mouse encima, que el mismo clic acaba de
     /// elegir. La × no elige la suya, y la que se renombra no se mueve.
     pub(crate) fn ficha_pulsada(&self, status: iced::event::Status) -> Option<Arrastre> {
-        let t = *self.visibles().get(self.hover?)?;
+        let r = self.hover?;
+        let t = *self.visibles().get(r)?;
+        let x = *self.header_layout(&Growth::default()).xs.get(r)?;
         let elegida = status == iced::event::Status::Captured && t == self.active;
         (elegida && self.renaming.is_none()).then(|| Arrastre {
             serie: self.tabs[t].serie,
             desde: self.pointer.x,
+            agarre: self.pointer.x - x,
+            levantada: false,
             movida: false,
         })
     }
 
-    /// Lleva la ficha que se arrastra hasta debajo del mouse, en `x` de la ventana: cambia de lugar con su vecina cuando
-    /// el mouse pasa la mitad de ella. Las de otros proyectos no se mueven.
+    /// La ficha levantada: su lugar en la fila y el x donde se ve, bajo el mouse y sin salirse de la fila.
+    pub(crate) fn levantada(&self, still: &Layout) -> Option<(usize, f32)> {
+        let a = self.arrastre.filter(|a| a.levantada)?;
+        let r = self
+            .visibles()
+            .iter()
+            .position(|&t| self.tabs[t].serie == a.serie)?;
+        let (first, last) = (*still.xs.first()?, still.xs.last()? + still.widths.last()?);
+        let x = (self.pointer.x - a.agarre).min(last + ORILLA - still.widths.get(r)?);
+        Some((r, x.max(first - ORILLA)))
+    }
+
+    /// Lleva la ficha que se arrastra con el mouse. Al tapar bastante de una vecina toma su lugar, y la vecina se aparta.
+    /// Las de otros proyectos no se mueven.
     pub(crate) fn arrastrar_ficha(&mut self, x: f32) {
-        let Some(Arrastre { serie, desde, .. }) = self.arrastre else {
+        let Some(a) = &mut self.arrastre else {
             return;
         };
-        if (x - desde).abs() < ARRASTRA && !self.arrastre.is_some_and(|a| a.movida) {
+        a.levantada |= (x - a.desde).abs() >= ARRASTRA;
+        if !a.levantada {
             return;
         }
         loop {
-            let fila = self.visibles();
             let still = self.header_layout(&Growth::default());
-            let Some(r) = fila.iter().position(|&t| self.tabs[t].serie == serie) else {
+            let Some((r, x)) = self.levantada(&still) else {
+                // Su pestaña se cerró.
                 self.arrastre = None;
                 return;
             };
-            let mitad = |r: usize| Some(still.xs.get(r)? + still.widths.get(r)? / 2.0);
-            let con = if mitad(r + 1).is_some_and(|m| x > m) {
+            let derecha = x + still.widths[r];
+            let tapa = |v: usize| Some((*still.xs.get(v)?, *still.widths.get(v)?));
+            let con = if tapa(r + 1).is_some_and(|(x, w)| derecha > x + TOMA * w) {
                 r + 1
-            } else if r > 0 && mitad(r - 1).is_some_and(|m| x < m) {
+            } else if r > 0 && tapa(r - 1).is_some_and(|(v, w)| x < v + (1.0 - TOMA) * w) {
                 r - 1
             } else {
                 return;
             };
-            let (a, b) = (fila[r], fila[con]);
-            self.tabs.swap(a, b);
-            if self.active == a {
-                self.active = b;
-            } else if self.active == b {
-                self.active = a;
-            }
-            self.hover = Some(con);
-            if let Some(arrastre) = &mut self.arrastre {
-                arrastre.movida = true;
+            self.cambiar_fichas(r, con, &still);
+            if let Some(a) = &mut self.arrastre {
+                a.movida = true;
             }
         }
+    }
+
+    /// Cambia de lugar las fichas `r` y `con` de la fila, que son vecinas. La de `con` llega al suyo desde donde se veía.
+    fn cambiar_fichas(&mut self, r: usize, con: usize, still: &Layout) {
+        let fila = self.visibles();
+        let (a, b) = (fila[r], fila[con]);
+        self.tabs.swap(a, b);
+        if self.active == a {
+            self.active = b;
+        } else if self.active == b {
+            self.active = a;
+        }
+        self.slid_to = self.active;
+        // El mouse sigue sobre la misma ficha, en su lugar nuevo.
+        self.hover = Some(con);
+        if !self.reducir {
+            let ahora = self.header_layout(&Growth::default());
+            let vecina = &mut self.tabs[a];
+            let iba = vecina.desvio.as_ref().map_or(0.0, |d| d.at(self.now));
+            vecina.desvio = Some(Desvio::new(still.xs[con] + iba - ahora.xs[r], self.now));
+        }
+    }
+
+    /// Suelta la ficha que se arrastraba: se acomoda en su lugar desde donde quedó. Dice si la fila cambió.
+    pub(crate) fn soltar_ficha(&mut self) -> bool {
+        let still = self.header_layout(&Growth::default());
+        let levantada = self.levantada(&still);
+        let movida = self.arrastre.take().is_some_and(|a| a.movida);
+        if let Some((r, x)) = levantada.filter(|_| !self.reducir) {
+            let t = self.visibles()[r];
+            self.tabs[t].desvio = Some(Desvio::new(x - still.xs[r], self.now));
+        }
+        movida
+    }
+
+    /// `fila` como se ve en este instante: la ficha levantada bajo el mouse y las que van a su lugar, en camino. Da el
+    /// lugar de la levantada.
+    pub(crate) fn mover_fichas(&self, fila: &mut Layout) -> Option<usize> {
+        let still = self.header_layout(&Growth::default());
+        for (x, &t) in fila.xs.iter_mut().zip(&self.visibles()) {
+            *x += self.tabs[t].desvio.as_ref().map_or(0.0, |d| d.at(self.now));
+        }
+        let (r, x) = self.levantada(&still)?;
+        *fila.xs.get_mut(r)? = x;
+        Some(r)
     }
 
     /// Elegir la ficha `i` de la fila (un clic, ⌘1–9), aunque sea la misma, termina el renombrado: el `text_input` ya
@@ -725,6 +791,9 @@ impl App {
             if tab.grow.as_ref().is_some_and(|g| g.done(now)) {
                 tab.grow = None;
             }
+            if tab.desvio.as_ref().is_some_and(|d| d.done(now)) {
+                tab.desvio = None;
+            }
         }
         self.leaving.retain(|l| !l.grow.done(now));
 
@@ -742,12 +811,24 @@ impl App {
             self.slide = None;
             return;
         };
-        let glides = self.active != self.slid_to || self.growing();
+        // La forma va pegada a la ficha que se arrastra.
+        if let Some((r, x)) = self.levantada(&still)
+            && self.en_fila(self.active) == Some(r)
+        {
+            self.slide = Some(Slide::new(x, w));
+            return;
+        }
+        let glides = self.active != self.slid_to || self.growing() || self.acomodando();
         self.slid_to = self.active;
         match &mut self.slide {
             Some(slide) if glides || slide.moving(now) => slide.go(x, w, now),
             _ => self.slide = Some(Slide::new(x, w)),
         }
+    }
+
+    /// Si alguna ficha va a un lugar nuevo de la fila.
+    fn acomodando(&self) -> bool {
+        self.tabs.iter().any(|t| t.desvio.is_some())
     }
 
     /// Si alguna ficha nace o se va.
@@ -758,6 +839,7 @@ impl App {
     /// Si algo del encabezado se mueve o alguna capa se funde en `now`: mientras tanto se piden cuadros.
     pub(crate) fn moving(&self) -> bool {
         self.growing()
+            || self.acomodando()
             || self.slide.as_ref().is_some_and(|s| s.moving(self.now))
             || self.layers.moving(self.now)
             || self.aviso_moving()
@@ -1376,6 +1458,112 @@ pub(crate) mod tests {
         assert_eq!(row(&app), ["a", "c", "b"]);
         ui.mouse(&mut app, SUELTA);
         assert!(app.arrastre.is_none());
+    }
+
+    /// Las fichas como se ven ahora: el x de cada una, y la levantada.
+    fn se_ven(app: &App) -> (Vec<f32>, Option<usize>) {
+        let mut fila = app.header_layout(&app.growth());
+        let levantada = app.mover_fichas(&mut fila);
+        (fila.xs, levantada)
+    }
+
+    #[test]
+    fn a_lifted_tab_follows_the_mouse_and_settles() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        let still = app.header_layout(&Growth::default());
+        let (xs, w) = (still.xs.clone(), still.widths[0]);
+        apretar(&mut app, 0);
+        let x = app.pointer.x;
+        // Sigue al mouse desde donde se tomó, con su forma pegada, y las demás no se mueven todavía.
+        mover(&mut app, x + 10.0);
+        assert_eq!(se_ven(&app), (vec![xs[0] + 10.0, xs[1], xs[2]], Some(0)));
+        assert_eq!(
+            app.slide.as_ref().map(|s| s.at(app.now)),
+            Some((xs[0] + 10.0, w))
+        );
+        // Al tapar bastante de la vecina toma su lugar. La vecina no brinca: sale de donde estaba.
+        mover(&mut app, x + 0.7 * w);
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        assert_eq!(app.hover, Some(1));
+        let (ahora, levantada) = se_ven(&app);
+        assert_eq!(levantada, Some(1));
+        assert!((ahora[0] - xs[1]).abs() < 0.01, "{ahora:?}");
+        assert!((ahora[1] - (xs[0] + 0.7 * w)).abs() < 0.01, "{ahora:?}");
+        assert!(app.moving());
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        assert_eq!(se_ven(&app).0[0], xs[0]);
+        // Un temblor en la orilla no las regresa.
+        mover(&mut app, x + 0.65 * w);
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        // Al soltarla se acomoda desde donde quedó, con su forma.
+        let antes = se_ven(&app).0[1];
+        raton(&mut app, SUELTA);
+        let (ahora, levantada) = se_ven(&app);
+        assert_eq!(levantada, None);
+        assert!((ahora[1] - antes).abs() < 0.01);
+        assert!((app.slide.as_ref().unwrap().at(app.now).0 - antes).abs() < 0.01);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        let still = app.header_layout(&Growth::default());
+        assert_eq!(se_ven(&app).0, still.xs);
+        assert_eq!(app.slide.as_ref().unwrap().at(app.now).0, still.xs[1]);
+        assert!(!app.moving());
+    }
+
+    /// El arrastre, cuadro por cuadro y a 2x:
+    /// `TSUBA_ARRASTRE_PNG=arrastre.png cargo test -p tsuba paints_the_drag -- --ignored`.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_drag() {
+        const ZOOM: u32 = 2;
+        crate::palette::tests::space_mono();
+        let out = std::env::var("TSUBA_ARRASTRE_PNG").expect("falta TSUBA_ARRASTRE_PNG");
+        let mut app = with_tabs(&["caja", "pagos", "recibos"], 0);
+        app.window = iced::Size::new(760.0, 120.0);
+        app.chrome = crate::chrome::Chrome::new(app.window, app.os);
+        for (tab, programa) in app.tabs.iter().zip(["claude", "codex", "zsh"]) {
+            app.told.insert(tab.focus, (None, Some(programa.into())));
+        }
+        let mut todo = Vec::new();
+        let (w, h) = (760 * ZOOM, 56 * ZOOM);
+        let mut cuadro = |app: &App| {
+            let vista = app.view();
+            let mut tree = iced::advanced::widget::Tree::new(vista.as_widget());
+            let tema = iced::Theme::Dark;
+            let px = crate::header::tests::render_a(ZOOM, &tema, &mut tree, vista, app.window);
+            todo.extend_from_slice(&px[..(w * h * 4) as usize]);
+        };
+        apretar(&mut app, 0);
+        let x = app.pointer.x;
+        cuadro(&app);
+        for px in [30.0, 60.0, 90.0] {
+            mover(&mut app, x + px);
+            cuadro(&app);
+        }
+        for _ in 0..2 {
+            let _ = app.update(Message::Frame(app.now + MOVE / 4));
+            cuadro(&app);
+        }
+        raton(&mut app, SUELTA);
+        let _ = app.update(Message::Frame(app.now + MOVE / 4));
+        cuadro(&app);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        cuadro(&app);
+        let color = ::image::ExtendedColorType::Rgba8;
+        ::image::save_buffer(out, &todo, w, h * 8, color).unwrap();
+    }
+
+    #[test]
+    fn a_lifted_tab_stays_in_the_row() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let first = app.header_layout(&Growth::default()).xs[0];
+        apretar(&mut app, 0);
+        mover(&mut app, -5_000.0);
+        assert_eq!(se_ven(&app).0[0], first - ORILLA);
+        // Con «reducir movimiento», al soltarla queda en su lugar sin camino.
+        app.reducir = true;
+        raton(&mut app, SUELTA);
+        assert_eq!(se_ven(&app).0[0], first);
+        assert!(!app.moving());
     }
 
     #[test]

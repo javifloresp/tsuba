@@ -417,6 +417,8 @@ pub struct HeaderState<'a> {
     pub active: usize,
     /// La ficha que tiene el mouse encima: muestra su ×.
     pub hover: Option<usize>,
+    /// La ficha que se lleva con el mouse: va encima de las demás, que pasan por debajo.
+    pub levantada: Option<usize>,
     /// La pestaña que se renombra y lo escrito hasta ahora.
     pub renaming: Option<(usize, &'a str)>,
     pub chrome: &'a Chrome,
@@ -437,6 +439,9 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     let geometry = state.layout;
     let (brand_x, brand_w) = geometry.brand;
     let at = |x: f32| Point::new(x - header.x, PILL_Y);
+    let arriba = state
+        .levantada
+        .and_then(|r| Some((*geometry.xs.get(r)?, *geometry.widths.get(r)?)));
     let al_frente = |x: f32, w: f32| {
         let center = x + w / 2.0;
         state
@@ -457,7 +462,11 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         let close = state.panes.get(i).copied().filter(|_| shows_x);
         let badge = state.badges.get(i).copied().flatten();
         let new = geometry.marks.get(i).copied().unwrap_or(false);
-        let frente = al_frente(x, width);
+        let es_la_levantada = state.levantada == Some(i);
+        let frente = match state.levantada {
+            Some(_) => es_la_levantada,
+            None => al_frente(x, width),
+        };
         let agente = state.agentes.get(i).copied().flatten();
         let body = ficha_body(
             marca(agente, MARK, tonos(frente).1),
@@ -468,8 +477,17 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             renaming,
             state.advance,
         );
-        let ficha = ficha(i, body, width, close, badge, frente);
-        fichas.push(pin(ficha).position(at(x)).into());
+        let ficha = ficha(i, body, width, close, badge, frente, es_la_levantada);
+        // Lo que la levantada tapa de esta no se dibuja: sus textos se leerían encimados.
+        let (x0, x1) = match arriba {
+            Some((lx, lw)) if !es_la_levantada => a_la_vista((x, x + width), (lx, lx + lw)),
+            _ => (x, x + width),
+        };
+        let cortada = container(pin(ficha).x(x - x0))
+            .width(x1 - x0)
+            .height(PILL_H)
+            .clip(true);
+        fichas.push(pin(cortada).position(at(x0)).into());
     }
     fichas.push(
         pin(
@@ -505,6 +523,19 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     .width(header.w)
     .height(header.h)
     .into()
+}
+
+/// Lo que se ve de una ficha que va de `ficha.0` a `ficha.1` con otra encima, en `tapa`: el lado que queda más grande.
+fn a_la_vista(ficha: (f32, f32), tapa: (f32, f32)) -> (f32, f32) {
+    if tapa.1 <= ficha.0 || ficha.1 <= tapa.0 {
+        return ficha;
+    }
+    let (izquierda, derecha) = (tapa.0 - ficha.0, ficha.1 - tapa.1);
+    if izquierda >= derecha {
+        (ficha.0, ficha.0 + izquierda.max(0.0))
+    } else {
+        (tapa.1, ficha.1)
+    }
 }
 
 /// El bloque de marca: el samurái y «TSUBA», en la línea de las fichas.
@@ -656,6 +687,7 @@ fn ficha<'a>(
     close: Option<PaneId>,
     badge: Option<RunState>,
     al_frente: bool,
+    levantada: bool,
 ) -> Element<'a, Message> {
     // La × solo se pulsa cuando se ve; si no, el clic es de la ficha y la elige.
     let mut cross = mouse_area(
@@ -686,7 +718,11 @@ fn ficha<'a>(
     .on_double_click(Message::RenombrarFicha(i))
     .on_enter(Message::HoverTab(i))
     .on_exit(Message::LeaveTab(i))
-    .interaction(mouse::Interaction::Pointer)
+    .interaction(if levantada {
+        mouse::Interaction::Grabbing
+    } else {
+        mouse::Interaction::Pointer
+    })
     .into()
 }
 
@@ -1488,6 +1524,7 @@ pub(crate) mod tests {
                     agentes: &[],
                     active: 0,
                     hover: None,
+                    levantada: None,
                     renaming: None,
                     chrome: &chrome,
                     slide: Some((row.xs[0], row.widths[0])),
@@ -1561,6 +1598,7 @@ pub(crate) mod tests {
                 agentes: &[],
                 active: 0,
                 hover: None,
+                levantada: None,
                 renaming: None,
                 chrome: &chrome,
                 slide: Some((row.xs[0], row.widths[0])),
@@ -1709,6 +1747,7 @@ pub(crate) mod tests {
             ],
             active: 0,
             hover: None,
+            levantada: None,
             renaming: None,
             chrome: &chrome,
             slide: Some((row.xs[0], row.widths[0])),
@@ -1719,6 +1758,25 @@ pub(crate) mod tests {
         let (w, h) = (size.width as u32 * ZOOM, size.height as u32 * ZOOM);
         let color = ::image::ExtendedColorType::Rgba8;
         ::image::save_buffer(out, &pixels, w, h, color).unwrap();
+    }
+
+    #[test]
+    fn what_the_lifted_one_covers_is_not_drawn() {
+        let ve = |x, w, tapa| a_la_vista((x, x + w), tapa);
+        assert_eq!(ve(0.0, 100.0, (100.0, 200.0)), (0.0, 100.0), "al lado");
+        assert_eq!(ve(0.0, 100.0, (60.0, 160.0)), (0.0, 60.0), "por la derecha");
+        assert_eq!(
+            ve(0.0, 100.0, (-60.0, 40.0)),
+            (40.0, 100.0),
+            "por la izquierda"
+        );
+        let (x0, x1) = ve(0.0, 100.0, (-10.0, 110.0));
+        assert!(x1 <= x0, "entera");
+        assert_eq!(
+            ve(0.0, 100.0, (10.0, 40.0)),
+            (40.0, 100.0),
+            "en medio: el lado grande"
+        );
     }
 
     #[test]

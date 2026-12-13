@@ -295,7 +295,7 @@ impl App {
             }
             window::Event::Unfocused => {
                 self.window_focused = false;
-                self.arrastre = None;
+                self.layout_changed |= self.soltar_ficha();
                 self.send_to(self.focused, Cmd::Focus(false));
             }
             _ => {}
@@ -448,7 +448,7 @@ impl App {
             // Al soltar un divisor, la fracción nueva queda en el acomodo.
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 self.layout_changed |= self.drag.take().is_some();
-                self.layout_changed |= self.arrastre.take().is_some_and(|a| a.movida);
+                self.layout_changed |= self.soltar_ficha();
             }
             _ => {}
         }

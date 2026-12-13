@@ -69,7 +69,8 @@ impl App {
             .as_ref()
             .and_then(|(t, v)| Some((self.en_fila(*t)?, v.as_str())));
         // Una sola vez por vista: la usan el dibujo y los controles de la placa.
-        let geometry = self.header_layout(&self.growth());
+        let mut geometry = self.header_layout(&self.growth());
+        let levantada = self.mover_fichas(&mut geometry);
         // Con la ventana de ajustes al frente, ninguna ficha va resaltada (spec 6.9).
         let slide = (!self.ajustes.enfocada)
             .then(|| self.slide.as_ref().map(|s| s.at(self.now)))
@@ -131,7 +132,9 @@ impl App {
                 agentes: &agentes,
                 // Sin pestañas en la fila, ninguna ficha es la activa.
                 active: self.en_fila(self.active).unwrap_or(usize::MAX),
-                hover: self.hover,
+                // Las que pasan bajo la levantada no enseñan su ×.
+                hover: self.hover.filter(|_| levantada.is_none()),
+                levantada,
                 renaming,
                 chrome: &self.chrome,
                 slide,
