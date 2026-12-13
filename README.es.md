@@ -82,9 +82,10 @@ cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
 ~/.local/bin/tsuba-agentes instalar      # «desinstalar» lo deshace
 ```
 
-Para que un agente diga en qué va su plan, copia el skill: `cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica
-[`docs/plugins.md`](docs/plugins.md), en «El avance de un plan». Para que uno dirija varios planes y le pase el mando a otro
-cuando le quede poco contexto, copia también el taisho: `cp -R skills/tsuba-taisho ~/.claude/skills/`.
+Para que un agente diga en qué va su plan, copia el skill:
+`mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica [`docs/plugins.md`](docs/plugins.md),
+en «El avance de un plan». Para que uno dirija varios planes y le pase el mando a otro cuando le quede poco contexto, copia
+también el taisho: `cp -R skills/tsuba-taisho ~/.claude/skills/`.
 
 ## // GitHub
 
