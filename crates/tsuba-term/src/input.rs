@@ -385,6 +385,48 @@ mod tests {
         assert_eq!(vt.encode_key(&plain(Key::Escape)), b"\x1b[27u");
     }
 
+    /// En un teclado latinoamericano «:» es ⇧ y punto, y «/», ⇧7: un programa que pidió el protocolo de Kitty, como
+    /// nvim, no puede saberlo. Lo que ya es texto llega como texto.
+    #[test]
+    fn what_shift_types_arrives_as_text() {
+        let teclas = [
+            (press(Key::Period, Mods::SHIFT, Some(":"), Some('.')), ":"),
+            (press(Key::Digit7, Mods::SHIFT, Some("/"), Some('7')), "/"),
+            (press(Key::A, Mods::SHIFT, Some("A"), Some('a')), "A"),
+            (
+                press(Key::Semicolon, Mods::SHIFT, Some("Ñ"), Some('ñ')),
+                "Ñ",
+            ),
+        ];
+        for modo in ["", "\x1b[>1u", "\x1b[>3u"] {
+            let mut vt = vt();
+            vt.write(modo.as_bytes());
+            for (tecla, texto) in &teclas {
+                let sale = String::from_utf8(vt.encode_key(tecla)).unwrap();
+                assert_eq!(sale, *texto, "{modo:?}");
+            }
+        }
+        // Lo demás sigue diciendo sus modificadores.
+        let mut vt = vt();
+        vt.write(b"\x1b[>1u");
+        let enter = press(Key::Enter, Mods::SHIFT, None, None);
+        assert_eq!(vt.encode_key(&enter), b"\x1b[13;2u");
+        let ctrl = press(Key::Period, Mods::CTRL | Mods::SHIFT, Some(":"), Some('.'));
+        assert_eq!(vt.encode_key(&ctrl), b"\x1b[46;6u");
+    }
+
+    /// En la Mac, ⌥ también escribe: «@», «{» o «\\», según el teclado.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_option_types_arrives_as_text() {
+        let mut vt = vt();
+        vt.write(b"\x1b[>1u");
+        let arroba = press(Key::Q, Mods::ALT, Some("@"), Some('q'));
+        assert_eq!(vt.encode_key(&arroba), b"@");
+        let izquierda = press(Key::ArrowLeft, Mods::ALT, None, None);
+        assert_eq!(vt.encode_key(&izquierda), b"\x1b[1;3D");
+    }
+
     #[test]
     fn bracketed_paste() {
         let mut vt = vt();
