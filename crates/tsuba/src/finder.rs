@@ -54,7 +54,7 @@ pub struct Found {
 /// abierta), salir e ir a una pestaña (los paneles ya están en su grupo). Dividir y mover el foco van una vez por
 /// dirección (Ruling R2). Las de GitHub solo salen con GitHub (`App::con_github`), y la
 /// del plan, con uno en la pestaña.
-pub const ACTIONS: [Action; 22] = [
+pub const ACTIONS: [Action; 23] = [
     Action::NewTab,
     Action::NextTab,
     Action::PrevTab,
@@ -74,6 +74,7 @@ pub const ACTIONS: [Action; 22] = [
     Action::AgentPanel,
     Action::Usage,
     Action::Plan,
+    Action::Pagina,
     Action::GithubPrs,
     Action::GithubIssues,
     Action::Ajustes,
@@ -108,6 +109,7 @@ pub fn name(action: Action, lang: &str) -> &'static str {
         Action::AgentPanel => "Panel del agente",
         Action::Usage => "Consumo de los agentes",
         Action::Plan => t(lang, "plan-del-agente"),
+        Action::Pagina => t(lang, "pagina"),
         Action::Cajon => "Ir a proyecto o worktree",
         Action::Worktrees => "Worktrees del proyecto",
         Action::GithubPrs => t(lang, "pr-del-proyecto"),
@@ -267,6 +269,7 @@ impl App {
             Action::GithubPrs => self.con_github("github-prs"),
             Action::GithubIssues => self.con_github("github-issues"),
             Action::Plan => self.taisho_a_la_vista().is_some() || self.plan_a_la_vista().is_some(),
+            Action::Pagina => self.con_pagina(),
             _ => true,
         };
         entries.extend(ACTIONS.into_iter().filter(hay).map(|action| Entry {
@@ -526,7 +529,13 @@ pub(crate) mod tests {
         for os in [Os::Mac, Os::Linux] {
             for action in ACTIONS {
                 assert!(!name(action, "es").is_empty(), "{action:?}");
-                assert!(!shortcut(os, action).is_empty(), "{os:?} {action:?}");
+                // En Linux no hay página.
+                let sin_tecla = (os, action) == (Os::Linux, Action::Pagina);
+                assert_eq!(
+                    shortcut(os, action).is_empty(),
+                    sin_tecla,
+                    "{os:?} {action:?}"
+                );
             }
         }
         // Buscar, salir e ir a una pestaña no están (Ruling R2).
@@ -599,6 +608,9 @@ pub(crate) mod tests {
         let tabs = (1..=9).map(Action::GoToTab);
         for os in [Os::Mac, Os::Linux] {
             for action in ACTIONS.into_iter().chain(others).chain(tabs.clone()) {
+                if (os, action) == (Os::Linux, Action::Pagina) {
+                    continue;
+                }
                 let label = shortcut(os, action);
                 assert_eq!(
                     type_label(os, label),
@@ -637,7 +649,12 @@ pub(crate) mod tests {
         // En «Sueltas» no salen las de GitHub (`the_github_actions_need_github`), ni la del plan sin uno.
         let sin_github: Vec<Action> = ACTIONS
             .into_iter()
-            .filter(|a| !matches!(a, Action::GithubPrs | Action::GithubIssues | Action::Plan))
+            .filter(|a| {
+                !matches!(
+                    a,
+                    Action::GithubPrs | Action::GithubIssues | Action::Plan | Action::Pagina
+                )
+            })
             .collect();
         assert_eq!(entries.len(), 10 + sin_github.len());
         let (panes, actions) = entries.split_at(10);

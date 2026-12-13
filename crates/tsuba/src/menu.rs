@@ -16,6 +16,7 @@ use crate::layout::Dir;
 pub enum DelMenu {
     Accion(Action),
     AbrirCarpeta,
+    AbrirPagina,
 }
 
 /// Un renglón: la clave de su texto (`idioma.rs`) y lo que hace; `None` es una raya.
@@ -32,6 +33,7 @@ pub const MENUS: [(&str, &[Renglon]); 5] = [
         &[
             hace("menu-pestana", Action::NewTab),
             Some(("menu-carpeta", DelMenu::AbrirCarpeta)),
+            Some(("menu-pagina", DelMenu::AbrirPagina)),
             None,
             hace("dividir-a-la-derecha", Action::Split(Dir::Right)),
             hace("dividir-abajo", Action::Split(Dir::Down)),
@@ -61,6 +63,8 @@ pub const MENUS: [(&str, &[Renglon]); 5] = [
             hace("plan-del-agente", Action::Plan),
             hace("uso-de-los-agentes", Action::Usage),
             None,
+            hace("pagina", Action::Pagina),
+            None,
             hace("pr-del-proyecto", Action::GithubPrs),
             hace("issues-del-proyecto", Action::GithubIssues),
         ],
@@ -86,6 +90,7 @@ impl App {
             DelMenu::Accion(action) if action.on_pane() && self.capa_con_teclas() => Task::none(),
             DelMenu::Accion(action) => self.action(action),
             DelMenu::AbrirCarpeta => crate::cajon::elegir_carpeta(),
+            DelMenu::AbrirPagina => self.pagina_vacia(),
         }
     }
 }

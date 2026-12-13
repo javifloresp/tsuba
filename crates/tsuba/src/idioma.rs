@@ -144,6 +144,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("menu-archivo", "Archivo", "File"),
     ("menu-pestana", "Pestaña nueva", "New Tab"),
     ("menu-carpeta", "Abrir carpeta…", "Open Folder…"),
+    ("menu-pagina", "Abrir página…", "Open Page…"),
     ("menu-edicion", "Edición", "Edit"),
     ("menu-ver", "Ver", "View"),
     (
@@ -172,6 +173,30 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("zoom", "Zoom", "Zoom"),
     ("cerrar", "Cerrar", "Close"),
     ("nombrar-la-pestana", "Nombrar la pestaña", "Rename the tab"),
+    // La página de una pestaña (`pagina.rs`).
+    ("pagina", "Página", "Page"),
+    ("pagina-direccion", "Dirección o archivo", "Address or file"),
+    (
+        "pagina-vacia",
+        "Escribe una dirección o abre un archivo.",
+        "Type an address or open a file.",
+    ),
+    ("pagina-elegir", "Elegir archivo…", "Choose File…"),
+    (
+        "pagina-no-es",
+        "eso no es una dirección ni un archivo",
+        "that is not an address or a file",
+    ),
+    (
+        "pagina-no-existe",
+        "no encontré ese archivo",
+        "that file was not found",
+    ),
+    (
+        "pagina-se-cayo",
+        "La página dejó de responder. Recárgala para volver a abrirla.",
+        "The page stopped responding. Reload to open it again.",
+    ),
     (
         "tambien-dividen",
         "% y \" también dividen, como en tmux",

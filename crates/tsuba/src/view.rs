@@ -16,7 +16,7 @@ use crate::frame::Plate;
 use crate::grid::GridView;
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::keys::mods;
-use crate::layout::Rect;
+use crate::layout::{Dir, Rect};
 use crate::look;
 use crate::paths::Direccion;
 use crate::rail;
@@ -100,6 +100,7 @@ impl App {
         let plate = Plate {
             opacity: self.opacidad(),
             tab: slide,
+            hueco: self.hueco_de_la_pagina(),
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -111,6 +112,8 @@ impl App {
         let frame = stack![
             canvas(plate).width(Fill).height(Fill),
             self.panes_view(),
+            // Bajo las tarjetas y las capas. Su lugar es fijo, con un hueco si la pestaña no tiene.
+            self.pagina_view(),
             tarjeta.unwrap_or_else(|| space().into()),
             // El riel y el pie van pegados a las orillas de la ventana, no en el lugar que dice `chrome`: al arrastrar
             // el borde, iced dibuja esta vista en el tamaño nuevo antes de que llegue `Resized`, y con un lugar fijo
@@ -297,7 +300,9 @@ impl App {
                 metrics: self.metrics,
                 palette: look::tema().rejilla,
                 bg_alpha: self.opacidad(),
-                focused: self.window_focused && self.focused == Some(id),
+                focused: self.window_focused
+                    && self.focused == Some(id)
+                    && !self.pagina_con_teclas(),
                 cursor_on,
                 family: self.family.clone(),
                 mods,
@@ -311,8 +316,15 @@ impl App {
         }
         layers.push(
             canvas(Dividers {
-                dividers: self.dividers(),
-                dragging: self.drag.as_ref().map(|d| d.dir),
+                dividers: self
+                    .dividers()
+                    .into_iter()
+                    .chain(self.divisor_de_la_pagina())
+                    .collect(),
+                dragging: match &self.drag {
+                    Some(d) => Some(d.dir),
+                    None => self.arrastra_la_pagina().then_some(Dir::Right),
+                },
                 scale: self.metrics.scale,
             })
             .width(Fill)
@@ -366,6 +378,7 @@ mod tests {
         let plate = Plate {
             opacity,
             tab,
+            hueco: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

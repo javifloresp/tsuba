@@ -37,6 +37,8 @@ pub enum Action {
     /// La tarjeta del plan del agente (`plan_vista.rs`): la esconde o la trae. Cmd+Shift+E en la Mac, Ctrl+Shift+E en
     /// Linux.
     Plan,
+    /// La página de la pestaña (`pagina.rs`): la esconde o la trae. Cmd+Shift+B en la Mac; en Linux no hay.
+    Pagina,
     /// El cajón de proyectos (`cajon.rs`): Cmd+P en la Mac, Ctrl+Shift+O en Linux (Ctrl+Shift+P ya es buscar), y el
     /// líder seguido de `p`.
     Cajon,
@@ -79,6 +81,7 @@ impl Action {
             | Action::AgentPanel
             | Action::Usage
             | Action::Plan
+            | Action::Pagina
             | Action::Cajon
             | Action::Worktrees
             | Action::Proyecto
@@ -264,6 +267,7 @@ fn lookup(os: Os, mods: u8, key: Pressed) -> Option<Bound> {
         (Mac, CMD, Char('j')) | (Linux, CTRL_SHIFT, Char('j')) => Action::AgentPanel,
         (Mac, CMD_SHIFT, Char('u')) | (Linux, CTRL_SHIFT, Char('u')) => Action::Usage,
         (Mac, CMD_SHIFT, Char('e')) | (Linux, CTRL_SHIFT, Char('e')) => Action::Plan,
+        (Mac, CMD_SHIFT, Char('b')) => Action::Pagina,
         (Mac, CMD, Char('p')) | (Linux, CTRL_SHIFT, Char('o')) => Action::Cajon,
         (Mac, CTRL_CMD, Char('w')) | (Linux, CTRL_ALT, Char('w')) => Action::Worktrees,
         (Mac, CTRL_CMD, Char('p')) | (Linux, CTRL_ALT, Char('p')) => Action::GithubPrs,
@@ -358,6 +362,7 @@ pub fn tabla(os: Os) -> Vec<Atajo> {
         atajo(GITHUB, "pr-del-proyecto", Action::GithubPrs),
         atajo(GITHUB, "issues-del-proyecto", Action::GithubIssues),
         atajo("app", "buscar-cualquier-cosa", Action::Find),
+        atajo("app", "pagina", Action::Pagina),
         atajo("app", "ajustes", Action::Ajustes),
         atajo("app", "atajos", Action::Atajos),
         atajo("app", "salir", Action::Quit),
@@ -369,6 +374,10 @@ pub fn tabla(os: Os) -> Vec<Atajo> {
         varias(PREFIJO, "mover-el-foco", HJKL.to_owned(), &foco),
         tras_prefijo("cajon", "p", Action::Cajon),
     ]
+    .into_iter()
+    // En Linux no hay página, y su renglón va sin tecla.
+    .filter(|a| !a.teclas.is_empty())
+    .collect()
 }
 
 fn toward(c: char) -> Toward {
@@ -759,6 +768,7 @@ mod tests {
         Action::AgentPanel => [Action::AgentPanel],
         Action::Usage => [Action::Usage],
         Action::Plan => [Action::Plan],
+        Action::Pagina => [Action::Pagina],
         Action::Cajon => [Action::Cajon],
         Action::Worktrees => [Action::Worktrees],
         Action::Proyecto => [Action::Proyecto],
@@ -808,6 +818,10 @@ mod tests {
             let listadas: Vec<String> = tabla.iter().flat_map(una_por_una).collect();
             for accion in todas() {
                 let tecla = shortcut(os, accion);
+                if (os, accion) == (Os::Linux, Action::Pagina) {
+                    assert_eq!(tecla, "");
+                    continue;
+                }
                 assert!(
                     listadas.iter().any(|l| l.eq_ignore_ascii_case(tecla)),
                     "{os:?}: falta {accion:?}, {tecla}"

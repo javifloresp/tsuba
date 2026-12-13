@@ -326,6 +326,8 @@ pub enum Message {
     /// Otro renglón del menú de la Mac (`menu.rs`).
     #[cfg(target_os = "macos")]
     Menu(DelMenu),
+    /// De la página de una pestaña (`pagina.rs`).
+    Pagina(crate::pagina::Aviso),
     /// El mouse entró a la cara de un proyecto en el riel: su resumen se asoma junto a ella (`panel_proyecto.rs`).
     AsomarProyecto(ProyectoId),
     /// El mouse salió de la cara o del resumen: el resumen se va si el mouse ya no está en ninguno de los dos.
@@ -536,6 +538,8 @@ pub struct App {
     pub drag: Option<Divider>,
     /// La ficha que se arrastra.
     pub(crate) arrastre: Option<Arrastre>,
+    /// La página de cada pestaña que tiene una.
+    pub(crate) paginas: crate::pagina::Paginas,
     /// La pestaña que se renombra (en `tabs`) y lo escrito hasta ahora.
     pub renaming: Option<(usize, String)>,
     /// La ficha que tiene el mouse encima, por su lugar en la fila.
@@ -779,6 +783,7 @@ impl App {
             hits: Arc::default(),
             drag: None,
             arrastre: None,
+            paginas: Default::default(),
             renaming: None,
             hover: None,
             ui_advance: ui_advance(),
@@ -943,6 +948,7 @@ impl App {
         self.save_proyectos();
         self.tick_aviso();
         let scroll = self.tick_layers();
+        self.acomodar_pagina();
         let read = self.track_branch();
         let caras = self.pedir_caras();
         Task::batch([task, panel, scroll, read, caras])
@@ -1049,6 +1055,10 @@ impl App {
                 }
             }
             Message::RenameCancel | Message::RenameFocus(false) => self.renaming = None,
+            Message::Escape if self.escribe_la_direccion() && self.layers.top().is_none() => {
+                self.bindings.let_go();
+                return self.dejar_la_direccion();
+            }
             Message::Escape => {
                 if let Some(next) = self.escape() {
                     self.bindings.let_go();
@@ -1069,6 +1079,7 @@ impl App {
                 self.arrastre = None;
                 return self.action(Action::RenameTab);
             }
+            Message::Pagina(aviso) => return self.pagina_aviso(aviso),
             #[cfg(target_os = "macos")]
             Message::Menu(de) => return self.del_menu(de),
             Message::HoverTab(i) => self.hover = Some(i),
@@ -1225,6 +1236,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run(wakes),
+            Subscription::run(crate::pagina::sucesos),
             self.plugins.subscription(),
             // Con `exit_on_close_request: false` (main.rs), cerrar una ventana llega aquí: la principal sale por `quit` y
             // la de ajustes solo se cierra (`App::en_ajustes`).
@@ -1254,6 +1266,12 @@ impl App {
         // Con el panel del proyecto fijo, se vuelve a leer cada tanto.
         if matches!(self.layers.top(), Some(Layer::Proyecto(_))) {
             subs.push(time::every(crate::panel_proyecto::RELEER).map(|_| Message::PanelReleer));
+        }
+        if self.vigila_la_carpeta() {
+            subs.push(
+                time::every(crate::pagina::REVISAR)
+                    .map(|_| Message::Pagina(crate::pagina::Aviso::Revisar)),
+            );
         }
         // «hace N s» de una capa partida avanza con el reloj de la app.
         if self.partidas_cuentan() {
@@ -1505,7 +1523,7 @@ impl App {
     /// Divide el panel con foco; el nuevo nace en la misma carpeta y se queda con el foco. No divide si alguna
     /// mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían encimando paneles.
     pub fn split(&mut self, dir: Dir) {
-        let (body, min) = (self.body(), self.min_cell());
+        let (body, min) = (self.cuerpo(), self.min_cell());
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -1670,7 +1688,7 @@ impl App {
         let Some(tab) = self.tabs.get(self.active) else {
             return Vec::new();
         };
-        let body = self.body();
+        let body = self.cuerpo();
         let rects = if tab.zoom {
             vec![(tab.focus, body)]
         } else {

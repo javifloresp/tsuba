@@ -43,6 +43,7 @@ mod metrics;
 mod motion;
 mod nombre_y_cara;
 mod notice;
+mod pagina;
 mod palette;
 mod panel_proyecto;
 mod panel_vista;

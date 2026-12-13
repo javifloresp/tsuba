@@ -706,7 +706,7 @@ impl App {
             _ => (None, 0),
         };
         self.panes.remove(&id);
-        let body = self.body();
+        let body = self.cuerpo();
         let tab = &mut self.tabs[t];
         let next = [Toward::Left, Toward::Up, Toward::Right, Toward::Down]
             .into_iter()

@@ -188,6 +188,8 @@ pub struct Plate {
     pub opacity: f32,
     /// El x y el ancho de la ficha activa (`motion::Slide`). `None` si está oculta o ninguna va resaltada.
     pub tab: Option<(f32, f32)>,
+    /// El ancho de la página que se ve por debajo (`pagina::hueco`): ahí no se pinta nada.
+    pub hueco: Option<f32>,
     pub chrome: Chrome,
     pub controls: Vec<Rect>,
     pub os: Os,
@@ -217,8 +219,16 @@ impl canvas::Program<Message> for Plate {
             },
         );
         frame.fill(
-            &Path::new(|b| terminal_outline(b, size, self.tab)),
-            terminal(self.opacity),
+            &Path::new(|b| {
+                terminal_outline(b, size, self.tab);
+                if let Some(ancho) = self.hueco {
+                    crate::pagina::hueco(b, size, ancho);
+                }
+            }),
+            Fill {
+                rule: Rule::EvenOdd,
+                ..terminal(self.opacity).into()
+            },
         );
         frame.stroke(
             &polygon(&outline(size, BORDER_W / 2.0)),

@@ -14,7 +14,7 @@ const DIVIDER_GRAB: f32 = 4.0;
 impl App {
     pub fn dividers(&self) -> Vec<Divider> {
         match self.tabs.get(self.active) {
-            Some(tab) if !tab.zoom => tab.root.dividers(self.body()),
+            Some(tab) if !tab.zoom => tab.root.dividers(self.cuerpo()),
             _ => Vec::new(),
         }
     }

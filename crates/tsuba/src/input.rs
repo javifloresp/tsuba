@@ -85,7 +85,8 @@ impl App {
                 // Con la paleta arriba, ninguna tecla va al PTY, ni un atajo que obre sobre el panel (Ruling R6). Tampoco
                 // el que se quedó un campo, aunque la capa deje pasar las teclas (el campo «Rama» del panel del
                 // proyecto): ⌘V, ⌘C, ⌘A y ⌘W son del campo.
-                let kept = self.capa_con_teclas();
+                // En la dirección de una página, igual.
+                let kept = self.capa_con_teclas() || self.escribe_la_direccion();
                 match self
                     .bindings
                     .resolve(key, modified_key, *modifiers, *repeat)
@@ -122,6 +123,9 @@ impl App {
 
     pub(crate) fn action(&mut self, action: Action) -> Task<Message> {
         let now = Instant::now();
+        if self.accion_de_la_pagina(action) {
+            return Task::none();
+        }
         match action {
             Action::NewTab => return self.new_tab(),
             // ⌘1–9 y las de al lado van por la fila: las pestañas del proyecto activo.
@@ -135,12 +139,18 @@ impl App {
             }
             Action::Split(dir) => self.split(dir),
             Action::Focus(toward) => {
-                let body = self.body();
+                // De la página se sale por la izquierda.
+                if toward == Toward::Left && self.foco_de_la_pagina(false) {
+                    return Task::none();
+                }
+                let body = self.cuerpo();
                 if let Some(tab) = self.tabs.get_mut(self.active)
                     && let Some(next) = tab.root.neighbor(body, tab.focus, toward)
                 {
                     tab.focus = next;
                     tab.zoom = false;
+                } else if toward == Toward::Right {
+                    self.foco_de_la_pagina(true);
                 }
             }
             Action::Zoom => {
@@ -232,6 +242,7 @@ impl App {
             Action::AgentPanel => self.plugin_shortcut("agent-panel"),
             Action::Usage => self.plugin_shortcut("usage"),
             Action::Plan => self.alternar_plan(),
+            Action::Pagina => return self.alternar_pagina(),
             Action::GithubPrs => self.plugin_shortcut("github-prs"),
             Action::GithubIssues => self.plugin_shortcut("github-issues"),
             // El cajón; con «Worktrees del proyecto», con el activo arriba. Si ya está arriba, lo cierra.
@@ -389,11 +400,15 @@ impl App {
                 // El resumen de un proyecto se va cuando el mouse deja su cara y el resumen.
                 self.dejar_de_asomar();
                 self.arrastrar_ficha(position.x);
+                if self.arrastra_la_pagina() {
+                    self.mover_la_pagina(position.x);
+                    return Task::none();
+                }
                 let Some(drag) = &self.drag else {
                     return Task::none();
                 };
                 // Los rects de los paneles están en px lógicos de la ventana, como el puntero.
-                let body = self.body();
+                let body = self.cuerpo();
                 if let Some(tab) = self.tabs.get_mut(self.active)
                     && let Some(r) = tab.root.split_rect(body, &drag.path)
                 {
@@ -407,6 +422,7 @@ impl App {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 self.press_outside(status);
+                self.tomar_la_pagina();
                 self.arrastre = self.ficha_pulsada(status);
                 // La tarjeta de un plan tapa el divisor que le queda debajo.
                 self.drag = self
@@ -435,7 +451,11 @@ impl App {
                     }
                     _ => Task::none(),
                 };
-                let keep = Task::batch([self.keep_palette_focus(), self.keep_cajon_focus()]);
+                let keep = Task::batch([
+                    self.keep_palette_focus(),
+                    self.keep_cajon_focus(),
+                    self.pregunta_la_direccion(),
+                ]);
                 if self.renaming.is_some() {
                     return Task::batch([
                         grab,
@@ -449,6 +469,7 @@ impl App {
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 self.layout_changed |= self.drag.take().is_some();
                 self.layout_changed |= self.soltar_ficha();
+                self.soltar_la_pagina();
             }
             _ => {}
         }
@@ -607,6 +628,8 @@ pub fn shortcut(os: Os, action: Action) -> &'static str {
         Action::AgentPanel => ("Cmd+J", "Ctrl+Shift+J"),
         Action::Usage => ("Cmd+Shift+U", "Ctrl+Shift+U"),
         Action::Plan => ("Cmd+Shift+E", "Ctrl+Shift+E"),
+        // En Linux no hay página.
+        Action::Pagina => ("Cmd+Shift+B", ""),
         Action::Cajon => ("Cmd+P", "Ctrl+Shift+O"),
         Action::Worktrees => ("Ctrl+Cmd+W", "Ctrl+Alt+W"),
         Action::GithubPrs => ("Ctrl+Cmd+P", "Ctrl+Alt+P"),
@@ -915,11 +938,22 @@ fn archivos_copiados() -> Vec<std::path::PathBuf> {
 /// ventana modal haría girar el ciclo de AppKit dentro del de winit. Solo se llama en el hilo principal (`App::update`).
 #[cfg(all(target_os = "macos", not(test)))]
 pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    pick(true)
+}
+
+/// El selector de una página (`.html`), como `pick_folder`.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn pick_page() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    pick(false)
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn pick(carpeta: bool) -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
     use std::cell::Cell;
 
     use block2::RcBlock;
     use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
-    use objc2_foundation::MainThreadMarker;
+    use objc2_foundation::{MainThreadMarker, NSArray, NSString};
 
     let (tx, rx) = iced::futures::channel::oneshot::channel();
     let Some(mtm) = MainThreadMarker::new() else {
@@ -929,8 +963,14 @@ pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::Pat
     // bloque retiene el selector hasta entonces.
     unsafe {
         let panel = NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseFiles(false);
-        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(!carpeta);
+        panel.setCanChooseDirectories(carpeta);
+        if !carpeta {
+            let html = ["html", "htm"].map(NSString::from_str);
+            // Anticuado desde macOS 12; el nuevo pide otro crate solo para decir «html».
+            #[allow(deprecated)]
+            panel.setAllowedFileTypes(Some(&NSArray::from_vec(html.to_vec())));
+        }
         panel.setAllowsMultipleSelection(false);
         let (tx, elegido) = (Cell::new(Some(tx)), panel.clone());
         let done = RcBlock::new(move |respuesta: NSModalResponse| {
@@ -949,6 +989,12 @@ pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::Pat
 /// Fuera de la Mac no hay selector, y las pruebas no lo abren: como si se cancelara.
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    iced::futures::channel::oneshot::channel().1
+}
+
+/// Como `pick_folder`.
+#[cfg(any(not(target_os = "macos"), test))]
+pub fn pick_page() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
     iced::futures::channel::oneshot::channel().1
 }
 

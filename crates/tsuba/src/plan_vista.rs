@@ -21,6 +21,7 @@ use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
 use crate::layers::Layer;
+use crate::layout::Rect;
 use crate::look::{self, DISPLAY_FONT, UI_FONT, UI_SIZE};
 use crate::panel_vista::{cortado, placa_estilo};
 use crate::salir::AlVolver;
@@ -232,16 +233,23 @@ impl App {
         Some(en_su_lugar(tarjeta(self, forma)))
     }
 
-    /// Si el mouse está sobre la tarjeta del plan o sobre el tablero, que va en su lugar.
-    pub(crate) fn sobre_el_plan(&self) -> bool {
+    /// Dónde está la tarjeta del plan o el tablero, que va en su lugar.
+    pub(crate) fn tarjeta_rect(&self) -> Option<Rect> {
         let plan = self
             .forma_del_plan()
             .map(|f| Size::new(W, alto(f.card, f.hechas, f.avisos.len())));
-        plan.or_else(|| self.tamano_del_tablero())
-            .is_some_and(|size| {
-                let x = self.window.width - DERECHA - size.width;
-                Rectangle::new(Point::new(x, ARRIBA), size).contains(self.pointer)
-            })
+        plan.or_else(|| self.tamano_del_tablero()).map(|size| Rect {
+            x: self.window.width - DERECHA - size.width,
+            y: ARRIBA,
+            w: size.width,
+            h: size.height,
+        })
+    }
+
+    /// Si el mouse está sobre ella.
+    pub(crate) fn sobre_el_plan(&self) -> bool {
+        self.tarjeta_rect()
+            .is_some_and(|r| crate::frame::contains(&r, self.pointer))
     }
 }
 

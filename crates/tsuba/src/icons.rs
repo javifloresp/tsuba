@@ -66,6 +66,15 @@ static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
         ("x-circle", include_str!("../assets/icons/x-circle.svg")),
         ("copy", include_str!("../assets/icons/copy.svg")),
         ("plus", include_str!("../assets/icons/plus.svg")),
+        ("arrow-left", include_str!("../assets/icons/arrow-left.svg")),
+        (
+            "arrow-right",
+            include_str!("../assets/icons/arrow-right.svg"),
+        ),
+        (
+            "arrow-clockwise",
+            include_str!("../assets/icons/arrow-clockwise.svg"),
+        ),
     ]
     .into_iter()
     .map(|(name, svg)| (name, path_data(svg).and_then(|d| parse(d).ok())))
@@ -406,7 +415,20 @@ mod tests {
 
     /// Los doce íconos del boceto `proyectos-github-sesiones.html` y los cinco nuevos de `barra-panel-markdown.html`
     /// (sus `<symbol>`), tal cual, y `x-circle`.
-    const MOCK: [(&str, &str); 18] = [
+    const MOCK: [(&str, &str); 21] = [
+        // Los tres de la barra de una página, de la misma colección (Phosphor).
+        (
+            "arrow-left",
+            "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
+        ),
+        (
+            "arrow-right",
+            "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+        ),
+        (
+            "arrow-clockwise",
+            "M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z",
+        ),
         (
             "magnifying-glass",
             "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
@@ -527,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_vendored_icons_are_the_mock_ones() {
-        assert_eq!(ICONS.len(), 16);
+        assert_eq!(ICONS.len(), 19);
         for &(name, _) in ICONS.iter() {
             let svg = ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
             let mock = MOCK
