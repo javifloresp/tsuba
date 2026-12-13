@@ -323,7 +323,9 @@ declare_class!(
                 es_texto.then(|| Retained::cast::<NSString>(cuerpo).to_string())
             };
             if let Some(dice) = dice {
-                self.del_guion(&dice);
+                // SAFETY: es el marco que mandó el mensaje, en el hilo principal.
+                let marco = unsafe { mensaje.frameInfo() };
+                self.del_guion(&dice, &marco);
             }
         }
     }
@@ -367,8 +369,8 @@ declare_class!(
 );
 
 impl Delegado {
-    /// Lo que mandan los guiones de la app: una letra y lo demás.
-    fn del_guion(&self, dice: &str) {
+    /// Lo que mandan los guiones de la app desde `marco`: una letra y lo demás.
+    fn del_guion(&self, dice: &str, marco: &WKFrameInfo) {
         let mut consola = self.ivars().consola.borrow_mut();
         match dice.split_at_checked(1) {
             // Llegó otra página: la consola es suya desde su primera línea.
@@ -380,7 +382,11 @@ impl Delegado {
             }
             Some(("c", linea)) => consola.lineas.push(linea.to_owned()),
             Some(("x", _)) => consola.cortada = true,
-            Some(("e", url)) => self.ivars().permiso.borrow_mut().escribio(url),
+            Some(("e", url)) => {
+                // SAFETY: solo se lee de dónde es el marco.
+                let donde = unsafe { donde_escribio(marco, url) };
+                self.ivars().permiso.borrow_mut().escribio(&donde);
+            }
             _ => {}
         }
     }
@@ -456,6 +462,31 @@ impl Delegado {
             let principal = accion.targetFrame().is_none_or(|m| m.isMainFrame());
             permite(&a, en_archivo, principal)
         }
+    }
+}
+
+/// Dónde escribió la persona, según WebKit: el origen del marco, que uno `about:blank` hereda del sitio que lo creó (así lo
+/// hacen los editores de texto). Uno opaco es de esta Mac solo en el marco principal de un boceto suelto (`url`, que es
+/// `about:blank`); en cualquier otro marco, no.
+unsafe fn donde_escribio(marco: &WKFrameInfo, url: &str) -> String {
+    unsafe {
+        let origen = marco.securityOrigin();
+        let esquema = origen.protocol().to_string();
+        if esquema.is_empty() {
+            return if marco.isMainFrame() {
+                url.to_owned()
+            } else {
+                "about:opaco".to_owned()
+            };
+        }
+        let host = origen.host().to_string();
+        // Una dirección IPv6 va entre corchetes, como en `destino::sitio`.
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        format!("{esquema}://{host}/")
     }
 }
 

@@ -209,11 +209,18 @@ mod prueba {
                     } else {
                         "nadie"
                     };
-                    let cuerpo = format!(
-                        "<title>sitio</title><script>console.log('primera', {{a: 1}}); console.error('quien', '{quien}')</script>\
-                         <body><p id=p>Hola, {quien}<p style='display:none'>oculto</p><input id=i autofocus>\
-                         <script>noExiste()</script><script>Promise.reject('sola')</script><img src=/no-hay.png>"
-                    );
+                    let cuerpo = if pide.starts_with("GET /editor") {
+                        // Como los editores de texto: un marco `about:blank` con un campo, que llena la página.
+                        "<title>editor</title><iframe id=m></iframe>\
+                         <script>m.contentDocument.body.innerHTML = '<input id=c>'</script>"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "<title>sitio</title><script>console.log('primera', {{a: 1}}); console.error('quien', '{quien}')</script>\
+                             <body><p id=p>Hola, {quien}<p style='display:none'>oculto</p><input id=i autofocus>\
+                             <script>noExiste()</script><script>Promise.reject('sola')</script><img src=/no-hay.png>"
+                        )
+                    };
                     let estado = if pide.starts_with("GET /no-hay") {
                         "404 No"
                     } else {
@@ -250,6 +257,19 @@ mod prueba {
             dio.borrow().is_some()
         });
         dio.into_inner().flatten().expect("enseña algo")
+    }
+
+    /// La persona teclea `letra` en lo que tiene el foco de la página.
+    fn teclea_en(web: &Web, letra: &str, codigo: u16) {
+        let letra = NSString::from_str(letra);
+        let evento = unsafe {
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0,
+                web.vista.window().unwrap().windowNumber(), None, &letra, &letra, false, codigo,
+            )
+        };
+        unsafe { web.vista.keyDown(&evento.unwrap()) };
+        gira(Duration::from_millis(400));
     }
 
     /// Lo que un agente ve de una página, y lo que no (`destino::Permiso`).
@@ -397,6 +417,29 @@ mod prueba {
             assert!(
                 !por_su_cuenta.permiso().deja_ver(&otro),
                 "la página fue sola a otro sitio"
+            );
+
+            // Un marco `about:blank` de un sitio de fuera es de ese sitio: escribir ahí cuenta.
+            let editor = Web::en(madre.clone(), 28, rect, mtm);
+            let url = format!("{fuera}/editor");
+            editor.abre(&Destino::Web(url.clone()));
+            editor.permiso().la_abre_un_agente(&url);
+            lista(&editor, &url);
+            espera("el campo del marco", || {
+                js(&editor, "String(!!m.contentDocument.getElementById('c'))") == "true"
+            });
+            assert!(editor.permiso().deja_ver(&url));
+            editor.enfoca(true);
+            js(&editor, "m.contentDocument.getElementById('c').focus(); 1");
+            teclea_en(&editor, "a", 0);
+            assert_eq!(
+                js(&editor, "m.contentDocument.getElementById('c').value"),
+                "a",
+                "la tecla llegó al marco"
+            );
+            assert!(
+                !editor.permiso().deja_ver(&url),
+                "escribió en un marco about:blank del sitio"
             );
 
             // Un sitio que abrió la persona, sin escribir nada, y después algo de esta Mac: la página sigue siendo suya.
@@ -631,6 +674,14 @@ mod prueba {
         otra.abre(&solo);
         espera("el suelto", || js(&otra, "document.title") == "a");
         gira(Duration::from_millis(300));
+        // Es de esta Mac: escribir en él no lo vuelve de la persona.
+        otra.enfoca(true);
+        teclea_en(&otra, "a", 0);
+        otra.enfoca(false);
+        assert!(
+            !otra.permiso().es_de_la_persona(),
+            "escribió en un boceto suelto"
+        );
         assert_eq!(js(&otra, "String(window.dentro)"), "undefined");
         let con_ruta = format!(
             "window.r = ''; const s = document.createElement('script'); s.src = '{}'; \
