@@ -2,8 +2,10 @@
 //! pone winit, traducido. Cada renglón hace lo mismo que su atajo (`App::del_menu`).
 //!
 //! Los atajos se ven en el menú pero no los atiende él: AppKit se los daría antes que a la ventana, y ⌘V o ⌘A no
-//! llegarían al campo que tiene el foco. El menú dice que no tiene ninguno (`menuHasKeyEquivalent:…`), y la tecla sigue
-//! su camino de siempre.
+//! llegarían al campo que tiene el foco. Cada menú contesta que no es suya (`callado.rs`), y la tecla sigue su camino de
+//! siempre.
+
+mod callado;
 
 use iced::Task;
 
@@ -120,16 +122,13 @@ pub use mac::poner;
 
 mod mac {
     use std::cell::OnceCell;
-    use std::ffi::c_void;
 
     use objc2::rc::Retained;
-    use objc2::runtime::ProtocolObject;
     use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, sel};
-    use objc2_app_kit::{
-        NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem,
-    };
-    use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString, ns_string};
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+    use objc2_foundation::{MainThreadMarker, NSObject, NSString, ns_string};
 
+    use super::callado::colgar;
     use super::{DelMenu, MENUS, tecla};
     use crate::bindings::{Action, Os};
     use crate::idioma::t;
@@ -141,7 +140,7 @@ mod mac {
     const AJUSTES: usize = CIEN * CIEN;
 
     declare_class!(
-        /// El blanco de los renglones y el delegado de los menús.
+        /// El blanco de los renglones.
         struct Blanco;
 
         // SAFETY: NSObject no pide nada a sus subclases; AppKit la llama en el hilo principal, y solo ahí se crea
@@ -154,23 +153,7 @@ mod mac {
 
         impl DeclaredClass for Blanco {}
 
-        unsafe impl NSObjectProtocol for Blanco {}
-
-        unsafe impl NSMenuDelegate for Blanco {}
-
         unsafe impl Blanco {
-            // De `NSMenuDelegate`: los dos punteros son de salida, y con `false` no se tocan.
-            #[method(menuHasKeyEquivalent:forEvent:target:action:)]
-            fn atiende(
-                &self,
-                _menu: &NSMenu,
-                _event: &NSEvent,
-                _target: *mut c_void,
-                _action: *mut c_void,
-            ) -> bool {
-                false
-            }
-
             #[method(tsubaMenu:)]
             fn elegido(&self, item: &NSMenuItem) {
                 // SAFETY: solo se lee el `tag` del renglón que AppKit acaba de elegir.
@@ -197,7 +180,7 @@ mod mac {
     }
 
     thread_local! {
-        /// Los menús no retienen a su blanco ni a su delegado: vive aquí lo que la app.
+        /// Los renglones no retienen a su blanco: vive aquí lo que la app.
         static BLANCO: OnceCell<Retained<Blanco>> = const { OnceCell::new() };
     }
 
@@ -214,7 +197,7 @@ mod mac {
         poner_en(&bar, lang, mtm);
     }
 
-    pub(super) fn poner_en(bar: &NSMenu, lang: &'static str, mtm: MainThreadMarker) {
+    fn poner_en(bar: &NSMenu, lang: &'static str, mtm: MainThreadMarker) {
         // SAFETY: todo en el hilo principal, sobre menús vivos; ningún índice sale de `numberOfItems`. El blanco responde
         // a `tsubaMenu:` y vive lo que el hilo principal.
         unsafe {
@@ -226,7 +209,7 @@ mod mac {
                 ajustes(&app, lang, mtm);
             }
             for (m, (titulo, renglones)) in MENUS.iter().enumerate() {
-                let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(t(lang, titulo)));
+                let menu = colgar(bar, t(lang, titulo), mtm);
                 for (r, renglon) in renglones.iter().enumerate() {
                     let Some((clave, de)) = renglon else {
                         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -238,20 +221,7 @@ mod mac {
                     }
                     menu.addItem(&item);
                 }
-                colgar(bar, &menu, mtm);
             }
-        }
-    }
-
-    unsafe fn colgar(bar: &NSMenu, menu: &NSMenu, mtm: MainThreadMarker) {
-        unsafe {
-            BLANCO.with(|b| {
-                let blanco = b.get_or_init(|| Blanco::new(mtm));
-                menu.setDelegate(Some(ProtocolObject::from_ref(&**blanco)));
-            });
-            let en_la_barra = NSMenuItem::new(mtm);
-            en_la_barra.setSubmenu(Some(menu));
-            bar.addItem(&en_la_barra);
         }
     }
 
@@ -289,7 +259,7 @@ mod mac {
         item.setKeyEquivalentModifierMask(mods);
     }
 
-    /// «Ajustes…» en el menú de la app, bajo «Acerca de». Sin atajo a la vista: el delegado de ese menú no es de Tsuba, y
+    /// «Ajustes…» en el menú de la app, bajo «Acerca de». Sin atajo a la vista: ese menú es de winit, y
     /// AppKit se quedaría con ⌘,.
     unsafe fn ajustes(app: &NSMenu, lang: &'static str, mtm: MainThreadMarker) {
         unsafe {
@@ -350,62 +320,5 @@ mod tests {
             Some(("\r", false, false, true, false))
         );
         assert_eq!(de(Action::RenameTab), None, "la de dos teclas no se dibuja");
-    }
-
-    /// Solo corre en el hilo principal, donde vive AppKit: `cargo test -p tsuba menu -- --test-threads=1`.
-    #[test]
-    fn the_menu_shows_the_keys_without_taking_them() {
-        use objc2::rc::Retained;
-        use objc2::{ClassType, msg_send_id, sel};
-        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem};
-        use objc2_foundation::{MainThreadMarker, NSPoint, ns_string};
-
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        // SAFETY: menús y un evento propios, en el hilo principal.
-        unsafe {
-            let bar = NSMenu::new(mtm);
-            let (app, en_la_barra) = (NSMenu::new(mtm), NSMenuItem::new(mtm));
-            let salir = NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                ns_string!("Quit tsuba"),
-                Some(sel!(terminate:)),
-                ns_string!(""),
-            );
-            app.addItem(&NSMenuItem::separatorItem(mtm));
-            app.addItem(&salir);
-            en_la_barra.setSubmenu(Some(&app));
-            bar.addItem(&en_la_barra);
-            for _ in 0..2 {
-                super::mac::poner_en(&bar, "es", mtm);
-                assert_eq!(bar.numberOfItems(), 6, "una sola vez");
-            }
-            assert_eq!(salir.title().to_string(), "Salir de Tsuba");
-            let edicion = bar
-                .itemAtIndex(2)
-                .and_then(|i| i.submenu())
-                .expect("Edición");
-            let pegar = edicion.itemAtIndex(1).expect("Pegar");
-            assert_eq!(edicion.title().to_string(), "Edición");
-            assert_eq!(pegar.keyEquivalent().to_string(), "v");
-            let v = ns_string!("v");
-            let cmd_v: Retained<NSEvent> = msg_send_id![NSEvent::class(),
-                keyEventWithType: NSEventType::KeyDown,
-                location: NSPoint::new(0.0, 0.0),
-                modifierFlags: NSEventModifierFlags::NSEventModifierFlagCommand,
-                timestamp: 0.0f64,
-                windowNumber: 0isize,
-                context: std::ptr::null::<objc2::runtime::AnyObject>(),
-                characters: v,
-                charactersIgnoringModifiers: v,
-                isARepeat: false,
-                keyCode: 9u16
-            ];
-            assert!(!bar.performKeyEquivalent(&cmd_v), "⌘V sigue a la ventana");
-            // Sin el delegado, el menú sí se la queda: la prueba mide lo que dice.
-            edicion.setDelegate(None);
-            assert!(bar.performKeyEquivalent(&cmd_v));
-        }
     }
 }

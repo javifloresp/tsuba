@@ -52,6 +52,10 @@ iced_runtime = "0.14"
 name = "webkit"
 harness = false
 
+[[test]]
+name = "menu"
+harness = false
+
 [features]
 # Medición de cuadros, solo para desarrollo: `TSUBA_MEDIR=40:4` (ver `medir.rs`).
 medir = ["tsuba-term/medir"]
