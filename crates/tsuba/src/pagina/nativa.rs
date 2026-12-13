@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 use block2::{Block, RcBlock};
@@ -36,7 +37,8 @@ use objc2_web_kit::{
 };
 
 use super::destino::{
-    Destino, Edicion, Enseña, Estado, Falla, Mira, Motivo, Permiso, Suceso, Visto, permite,
+    Destino, Edicion, Enseña, Estado, Falla, Mira, Motivo, Permiso, Suceso, Visto, es_de_aqui,
+    permite, tecla_escribe,
 };
 use crate::layout::Rect;
 
@@ -89,6 +91,8 @@ pub fn activa(web: Option<&Web>) {
 
 pub struct Ivars {
     serie: u64,
+    /// El de su delegado: la vista también ve lo que la persona escribe.
+    permiso: Rc<RefCell<Permiso>>,
 }
 
 declare_class!(
@@ -123,6 +127,42 @@ declare_class!(
         #[method(performKeyEquivalent:)]
         fn atajo(&self, event: &NSEvent) -> bool {
             enfocada(self) && unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
+        // Lo que la persona teclea, pega o suelta en la página lo ve aquí, en cualquier marco: también en uno sin guiones,
+        // donde no corre `escribe.js`.
+        #[method(keyDown:)]
+        fn tecla_abajo(&self, event: &NSEvent) {
+            // SAFETY: solo se leen la tecla y sus modificadores, de un evento vivo.
+            let escribe = unsafe {
+                let letra = event.charactersIgnoringModifiers().map(|s| s.to_string());
+                let cmd = event
+                    .modifierFlags()
+                    .contains(NSEventModifierFlags::NSEventModifierFlagCommand);
+                tecla_escribe(&letra.unwrap_or_default(), cmd)
+            };
+            if escribe {
+                self.escribio();
+            }
+            unsafe { msg_send![super(self), keyDown: event] }
+        }
+
+        #[method(paste:)]
+        fn pega(&self, de: Option<&AnyObject>) {
+            self.escribio();
+            unsafe { msg_send![super(self), paste: de] }
+        }
+
+        #[method(cut:)]
+        fn corta(&self, de: Option<&AnyObject>) {
+            self.escribio();
+            unsafe { msg_send![super(self), cut: de] }
+        }
+
+        #[method(performDragOperation:)]
+        fn suelta(&self, que: &AnyObject) -> bool {
+            self.escribio();
+            unsafe { msg_send![super(self), performDragOperation: que] }
         }
 
         #[method(mouseDownCanMoveWindow)]
@@ -174,6 +214,47 @@ fn un_clic_en(vista: &Vista) -> bool {
     }
 }
 
+/// Si el foco de una página está en un marco que la app no ve por dentro y donde no corre ningún guion: uno de otro origen
+/// con `sandbox` sin `allow-scripts`. Ahí `escribe.js` no avisa.
+const EN_MARCO_MUDO: &str = "(() => { let d = document; for (let i = 0; i < 32; i += 1) { const e = d.activeElement; \
+    if (!e || e.localName !== 'iframe') return '0'; let dentro = null; try { dentro = e.contentDocument; } catch {} \
+    if (!dentro) { const s = e.getAttribute('sandbox'); return s !== null && !/(^|\\s)allow-scripts(\\s|$)/i.test(s) ? '1' : '0'; } \
+    d = dentro; } return '0'; })()";
+
+impl Vista {
+    /// La persona escribió en la página: en la que se ve, o en el marco donde tiene el foco. La dirección es la de la página
+    /// entera; si es de esta Mac, se mira además si el foco está en un marco mudo (`EN_MARCO_MUDO`).
+    fn escribio(&self) {
+        // SAFETY: solo se lee su dirección, en el hilo principal.
+        let (url, _) = unsafe { direccion(self.URL().as_deref()) };
+        self.ivars().permiso.borrow_mut().escribio(&url);
+        if !es_de_aqui(&url) {
+            return;
+        }
+        let permiso = Rc::clone(&self.ivars().permiso);
+        let bloque = RcBlock::new(move |valor: *mut AnyObject, _: *mut NSError| {
+            // SAFETY: WebKit da un objeto vivo o nulo, y se ve que es un texto antes de tratarlo como tal.
+            let mudo = unsafe {
+                Retained::retain(valor)
+                    .filter(|v| msg_send![&**v, isKindOfClass: NSString::class()])
+                    .is_some_and(|v| Retained::cast::<NSString>(v).to_string() == "1")
+            };
+            if mudo {
+                permiso.borrow_mut().escribio("about:marco-mudo");
+            }
+        });
+        // SAFETY: en el hilo principal, sobre la vista viva.
+        unsafe {
+            self.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(EN_MARCO_MUDO),
+                None,
+                &mundo(),
+                Some(&bloque),
+            );
+        }
+    }
+}
+
 /// Si el foco de la ventana es de la página o de algo suyo.
 fn enfocada(vista: &Vista) -> bool {
     let Some(r) = vista.window().and_then(|w| w.firstResponder()) else {
@@ -196,7 +277,7 @@ pub struct Delega {
     pedida: RefCell<Option<Retained<WKNavigation>>>,
     /// Lo que escribió la página en su consola desde que llegó.
     consola: RefCell<Consola>,
-    permiso: RefCell<Permiso>,
+    permiso: Rc<RefCell<Permiso>>,
 }
 
 #[derive(Default)]
@@ -565,6 +646,7 @@ impl Web {
     ) -> Web {
         // SAFETY: todo en el hilo principal (`mtm`), sobre vistas vivas; `Web` retiene al delegado lo que la vista.
         unsafe {
+            let permiso = Rc::<RefCell<Permiso>>::default();
             let cfg = WKWebViewConfiguration::new();
             // Cookies, sesiones y caché solo en memoria.
             cfg.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore());
@@ -577,11 +659,11 @@ impl Web {
                 pedido: RefCell::default(),
                 pedida: RefCell::default(),
                 consola: RefCell::default(),
-                permiso: RefCell::default(),
+                permiso: Rc::clone(&permiso),
             });
             let delegado: Retained<Delegado> = msg_send_id![super(this), init];
             guiones(&cfg, &delegado, mtm);
-            let this = mtm.alloc::<Vista>().set_ivars(Ivars { serie });
+            let this = mtm.alloc::<Vista>().set_ivars(Ivars { serie, permiso });
             let vista: Retained<Vista> =
                 msg_send_id![super(this), initWithFrame: ns(rect), configuration: &*cfg];
             vista.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegado)));

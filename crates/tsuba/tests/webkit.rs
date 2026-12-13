@@ -209,7 +209,12 @@ mod prueba {
                     } else {
                         "nadie"
                     };
-                    let cuerpo = if pide.starts_with("GET /editor") {
+                    let cuerpo = if pide.starts_with("GET /caja") {
+                        // Un marco sin guiones: ahí no corre ninguno de la app.
+                        "<title>caja</title><iframe id=m sandbox='allow-forms allow-same-origin' \
+                         srcdoc='<textarea id=t></textarea>'></iframe>"
+                            .to_owned()
+                    } else if pide.starts_with("GET /editor") {
                         // Como los editores de texto: un marco `about:blank` con un campo, que llena la página.
                         "<title>editor</title><iframe id=m></iframe>\
                          <script>m.contentDocument.body.innerHTML = '<input id=c>'</script>"
@@ -367,7 +372,10 @@ mod prueba {
         gira(Duration::from_millis(300));
         assert_eq!(notado(&web), "0", "un pageshow falso le quitó el tope");
         let (_, consola) = texto(&web, Mira::Consola);
-        assert!(consola.contains("linea 0"), "un pageshow falso borró la consola");
+        assert!(
+            consola.contains("linea 0"),
+            "un pageshow falso borró la consola"
+        );
 
         // Al volver con Atrás desde la caché, la consola no es la de la página de la que se salió.
         js(&web, "window.marca = 1; 1");
@@ -498,6 +506,28 @@ mod prueba {
             assert!(
                 !editor.permiso().deja_ver(&url),
                 "escribió en un marco about:blank del sitio"
+            );
+
+            // Un marco sin guiones, donde no corre `escribe.js`: la tecla la ve la vista.
+            let caja = Web::en(madre.clone(), 29, rect, mtm);
+            let url = format!("{fuera}/caja");
+            caja.abre(&Destino::Web(url.clone()));
+            caja.permiso().la_abre_un_agente(&url);
+            lista(&caja, &url);
+            espera("el campo de la caja", || {
+                js(&caja, "String(!!m.contentDocument?.getElementById('t'))") == "true"
+            });
+            caja.enfoca(true);
+            js(&caja, "m.contentDocument.getElementById('t').focus(); 1");
+            teclea_en(&caja, "a", 0);
+            assert_eq!(
+                js(&caja, "m.contentDocument.getElementById('t').value"),
+                "a",
+                "la tecla llegó a la caja"
+            );
+            assert!(
+                !caja.permiso().deja_ver(&url),
+                "escribió en un marco sin guiones"
             );
 
             // Un sitio que abrió la persona, sin escribir nada, y después algo de esta Mac: la página sigue siendo suya.
@@ -647,6 +677,17 @@ mod prueba {
             w: 380.0,
             h: 600.0,
         };
+        // La vista cuenta lo que se pega o se corta y se lo pasa a WebKit: que WebKit lo haga.
+        for accion in [
+            objc2::sel!(paste:),
+            objc2::sel!(cut:),
+            objc2::sel!(performDragOperation:),
+        ] {
+            assert!(
+                WKWebView::class().instance_method(accion).is_some(),
+                "{accion:?}"
+            );
+        }
         let web = Web::en(madre.clone(), 7, rect, mtm);
         let sitio = servidor();
 
@@ -732,7 +773,9 @@ mod prueba {
         otra.abre(&solo);
         espera("el suelto", || js(&otra, "document.title") == "a");
         gira(Duration::from_millis(300));
-        // Es de esta Mac: escribir en él no lo vuelve de la persona.
+        // Es de esta Mac: escribir en él no lo vuelve de la persona. Pero el aviso llega: la carga que esperaba un agente ya
+        // no le da el sitio al que llegue.
+        otra.permiso().la_abre_un_agente("https://x.dev/");
         otra.enfoca(true);
         teclea_en(&otra, "a", 0);
         otra.enfoca(false);
@@ -740,6 +783,12 @@ mod prueba {
             !otra.permiso().es_de_la_persona(),
             "escribió en un boceto suelto"
         );
+        otra.permiso().llega("https://otro.dev/");
+        assert!(
+            otra.permiso().es_de_la_persona(),
+            "no llegó el aviso de que escribió"
+        );
+
         assert_eq!(js(&otra, "String(window.dentro)"), "undefined");
         let con_ruta = format!(
             "window.r = ''; const s = document.createElement('script'); s.src = '{}'; \
@@ -754,6 +803,33 @@ mod prueba {
         gira(Duration::from_millis(400));
         assert_eq!(otra.estado().archivo, None);
         drop(otra);
+
+        // Un marco sin guiones dentro de un boceto: la app no ve qué hay ahí, y escribir en él cuenta.
+        std::fs::write(
+            carpeta.join("caja.html"),
+            "<title>caja</title><input id=a><iframe sandbox='allow-forms' srcdoc='<textarea></textarea>'></iframe>",
+        )
+        .unwrap();
+        let caja = de_archivo(&carpeta.join("caja.html"), Some(&casa)).unwrap();
+        let boceto = Web::en(madre.clone(), 9, rect, mtm);
+        boceto.abre(&caja);
+        lista(&boceto, &file(&carpeta.join("caja.html")));
+        boceto.enfoca(true);
+        js(&boceto, "document.getElementById('a').focus(); 1");
+        teclea_en(&boceto, "a", 0);
+        assert!(
+            !boceto.permiso().es_de_la_persona(),
+            "escribió en el boceto"
+        );
+        teclea_en(&boceto, "\t", 48);
+        assert_eq!(js(&boceto, "document.activeElement.localName"), "iframe");
+        teclea_en(&boceto, "a", 0);
+        boceto.enfoca(false);
+        assert!(
+            boceto.permiso().es_de_la_persona(),
+            "escribió en un marco sin guiones de un boceto"
+        );
+        drop(boceto);
 
         // Lo que no carga lo dice, con la dirección que falló y no la que abrió la app.
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();

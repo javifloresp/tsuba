@@ -650,6 +650,26 @@ fn the_socket_answers_a_broken_request_at_once() {
 }
 
 #[test]
+fn keys_that_move_around_or_are_shortcuts_do_not_write() {
+    use super::super::destino::tecla_escribe;
+
+    for escribe in ["a", "ñ", " ", "\r", "\u{7f}", "\u{f728}"] {
+        assert!(tecla_escribe(escribe, false), "{escribe:?}");
+    }
+    // Flechas, avance de página, inicio, fin, Tab, ⇧Tab, Esc y F1.
+    for recorre in [
+        "\u{f700}", "\u{f703}", "\u{f72c}", "\u{f729}", "\u{f72b}", "\t", "\u{19}", "\u{1b}",
+        "\u{f704}", "",
+    ] {
+        assert!(!tecla_escribe(recorre, false), "{recorre:?}");
+    }
+    assert!(
+        !tecla_escribe("v", true),
+        "⌘V pega por `paste:`, que cuenta aparte"
+    );
+}
+
+#[test]
 fn the_permission_knows_whose_page_it_is() {
     let mut p = Permiso::default();
     p.la_abre_un_agente("https://x.dev/a");

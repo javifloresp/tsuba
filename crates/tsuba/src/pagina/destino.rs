@@ -187,6 +187,19 @@ pub fn permite(url: &str, en_archivo: bool, principal: bool) -> bool {
     }
 }
 
+/// Si una tecla escribe en la página, por lo que da sin modificadores (`letra`): no las de recorrerla (flechas, avance de
+/// página, inicio y fin, Tab, Esc y las de función) ni las de ⌘, que son atajos. Borrar sí escribe.
+// Solo la usa WebKit, en la Mac.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn tecla_escribe(letra: &str, cmd: bool) -> bool {
+    const SUPRIMIR: char = '\u{f728}';
+    let recorre = |c: char| {
+        matches!(c, '\t' | '\u{19}' | '\u{1b}')
+            || (c != SUPRIMIR && ('\u{f700}'..='\u{f8ff}').contains(&c))
+    };
+    !cmd && !letra.is_empty() && !letra.chars().any(recorre)
+}
+
 /// La carpeta que puede leer la página de `archivo`: la suya. Ninguna si ahí dentro está la casa de la persona (`~`,
 /// `/Users`, `/`) o si no se sabe cuál es. Las dos rutas van ya resueltas.
 pub fn lectura<'a>(archivo: &'a Path, home: Option<&Path>) -> Option<&'a Path> {
