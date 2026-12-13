@@ -2,6 +2,7 @@
 //! página o, si ninguna, lo de Iced. La de verdad la prueba `tests/webkit.rs`.
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 
 use iced::futures::channel::mpsc::UnboundedSender;
 
@@ -25,6 +26,11 @@ pub struct Tapa {
     // Los lee WebKit.
     #[allow(dead_code)]
     pub rects: Vec<Rect>,
+}
+
+/// La de WebKit compara los acentos (`nativa.rs`).
+pub fn una_forma(ruta: &Path) -> PathBuf {
+    ruta.to_owned()
 }
 
 pub fn escucha(_: UnboundedSender<(u64, Suceso)>) {}

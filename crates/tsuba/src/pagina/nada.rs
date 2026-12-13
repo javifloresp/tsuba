@@ -1,5 +1,7 @@
 //! Fuera de la Mac no hay página: ahí ⌘+clic abre el navegador, y nada crea una `Web`.
 
+use std::path::{Path, PathBuf};
+
 use iced::futures::channel::mpsc::UnboundedSender;
 
 use super::destino::{Destino, Edicion, Estado, Suceso};
@@ -13,6 +15,11 @@ pub enum Web {}
 pub struct Tapa {
     pub todo: bool,
     pub rects: Vec<Rect>,
+}
+
+/// La de WebKit compara los acentos (`nativa.rs`).
+pub fn una_forma(ruta: &Path) -> PathBuf {
+    ruta.to_owned()
 }
 
 pub fn escucha(_: UnboundedSender<(u64, Suceso)>) {}

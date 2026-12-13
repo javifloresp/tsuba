@@ -1312,6 +1312,130 @@ fn only_a_file_wakes_the_app_every_second() {
     assert!(!app.vigila_la_carpeta());
 }
 
+/// El panel fijo de un proyecto abierto, y después un clic en la página: ahí las teclas son de ella.
+fn con_panel_y_la_pagina(app: &mut App) {
+    let kiosko = crate::proyecto::ProyectoId::Repo("/r/kiosko".into());
+    app.layers.open(Layer::Proyecto(kiosko), app.now);
+    let _ = app.update(Message::BlinkTick);
+    clic_en_la_pagina(app);
+    assert!(encendida(app));
+}
+
+#[test]
+fn the_finder_takes_the_keys_from_the_page_even_over_a_fixed_panel() {
+    let mut app = con_una();
+    con_panel_y_la_pagina(&mut app);
+    let _ = tecla(&mut app, "k", CMD);
+    assert_eq!(app.layers.top(), Some(&Layer::Palette));
+    assert!(FOCO.get().is_none() && !encendida(&app));
+    let _ = app.update(Message::CloseLayer);
+    assert!(FOCO.get().is_some() && encendida(&app));
+}
+
+#[test]
+fn renaming_takes_the_keys_from_the_page_even_over_a_fixed_panel() {
+    let mut app = con_una();
+    con_panel_y_la_pagina(&mut app);
+    let _ = app.action(Action::RenameTab);
+    let _ = app.update(Message::BlinkTick);
+    assert!(app.renaming.is_some() && FOCO.get().is_none() && !encendida(&app));
+    // Al terminar vuelve, aunque el panel siga.
+    let _ = app.update(Message::RenameCancel);
+    assert!(FOCO.get().is_some() && encendida(&app));
+
+    // Si con el panel abierto las teclas eran de la terminal, al terminar siguen siéndolo.
+    let mut app = con_una();
+    con_panel_y_la_pagina(&mut app);
+    clic_en_la_terminal(&mut app);
+    let _ = app.action(Action::RenameTab);
+    let _ = app.update(Message::BlinkTick);
+    let _ = app.update(Message::RenameCancel);
+    assert!(FOCO.get().is_none());
+}
+
+#[test]
+fn a_rename_under_a_panel_opened_from_the_page_does_not_light_it_early() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    let kiosko = crate::proyecto::ProyectoId::Repo("/r/kiosko".into());
+    app.layers.open(Layer::Proyecto(kiosko), app.now);
+    let _ = app.update(Message::BlinkTick);
+    let _ = app.action(Action::RenameTab);
+    let _ = app.update(Message::BlinkTick);
+    let _ = app.update(Message::RenameCancel);
+    assert!(
+        FOCO.get().is_none(),
+        "con el panel recién abierto, las teclas eran de la terminal"
+    );
+    let _ = app.update(Message::CloseLayer);
+    assert!(FOCO.get().is_some(), "y al cerrarlo, de la página");
+}
+
+#[test]
+fn the_terminal_cursor_is_hollow_while_a_tab_is_renamed() {
+    let mut app = con_una();
+    let id = app.tabs[0].focus;
+    assert!(app.cursor_lleno(id));
+    let _ = app.action(Action::RenameTab);
+    assert!(app.renaming.is_some() && !app.cursor_lleno(id));
+    let _ = app.update(Message::RenameCancel);
+    assert!(app.cursor_lleno(id));
+}
+
+/// Un boceto abierto en la pestaña activa, con su carpeta ya vista una vez.
+fn con_un_boceto() -> App {
+    let mut app = con_una();
+    let serie = app.tabs[0].serie;
+    let boceto = Destino::Archivo {
+        archivo: "/r/b/a.html".into(),
+        carpeta: "/r/b".into(),
+    };
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
+    cuenta(&mut app, Suceso::Navega);
+    let _ = app.update(Message::Pagina(Aviso::Huella(serie, 1)));
+    app
+}
+
+#[test]
+fn a_sketch_is_watched_again_after_going_back_from_a_bad_address() {
+    let mut app = con_un_boceto();
+    let serie = app.tabs[0].serie;
+    let antes = app.pagina().unwrap().vigilada();
+    assert!(antes.is_some());
+    // Dos direcciones que fallan, una tras otra: lo de abajo sigue siendo el boceto.
+    for url in ["http://localhost:9999/", "http://localhost:9998/"] {
+        let _ = app.update(Message::Pagina(Aviso::Abrir(
+            serie,
+            Some(Destino::Web(url.into())),
+        )));
+        web(&app).va_a("file:///r/b/a.html");
+        cuenta(&mut app, falla(Motivo::NadieEscucha, url));
+    }
+    let _ = app.update(Message::Pagina(Aviso::Atras));
+    assert!(lee(&app, "a.html"));
+    assert_eq!(app.pagina().unwrap().vigilada(), antes);
+    assert!(app.vigila_la_carpeta());
+}
+
+#[test]
+fn saving_the_sketch_brings_it_back_from_a_broken_link() {
+    let mut app = con_un_boceto();
+    let serie = app.tabs[0].serie;
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    let _ = app.update(Message::Pagina(Aviso::Huella(serie, 2)));
+    assert!(app.pagina().unwrap().fallo.is_none());
+    assert_eq!(web(&app).estado().url, "file:///r/b/a.html", "no el enlace");
+    // Si lo que falló es el archivo que se pidió, guardarlo lo vuelve a intentar.
+    let _ = app.update(Message::Pagina(Aviso::Huella(serie, 2)));
+    cuenta(&mut app, falla(Motivo::SinArchivo, "file:///r/b/a.html"));
+    let busca = app.update(Message::Pagina(Aviso::Huella(serie, 3)));
+    assert!(app.pagina().unwrap().fallo.is_some(), "hasta encontrarlo");
+    assert!(busca.units() > 0);
+}
+
 /// Por eso `tapa` y `tomar_la_pagina` no la toman en cuenta.
 #[test]
 fn the_plan_card_never_reaches_the_page_nor_its_divider() {

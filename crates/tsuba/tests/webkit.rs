@@ -386,6 +386,33 @@ mod prueba {
         assert_eq!((f.url.as_str(), f.archivo), ("", None));
         assert_eq!(web.estado().url, file(&a), "sigue donde estaba");
 
+        // Una dirección que abre la app y no carga: el boceto sigue debajo, y se sabe que es él.
+        web.abre(&Destino::Web(caida.clone()));
+        assert_eq!(falla().url, caida);
+        assert!(web.estado().es_de(&archivo), "{:?}", web.estado());
+        assert_eq!(js(&web, "document.title"), "a");
+
+        // Una carpeta con acentos: macOS los puede escribir de dos maneras, y la página tiene que reconocerse en su destino.
+        for nombre in ["dise\u{f1}o \u{e9}", "disen\u{303}o e\u{301}"] {
+            let acentos = dir.join(format!("{nombre} x"));
+            std::fs::create_dir_all(&acentos).unwrap();
+            let a = acentos.join("p\u{e1}gina.html");
+            std::fs::write(&a, "<title>con acentos</title>").unwrap();
+            let destino = de_archivo(&a, Some(&casa)).unwrap();
+            web.abre(&destino);
+            espera("la de los acentos", || {
+                js(&web, "document.title") == "con acentos"
+            });
+            assert!(
+                web.estado().es_de(&destino),
+                "{:?} y {destino:?}",
+                web.estado()
+            );
+            web.abre(&Destino::Web(dos.clone()));
+            lista(&web, &dos);
+            assert!(!web.estado().es_de(&destino));
+        }
+
         // Cambiar la dirección sin navegar también se sabe.
         web.abre(&Destino::Web(dos.clone()));
         lista(&web, &dos);

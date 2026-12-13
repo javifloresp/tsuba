@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
@@ -360,6 +360,15 @@ fn la_que_fallo(e: &NSError) -> Option<Retained<NSURL>> {
             .filter(|v| v.isKindOfClass(NSURL::class()))
             .map(|v| Retained::cast(v))
     }
+}
+
+/// `ruta` con los acentos de una sola manera, para comparar: la Mac los escribe juntos o aparte («ñ», o «n» y su tilde), y
+/// WebKit devuelve los segundos aunque la carpeta tenga los primeros.
+pub fn una_forma(ruta: &Path) -> PathBuf {
+    let ruta = NSString::from_str(&ruta.to_string_lossy());
+    // SAFETY: solo arma otro texto.
+    let junta = unsafe { ruta.precomposedStringWithCanonicalMapping() };
+    junta.to_string().into()
 }
 
 /// Una dirección como texto y, si es un archivo, su ruta.

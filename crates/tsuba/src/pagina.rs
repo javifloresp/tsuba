@@ -163,6 +163,8 @@ pub struct Pagina {
     ancho: Option<f32>,
     escondida: bool,
     destino: Option<Destino>,
+    /// Lo que había abierto la app antes de `destino`: si este no carga, es lo que sigue debajo.
+    anterior: Option<Destino>,
     estado: Estado,
     fallo: Option<Falla>,
     /// Lo que se escribe en la dirección; `None` si no se toca, y se ve la de la página.
@@ -185,11 +187,15 @@ pub struct Paginas {
     campo: bool,
     /// Si el mouse está sobre el botón del encabezado.
     encima: bool,
-    /// La pestaña de la página a la que vuelve el foco al cerrarse la capa de arriba: lo tenía al abrirse, o lo pidió
-    /// mientras tanto. Se olvida si después se usó la terminal, o si al cerrarse se ve otra pestaña.
+    /// La pestaña de la página a la que vuelve el foco cuando termina lo que pide las teclas (`App::piden_las_teclas`): lo
+    /// tenía al empezar, o lo pidió mientras tanto. Se olvida si después se usó la terminal, o si al terminar se ve otra
+    /// pestaña.
     regresa: Option<u64>,
-    /// Si algo de Iced pedía las teclas la última vez que se acomodó: una capa, o el nombre de una pestaña.
-    con_capa: bool,
+    /// Lo mismo, para cuando se cierre el panel fijo de un proyecto.
+    regresa_del_panel: Option<u64>,
+    /// Si algo pedía las teclas, y si había un panel fijo, la última vez que se acomodó.
+    pedian: bool,
+    con_panel: bool,
     /// La pestaña cuya página se veía.
     vista: Option<u64>,
     /// Cuánto se ve que las teclas van a la página, de 0 a 1 (`App::pagina_encendida`).
@@ -204,7 +210,9 @@ impl Default for Paginas {
             campo: false,
             encima: false,
             regresa: None,
-            con_capa: false,
+            regresa_del_panel: None,
+            pedian: false,
+            con_panel: false,
             vista: None,
             luz: luz(0.0),
         }
@@ -538,6 +546,7 @@ impl App {
     /// Se usó la terminal, con un clic o una tecla: el foco ya no es de ninguna página que lo esperaba.
     pub fn se_uso_la_terminal(&mut self) {
         self.paginas.regresa = None;
+        self.paginas.regresa_del_panel = None;
         for p in self.paginas.todas.values_mut() {
             p.espera_foco = false;
         }
@@ -693,7 +702,11 @@ impl App {
         if let Some(web) = &p.web {
             web.abre(&destino);
         }
-        p.destino = Some(destino);
+        // Uno que no llegó a verse no tapa al que sí.
+        let antes = p.destino.replace(destino);
+        if antes.as_ref().is_some_and(|d| p.estado.es_de(d)) {
+            p.anterior = antes;
+        }
     }
 
     /// El foco a la página de `serie`, que lo pidió al abrirse. Si algo pide las teclas, cuando termine; si ya se ve otra
@@ -768,6 +781,10 @@ impl App {
                     p.mirando = false;
                     let antes = p.huella.replace(nueva);
                     if antes.is_some_and(|antes| antes != nueva) {
+                        // Lo que cambió es el boceto, y no lo que falló al seguir un enlace suyo.
+                        if p.fallo_un_enlace() {
+                            p.vuelve_a_la_de_abajo();
+                        }
                         return self.recargar(serie);
                     }
                 }
@@ -785,7 +802,7 @@ impl App {
     /// Atrás. Si algo no cargó, la página desde donde se salió sigue debajo de la hoja: se vuelve a ella, y no a la de antes.
     fn atras(&mut self) {
         match self.pagina_mut() {
-            Some(p) if p.hay_debajo() => p.fallo = None,
+            Some(p) if p.hay_debajo() => p.vuelve_a_la_de_abajo(),
             _ => self.con_web(Web::atras),
         }
     }
@@ -940,7 +957,8 @@ impl App {
             .retain(|serie, _| tabs.iter().any(|t| t.serie == *serie));
         let arriba = self.layers.top().cloned();
         if self.paginas.todas.is_empty() {
-            self.paginas.con_capa = arriba.is_some() || self.renaming.is_some();
+            self.paginas.pedian = self.piden_las_teclas();
+            self.paginas.con_panel = matches!(arriba, Some(Layer::Proyecto(_)));
             self.paginas.vista = None;
             self.encender_pagina(true);
             return Task::none();
@@ -974,24 +992,11 @@ impl App {
                 }
             }
         }
-        // Con una capa arriba o el nombre de una pestaña a medio escribir, las teclas son de Iced; al terminar, el foco
-        // vuelve a la página si lo tenía.
-        let abre = arriba.is_some() || self.renaming.is_some();
-        let cambia = std::mem::replace(&mut self.paginas.con_capa, abre) != abre;
-        if cambia && abre && self.paginas.campo {
-            suelta = self.dejar_la_direccion();
-        }
         let visible = rect.is_some();
-        if cambia && abre {
-            let enfocada = self.pagina().and_then(|p| p.web.as_ref());
-            let enfocada = enfocada.filter(|web| web.enfocada());
-            if let Some(web) = enfocada {
-                web.enfoca(false);
-            }
-            self.paginas.regresa = activa.filter(|_| enfocada.is_some());
-        } else if cambia && self.paginas.regresa.take() == activa && visible {
-            self.con_web(|web| web.enfoca(true));
-        }
+        suelta = Task::batch([
+            suelta,
+            self.repartir_el_foco(arriba.as_ref(), activa, visible),
+        ]);
         let web = self.pagina().filter(|_| visible);
         nativa::activa(web.and_then(|p| p.web.as_ref()));
         // El foco lo tiene quien dice la ventana: los avisos solo despiertan a la app.
@@ -1002,6 +1007,55 @@ impl App {
         }
         self.encender_pagina(otra);
         suelta
+    }
+
+    /// Le quita el foco a la página mientras algo de Iced pide las teclas, y se lo devuelve al terminar. El panel fijo de un
+    /// proyecto solo se lo quita al abrirse: después, un clic en la página la enfoca, y las teclas son de ella.
+    fn repartir_el_foco(
+        &mut self,
+        arriba: Option<&Layer>,
+        activa: Option<u64>,
+        visible: bool,
+    ) -> Task<Message> {
+        let piden = self.piden_las_teclas();
+        let panel = matches!(arriba, Some(Layer::Proyecto(_)));
+        let pedian = std::mem::replace(&mut self.paginas.pedian, piden);
+        let habia_panel = std::mem::replace(&mut self.paginas.con_panel, panel);
+        let abre_el_panel = panel && !habia_panel;
+        let vuelve = |app: &App, de: Option<u64>| {
+            if visible && de.is_some() && de == activa {
+                app.con_web(|web| web.enfoca(true));
+            }
+        };
+        if pedian && !piden {
+            let de = self.paginas.regresa.take();
+            vuelve(self, de);
+        }
+        if habia_panel && !panel {
+            let de = self.paginas.regresa_del_panel.take();
+            // Se cambió por algo que pide las teclas, como el buscador: cuando eso termine.
+            if piden {
+                self.paginas.regresa = self.paginas.regresa.or(de);
+            } else {
+                vuelve(self, de);
+            }
+        }
+        if !piden && !abre_el_panel {
+            return Task::none();
+        }
+        let web = self.pagina().and_then(|p| p.web.as_ref());
+        if let Some(web) = web.filter(|web| web.enfocada()) {
+            web.enfoca(false);
+            if piden {
+                self.paginas.regresa = activa;
+            } else {
+                self.paginas.regresa_del_panel = activa;
+            }
+        }
+        if self.paginas.campo {
+            return self.dejar_la_direccion();
+        }
+        Task::none()
     }
 
     /// Lleva la señal del foco a donde va; de golpe con «reducir movimiento» o si la página que se ve es otra.
@@ -1329,15 +1383,34 @@ impl Pagina {
         falla.is_some_and(|f| f.motivo != Motivo::SeCerro) && !self.estado.url.is_empty()
     }
 
+    /// Quita la hoja de lo que falló. Si lo que falló lo había abierto la app, lo abierto vuelve a ser lo de antes.
+    fn vuelve_a_la_de_abajo(&mut self) {
+        self.fallo = None;
+        let es_de = |d: &Option<Destino>| d.as_ref().is_some_and(|d| self.estado.es_de(d));
+        if !es_de(&self.destino) && es_de(&self.anterior) {
+            self.destino = self.anterior.take();
+        }
+    }
+
+    /// Si lo que falló es un enlace de la página, que sigue debajo, y no lo que abrió la app.
+    fn fallo_un_enlace(&self) -> bool {
+        let (Some(falla), Some(destino)) = (&self.fallo, &self.destino) else {
+            return false;
+        };
+        let lo_abrio_la_app = match destino {
+            Destino::Archivo { archivo, .. } | Destino::Suelto { archivo, .. } => {
+                let fallo = falla.archivo.as_deref();
+                fallo.is_some_and(|f| nativa::una_forma(f) == nativa::una_forma(archivo))
+            }
+            Destino::Web(url) => falla.url == *url,
+        };
+        self.hay_debajo() && self.estado.es_de(destino) && !lo_abrio_la_app
+    }
+
     /// Si sigue donde la app la abrió, o todavía no llega: en un archivo, también si fue a otro de los suyos.
     fn en_su_destino(&self) -> bool {
-        let url = &self.estado.url;
-        url.is_empty()
-            || match &self.destino {
-                Some(Destino::Archivo { .. }) => self.estado.archivo.is_some(),
-                Some(Destino::Suelto { .. }) => url.starts_with("about:"),
-                _ => false,
-            }
+        let es_de = |d: &Destino| !matches!(d, Destino::Web(_)) && self.estado.es_de(d);
+        self.estado.url.is_empty() || self.destino.as_ref().is_some_and(es_de)
     }
 
     /// Lo que hay que mirar para recargarla sola, y el archivo que se ve; `None` si no es un archivo, o si de ahí se fue a

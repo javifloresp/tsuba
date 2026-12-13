@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::nativa::una_forma;
+
 /// A dónde va una página.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destino {
@@ -37,6 +39,21 @@ pub struct Estado {
     pub archivo: Option<PathBuf>,
     pub atras: bool,
     pub adelante: bool,
+}
+
+impl Estado {
+    /// Si la página está en `destino`, o en algo a lo que se llega desde él: otro archivo de los suyos, u otro lado de la
+    /// web.
+    pub fn es_de(&self, destino: &Destino) -> bool {
+        match destino {
+            Destino::Archivo { carpeta, .. } => {
+                let archivo = self.archivo.as_deref();
+                archivo.is_some_and(|a| una_forma(a).starts_with(una_forma(carpeta)))
+            }
+            Destino::Suelto { .. } => self.url.starts_with("about:"),
+            Destino::Web(_) => self.url.starts_with("http"),
+        }
+    }
 }
 
 /// Lo que le pasa a una página fuera del ciclo de Iced.
