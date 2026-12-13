@@ -5,7 +5,7 @@
 //! AppKit reparte los clics por el orden de las vistas y no por el de las capas, así que donde algo de Iced la tapa, la
 //! página suelta el clic (`Tapa`). Sus teclas pasan por `vigila_teclas`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell, RefMut};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -13,26 +13,31 @@ use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 use block2::{Block, RcBlock};
 use iced::futures::channel::mpsc::UnboundedSender;
+use iced::futures::channel::oneshot;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id, sel};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSResponder, NSView,
+    NSApplication, NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSResponder, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSData, NSError, NSKeyValueObservingOptions, NSObject,
-    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect,
-    NSSize, NSString, NSURL, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest,
+    MainThreadMarker, NSBundle, NSData, NSDictionary, NSError, NSKeyValueObservingOptions,
+    NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSProcessInfo,
+    NSRect, NSSize, NSString, NSURL, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest,
     ns_string,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationType, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
-    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKPermissionDecision,
+    WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use super::destino::{Destino, Edicion, Estado, Falla, Motivo, Suceso, permite};
+use super::destino::{
+    Destino, Edicion, Enseña, Estado, Falla, Mira, Motivo, Permiso, Suceso, Visto, permite,
+};
 use crate::layout::Rect;
 
 /// Por dónde cuenta cada página lo que le pasa fuera del ciclo de Iced: lo pone `pagina::sucesos` al arrancar.
@@ -161,7 +166,31 @@ pub struct Delega {
     serie: u64,
     /// El archivo que la app acaba de pedir: el único `file:` al que se puede llegar desde la web.
     pedido: RefCell<Option<String>>,
+    /// Lo que escribió la página en su consola desde que llegó.
+    consola: RefCell<Consola>,
+    permiso: RefCell<Permiso>,
 }
+
+#[derive(Default)]
+struct Consola {
+    /// Dónde está la página que la escribió.
+    url: String,
+    lineas: Vec<String>,
+    cortada: bool,
+}
+
+/// El mundo de JavaScript de la app: ve la página, y ella no lo ve a él ni a lo que manda.
+const MUNDO: &str = "tsuba";
+/// Por dónde le hablan a la app los guiones de su mundo.
+const CANAL: &str = "tsuba";
+/// El guion del mundo de la app en el marco principal: la consola, los errores y lo que no cargó.
+const CONSOLA: &str = include_str!("consola.js");
+/// El del mundo de la página: pasa lo que escribe en su consola, y lo escribe igual.
+const CONSOLA_PAGINA: &str = include_str!("consola_pagina.js");
+/// El que avisa, en cualquier marco, que la persona escribió algo.
+const ESCRIBE: &str = include_str!("escribe.js");
+/// Lo más que se lee de una página.
+const MAX_TEXTO: usize = 100_000;
 
 /// Lo que se le pide a WebKit que avise si cambia: pasa sin navegar, y su delegado no se entera.
 const CAMBIAN: [&str; 3] = ["URL", "canGoBack", "canGoForward"];
@@ -206,13 +235,16 @@ declare_class!(
         }
 
         #[method(webView:didCommitNavigation:)]
-        fn llega(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            cuenta(self.ivars().serie, Suceso::Navega);
+        fn llega(&self, web: &WKWebView, _n: Option<&WKNavigation>) {
+            // SAFETY: solo se lee su dirección, que aquí es la de la página que llegó.
+            let (url, _) = unsafe { direccion(web.URL().as_deref()) };
+            self.ivars().permiso.borrow_mut().llega(&url);
+            cuenta(self.ivars().serie, Suceso::Llega);
         }
 
         #[method(webView:didFinishNavigation:)]
         fn termina(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            self.cambio();
+            cuenta(self.ivars().serie, Suceso::Termina);
         }
 
         #[method(webView:didFailNavigation:withError:)]
@@ -242,6 +274,21 @@ declare_class!(
             _contexto: *mut c_void,
         ) {
             self.cambio();
+        }
+    }
+
+    unsafe impl WKScriptMessageHandler for Delegado {
+        #[method(userContentController:didReceiveScriptMessage:)]
+        fn dice(&self, _de: &WKUserContentController, mensaje: &WKScriptMessage) {
+            // SAFETY: solo se lee el mensaje, y se ve que es un texto antes de tratarlo como tal.
+            let dice = unsafe {
+                let cuerpo = mensaje.body();
+                let es_texto: bool = msg_send![&cuerpo, isKindOfClass: NSString::class()];
+                es_texto.then(|| Retained::cast::<NSString>(cuerpo).to_string())
+            };
+            if let Some(dice) = dice {
+                self.del_guion(&dice);
+            }
         }
     }
 
@@ -284,6 +331,24 @@ declare_class!(
 );
 
 impl Delegado {
+    /// Lo que mandan los guiones de la app: una letra y lo demás.
+    fn del_guion(&self, dice: &str) {
+        let mut consola = self.ivars().consola.borrow_mut();
+        match dice.split_at_checked(1) {
+            // Llegó otra página: la consola es suya desde su primera línea.
+            Some(("d", url)) => {
+                *consola = Consola {
+                    url: url.to_owned(),
+                    ..Consola::default()
+                };
+            }
+            Some(("c", linea)) => consola.lineas.push(linea.to_owned()),
+            Some(("x", _)) => consola.cortada = true,
+            Some(("e", url)) => self.ivars().permiso.borrow_mut().escribio(url),
+            _ => {}
+        }
+    }
+
     fn cambio(&self) {
         cuenta(self.ivars().serie, Suceso::Cambio);
     }
@@ -362,6 +427,15 @@ fn la_que_fallo(e: &NSError) -> Option<Retained<NSURL>> {
     }
 }
 
+unsafe fn png(imagen: &NSImage) -> Option<Vec<u8>> {
+    unsafe {
+        let mapa = NSBitmapImageRep::imageRepWithData(&*imagen.TIFFRepresentation()?)?;
+        let png = mapa
+            .representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
+        Some(png.bytes().to_vec())
+    }
+}
+
 /// `ruta` con los acentos de una sola manera, para comparar: la Mac los escribe juntos o aparte («ñ», o «n» y su tilde), y
 /// WebKit devuelve los segundos aunque la carpeta tenga los primeros.
 pub fn una_forma(ruta: &Path) -> PathBuf {
@@ -421,14 +495,17 @@ impl Web {
             // Una ventana nueva, que se abre en la misma página, solo con un clic de la persona.
             cfg.preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
-            let this = mtm.alloc::<Vista>().set_ivars(Ivars { serie });
-            let vista: Retained<Vista> =
-                msg_send_id![super(this), initWithFrame: ns(rect), configuration: &*cfg];
             let this = mtm.alloc::<Delegado>().set_ivars(Delega {
                 serie,
                 pedido: RefCell::default(),
+                consola: RefCell::default(),
+                permiso: RefCell::default(),
             });
             let delegado: Retained<Delegado> = msg_send_id![super(this), init];
+            guiones(&cfg, &delegado, mtm);
+            let this = mtm.alloc::<Vista>().set_ivars(Ivars { serie });
+            let vista: Retained<Vista> =
+                msg_send_id![super(this), initWithFrame: ns(rect), configuration: &*cfg];
             vista.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegado)));
             vista.setUIDelegate(Some(ProtocolObject::from_ref(&*delegado)));
             // Pegada a la derecha y con el alto de la ventana: al redimensionar la mueve AppKit, sin esperar a Iced.
@@ -498,6 +575,101 @@ impl Web {
                 adelante: self.vista.canGoForward(),
             }
         }
+    }
+
+    pub fn permiso(&self) -> RefMut<'_, Permiso> {
+        self.delegado.ivars().permiso.borrow_mut()
+    }
+
+    /// Lo que un agente pide ver, y dónde está la página que lo enseñó: lo dice ella misma, porque `URL` ya trae a dónde va
+    /// cuando todavía se ve la de antes. Una que no contesta deja esperando: el límite lo pone quien llama.
+    pub fn mira(&self, que: Mira) -> Enseña {
+        match que {
+            Mira::Consola => {
+                let consola = self.delegado.ivars().consola.borrow();
+                let mut texto = consola.lineas.join("\n");
+                let cabe = texto.floor_char_boundary(MAX_TEXTO);
+                let cortada = consola.cortada || cabe < texto.len();
+                texto.truncate(cabe);
+                let visto = (consola.url.clone(), Visto::Texto(texto, cortada));
+                Box::pin(std::future::ready(Some(visto)))
+            }
+            Mira::Texto => {
+                // Uno más que el tope, para saber si había más.
+                let lee = format!(
+                    "JSON.stringify([location.href, (document.body?.innerText ?? '').slice(0, {})])",
+                    MAX_TEXTO + 1
+                );
+                let leido = self.pregunta(&lee);
+                Box::pin(async move {
+                    let (url, mut texto): (String, String) =
+                        serde_json::from_str(&leido.await?).ok()?;
+                    let cabe = texto.char_indices().nth(MAX_TEXTO).map(|(i, _)| i);
+                    if let Some(cabe) = cabe {
+                        texto.truncate(cabe);
+                    }
+                    Some((url, Visto::Texto(texto, cabe.is_some())))
+                })
+            }
+            // Las tres cosas van en orden a la misma página: si entre la primera y la última se fue a otro lado, no se sabe
+            // de cuál es la imagen, y no hay captura.
+            Mira::Captura => {
+                let antes = self.pregunta("location.href");
+                let imagen = self.imagen();
+                let despues = self.pregunta("location.href");
+                Box::pin(async move {
+                    let (antes, imagen, despues) = (antes.await?, imagen.await?, despues.await?);
+                    (antes == despues).then_some((antes, Visto::Captura(imagen.into())))
+                })
+            }
+        }
+    }
+
+    /// Lo que da `codigo`, un texto, en el mundo de la app.
+    fn pregunta(&self, codigo: &str) -> impl Future<Output = Option<String>> + Send + use<> {
+        let (tx, rx) = oneshot::channel();
+        let tx = Cell::new(Some(tx));
+        let bloque = RcBlock::new(move |valor: *mut AnyObject, _: *mut NSError| {
+            // SAFETY: WebKit da un objeto vivo o nulo, y se ve que es un texto antes de tratarlo como tal.
+            let dio = unsafe {
+                Retained::retain(valor)
+                    .filter(|v| msg_send![&**v, isKindOfClass: NSString::class()])
+            };
+            if let (Some(tx), Some(dio)) = (tx.take(), dio) {
+                let dio: Retained<NSString> = unsafe { Retained::cast(dio) };
+                let _ = tx.send(dio.to_string());
+            }
+        });
+        // SAFETY: en el hilo principal, donde vive la vista.
+        unsafe {
+            self.vista
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(codigo),
+                    None,
+                    &mundo(),
+                    Some(&bloque),
+                );
+        }
+        async move { rx.await.ok() }
+    }
+
+    /// Un PNG de lo que se ve de la página, también si está escondida.
+    fn imagen(&self) -> impl Future<Output = Option<Vec<u8>>> + Send + use<> {
+        let (tx, rx) = oneshot::channel();
+        let tx = Cell::new(Some(tx));
+        let bloque = RcBlock::new(move |imagen: *mut NSImage, _: *mut NSError| {
+            // SAFETY: WebKit da una imagen viva o nula, en el hilo principal.
+            let png = unsafe { imagen.as_ref().and_then(|i| png(i)) };
+            if let (Some(tx), Some(png)) = (tx.take(), png) {
+                let _ = tx.send(png);
+            }
+        });
+        // SAFETY: en el hilo principal, donde vive la vista.
+        unsafe {
+            self.vista
+                .takeSnapshotWithConfiguration_completionHandler(None, &bloque);
+        }
+        async move { rx.await.ok() }
     }
 
     pub fn atras(&self) {
@@ -570,8 +742,50 @@ impl Drop for Web {
                 self.vista
                     .removeObserver_forKeyPath(&self.delegado, &NSString::from_str(que));
             }
+            self.vista
+                .configuration()
+                .userContentController()
+                .removeAllScriptMessageHandlers();
             self.vista.stopLoading();
             self.vista.removeFromSuperview();
+        }
+    }
+}
+
+/// El mundo de JavaScript de la app (`MUNDO`).
+fn mundo() -> Retained<WKContentWorld> {
+    // SAFETY: solo lo busca o lo crea, en el hilo principal.
+    unsafe { WKContentWorld::worldWithName(&NSString::from_str(MUNDO)) }
+}
+
+/// Pone los guiones de la app, que corren antes que los de la página. Entre los dos mundos pasa un evento del documento con
+/// un nombre al azar, que el de la app no deja seguir.
+unsafe fn guiones(cfg: &WKWebViewConfiguration, delegado: &Delegado, mtm: MainThreadMarker) {
+    use std::hash::{BuildHasher, RandomState};
+
+    let nombre = format!("e{:016x}", RandomState::new().hash_one(std::process::id()));
+    unsafe {
+        let de = cfg.userContentController();
+        let (app, pagina) = (mundo(), WKContentWorld::pageWorld());
+        de.addScriptMessageHandler_contentWorld_name(
+            ProtocolObject::from_ref(delegado),
+            &app,
+            &NSString::from_str(CANAL),
+        );
+        for (guion, donde, solo_el_principal) in [
+            (ESCRIBE, &app, false),
+            (CONSOLA, &app, true),
+            (CONSOLA_PAGINA, &pagina, true),
+        ] {
+            let guion = NSString::from_str(&guion.replace("NOMBRE", &nombre));
+            let guion = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                mtm.alloc(),
+                &guion,
+                WKUserScriptInjectionTime::AtDocumentStart,
+                solo_el_principal,
+                donde,
+            );
+            de.addUserScript(&guion);
         }
     }
 }

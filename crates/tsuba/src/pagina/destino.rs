@@ -2,6 +2,7 @@
 //! corre en otro programa (`tests/webkit.rs`).
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use super::nativa::una_forma;
@@ -63,11 +64,47 @@ impl Estado {
 pub enum Suceso {
     /// Ganó o perdió el foco de la ventana.
     Foco(bool),
-    /// Empezó a ir a otro lado, o llegó: lo que haya fallado antes ya no cuenta.
+    /// Empezó a ir a otro lado: lo que haya fallado antes ya no cuenta. Puede que no llegue.
     Navega,
+    /// Llegó: ya se ve.
+    Llega,
     /// Cambió algo de su estado: terminó, o cambió su dirección sin navegar (`pushState`).
     Cambio,
+    /// Terminó de cargar.
+    Termina,
     Fallo(Falla),
+}
+
+/// Lo que un agente pide ver de una página.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mira {
+    Captura,
+    Texto,
+    Consola,
+}
+
+/// Lo que se vio.
+// Solo lo enseña WebKit, en la Mac.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, PartialEq, Eq)]
+pub enum Visto {
+    /// Un PNG de lo que se ve.
+    Captura(Arc<[u8]>),
+    /// Lo que se lee, y si había más.
+    Texto(String, bool),
+}
+
+/// Lo que va a enseñar una página, y dónde estaba al enseñarlo.
+pub type Enseña = Pin<Box<dyn Future<Output = Option<(String, Visto)>> + Send>>;
+
+/// Sin lo que dice: es de la página, y los registros no son su lugar.
+impl std::fmt::Debug for Visto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Visto::Captura(_) => "Captura",
+            Visto::Texto(..) => "Texto",
+        })
+    }
 }
 
 /// Lo que no cargó. No es siempre lo que abrió la app: también un enlace de la página.
@@ -170,4 +207,103 @@ pub fn de_archivo(ruta: &Path, home: Option<&Path>) -> Option<Destino> {
             archivo,
         },
     })
+}
+
+/// El sitio de una dirección web, sin su puerto ni lo que va antes de una `@`, en minúsculas.
+pub fn sitio(url: &str) -> Option<String> {
+    let resto = ["http://", "https://"]
+        .iter()
+        .find_map(|esquema| {
+            url.get(..esquema.len())
+                .filter(|e| e.eq_ignore_ascii_case(esquema))
+        })
+        .map(|esquema| &url[esquema.len()..])?;
+    let fin = resto.find(['/', '?', '#', '\\']).unwrap_or(resto.len());
+    let autoridad = resto[..fin].rsplit('@').next()?;
+    // Una dirección IPv6 va entre corchetes y lleva dos puntos adentro.
+    let nombre = match autoridad.rfind(']') {
+        Some(fin) => &autoridad[..=fin],
+        None => autoridad.split(':').next()?,
+    };
+    (!nombre.is_empty()).then(|| nombre.to_ascii_lowercase())
+}
+
+/// Si lo que está en `url` es de esta Mac: un archivo, lo que la app le da suelto, o un servidor suyo.
+pub fn es_de_aqui(url: &str) -> bool {
+    match sitio(url) {
+        Some(sitio) => matches!(sitio.as_str(), "localhost" | "127.0.0.1" | "[::1]"),
+        None => url.starts_with("file:") || url == "about:blank",
+    }
+}
+
+/// Qué puede ver un agente de una página. Vive lo que sus cookies (`Web`), porque de ellas se trata: donde la persona entró
+/// a un sitio, hasta un archivo de esta Mac puede enseñarlo en un marco.
+#[derive(Debug, Default)]
+pub struct Permiso {
+    /// Los sitios que abrió un agente.
+    sitios: Vec<String>,
+    /// Si falta saber a qué sitio lo llevó el último que abrió: x.dev puede mandar a otro.
+    aterriza: bool,
+    /// Se vio un sitio que no abrió un agente, o la persona escribió en uno: es de ella, y ya no deja de serlo.
+    de_la_persona: bool,
+    /// Dónde está la página que se ve.
+    url: String,
+}
+
+impl Permiso {
+    /// Un agente abre `url`.
+    pub fn la_abre_un_agente(&mut self, url: &str) {
+        if let Some(sitio) = sin_www(url).filter(|_| !es_de_aqui(url)) {
+            self.sitios.push(sitio);
+            self.aterriza = true;
+        }
+    }
+
+    /// La página llegó a `url`.
+    // Solo lo dice WebKit, en la Mac.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn llega(&mut self, url: &str) {
+        url.clone_into(&mut self.url);
+        // Solo en la primera llegada, sea a donde sea: después, quien va a otro lado es la persona.
+        let aterriza = std::mem::take(&mut self.aterriza);
+        let Some(sitio) = sin_www(url).filter(|_| !es_de_aqui(url)) else {
+            self.de_la_persona |= !es_de_aqui(url);
+            return;
+        };
+        if self.sitios.contains(&sitio) {
+            return;
+        }
+        if aterriza {
+            self.sitios.push(sitio);
+        } else {
+            self.de_la_persona = true;
+        }
+    }
+
+    /// La persona escribió en la página, o en el marco suyo que está en `url`.
+    // Solo lo dice WebKit, en la Mac.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn escribio(&mut self, url: &str) {
+        self.de_la_persona |= !es_de_aqui(url);
+    }
+
+    pub fn es_de_la_persona(&self) -> bool {
+        self.de_la_persona
+    }
+
+    /// Si lo que se ve lo abrió ella y no es de esta Mac: un agente no se la cambia por otra.
+    pub fn la_lee_la_persona(&self) -> bool {
+        self.de_la_persona && !self.url.is_empty() && !es_de_aqui(&self.url)
+    }
+
+    /// Si un agente puede ver lo que enseñó una página que estaba en `url`.
+    pub fn deja_ver(&self, url: &str) -> bool {
+        let del_agente = sin_www(url).is_some_and(|s| self.sitios.contains(&s));
+        !self.de_la_persona && (es_de_aqui(url) || del_agente)
+    }
+}
+
+fn sin_www(url: &str) -> Option<String> {
+    let sitio = sitio(url)?;
+    Some(sitio.strip_prefix("www.").unwrap_or(&sitio).to_owned())
 }

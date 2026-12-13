@@ -23,7 +23,7 @@ fn en_ventana(app: &mut App, size: Size) {
 }
 
 /// Dos pestañas en la Mac, la primera con una página.
-fn con_una() -> App {
+pub(super) fn con_una() -> App {
     let mut app = with_tabs(&["a", "b"], 0);
     app.os = Os::Mac;
     en_ventana(&mut app, VENTANA);
@@ -35,7 +35,7 @@ fn con_una() -> App {
     app
 }
 
-fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
+pub(super) fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
     let key = Key::Character(letra.into());
     app.update(Message::Key(keyboard::Event::KeyPressed {
         modified_key: key.clone(),
@@ -65,7 +65,7 @@ fn cuenta(app: &mut App, suceso: Suceso) {
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, suceso)));
 }
 
-fn web(app: &App) -> &Web {
+pub(super) fn web(app: &App) -> &Web {
     app.pagina().unwrap().web.as_ref().unwrap()
 }
 
@@ -74,7 +74,7 @@ fn lee(app: &App, que: &str) -> bool {
 }
 
 /// Un clic en la página de la pestaña activa: el foco de la ventana es suyo, y lo avisa.
-fn clic_en_la_pagina(app: &mut App) {
+pub(super) fn clic_en_la_pagina(app: &mut App) {
     let serie = app.tabs[app.active].serie;
     FOCO.set(Some(serie));
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Foco(true))));
@@ -91,13 +91,14 @@ fn clic_en_la_terminal(app: &mut App) {
 }
 
 /// Los mensajes de `task`, corrida hasta el final.
-fn corre(task: Task<Message>) -> Vec<Message> {
+pub(super) fn corre(task: Task<Message>) -> Vec<Message> {
     use iced::futures::StreamExt;
 
     let Some(mut pasos) = task::into_stream(task) else {
         return Vec::new();
     };
     let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .unwrap();
     tokio.block_on(async {
@@ -1415,6 +1416,39 @@ fn a_sketch_is_watched_again_after_going_back_from_a_bad_address() {
     assert!(lee(&app, "a.html"));
     assert_eq!(app.pagina().unwrap().vigilada(), antes);
     assert!(app.vigila_la_carpeta());
+}
+
+/// La página va a `url` y llega.
+pub(super) fn llega_a(app: &mut App, url: &str) {
+    web(app).va_a(url);
+    web(app).permiso().llega(url);
+    cuenta(app, Suceso::Navega);
+    cuenta(app, Suceso::Llega);
+}
+
+#[test]
+fn a_sketch_is_watched_again_after_going_back_from_a_good_address() {
+    let mut app = con_un_boceto();
+    let serie = app.tabs[0].serie;
+    let antes = app.pagina().unwrap().vigilada();
+    let bien = Destino::Web("https://y.dev/b".into());
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(bien.clone()))));
+    llega_a(&mut app, "https://y.dev/b");
+    assert_eq!(app.pagina().unwrap().vigilada(), None);
+    llega_a(&mut app, "file:///r/b/a.html");
+    assert_eq!(app.pagina().unwrap().vigilada(), antes, "con Atrás");
+    llega_a(&mut app, "https://y.dev/b");
+    assert_eq!(app.pagina().unwrap().destino, Some(bien), "y con Adelante");
+    // Un enlace caído del boceto empieza a ir a la web, y no llega: se sigue mirando el boceto.
+    llega_a(&mut app, "file:///r/b/a.html");
+    web(&app).va_a("http://localhost:9999/x");
+    cuenta(&mut app, Suceso::Navega);
+    web(&app).va_a("file:///r/b/a.html");
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    assert_eq!(app.pagina().unwrap().vigilada(), antes);
 }
 
 #[test]

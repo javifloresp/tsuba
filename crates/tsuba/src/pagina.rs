@@ -8,6 +8,7 @@
 //! Lo que una página no puede: abrir un archivo de la Mac desde la web, salir de su carpeta si es un archivo
 //! (`destino::lectura`), ni pedirle al sistema otro esquema que `http` y `https` (`destino::permite`).
 
+mod agente;
 mod destino;
 #[cfg(all(target_os = "macos", not(test)))]
 mod nativa;
@@ -56,8 +57,9 @@ use crate::paths::Target;
 use crate::plugins::web_url;
 use crate::rail::hint;
 use crate::salir::act;
+pub use agente::{Contesta, pedidos};
 pub use destino::Suceso;
-use destino::{Destino, Edicion, Estado, Falla, Motivo, de_archivo};
+use destino::{Destino, Edicion, Estado, Falla, Motivo, Visto, de_archivo};
 use nativa::{Tapa, Web};
 
 /// Alto de la barra, el lado de sus botones y el de sus íconos.
@@ -154,6 +156,12 @@ pub enum Aviso {
     /// Toca mirar si cambió la carpeta, y lo que se encontró.
     Revisar,
     Huella(u64, u64),
+    /// De un agente (`agente.rs`): lo que pide; lo que abre, ya buscado; que ya se esperó bastante a que cargue; y lo que
+    /// enseñó la página, con la vuelta en que se le preguntó y dónde estaba.
+    Pedido(tsuba_plugin::pagina::Pedido, Contesta),
+    AgenteAbre(u64, Result<Destino, &'static str>, Contesta),
+    AgenteVence(u64, Contesta),
+    AgenteVe(u64, u32, Option<(String, Visto)>, Contesta),
 }
 
 /// La página de una pestaña.
@@ -177,6 +185,11 @@ pub struct Pagina {
     mirando: bool,
     /// Se abrió algo desde su dirección: en cuanto esté, el foco es suyo.
     espera_foco: bool,
+    /// Si lo último que se abrió lo abrió un agente, y los que esperan a que cargue.
+    de_un_agente: bool,
+    esperan: Vec<Contesta>,
+    /// Cuántas páginas nuevas van en esta pestaña: lo que se le preguntó a una no es de la siguiente.
+    vuelta: u32,
 }
 
 /// Las páginas y lo que solo hay de una a la vez.
@@ -414,12 +427,27 @@ impl App {
 
     /// Lo que mide el panel de la página, si se ve.
     fn pagina_ancho(&self) -> Option<f32> {
-        let p = self.pagina().filter(|p| !p.escondida)?;
+        self.ancho_de(self.pagina().filter(|p| !p.escondida)?)
+    }
+
+    /// Lo que mide, o mediría, el panel de `p`; `None` si no cabe en la ventana.
+    fn ancho_de(&self, p: &Pagina) -> Option<f32> {
         let w = self.window.width;
         let max = w - 2.0 * PANEL_GAP - RAIL - 2.0 * INSET - MINIMO_TERMINAL;
         let pide = p.ancho.unwrap_or(w * PARTE - PANEL_GAP);
         let px = |v: f32| (v * self.metrics.scale).round() / self.metrics.scale;
         (max >= MINIMO).then(|| px(pide.clamp(MINIMO, max)))
+    }
+
+    /// El panel de la página de `serie`, se vea o no. Si no cabe, con lo menos que mide.
+    fn rect_de(&self, serie: u64) -> Rect {
+        let ancho = self
+            .paginas
+            .todas
+            .get(&serie)
+            .and_then(|p| self.ancho_de(p));
+        let (terminal, pagina) = paneles(self.window, Some(ancho.unwrap_or(MINIMO)));
+        pagina.unwrap_or(terminal)
     }
 
     /// El panel de la página, con su barra, en px lógicos de la ventana; `None` si no se ve.
@@ -685,6 +713,7 @@ impl App {
         }
         let p = self.paginas.todas.entry(serie).or_default();
         p.escondida = false;
+        p.de_un_agente = false;
         p.escrito = None;
         p.huella = None;
         self.sync();
@@ -697,13 +726,14 @@ impl App {
 
     /// Carga `destino` en la página de `serie`, sin tocar lo que se escribe en su dirección.
     fn cargar(&mut self, serie: u64, destino: Destino) {
-        let rect = self.pagina_rect().unwrap_or(self.body());
+        // La de su pestaña, aunque no sea la que se ve: si no, se acomodaría a otro ancho y al mostrarla saltaría.
+        let rect = self.rect_de(serie);
         let Some(p) = self.paginas.todas.get_mut(&serie) else {
             return;
         };
         p.fallo = None;
         if p.web.is_none() {
-            p.web = Web::nueva(serie, contenido(rect));
+            p.nace(Web::nueva(serie, contenido(rect)));
         }
         if let Some(web) = &p.web {
             web.abre(&destino);
@@ -782,6 +812,14 @@ impl App {
             }
             Aviso::Cerrar => self.cerrar_pagina(),
             Aviso::Revisar => return self.revisar_carpeta(),
+            Aviso::Pedido(pedido, contesta) => return self.pedido(pedido, contesta),
+            Aviso::AgenteAbre(serie, destino, contesta) => {
+                return self.agente_abre(serie, destino, contesta);
+            }
+            Aviso::AgenteVence(serie, contesta) => self.agente_vence(serie, &contesta),
+            Aviso::AgenteVe(serie, vuelta, visto, contesta) => {
+                return self.agente_ve(serie, vuelta, visto, contesta);
+            }
             Aviso::Huella(serie, nueva) => {
                 if let Some(p) = self.paginas.todas.get_mut(&serie) {
                     p.mirando = false;
@@ -915,7 +953,16 @@ impl App {
                 p.fallo = None;
                 p.lee_el_estado();
             }
+            Suceso::Llega => {
+                p.fallo = None;
+                p.lee_el_estado();
+                p.reconoce_donde_esta();
+            }
             Suceso::Cambio => p.lee_el_estado(),
+            Suceso::Termina => {
+                p.lee_el_estado();
+                self.contestar_carga(serie);
+            }
             Suceso::Fallo(mut falla) => {
                 // Se cerró sola: es la que se veía.
                 if falla.url.is_empty() && falla.motivo == Motivo::SeCerro {
@@ -924,6 +971,7 @@ impl App {
                 }
                 p.fallo = Some(falla);
                 p.lee_el_estado();
+                self.contestar_carga(serie);
             }
         }
         Task::none()
@@ -1396,12 +1444,18 @@ impl Pagina {
         falla.is_some_and(|f| f.motivo != Motivo::SeCerro) && !self.estado.url.is_empty()
     }
 
-    /// Quita la hoja de lo que falló. Si lo que falló lo había abierto la app, lo abierto vuelve a ser lo de antes.
+    /// Quita la hoja de lo que falló.
     fn vuelve_a_la_de_abajo(&mut self) {
         self.fallo = None;
+        self.reconoce_donde_esta();
+    }
+
+    /// Si está en lo de antes y no en lo último que abrió la app, como al volver con Atrás, lo abierto es eso; y lo último
+    /// queda de antes, para Adelante.
+    fn reconoce_donde_esta(&mut self) {
         let es_de = |d: &Option<Destino>| d.as_ref().is_some_and(|d| self.estado.es_de(d));
         if !es_de(&self.destino) && es_de(&self.anterior) {
-            self.destino = self.anterior.take();
+            std::mem::swap(&mut self.destino, &mut self.anterior);
         }
     }
 

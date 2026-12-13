@@ -542,6 +542,8 @@ pub struct App {
     pub(crate) arrastre: Option<Arrastre>,
     /// La página de cada pestaña que tiene una.
     pub(crate) paginas: crate::pagina::Paginas,
+    /// Dónde quedan las capturas que pide un agente. Las pruebas no guardan nada salvo que pongan la suya.
+    pub(crate) capturas_dir: Option<PathBuf>,
     /// La pestaña que se renombra (en `tabs`) y lo escrito hasta ahora.
     pub renaming: Option<(usize, String)>,
     /// La ficha que tiene el mouse encima, por su lugar en la fila.
@@ -788,6 +790,7 @@ impl App {
             drag: None,
             arrastre: None,
             paginas: Default::default(),
+            capturas_dir: (!cfg!(test)).then(App::capturas_de_fabrica),
             renaming: None,
             hover: None,
             ui_advance: ui_advance(),
@@ -1243,6 +1246,7 @@ impl App {
         let mut subs = vec![
             Subscription::run(wakes),
             Subscription::run(crate::pagina::sucesos),
+            Subscription::run(crate::pagina::pedidos),
             self.plugins.subscription(),
             // Con `exit_on_close_request: false` (main.rs), cerrar una ventana llega aquí: la principal sale por `quit` y
             // la de ajustes solo se cierra (`App::en_ajustes`).

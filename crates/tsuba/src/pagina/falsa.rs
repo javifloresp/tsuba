@@ -1,23 +1,28 @@
 //! La página en las pruebas de la app: sin WebKit ni ventana, pero con su foco. Uno solo lo tiene, como en AppKit: una
 //! página o, si ninguna, lo de Iced. La de verdad la prueba `tests/webkit.rs`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 
 use iced::futures::channel::mpsc::UnboundedSender;
 
-use super::destino::{Destino, Edicion, Estado, Suceso};
+use super::destino::{Destino, Edicion, Enseña, Estado, Mira, Permiso, Suceso, Visto};
 use crate::layout::Rect;
 
 thread_local! {
     /// La pestaña cuya página tiene el foco de la ventana.
     pub static FOCO: Cell<Option<u64>> = const { Cell::new(None) };
+    static NACIDAS: Cell<u32> = const { Cell::new(0) };
 }
 
 pub struct Web {
     serie: u64,
     url: RefCell<String>,
     pub oculta: Cell<bool>,
+    permiso: RefCell<Permiso>,
+    /// Cuál es: una nueva no trae las cookies de otra.
+    pub cual: u32,
+    pub rect: Rect,
 }
 
 #[derive(Default)]
@@ -40,8 +45,12 @@ pub fn tapa(_: Tapa) {}
 pub fn activa(_: Option<&Web>) {}
 
 impl Web {
-    pub fn nueva(serie: u64, _: Rect) -> Option<Web> {
+    pub fn nueva(serie: u64, rect: Rect) -> Option<Web> {
+        NACIDAS.set(NACIDAS.get() + 1);
         Some(Web {
+            permiso: RefCell::default(),
+            cual: NACIDAS.get(),
+            rect,
             serie,
             url: RefCell::default(),
             oculta: Cell::new(false),
@@ -68,6 +77,21 @@ impl Web {
     /// Como si la página fuera sola a `url`, por un enlace.
     pub fn va_a(&self, url: &str) {
         url.clone_into(&mut self.url.borrow_mut());
+    }
+
+    pub fn permiso(&self) -> RefMut<'_, Permiso> {
+        self.permiso.borrow_mut()
+    }
+
+    /// Lo que enseña dice de qué página es.
+    pub fn mira(&self, que: Mira) -> Enseña {
+        let url = self.url.borrow().clone();
+        let visto = match que {
+            Mira::Captura => Visto::Captura(url.as_bytes().into()),
+            Mira::Texto => Visto::Texto(format!("texto de {url}"), false),
+            Mira::Consola => Visto::Texto(format!("consola de {url}"), true),
+        };
+        Box::pin(std::future::ready(Some((url, visto))))
     }
 
     pub fn atras(&self) {

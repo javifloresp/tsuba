@@ -61,7 +61,7 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide`, `avance` y `taisho` la usan si es una ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `avance`, `taisho` y `pagina` la usan si es una ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
@@ -766,3 +766,34 @@ FIN
   plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
   que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
   dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
+
+**Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
+`skills/tsuba-pagina` le dice cuándo usarlo. No da clics ni escribe en la página.
+
+```sh
+tsuba-agentes pagina bocetos/caja.html      # o https://…, o localhost:3000
+tsuba-agentes pagina captura --a caja.png   # sin --a, imprime la ruta de la que guardó la app
+tsuba-agentes pagina texto
+tsuba-agentes pagina consola
+```
+
+- **No pasa por el plugin:** le habla a la app por `<carpeta de estado>/pagina.sock`, con permisos 0600 y la carpeta en 0700.
+  Así, ningún plugin puede pedir lo que hay en una página. Va un pedido por conexión, en una línea JSON, y una respuesta
+  (`tsuba_plugin::pagina`). Siempre contesta, a lo más en 10 s.
+- **En qué pestaña:** la del panel que dice `TSUBA_PANE`. Es una variable: evita errores, no es un muro. Lo que cuida a la
+  persona es lo que sigue, que no depende de ella.
+- **Qué abre:** un archivo, desde la carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta
+  Mac (`localhost:3000`) van sin esquema. Nada de `javascript:`, `data:`, `file:` ni otras apps.
+- **No interrumpe:** no toma el foco ni cambia de pestaña. Si la persona tiene el foco en esa página, escribe en su dirección
+  o lee en ella un sitio que abrió ella, contesta que está ocupada y no la cambia. Si la escondió con ⌘⇧B, solo algo distinto
+  la trae de vuelta.
+- **Qué puede ver:** lo que abrió un agente en esa pestaña (el mismo sitio, o aquel al que llevó la primera carga) y lo de
+  esta Mac (archivos y `localhost`). Deja de ver la página entera, también lo de esta Mac, en cuanto la persona llega en
+  ella a otro sitio o escribe, pega o suelta algo en uno, aunque sea en un marco. Para volver a ver algo, hay que abrirlo
+  otra vez: nace una página nueva.
+- **Sin cookies de nadie:** un sitio de fuera siempre se abre en una página nueva, con la memoria vacía.
+- **Las capturas** quedan en `<carpeta de estado>/paginas/`, solo para su dueño; se guardan las últimas 20. La copia de `--a`
+  la hace el comando, con sus permisos.
+- **La consola** va desde la primera línea de la página y se vacía al navegar: hasta 1 000 líneas y 200 errores del marco
+  principal. Una página solo lo notaría leyendo `console.log.toString()`.
+- **En Linux** no hay explorador: abre el navegador del sistema, y lo demás dice que ahí no se puede.

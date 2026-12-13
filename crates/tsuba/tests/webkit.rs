@@ -55,11 +55,12 @@ mod prueba {
     };
     use objc2_foundation::{
         MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSError, NSObject, NSPoint, NSRect,
-        NSRunLoop, NSSize, NSString,
+        NSRunLoop, NSSize, NSString, NSURL, NSURLRequest,
     };
+    use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
     use crate::layout::Rect;
-    use crate::pagina::destino::{Destino, Falla, Motivo, Suceso, de_archivo};
+    use crate::pagina::destino::{Destino, Falla, Mira, Motivo, Suceso, Visto, de_archivo};
     use crate::pagina::nativa::{Tapa, Web, activa, escucha, tapa};
 
     thread_local! {
@@ -122,6 +123,10 @@ mod prueba {
 
     /// Lo que da `codigo` en la página.
     fn js(web: &Web, codigo: &str) -> String {
+        js_en(&web.vista, codigo)
+    }
+
+    fn js_en(web: &WKWebView, codigo: &str) -> String {
         let dio = Rc::new(RefCell::new(None));
         let fin = dio.clone();
         let bloque = RcBlock::new(move |valor: *mut AnyObject, _: *mut NSError| {
@@ -133,8 +138,7 @@ mod prueba {
             *fin.borrow_mut() = Some(texto.map(|t| t.to_string()).unwrap_or_default());
         });
         unsafe {
-            web.vista
-                .evaluateJavaScript_completionHandler(&NSString::from_str(codigo), Some(&bloque));
+            web.evaluateJavaScript_completionHandler(&NSString::from_str(codigo), Some(&bloque));
         }
         espera(codigo, || dio.borrow().is_some());
         dio.take().unwrap()
@@ -182,6 +186,240 @@ mod prueba {
             let e = web.estado();
             e.url.starts_with(url) && !unsafe { web.vista.isLoading() }
         });
+    }
+
+    /// Un sitio con cuentas: `/entrar` da una cookie, y las demás páginas dicen si la traen. Todas escriben en la consola
+    /// desde su primera línea.
+    fn con_cuentas() -> String {
+        // En todas las interfaces, para llegar también por la de la red (`por_la_red`).
+        let oye = TcpListener::bind("0.0.0.0:0").unwrap();
+        let puerto = oye.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut c in oye.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut pide = [0; 4096];
+                    let n = c.read(&mut pide).unwrap_or(0);
+                    let pide = String::from_utf8_lossy(&pide[..n]).into_owned();
+                    if n == 0 {
+                        return;
+                    }
+                    let entra = pide.starts_with("GET /entrar");
+                    let quien = if pide.contains("cuenta=ana") {
+                        "ana"
+                    } else {
+                        "nadie"
+                    };
+                    let cuerpo = format!(
+                        "<title>sitio</title><script>console.log('primera', {{a: 1}}); console.error('quien', '{quien}')</script>\
+                         <body><p id=p>Hola, {quien}<p style='display:none'>oculto</p><input id=i autofocus>\
+                         <script>noExiste()</script><script>Promise.reject('sola')</script><img src=/no-hay.png>"
+                    );
+                    let estado = if pide.starts_with("GET /no-hay") {
+                        "404 No"
+                    } else {
+                        "200 OK"
+                    };
+                    let galleta = if entra {
+                        "Set-Cookie: cuenta=ana; Path=/\r\n"
+                    } else {
+                        ""
+                    };
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {estado}\r\nContent-Type: text/html; charset=utf-8\r\n{galleta}Content-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+                        cuerpo.len()
+                    );
+                });
+            }
+        });
+        puerto.to_string()
+    }
+
+    /// Lo que enseña la página, con el mismo límite que en la app.
+    fn enseña(web: &Web, que: Mira) -> (String, Visto) {
+        use iced::futures::FutureExt;
+
+        let visto = RefCell::new(web.mira(que));
+        let dio = RefCell::new(None);
+        espera("que la página conteste", || {
+            if dio.borrow().is_none()
+                && let Some(v) = (&mut *visto.borrow_mut()).now_or_never()
+            {
+                *dio.borrow_mut() = Some(v);
+            }
+            dio.borrow().is_some()
+        });
+        dio.into_inner().flatten().expect("enseña algo")
+    }
+
+    /// Lo que un agente ve de una página, y lo que no (`destino::Permiso`).
+    fn ve_un_agente(madre: &Retained<NSView>, rect: Rect, mtm: MainThreadMarker, dir: &Path) {
+        let texto = |web: &Web, que| match enseña(web, que) {
+            (url, Visto::Texto(texto, _)) => (url, texto),
+            (_, Visto::Captura(_)) => panic!("no es un texto"),
+        };
+        let puerto = con_cuentas();
+        let sitio = format!("http://127.0.0.1:{puerto}");
+
+        // La consola, desde la primera línea, con los errores; y se vacía al navegar.
+        let web = Web::en(madre.clone(), 21, rect, mtm);
+        web.oculta(true);
+        web.abre(&Destino::Web(format!("{sitio}/a")));
+        lista(&web, &format!("{sitio}/a"));
+        gira(Duration::from_millis(300));
+        let (url, consola) = texto(&web, Mira::Consola);
+        assert_eq!(url, format!("{sitio}/a"));
+        let lineas: Vec<&str> = consola.lines().collect();
+        assert_eq!(lineas[0], "log: primera {\"a\":1}", "{consola}");
+        assert_eq!(lineas[1], "error: quien nadie");
+        for que in ["noExiste", "promesa sin atender: sola", "no cargó"] {
+            assert!(consola.contains(que), "falta «{que}» en {consola}");
+        }
+        web.abre(&Destino::Web(format!("{sitio}/b")));
+        lista(&web, &format!("{sitio}/b"));
+        gira(Duration::from_millis(300));
+        let (url, consola) = texto(&web, Mira::Consola);
+        assert_eq!(url, format!("{sitio}/b"));
+        assert_eq!(consola.matches("primera").count(), 1, "{consola}");
+
+        // La página no lo nota, y escribe en su consola como siempre.
+        assert_eq!(js(&web, "typeof window.webkit"), "undefined");
+        assert_eq!(js(&web, "console.log.name + console.log.length"), "log0");
+        // Lo que hay en `window` es lo mismo que sin los guiones de la app.
+        let todo = "Object.getOwnPropertyNames(window).sort().join()";
+        let sin = {
+            let cfg = unsafe { WKWebViewConfiguration::new() };
+            let de = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(380.0, 600.0));
+            let pelona = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc(), de, &cfg) };
+            let url = NSString::from_str(&format!("{sitio}/b"));
+            unsafe {
+                let url = NSURL::URLWithString(&url).unwrap();
+                pelona.loadRequest(&NSURLRequest::requestWithURL(&url));
+            }
+            espera("la pelona", || js_en(&pelona, "document.title") == "sitio");
+            js_en(&pelona, todo)
+        };
+        assert_eq!(js(&web, todo), sin);
+
+        // El texto y la imagen, con la página escondida. Lo que no se ve no se lee.
+        let (url, leido) = texto(&web, Mira::Texto);
+        assert_eq!(url, format!("{sitio}/b"));
+        assert_eq!(leido.trim(), "Hola, nadie");
+        let (_, Visto::Captura(png)) = enseña(&web, Mira::Captura) else {
+            panic!("no es una imagen");
+        };
+        assert!(png.starts_with(b"\x89PNG") && png.len() > 1_000);
+
+        // Entrar en una página no deja nada en la siguiente: cada una nace sin cookies.
+        web.abre(&Destino::Web(format!("{sitio}/entrar")));
+        lista(&web, &format!("{sitio}/entrar"));
+        web.abre(&Destino::Web(format!("{sitio}/cuenta")));
+        lista(&web, &format!("{sitio}/cuenta"));
+        assert!(
+            texto(&web, Mira::Texto).1.contains("Hola, ana"),
+            "la cookie sirve"
+        );
+        let nueva = Web::en(madre.clone(), 22, rect, mtm);
+        nueva.abre(&Destino::Web(format!("{sitio}/cuenta")));
+        lista(&nueva, &format!("{sitio}/cuenta"));
+        assert!(texto(&nueva, Mira::Texto).1.contains("Hola, nadie"));
+
+        // Llegar a un sitio que no abrió el agente la vuelve de la persona, también para lo de esta Mac.
+        if let Some(fuera) = por_la_red(&puerto) {
+            let web = Web::en(madre.clone(), 23, rect, mtm);
+            web.abre(&Destino::Web(format!("{fuera}/a")));
+            web.permiso().la_abre_un_agente(&fuera);
+            lista(&web, &format!("{fuera}/a"));
+            let (url, _) = texto(&web, Mira::Texto);
+            assert!(web.permiso().deja_ver(&url));
+            // La persona teclea en ella.
+            web.vista
+                .window()
+                .unwrap()
+                .makeFirstResponder(Some(&web.vista));
+            js(&web, "document.getElementById('i').focus(); 1");
+            // Lo que escribe la propia página no es de la persona.
+            js(
+                &web,
+                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'a'})); 1",
+            );
+            gira(Duration::from_millis(200));
+            assert!(web.permiso().deja_ver(&url));
+            let teclea = |letra: &str, codigo| {
+                let letra = NSString::from_str(letra);
+                let evento = unsafe {
+                    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                        NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0,
+                        web.vista.window().unwrap().windowNumber(), None, &letra, &letra, false, codigo,
+                    )
+                };
+                unsafe { web.vista.keyDown(&evento.unwrap()) };
+                gira(Duration::from_millis(300));
+            };
+            teclea("\u{f701}", 125);
+            assert!(
+                web.permiso().deja_ver(&url),
+                "recorrerla con las flechas no es escribir"
+            );
+            teclea("a", 0);
+            assert!(!web.permiso().deja_ver(&url), "escribió en ella");
+            web.abre(&Destino::Web(format!("{sitio}/a")));
+            lista(&web, &format!("{sitio}/a"));
+            assert!(!web.permiso().deja_ver(&format!("{sitio}/a")));
+
+            // Un sitio que abrió la persona, sin escribir nada, y después algo de esta Mac: la página sigue siendo suya.
+            let suya = Web::en(madre.clone(), 25, rect, mtm);
+            suya.abre(&Destino::Web(format!("{fuera}/a")));
+            lista(&suya, &format!("{fuera}/a"));
+            suya.abre(&Destino::Web(format!("{sitio}/a")));
+            lista(&suya, &format!("{sitio}/a"));
+            assert!(!suya.permiso().deja_ver(&format!("{sitio}/a")));
+
+            // Un marco de otro sitio dentro de un boceto: escribir ahí también cuenta.
+            let boceto = dir.join("marco");
+            std::fs::create_dir_all(&boceto).unwrap();
+            std::fs::write(
+                boceto.join("a.html"),
+                format!("<title>marco</title><iframe id=m src='{fuera}/a'></iframe>"),
+            )
+            .unwrap();
+            let destino = de_archivo(&boceto.join("a.html"), Some(&dir.join("casa"))).unwrap();
+            let web = Web::en(madre.clone(), 24, rect, mtm);
+            web.abre(&destino);
+            espera("el marco", || js(&web, "document.title") == "marco");
+            gira(Duration::from_millis(500));
+            let aqui = web.estado().url;
+            assert!(web.permiso().deja_ver(&aqui));
+            web.vista
+                .window()
+                .unwrap()
+                .makeFirstResponder(Some(&web.vista));
+            js(&web, "document.getElementById('m').focus(); 1");
+            let letra = NSString::from_str("a");
+            let evento = unsafe {
+                NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0,
+                    web.vista.window().unwrap().windowNumber(), None, &letra, &letra, false, 0,
+                )
+            };
+            unsafe { web.vista.keyDown(&evento.unwrap()) };
+            gira(Duration::from_millis(400));
+            assert!(
+                !web.permiso().deja_ver(&aqui),
+                "escribió en un marco de otro sitio"
+            );
+        } else {
+            println!("sin red: no se probó un sitio de fuera");
+        }
+    }
+
+    /// El servidor de `puerto` por la dirección de esta Mac en su red, que no es local para la app.
+    fn por_la_red(puerto: &str) -> Option<String> {
+        // Conectar un socket UDP no manda nada: solo elige por cuál dirección saldría.
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        let ip = s.local_addr().ok()?.ip();
+        (!ip.is_loopback()).then(|| format!("http://{ip}:{puerto}"))
     }
 
     pub fn todo() {
@@ -421,6 +659,8 @@ mod prueba {
         js(&web, "history.pushState(1, '', '/empujada'); 1");
         espera("que se sepa del pushState", || !sucesos().is_empty());
         assert_eq!(web.estado().url, format!("{sitio}/empujada"));
+
+        ve_un_agente(&madre, rect, mtm, &dir);
 
         // Sigue a la ventana sin que nadie la mueva.
         win.setContentSize(NSSize::new(1200.0, 800.0));
