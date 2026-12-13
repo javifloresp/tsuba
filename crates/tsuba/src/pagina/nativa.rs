@@ -73,6 +73,8 @@ impl Tapa {
 
 thread_local! {
     static TAPA: RefCell<Tapa> = RefCell::default();
+    /// Mientras la app le da el foco a una página (`Web::enfoca`).
+    static LO_DA_LA_APP: Cell<bool> = const { Cell::new(false) };
     /// La página que se ve y la vista de winit: de ellas son las teclas.
     static ACTIVA: RefCell<Option<(Retained<Vista>, Retained<NSView>)>> = const { RefCell::new(None) };
 }
@@ -128,9 +130,12 @@ declare_class!(
             false
         }
 
+        // Solo con un clic de la persona o si la app se lo da (`Web::enfoca`): `autofocus` o `focus()` enfocan dentro de la
+        // página, pero las teclas siguen donde estaban.
         #[method(becomeFirstResponder)]
         fn gana_foco(&self) -> bool {
-            let si: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            let deja = LO_DA_LA_APP.get() || un_clic_en(self);
+            let si: bool = deja && unsafe { msg_send![super(self), becomeFirstResponder] };
             if si {
                 cuenta(self.ivars().serie, Suceso::Foco(true));
             }
@@ -147,6 +152,27 @@ declare_class!(
         }
     }
 );
+
+/// Si lo que AppKit está repartiendo es un clic de la persona sobre `vista`.
+fn un_clic_en(vista: &Vista) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // SAFETY: en el hilo principal; solo se leen el evento y dónde está la vista.
+    unsafe {
+        let Some(evento) = NSApplication::sharedApplication(mtm).currentEvent() else {
+            return false;
+        };
+        let clic = matches!(
+            evento.r#type(),
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+        );
+        let ventana = evento.window(mtm);
+        let suya = ventana.is_some() && ventana == vista.window();
+        let donde = vista.convertPoint_fromView(evento.locationInWindow(), None);
+        clic && suya && vista.mouse_inRect(donde, vista.bounds())
+    }
+}
 
 /// Si el foco de la ventana es de la página o de algo suyo.
 fn enfocada(vista: &Vista) -> bool {
@@ -727,7 +753,9 @@ impl Web {
     pub fn enfoca(&self, pagina: bool) {
         if let Some(w) = self.vista.window() {
             let r: &NSResponder = if pagina { &self.vista } else { &self.madre };
+            LO_DA_LA_APP.set(pagina);
             w.makeFirstResponder(Some(r));
+            LO_DA_LA_APP.set(false);
         }
     }
 

@@ -50,7 +50,7 @@ mod prueba {
     use objc2::runtime::AnyObject;
     use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
         NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{
@@ -333,10 +333,7 @@ mod prueba {
             let (url, _) = texto(&web, Mira::Texto);
             assert!(web.permiso().deja_ver(&url));
             // La persona teclea en ella.
-            web.vista
-                .window()
-                .unwrap()
-                .makeFirstResponder(Some(&web.vista));
+            web.enfoca(true);
             js(&web, "document.getElementById('i').focus(); 1");
             // Lo que escribe la propia página no es de la persona.
             js(
@@ -425,10 +422,7 @@ mod prueba {
             gira(Duration::from_millis(500));
             let aqui = web.estado().url;
             assert!(web.permiso().deja_ver(&aqui));
-            web.vista
-                .window()
-                .unwrap()
-                .makeFirstResponder(Some(&web.vista));
+            web.enfoca(true);
             js(&web, "document.getElementById('m').focus(); 1");
             let letra = NSString::from_str("a");
             let evento = unsafe {
@@ -446,6 +440,56 @@ mod prueba {
         } else {
             println!("sin red: no se probó un sitio de fuera");
         }
+    }
+
+    /// La página no le gana el foco a la terminal: ni con `autofocus` ni con `focus()`. Solo con un clic de la persona, o si
+    /// la app se lo da.
+    fn el_foco(app: &NSApplication, madre: &Retained<NSView>, rect: Rect, mtm: MainThreadMarker) {
+        let win = madre.window().unwrap();
+        let puerto = con_cuentas();
+        let web = Web::en(madre.clone(), 31, rect, mtm);
+        win.makeFirstResponder(Some(madre));
+        let url = format!("http://127.0.0.1:{puerto}/a");
+        web.abre(&Destino::Web(url.clone()));
+        lista(&web, &url);
+        gira(Duration::from_millis(300));
+        assert!(!web.enfocada(), "autofocus le ganó el foco a la terminal");
+        js(&web, "document.getElementById('i').focus(); 1");
+        gira(Duration::from_millis(300));
+        assert!(!web.enfocada(), "focus() le ganó el foco a la terminal");
+        // Lo que viene de la app, sí.
+        web.enfoca(true);
+        assert!(web.enfocada());
+        web.enfoca(false);
+        assert!(!web.enfocada());
+        // Un clic de la persona: AppKit lo saca de la cola y, mientras lo reparte, le da el foco a la vista donde cayó. Con
+        // la ventana sin mostrarse no lo reparte, así que la prueba hace eso último.
+        let clic = |x: f64, y: f64| {
+            let sale = unsafe {
+                let evento = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    NSEventType::LeftMouseDown, NSPoint::new(x, y), NSEventModifierFlags::empty(), 0.0, win.windowNumber(),
+                    None, 0, 1, 1.0,
+                )
+                .unwrap();
+                app.postEvent_atStart(&evento, false);
+                app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::LeftMouseDown,
+                    Some(&NSDate::dateWithTimeIntervalSinceNow(1.0)),
+                    NSDefaultRunLoopMode,
+                    true,
+                )
+            };
+            assert!(sale.is_some_and(|e| unsafe { app.currentEvent() } == Some(e)));
+            win.makeFirstResponder(Some(&web.vista));
+            gira(Duration::from_millis(100));
+        };
+        // La ventana mide desde abajo.
+        let alto = win.contentView().unwrap().frame().size.height;
+        clic(300.0, alto - 300.0);
+        assert!(!web.enfocada(), "un clic en la terminal");
+        clic(f64::from(rect.x) + 50.0, alto - f64::from(rect.y) - 50.0);
+        assert!(web.enfocada(), "un clic en la página");
+        web.enfoca(false);
     }
 
     /// El servidor de `puerto` por la dirección de esta Mac en su red, que no es local para la app.
@@ -710,6 +754,7 @@ mod prueba {
         assert_eq!(web.estado().url, format!("{sitio}/empujada"));
 
         ve_un_agente(&madre, rect, mtm, &dir);
+        el_foco(&app, &madre, rect, mtm);
 
         // Sigue a la ventana sin que nadie la mueva.
         win.setContentSize(NSSize::new(1200.0, 800.0));
