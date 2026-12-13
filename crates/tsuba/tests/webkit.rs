@@ -330,6 +330,47 @@ mod prueba {
         };
         assert!(png.starts_with(b"\x89PNG") && png.len() > 1_000);
 
+        // Lo que escribe en su consola se lee sin que lo note: ni su `toJSON` ni sus getters.
+        let notado = |web: &Web| js(web, "String(window.notado)");
+        js(
+            &web,
+            "window.notado = 0; const o = {a: 1, b: 'dos', toJSON() { notado++; return 'x'; }, \
+             get g() { notado++; return 1; }}; console.log(o, [o, 3]); 1",
+        );
+        gira(Duration::from_millis(200));
+        assert_eq!(notado(&web), "0");
+        let (_, consola) = texto(&web, Mira::Consola);
+        let linea = consola.lines().last().unwrap();
+        assert!(linea.starts_with("log: {\"a\":1,\"b\":\"dos\""), "{linea}");
+        // Pasado el tope de líneas, ya no se lee nada de lo que escribe.
+        js(
+            &web,
+            "const p = new Proxy({}, {ownKeys(t) { notado++; return Reflect.ownKeys(t); }, \
+             getOwnPropertyDescriptor(t, k) { notado++; return Reflect.getOwnPropertyDescriptor(t, k); }}); \
+             for (let i = 0; i < 1100; i += 1) console.log('linea', i); console.log(p); 1",
+        );
+        gira(Duration::from_millis(300));
+        assert_eq!(notado(&web), "0", "convirtió lo que ya no cabía");
+
+        // Al volver con Atrás desde la caché, la consola no es la de la página de la que se salió.
+        js(&web, "window.marca = 1; 1");
+        web.abre(&Destino::Web(format!("{sitio}/c")));
+        lista(&web, &format!("{sitio}/c"));
+        gira(Duration::from_millis(300));
+        web.atras();
+        lista(&web, &format!("{sitio}/b"));
+        gira(Duration::from_millis(300));
+        if js(&web, "String(window.marca)") == "1" {
+            let (url, _) = texto(&web, Mira::Consola);
+            assert_eq!(
+                url,
+                format!("{sitio}/b"),
+                "la consola es la de la página que se ve"
+            );
+        } else {
+            println!("sin caché de páginas: no se probó volver a una");
+        }
+
         // Entrar en una página no deja nada en la siguiente: cada una nace sin cookies.
         web.abre(&Destino::Web(format!("{sitio}/entrar")));
         lista(&web, &format!("{sitio}/entrar"));
