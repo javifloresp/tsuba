@@ -344,6 +344,8 @@ pub enum Message {
     IrAlAgente(PaneRef),
     /// Cómo se ve el plan, o el tablero, de este id, en todas sus pestañas.
     VistaDePlan(String, Vista),
+    /// Un clic en «Faltan» de la tarjeta de ese plan: abre o cierra la lista.
+    FaltanDePlan(String),
     /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
     RelevoElegir(String, String),
     /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
@@ -646,6 +648,8 @@ pub struct App {
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
+    /// Los planes con la lista de lo que falta abierta, por su id, mientras la app siga abierta.
+    pub(crate) faltan_abiertas: HashSet<String>,
     /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
@@ -844,6 +848,7 @@ impl App {
             planes: HashMap::new(),
             taishos: HashMap::new(),
             vistas_de_plan: HashMap::new(),
+            faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
@@ -1186,6 +1191,7 @@ impl App {
             Message::DejarDeAsomar => self.dejar_de_asomar(),
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
+            Message::FaltanDePlan(id) => self.alternar_faltan(id),
             Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
             Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),

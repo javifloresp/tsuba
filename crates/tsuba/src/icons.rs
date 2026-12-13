@@ -1,5 +1,5 @@
 //! Los íconos de Phosphor (regular, MIT: `assets/icons/LICENSE`), vendorizados en `assets/icons/<nombre>.svg`. Solo
-//! los que se usan. Salen de los bocetos, menos `x-circle`, que no está en ninguno: ese es de
+//! los que se usan. Salen de los bocetos, menos `x-circle`, `caret-down` y `caret-up`, que no están en ninguno: son de
 //! github.com/phosphor-icons/core, `assets/regular`, en el commit `0c99124b394356fc8180d3ec020d89625b484a2e`, cuyo
 //! `package.json` dice 2.1.1 (esa versión no tiene etiqueta).
 //!
@@ -66,6 +66,8 @@ static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
         ("x-circle", include_str!("../assets/icons/x-circle.svg")),
         ("copy", include_str!("../assets/icons/copy.svg")),
         ("plus", include_str!("../assets/icons/plus.svg")),
+        ("caret-down", include_str!("../assets/icons/caret-down.svg")),
+        ("caret-up", include_str!("../assets/icons/caret-up.svg")),
         ("arrow-left", include_str!("../assets/icons/arrow-left.svg")),
         (
             "arrow-right",
