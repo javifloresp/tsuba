@@ -270,6 +270,9 @@ pub struct PlanCard {
     /// Las que ya se hicieron y las que volvieron a arreglarse mientras corre otra, en el orden del plan.
     #[serde(default)]
     pub finished: Vec<PlanDone>,
+    /// Las demás, las que faltan, en el orden del plan. Una que corre a la vez que `current` también va aquí.
+    #[serde(default)]
+    pub pending: Vec<PlanTask>,
     /// El panel de su agente: ahí va el clic en la tarea.
     #[serde(default)]
     pub agent: Option<PaneRef>,
@@ -1385,6 +1388,11 @@ mod tests {
                 secs: Some(624),
                 failed: false,
             }],
+            pending: vec![PlanTask {
+                n: 9,
+                title: "El cierre".into(),
+                started: None,
+            }],
             agent: Some(pane()),
             working: false,
             stuck: Some(Stuck::Waiting {
@@ -1422,6 +1430,7 @@ mod tests {
             (card.current, card.stuck, card.working),
             (None, None, false)
         );
+        assert!(card.pending.is_empty());
     }
 
     fn taisho() -> TaishoCard {

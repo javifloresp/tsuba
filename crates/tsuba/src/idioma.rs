@@ -280,6 +280,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("permiso", "permiso", "permission"),
     ("respuesta", "respuesta", "answer"),
     ("sesion", "sesión", "sign-in"),
+    ("faltan", "Faltan", "Left"),
     ("hechas", "Hechas", "Done"),
     ("y-mas", "y {n} más", "and {n} more"),
     (
