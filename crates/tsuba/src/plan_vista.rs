@@ -847,6 +847,7 @@ pub(crate) mod tests {
                     failed: false,
                 })
                 .to_vec(),
+            pending: Vec::new(),
             agent: None,
             working: true,
             stuck: None,

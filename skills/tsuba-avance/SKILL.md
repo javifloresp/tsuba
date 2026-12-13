@@ -5,8 +5,8 @@ description: Úsalo cuando corras un plan de varias tareas (con subagentes o en 
 
 # Avisar en qué va un plan
 
-Tsuba dibuja el plan en una tarjeta: la tarea que corre, las hechas y por qué está parado. Sale en la pestaña de la
-sesión que dirige el plan y en las que estén en su carpeta. Para eso, avisa cada cambio en el momento en que pasa.
+Tsuba dibuja el plan en una tarjeta: la tarea que corre, las hechas y por qué está parado. Sale solo en la
+pestaña de la sesión que dirige el plan. Para eso, avisa cada cambio en el momento en que pasa.
 
 - **Comprueba que el comando existe** con `command -v tsuba-agentes`. Si no está, trabaja sin avisar.
 - **Avisa quien dirige el plan, no sus subagentes.** La tarjeta sale en la pestaña de la sesión que corre el comando.

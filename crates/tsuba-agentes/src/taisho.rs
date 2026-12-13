@@ -90,10 +90,17 @@ pub fn lleva(m: &Mando, plan: &Plan) -> bool {
     m.plans.iter().any(|id| plan.es_de(id))
 }
 
-/// Si el plan lo dirigía uno de los que mandaron antes en `m`: su avance sigue diciendo esa sesión hasta que alguien
-/// avise otra vez, pero ya es de quien manda.
-fn entregado(m: &Mando, plan: &Plan) -> bool {
-    plan.session.as_ref().is_some_and(|s| m.antes.contains(s))
+/// Los planes que dirigía uno de los que mandaron antes pasan a quien manda: su avance sigue diciendo la sesión de antes
+/// hasta que alguien avise otra vez.
+pub fn entregar(mandos: &[(String, Mando)], planes: &mut [Plan]) {
+    for plan in planes {
+        let entregado = |m: &&Mando| {
+            lleva(m, plan) && plan.session.as_ref().is_some_and(|s| m.antes.contains(s))
+        };
+        if let Some(m) = mandos.iter().map(|(_, m)| m).find(entregado) {
+            plan.session = Some(m.session.clone());
+        }
+    }
 }
 
 /// Si a `m` le falta algún plan. Uno sin avisos, o sin tareas todavía, sigue.
@@ -130,12 +137,9 @@ pub fn candidatos(
         mandos
             .iter()
             .any(|(_, otro)| otro.session == session && sigue(otro, planes))
-            || planes.iter().any(|p| {
-                p.session.as_deref() == Some(session)
-                    && p.sigue()
-                    && !p.viejo
-                    && !mandos.iter().any(|(_, m)| lleva(m, p) && entregado(m, p))
-            })
+            || planes
+                .iter()
+                .any(|p| p.session.as_deref() == Some(session) && p.sigue() && !p.viejo)
     };
     let elegido_en_otro = |session: &str| {
         mandos.iter().any(|(otro, m)| {
@@ -266,11 +270,7 @@ fn renglones(
     relanzar: &Relaunches,
 ) -> Vec<TaishoPlan> {
     let renglon = |p: &Plan| {
-        let agente = if entregado(m, p) {
-            Some(pane)
-        } else {
-            p.agente(panes, relanzar)
-        };
+        let agente = p.agente(panes, relanzar);
         TaishoPlan {
             name: p.name.clone(),
             done: p
@@ -583,8 +583,10 @@ mod tests {
             planes: &[Plan],
             elegidos: impl IntoIterator<Item = (String, Eleccion)>,
         ) -> Avances {
+            let mut planes = planes.to_vec();
+            entregar(mandos, &mut planes);
             Avances {
-                planes: planes.to_vec(),
+                planes,
                 mandos: mandos.to_vec(),
                 elegidos: elegidos.into_iter().collect(),
                 nombres: self.nombres.clone(),

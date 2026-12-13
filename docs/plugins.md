@@ -559,8 +559,8 @@ marca, y una lista vacía las quita todas. Si el plugin se apaga o se reinicia, 
 {"t":"worktree_badges","root":"/Users/ana/Sites/tsuba","badges":[["/Users/ana/Sites/tsuba-panel","PR #321 · CI pasa","green"]]}
 ```
 
-**`plan_card`.** El plan que corre el agente de un panel, o el de la carpeta del panel: su tarjeta arriba a la derecha y
-su pastilla en el pie. `null` lo quita. Se ignora si el panel no es de esta app o ya se cerró, y se borra cuando el panel
+**`plan_card`.** El plan que lleva el agente de un panel: su tarjeta arriba a la derecha y su pastilla en el pie. Las
+terminales y los demás agentes de la carpeta no la tienen. `null` lo quita. Se ignora si el panel no es de esta app o ya se cerró, y se borra cuando el panel
 se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con
 su propio reloj. La `card` lleva:
 - `id`: el mismo en todos los paneles donde sale el plan. Esconderlo o cerrarlo en una pestaña es para todas;
@@ -570,14 +570,16 @@ su propio reloj. La `card` lleva:
 - `current`: la que corre, `{n, title, started}`, o `null`;
 - `finished`: las hechas, cada una con lo que tardó en segundos (`secs`, o `null`), y las que volvieron a arreglarse
   mientras corre otra, con `failed: true`;
+- `pending`: las demás, las que faltan, como `current` y en el orden del plan. Una que corre a la vez que `current`
+  también va aquí;
 - `agent`: el panel del agente que lo corre, a donde va el clic en la tarea, o `null`, y `working`, si trabaja;
 - `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
   o `note`, con lo que dice la tarea detenida.
 
-Se pueden omitir `number`, `started`, `current`, `finished`, `agent`, `working` y `stuck`.
+Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working` y `stuck`.
 
 ```json
-{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
+{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
