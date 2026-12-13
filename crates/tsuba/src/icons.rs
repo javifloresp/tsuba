@@ -417,7 +417,7 @@ mod tests {
 
     /// Los doce íconos del boceto `proyectos-github-sesiones.html` y los cinco nuevos de `barra-panel-markdown.html`
     /// (sus `<symbol>`), tal cual, y `x-circle`.
-    const MOCK: [(&str, &str); 21] = [
+    const MOCK: [(&str, &str); 23] = [
         // Los tres de la barra de una página, de la misma colección (Phosphor).
         (
             "arrow-left",
@@ -499,7 +499,15 @@ mod tests {
             "plus",
             "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
         ),
-        // De Phosphor, en el commit de arriba: ningún boceto lo trae.
+        // De Phosphor, en el commit de arriba: ningún boceto los trae.
+        (
+            "caret-down",
+            "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
+        ),
+        (
+            "caret-up",
+            "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
+        ),
         (
             "x-circle",
             "M165.66,101.66,139.31,128l26.35,26.34a8,8,0,0,1-11.32,11.32L128,139.31l-26.34,26.35a8,8,0,0,1-11.32-11.32L116.69,128,90.34,101.66a8,8,0,0,1,11.32-11.32L128,116.69l26.34-26.35a8,8,0,0,1,11.32,11.32ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z",
@@ -526,7 +534,8 @@ mod tests {
         assert!(lit(&pixels, 28, 14, 28) > 20, "la × se ve en su caja");
         for (name, _) in ICONS.iter() {
             let pixels = render(icon(name, 14.0, INK), Size::new(14.0, 14.0));
-            assert!(lit(&pixels, 14, 0, 14) > 20, "{name}");
+            // Los menos, una flecha: un solo trazo.
+            assert!(lit(&pixels, 14, 0, 14) > 15, "{name}");
             // Relleno, no solo un contorno: a 64 px hay tinta llena de lado a lado de algún trazo.
             let pixels = render(icon(name, 64.0, INK), Size::new(64.0, 64.0));
             let full = pixels
@@ -551,7 +560,7 @@ mod tests {
 
     #[test]
     fn the_vendored_icons_are_the_mock_ones() {
-        assert_eq!(ICONS.len(), 19);
+        assert_eq!(ICONS.len(), 21);
         for &(name, _) in ICONS.iter() {
             let svg = ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
             let mock = MOCK
@@ -585,7 +594,7 @@ mod tests {
             assert!(lo.x >= 0.0 && lo.y >= 0.0, "{name}: {lo:?}");
             assert!(hi.x <= VIEW && hi.y <= VIEW, "{name}: {hi:?}");
             assert!(
-                hi.x - lo.x > 100.0 && hi.y - lo.y > 100.0,
+                hi.x - lo.x > 90.0 && hi.y - lo.y > 90.0,
                 "{name}: {lo:?} {hi:?}"
             );
         }
