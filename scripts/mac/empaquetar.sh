@@ -38,7 +38,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$(git rev-list --count HEAD)</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
-    <!-- Para la página de una pestaña: sin esto, macOS no carga un sitio `http`, sin cifrar. Lo de esta Mac carga igual. -->
+    <!-- Para la página de una pestaña: sin esto, macOS no carga un sitio http, sin cifrar. Lo de esta Mac carga igual. -->
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
     <key>LSEnvironment</key><dict><key>LANG</key><string>$lang</string></dict>
 </dict>
