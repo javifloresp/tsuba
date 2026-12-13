@@ -425,6 +425,29 @@ mod tests {
         assert_eq!(vt.encode_key(&arroba), b"@");
         let izquierda = press(Key::ArrowLeft, Mods::ALT, None, None);
         assert_eq!(vt.encode_key(&izquierda), b"\x1b[1;3D");
+        // En el teclado latinoamericano, ⌥ con una letra es como se escriben «@» y «{»: sigue siendo texto.
+        for (tecla, texto, sin) in [
+            (Key::Q, "@", 'q'),
+            (Key::Quote, "{", '\''),
+            (Key::X, "≈", 'x'),
+        ] {
+            let letra = press(tecla, Mods::ALT, Some(texto), Some(sin));
+            assert_eq!(vt.encode_key(&letra), texto.as_bytes());
+        }
+    }
+
+    /// El espacio no es texto que gaste ⇧ ni ⌥: nvim distingue `<S-Space>` y `<M-Space>`.
+    #[test]
+    fn shift_and_option_space_keep_their_modifiers() {
+        let mut vt = vt();
+        vt.write(b"\x1b[>1u");
+        let shift = press(Key::Space, Mods::SHIFT, Some(" "), Some(' '));
+        assert_eq!(vt.encode_key(&shift), b"\x1b[32;2u");
+        // En la Mac, ⌥+espacio escribe un espacio que no corta la línea; en Linux, un espacio.
+        for texto in [" ", "\u{a0}"] {
+            let alt = press(Key::Space, Mods::ALT, Some(texto), Some(' '));
+            assert_eq!(vt.encode_key(&alt), b"\x1b[32;3u", "{texto:?}");
+        }
     }
 
     #[test]

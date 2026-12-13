@@ -360,7 +360,10 @@ impl Vt {
         } else {
             Mods::SHIFT
         };
-        let gastados = if text.is_empty() {
+        // El espacio no: con ⇧ o ⌥ sigue siendo espacio, y nvim distingue `<S-Space>` y `<M-Space>`. ⌥ con una letra sí,
+        // porque así se escriben «@» y «{» en un teclado latinoamericano (como Ghostty con option-as-alt apagado).
+        let espacio = text.chars().all(|c| c == ' ' || c == '\u{a0}');
+        let gastados = if text.is_empty() || espacio {
             0
         } else {
             k.mods.0 & escriben
