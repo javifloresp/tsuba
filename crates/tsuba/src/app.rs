@@ -272,7 +272,7 @@ pub enum Message {
     EdAbrirRuta,
     /// Un clic en una cara de la hoja: la del repo o un kanji de Bushidō.
     EdCara(Cara),
-    /// Un clic en el grabado de la hoja: uno de los doce, o `None`, «Automático».
+    /// Un clic en el grabado de la hoja: uno de los trece, o `None`, «Automático».
     EdGrabado(Option<Grabado>),
     /// Volvió la imagen de «Tu imagen», tramada fuera del hilo de la interfaz (`nombre_y_cara::vista`): el número de su
     /// pedido, su ruta y su cara, o `None` si no se pudo leer. La de un pedido anterior se descarta.
@@ -326,6 +326,8 @@ pub enum Message {
     /// Otro renglón del menú de la Mac (`menu.rs`).
     #[cfg(target_os = "macos")]
     Menu(DelMenu),
+    /// De la página de una pestaña (`pagina.rs`).
+    Pagina(crate::pagina::Aviso),
     /// El mouse entró a la cara de un proyecto en el riel: su resumen se asoma junto a ella (`panel_proyecto.rs`).
     AsomarProyecto(ProyectoId),
     /// El mouse salió de la cara o del resumen: el resumen se va si el mouse ya no está en ninguno de los dos.
@@ -342,6 +344,8 @@ pub enum Message {
     IrAlAgente(PaneRef),
     /// Cómo se ve el plan, o el tablero, de este id, en todas sus pestañas.
     VistaDePlan(String, Vista),
+    /// Un clic en «Faltan» de la tarjeta de ese plan: abre o cierra la lista.
+    FaltanDePlan(String),
     /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
     RelevoElegir(String, String),
     /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
@@ -536,6 +540,8 @@ pub struct App {
     pub drag: Option<Divider>,
     /// La ficha que se arrastra.
     pub(crate) arrastre: Option<Arrastre>,
+    /// La página de cada pestaña que tiene una.
+    pub(crate) paginas: crate::pagina::Paginas,
     /// La pestaña que se renombra (en `tabs`) y lo escrito hasta ahora.
     pub renaming: Option<(usize, String)>,
     /// La ficha que tiene el mouse encima, por su lugar en la fila.
@@ -642,6 +648,8 @@ pub struct App {
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
+    /// Los planes con la lista de lo que falta abierta, por su id, mientras la app siga abierta.
+    pub(crate) faltan_abiertas: HashSet<String>,
     /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
@@ -779,6 +787,7 @@ impl App {
             hits: Arc::default(),
             drag: None,
             arrastre: None,
+            paginas: Default::default(),
             renaming: None,
             hover: None,
             ui_advance: ui_advance(),
@@ -839,6 +848,7 @@ impl App {
             planes: HashMap::new(),
             taishos: HashMap::new(),
             vistas_de_plan: HashMap::new(),
+            faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
@@ -943,9 +953,10 @@ impl App {
         self.save_proyectos();
         self.tick_aviso();
         let scroll = self.tick_layers();
+        let pagina = self.acomodar_pagina();
         let read = self.track_branch();
         let caras = self.pedir_caras();
-        Task::batch([task, panel, scroll, read, caras])
+        Task::batch([task, panel, scroll, read, caras, pagina])
     }
 
     /// La rama del pie sigue a la carpeta del panel con foco de la pestaña activa, la misma de su ficha: cambia con
@@ -1049,6 +1060,10 @@ impl App {
                 }
             }
             Message::RenameCancel | Message::RenameFocus(false) => self.renaming = None,
+            Message::Escape if self.escribe_la_direccion() && self.layers.top().is_none() => {
+                self.bindings.let_go();
+                return self.dejar_la_direccion();
+            }
             Message::Escape => {
                 if let Some(next) = self.escape() {
                     self.bindings.let_go();
@@ -1069,6 +1084,7 @@ impl App {
                 self.arrastre = None;
                 return self.action(Action::RenameTab);
             }
+            Message::Pagina(aviso) => return self.pagina_aviso(aviso),
             #[cfg(target_os = "macos")]
             Message::Menu(de) => return self.del_menu(de),
             Message::HoverTab(i) => self.hover = Some(i),
@@ -1175,6 +1191,7 @@ impl App {
             Message::DejarDeAsomar => self.dejar_de_asomar(),
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
+            Message::FaltanDePlan(id) => self.alternar_faltan(id),
             Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
             Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),
@@ -1225,6 +1242,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run(wakes),
+            Subscription::run(crate::pagina::sucesos),
             self.plugins.subscription(),
             // Con `exit_on_close_request: false` (main.rs), cerrar una ventana llega aquí: la principal sale por `quit` y
             // la de ajustes solo se cierra (`App::en_ajustes`).
@@ -1254,6 +1272,12 @@ impl App {
         // Con el panel del proyecto fijo, se vuelve a leer cada tanto.
         if matches!(self.layers.top(), Some(Layer::Proyecto(_))) {
             subs.push(time::every(crate::panel_proyecto::RELEER).map(|_| Message::PanelReleer));
+        }
+        if self.vigila_la_carpeta() {
+            subs.push(
+                time::every(crate::pagina::REVISAR)
+                    .map(|_| Message::Pagina(crate::pagina::Aviso::Revisar)),
+            );
         }
         // «hace N s» de una capa partida avanza con el reloj de la app.
         if self.partidas_cuentan() {
@@ -1505,7 +1529,7 @@ impl App {
     /// Divide el panel con foco; el nuevo nace en la misma carpeta y se queda con el foco. No divide si alguna
     /// mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían encimando paneles.
     pub fn split(&mut self, dir: Dir) {
-        let (body, min) = (self.body(), self.min_cell());
+        let (body, min) = (self.cuerpo(), self.min_cell());
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -1670,7 +1694,7 @@ impl App {
         let Some(tab) = self.tabs.get(self.active) else {
             return Vec::new();
         };
-        let body = self.body();
+        let body = self.cuerpo();
         let rects = if tab.zoom {
             vec![(tab.focus, body)]
         } else {

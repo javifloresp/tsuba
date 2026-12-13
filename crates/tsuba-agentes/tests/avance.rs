@@ -506,7 +506,7 @@ impl Plugin {
         Plugin::en(casa, "/r/obra")
     }
 
-    /// Con un panel en la carpeta `cwd`.
+    /// Con Claude Code en un panel de la carpeta `cwd`.
     fn en(casa: &Casa, cwd: &str) -> Plugin {
         let mut child = casa.comando(&[]).spawn().unwrap();
         let (tx, tarjetas) = mpsc::channel();
@@ -528,6 +528,10 @@ impl Plugin {
             ToPlugin::PaneOpened {
                 pane: "1-1".into(),
                 cwd: Some(cwd.into()),
+            },
+            ToPlugin::Foreground {
+                pane: "1-1".into(),
+                program: Some("claude".into()),
             },
         ] {
             stdin.write_all(encode(&m).as_bytes()).unwrap();

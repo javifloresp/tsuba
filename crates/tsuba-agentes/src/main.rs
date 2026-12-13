@@ -900,6 +900,7 @@ fn leer_avances(
     });
     // Los viejos solo venían por su mando: se van con él.
     planes.retain(|p| !p.viejo || mandos.iter().any(|(_, m)| taisho::lleva(m, p)));
+    taisho::entregar(&mandos, &mut planes);
     let elegidos = mandos
         .iter()
         .filter_map(|(id, m)| {
@@ -1280,6 +1281,10 @@ mod tests {
             pane: pane.clone(),
             cwd: Some(dir.join("obra")),
         });
+        send(ToPlugin::Foreground {
+            pane: pane.clone(),
+            program: Some("codex".into()),
+        });
         let wait = Duration::from_secs(10);
         assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
         let mut tarea = |wait| match heard.next(wait) {
@@ -1363,6 +1368,32 @@ mod tests {
         assert_eq!(ids(&despues), ["b-plan-de-hoy"]);
         let despues = lee(ahora + Duration::from_secs(24 * 3600));
         assert!(ids(&despues).is_empty() && despues.nombres.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_follows_its_command() {
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("plan-entregado");
+        let avances = dir.join(avance::DIR);
+        fs::create_dir_all(&avances).unwrap();
+        // Los dos los avisó por última vez la sesión que le pasó el mando a s-2; solo uno va en él.
+        for id in ["uno", "suelto"] {
+            let text = r#"{"session":"s-1","plans":[{"name":"Uno","tasks":[{"n":1}]}]}"#;
+            fs::write(avances.join(format!("{id}.json")), text).unwrap();
+        }
+        guarda_mando(&dir, "kiosko", "s-2", "uno", SystemTime::now());
+        let path = dir.join(mando::DIR).join("kiosko.json");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen('{', r#"{"antes":["s-1"],"#, 1)).unwrap();
+        let mut lector = Lector::new(&dir, &dir);
+        let a = leer_avances(&mut lector, &dir, None, SystemTime::now());
+        let de = |id| {
+            let plan = a.planes.iter().find(|p| p.es_de(id)).unwrap();
+            plan.session.as_deref()
+        };
+        assert_eq!((de("uno"), de("suelto")), (Some("s-2"), Some("s-1")));
         let _ = fs::remove_dir_all(&dir);
     }
 

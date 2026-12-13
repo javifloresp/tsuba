@@ -63,6 +63,7 @@ Para Macs con chip de Apple (M1 o posterior).
 | Panel del proyecto | `⌘⇧G` | `Ctrl+Shift+G` |
 | Panel del agente | `⌘J` | `Ctrl+Shift+J` |
 | Plan del agente | `⌘⇧E` | `Ctrl+Shift+E` |
+| Explorador junto a la terminal | `⌘⇧B` | — |
 | Consumo de los agentes | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
 | Mover la pestaña | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+RePág` · `Ctrl+Shift+AvPág` |
@@ -145,7 +146,7 @@ para Hyprland están en [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
 
 ## // Arte y licencia
 
-El código es [MIT](LICENSE). Siete grabados salen de obras de dominio público del Metropolitan Museum of Art y cinco de
+El código es [MIT](LICENSE). Siete grabados salen de obras de dominio público del Metropolitan Museum of Art y seis de
 imágenes propias, generadas con Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) dice de dónde viene cada uno.
 Las letras son Fraunces, Space Grotesk y Space Mono, con licencia OFL.
 

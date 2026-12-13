@@ -340,7 +340,7 @@ fn opens_preview(os: Os, mods: Mods) -> bool {
 }
 
 /// `path` con `~` por la casa.
-fn tilde(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn tilde(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
@@ -384,8 +384,8 @@ fn read_preview(id: PreviewId, targets: Vec<Target>) -> Task<Message> {
 }
 
 impl App {
-    /// ⌘+clic (Ctrl+Shift+clic en Linux) sobre un panel: si hay una dirección web bajo el clic, la abre en el navegador;
-    /// si hay una ruta, abre una vista previa nueva
+    /// ⌘+clic (Ctrl+Shift+clic en Linux) sobre un panel: si hay una dirección web bajo el clic, la abre (`App::abrir_direccion`);
+    /// si hay una página, también (`App::abrir_html`); si hay otra ruta, abre una vista previa nueva
     /// (la que estuviera arriba se va), «leyendo…», y devuelve la lectura. Ese clic, su arrastre y su suelta no van al
     /// PTY (`App::eats`). Sin ruta, `None`, y el clic sigue como siempre. El segundo clic de un doble clic (y los que
     /// le siguen) sobre la ruta no abre otra: se lo come, como al primero.
@@ -403,7 +403,7 @@ impl App {
             url_at(&rows, usize::from(line), col).filter(|d| web_url(&d.url))
         {
             if input.clicks == 1 {
-                (self.opener)(&url);
+                self.abrir_direccion(url);
             }
             self.eaten = Some((pane, MouseButton::Left));
             return Some(Task::none());
@@ -426,7 +426,10 @@ impl App {
             ..at
         };
         self.eaten = Some((pane, MouseButton::Left));
-        Some(self.show_preview(targets, row, cell_w))
+        Some(
+            self.abrir_html(&targets, row, cell_w)
+                .unwrap_or_else(|| self.show_preview(targets, row, cell_w)),
+        )
     }
 
     /// La dirección web que abriría un clic ahora: la que tiene el mouse encima con la tecla de `opens_preview` apretada, y
@@ -478,7 +481,12 @@ impl App {
 
     /// Abre una vista previa nueva de `targets` junto a `row` (la que estuviera arriba se va), «leyendo…», y devuelve
     /// la lectura.
-    fn show_preview(&mut self, targets: Vec<Target>, row: Rect, cell_w: f32) -> Task<Message> {
+    pub(crate) fn show_preview(
+        &mut self,
+        targets: Vec<Target>,
+        row: Rect,
+        cell_w: f32,
+    ) -> Task<Message> {
         let title = targets
             .first()
             .map(|t| tilde(&t.path, self.home.as_deref()))
@@ -1122,32 +1130,49 @@ pub(crate) mod tests {
 
     #[test]
     fn cmd_click_opens_a_web_address() {
+        use iced::keyboard::Modifiers;
+
         static ABIERTAS: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let dir = scratch("direccion");
-        let mut app = with_row("ver https://x.dev/a ya", &dir);
-        app.os = Os::Mac;
-        app.opener = |url| ABIERTAS.lock().unwrap().push(url.to_owned());
-        let mods = Mods(Mods::SUPER);
-        for action in [MouseAction::Press, MouseAction::Release] {
-            let _ = app.update(press((8, 0), mods, action));
+        // En la Mac, en la página de la pestaña (`pagina.rs`); en Linux, en el navegador.
+        for (os, mods, modifiers) in [
+            (Os::Mac, Mods(Mods::SUPER), Modifiers::LOGO),
+            (
+                Os::Linux,
+                Mods(Mods::CTRL | Mods::SHIFT),
+                Modifiers::CTRL | Modifiers::SHIFT,
+            ),
+        ] {
+            let mut app = with_row("ver https://x.dev/a ya", &dir);
+            app.os = os;
+            app.opener = |url| ABIERTAS.lock().unwrap().push(url.to_owned());
+            for action in [MouseAction::Press, MouseAction::Release] {
+                let _ = app.update(press((8, 0), mods, action));
+            }
+            let en_el_navegador = std::mem::take(&mut *ABIERTAS.lock().unwrap());
+            if os == Os::Mac {
+                assert!(app.con_pagina() && en_el_navegador.is_empty());
+            } else {
+                assert!(!app.con_pagina());
+                assert_eq!(en_el_navegador, ["https://x.dev/a"]);
+            }
+            // Con la tecla y el mouse encima se sabe dónde subrayar; sin la tecla, o en otro lado, no.
+            let (cell_w, cell_h) = app.min_cell();
+            let r = app.visible()[0].1;
+            app.pointer = iced::Point::new(r.x + 8.5 * cell_w, r.y + 0.5 * cell_h);
+            assert!(app.direccion_a_la_vista().is_none());
+            app.modifiers = modifiers;
+            let (_, _, d) = app.direccion_a_la_vista().expect("la dirección");
+            assert_eq!(d.tramos, [(0, 4, 18)]);
+            app.pointer.x = r.x + 1.5 * cell_w;
+            assert!(app.direccion_a_la_vista().is_none());
+            // Ni vista previa ni clic para el programa; sin la tecla, el clic es suyo.
+            assert_eq!(app.layers.top(), None);
+            assert_eq!(clicks(&app), 0);
+            let _ = app.update(press((8, 0), Mods::default(), MouseAction::Press));
+            assert_eq!(clicks(&app), 1);
+            assert!(ABIERTAS.lock().unwrap().is_empty());
         }
-        assert_eq!(*ABIERTAS.lock().unwrap(), ["https://x.dev/a"]);
-        // Con la tecla y el mouse encima se sabe dónde subrayar; sin la tecla, o en otro lado, no.
-        let (cell_w, cell_h) = app.min_cell();
-        let r = app.visible()[0].1;
-        app.pointer = iced::Point::new(r.x + 8.5 * cell_w, r.y + 0.5 * cell_h);
-        assert!(app.direccion_a_la_vista().is_none());
-        app.modifiers = iced::keyboard::Modifiers::LOGO;
-        let (_, _, d) = app.direccion_a_la_vista().expect("la dirección");
-        assert_eq!(d.tramos, [(0, 4, 18)]);
-        app.pointer.x = r.x + 1.5 * cell_w;
-        assert!(app.direccion_a_la_vista().is_none());
-        // Ni vista previa ni clic para el programa; sin la tecla, el clic es suyo.
-        assert_eq!(app.layers.top(), None);
-        assert_eq!(clicks(&app), 0);
-        let _ = app.update(press((8, 0), Mods::default(), MouseAction::Press));
-        assert_eq!(clicks(&app), 1);
-        assert_eq!(ABIERTAS.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

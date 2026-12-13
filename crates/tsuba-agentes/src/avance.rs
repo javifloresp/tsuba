@@ -58,6 +58,29 @@ pub struct Tarea {
     pub note: String,
 }
 
+impl From<&Tarea> for PlanTask {
+    fn from(t: &Tarea) -> PlanTask {
+        PlanTask {
+            n: t.n,
+            title: t.title.clone(),
+            started: t.started.map(epoca),
+        }
+    }
+}
+
+impl From<&Tarea> for PlanDone {
+    fn from(t: &Tarea) -> PlanDone {
+        PlanDone {
+            title: t.title.clone(),
+            secs: t
+                .started
+                .zip(t.finished)
+                .and_then(|(de, a)| Some(a.duration_since(de).ok()?.as_secs())),
+            failed: t.state == Estado::Fixing,
+        }
+    }
+}
+
 /// Un plan de un archivo, con lo que el archivo dice de todos los suyos (`updated` y `session`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -263,7 +286,7 @@ fn hora(v: &Value, clave: &str) -> Option<SystemTime> {
 }
 
 /// Una carpeta como la escribe el orquestador, con `~` por la casa. Una relativa no dice cuál es, y una que contiene a
-/// la casa pondría la tarjeta en todas las pestañas.
+/// la casa le daría el plan a cualquier agente.
 fn carpeta(s: &str, home: &Path) -> Option<PathBuf> {
     let carpeta = match s.strip_prefix("~/") {
         Some(rest) => home.join(rest),
@@ -389,14 +412,14 @@ impl Plan {
                 Estado::Fixing => actual.is_none_or(|a| !std::ptr::eq(a, *t)),
                 _ => false,
             })
-            .map(|t| PlanDone {
-                title: t.title.clone(),
-                secs: t
-                    .started
-                    .zip(t.finished)
-                    .and_then(|(de, a)| Some(a.duration_since(de).ok()?.as_secs())),
-                failed: t.state == Estado::Fixing,
-            })
+            .map(PlanDone::from)
+            .collect();
+        let pending = self
+            .tasks
+            .iter()
+            .filter(|t| !matches!(t.state, Estado::Approved | Estado::Fixing))
+            .filter(|t| actual.is_none_or(|a| !std::ptr::eq(a, *t)))
+            .map(PlanTask::from)
             .collect();
         PlanCard {
             id: self.id.clone(),
@@ -406,12 +429,9 @@ impl Plan {
             started: self.tasks.iter().filter_map(|t| t.started).min().map(epoca),
             updated: epoca(self.updated),
             total: self.tasks.len() as u32,
-            current: actual.map(|t| PlanTask {
-                n: t.n,
-                title: t.title.clone(),
-                started: t.started.map(epoca),
-            }),
+            current: actual.map(PlanTask::from),
             finished,
+            pending,
             agent: agente.cloned(),
             working: self
                 .estado(agente, panes)
@@ -431,9 +451,10 @@ pub fn corre(session: &str, pane: &str, panes: &Panes, relanzar: &Relaunches) ->
     panes.agent(pane) == Some(Agent::Claude) && relanzar.session(pane) == Some(session)
 }
 
-/// La tarjeta de cada panel al que le toca un plan: el de la sesión de Claude Code que corre en él (la sabe
-/// `relanzar`) y, si no hay, el de su carpeta. De varios, el que cambió después; si empatan (los de un archivo), uno
-/// al que le falte algo, el de la tarea en curso que empezó después y, si no, el primero.
+/// La tarjeta de cada panel cuyo agente lleva un plan (`Plan::agente`): el de la sesión de Claude Code que corre en él
+/// (la sabe `relanzar`) va antes que el de su carpeta. Los demás paneles de la carpeta no la tienen. De varios, el que
+/// cambió después; si empatan (los de un archivo), uno al que le falte algo, el de la tarea en curso que empezó después
+/// y, si no, el primero.
 pub fn tarjetas(
     planes: &[Plan],
     panes: &Panes,
@@ -450,7 +471,7 @@ pub fn tarjetas(
                     let suyo = plan.dirige(pane, panes, relanzar);
                     let sigue = plan.sigue();
                     let actual = plan.actual().map(|t| t.started);
-                    (suyo || plan.adentro(pane, panes))
+                    (suyo || plan.agente(panes, relanzar) == Some(pane))
                         .then_some(((suyo, plan.updated, sigue, actual, Reverse(i)), plan))
                 })
                 .max_by_key(|(orden, _)| *orden)?;
@@ -1053,7 +1074,7 @@ mod tests {
         pares.iter().map(par).collect()
     }
 
-    use Estado::{Approved, Blocked, Fixing, Implementing, Pending, Reviewing};
+    use Estado::{Approved, Blocked, Desconocido, Fixing, Implementing, Pending, Reviewing};
 
     #[test]
     fn the_card_reads_like_the_mock() {
@@ -1080,6 +1101,13 @@ mod tests {
                     started: Some(480),
                 }),
                 finished: Vec::new(),
+                pending: [9, 10, 11]
+                    .map(|n| PlanTask {
+                        n,
+                        title: format!("tarea {n}"),
+                        started: None,
+                    })
+                    .to_vec(),
                 agent: Some(ORQUESTA.into()),
                 working: false,
                 stuck: None,
@@ -1097,6 +1125,26 @@ mod tests {
     }
 
     #[test]
+    fn every_task_is_in_one_place() {
+        let mesa = Mesa::new();
+        let faltan = |tareas: &[Estado]| {
+            let card = mesa
+                .tarjetas(&[plan("a", tareas)])
+                .remove(ORQUESTA)
+                .unwrap();
+            let van = card.finished.len() + card.pending.len() + card.current.iter().count();
+            assert_eq!(van, card.total as usize, "{tareas:?}");
+            card.pending.iter().map(|t| t.n).collect::<Vec<_>>()
+        };
+        assert_eq!(faltan(&[Pending, Pending]), [1, 2]);
+        assert_eq!(faltan(&[Approved, Implementing, Pending]), [3]);
+        // Corren dos: la que no se ve arriba también falta.
+        assert_eq!(faltan(&[Reviewing, Implementing, Pending]), [1, 3]);
+        assert_eq!(faltan(&[Fixing, Implementing, Desconocido]), [3]);
+        assert!(faltan(&[Approved, Approved]).is_empty());
+    }
+
+    #[test]
     fn the_agent_is_the_one_of_the_session() {
         let mut mesa = Mesa::new();
         // En el worktree también corre un Claude, que pide permiso: no es el del plan.
@@ -1104,17 +1152,18 @@ mod tests {
         mesa.estado(OBRA, RunState::Blocked, BlockedKind::Permission);
         mesa.estado(ORQUESTA, RunState::Working, BlockedKind::None);
         let t = mesa.tarjetas(&[plan("a", &[Implementing])]);
-        assert_eq!(t.keys().collect::<Vec<_>>(), [ORQUESTA, OBRA]);
-        assert_eq!(t[ORQUESTA], t[OBRA], "la misma en las dos pestañas");
-        assert_eq!(t[OBRA].agent.as_deref(), Some(ORQUESTA));
-        assert_eq!((t[OBRA].working, &t[OBRA].stuck), (true, &None));
+        assert_eq!(t.keys().collect::<Vec<_>>(), [ORQUESTA], "solo en la suya");
+        let card = &t[ORQUESTA];
+        assert_eq!(card.agent.as_deref(), Some(ORQUESTA));
+        assert_eq!((card.working, &card.stuck), (true, &None));
         mesa.estado(ORQUESTA, RunState::Blocked, BlockedKind::Permission);
         let t = mesa.tarjetas(&[plan("a", &[Implementing])]);
         let espera = Stuck::Waiting {
             kind: BlockedKind::Permission,
             since: 700,
         };
-        assert_eq!((t[OBRA].working, &t[OBRA].stuck), (false, &Some(espera)));
+        let card = &t[ORQUESTA];
+        assert_eq!((card.working, &card.stuck), (false, &Some(espera)));
     }
 
     #[test]
@@ -1122,9 +1171,8 @@ mod tests {
         let mut mesa = Mesa::new();
         let mut p = plan("a", &[Implementing]);
         p.session = None;
-        let t = mesa.tarjetas(std::slice::from_ref(&p));
-        assert_eq!(t.keys().collect::<Vec<_>>(), [OBRA]);
-        assert_eq!(t[OBRA].agent, None);
+        // Una terminal sin agente no lleva el plan.
+        assert!(mesa.tarjetas(std::slice::from_ref(&p)).is_empty());
         mesa.corre(OBRA, Some("claude"));
         mesa.estado(OBRA, RunState::Working, BlockedKind::None);
         let t = mesa.tarjetas(std::slice::from_ref(&p));
@@ -1152,7 +1200,8 @@ mod tests {
         let mut mesa = Mesa::new();
         mesa.corre(OBRA, Some("claude"));
         mesa.sesion(OBRA, "s-2");
-        let carpeta = plan("el de la carpeta", &[Implementing]);
+        let mut carpeta = plan("el de la carpeta", &[Implementing]);
+        carpeta.session = None;
         let mut suyo = plan("el de su sesión", &[Implementing]);
         suyo.session = Some("s-2".into());
         suyo.worktree = Some("/r/lejos".into());
@@ -1160,7 +1209,7 @@ mod tests {
         suyo.updated = SystemTime::UNIX_EPOCH;
         assert_eq!(
             mesa.nombres(&[carpeta, suyo]),
-            de(&[(ORQUESTA, "el de la carpeta"), (OBRA, "el de su sesión")])
+            de(&[(OBRA, "el de su sesión")])
         );
     }
 

@@ -1,0 +1,517 @@
+//! La página de una pestaña con el WebKit de verdad: `src/pagina/nativa.rs` en una ventana que nunca se muestra, y un
+//! servidor en esta Mac. Lleva su propio `main` (`harness = false`) porque AppKit pide el hilo principal, y `cargo test`
+//! corre cada prueba en otro, también con `--test-threads=1`.
+
+#[cfg(target_os = "macos")]
+mod frame {
+    use crate::layout::Rect;
+
+    pub fn contains(r: &Rect, p: iced::Point) -> bool {
+        p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod layout {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Rect {
+        pub x: f32,
+        pub y: f32,
+        pub w: f32,
+        pub h: f32,
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod view {
+    pub const TITULO: &str = "Tsuba";
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/pagina"]
+mod pagina {
+    pub mod destino;
+    pub mod nativa;
+}
+
+#[cfg(target_os = "macos")]
+mod prueba {
+    use std::cell::RefCell;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::Path;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
+        NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindow, NSWindowStyleMask,
+    };
+    use objc2_foundation::{
+        MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSError, NSObject, NSPoint, NSRect,
+        NSRunLoop, NSSize, NSString,
+    };
+
+    use crate::layout::Rect;
+    use crate::pagina::destino::{Destino, Falla, Motivo, Suceso, de_archivo};
+    use crate::pagina::nativa::{Tapa, Web, activa, escucha, tapa};
+
+    thread_local! {
+        /// Las teclas que le llegaron a la vista de abajo.
+        static TECLAS: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    declare_class!(
+        /// La de winit, en chico.
+        struct Madre;
+
+        unsafe impl ClassType for Madre {
+            #[inherits(NSResponder, NSObject)]
+            type Super = NSView;
+            type Mutability = objc2::mutability::MainThreadOnly;
+            const NAME: &'static str = "TsubaPaginaMadre";
+        }
+
+        impl DeclaredClass for Madre {}
+
+        unsafe impl Madre {
+            #[method(isFlipped)]
+            fn desde_arriba(&self) -> bool {
+                true
+            }
+
+            #[method(acceptsFirstResponder)]
+            fn acepta(&self) -> bool {
+                true
+            }
+
+            #[method(keyDown:)]
+            fn tecla(&self, event: &NSEvent) {
+                let letra = unsafe { event.charactersIgnoringModifiers() };
+                TECLAS.with_borrow_mut(|t| t.push_str(&letra.map(|l| l.to_string()).unwrap_or_default()));
+            }
+        }
+    );
+
+    fn gira(por: Duration) {
+        let fin = Instant::now() + por;
+        while Instant::now() < fin {
+            unsafe {
+                NSRunLoop::currentRunLoop().runMode_beforeDate(
+                    NSDefaultRunLoopMode,
+                    &NSDate::dateWithTimeIntervalSinceNow(0.01),
+                );
+            }
+        }
+    }
+
+    /// Espera a que se cumpla, hasta 10 s.
+    fn espera(que: &str, si: impl Fn() -> bool) {
+        let fin = Instant::now() + Duration::from_secs(10);
+        while !si() {
+            assert!(Instant::now() < fin, "no pasó: {que}");
+            gira(Duration::from_millis(20));
+        }
+    }
+
+    /// Lo que da `codigo` en la página.
+    fn js(web: &Web, codigo: &str) -> String {
+        let dio = Rc::new(RefCell::new(None));
+        let fin = dio.clone();
+        let bloque = RcBlock::new(move |valor: *mut AnyObject, _: *mut NSError| {
+            let texto: Option<Retained<NSString>> = if valor.is_null() {
+                None
+            } else {
+                unsafe { msg_send_id![valor, description] }
+            };
+            *fin.borrow_mut() = Some(texto.map(|t| t.to_string()).unwrap_or_default());
+        });
+        unsafe {
+            web.vista
+                .evaluateJavaScript_completionHandler(&NSString::from_str(codigo), Some(&bloque));
+        }
+        espera(codigo, || dio.borrow().is_some());
+        dio.take().unwrap()
+    }
+
+    /// Cómo se presentó la última página que pidió algo.
+    static FIRMA: Mutex<String> = Mutex::new(String::new());
+
+    /// Una página con la ruta que se pidió de título y un enlace de ventana nueva.
+    fn contesta(c: &mut impl Write, pide: &str) {
+        let ruta = pide.split(' ').nth(1).unwrap_or("/");
+        let firma = pide.lines().find_map(|l| l.strip_prefix("User-Agent: "));
+        *FIRMA.lock().unwrap() = firma.unwrap_or_default().to_owned();
+        let cuerpo =
+            format!("<title>{ruta}</title><a id=n target=_blank href=/nueva>n</a><p>{ruta}");
+        let _ = write!(
+            c,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+            cuerpo.len()
+        );
+    }
+
+    /// Un servidor que contesta siempre (`contesta`); da su dirección.
+    fn servidor() -> String {
+        let oye = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", oye.local_addr().unwrap());
+        // Un hilo por conexión: WebKit abre alguna por adelantado y no pide nada en ella. Atendidas de una en una, esa
+        // dejaba esperando a la que sí pide, y la prueba fallaba a ratos.
+        std::thread::spawn(move || {
+            for mut c in oye.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut pide = [0; 2048];
+                    let n = c.read(&mut pide).unwrap_or(0);
+                    if n > 0 {
+                        contesta(&mut c, &String::from_utf8_lossy(&pide[..n]));
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn lista(web: &Web, url: &str) {
+        espera(url, || {
+            let e = web.estado();
+            e.url.starts_with(url) && !unsafe { web.vista.isLoading() }
+        });
+    }
+
+    pub fn todo() {
+        let mtm = MainThreadMarker::new().expect("el hilo principal");
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        unsafe { app.finishLaunching() };
+        let win = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc(),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1000.0, 700.0)),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::NSBackingStoreBuffered,
+                false,
+            )
+        };
+        unsafe { win.setReleasedWhenClosed(false) };
+        let madre: Retained<Madre> = {
+            let m = mtm.alloc::<Madre>().set_ivars(());
+            unsafe { msg_send_id![super(m), init] }
+        };
+        let madre: Retained<NSView> = Retained::into_super(madre);
+        madre.setWantsLayer(true);
+        win.setContentView(Some(&madre));
+
+        let dir = std::env::temp_dir().join(format!("tsuba-pagina-{}", std::process::id()));
+        let carpeta = dir.join("boceto");
+        std::fs::create_dir_all(&carpeta).unwrap();
+        std::fs::write(dir.join("fuera.js"), "window.fuera = 1").unwrap();
+        std::fs::write(carpeta.join("dentro.js"), "window.dentro = 1").unwrap();
+        std::fs::write(
+            carpeta.join("a.html"),
+            "<title>a</title><script src=dentro.js></script><script src=../fuera.js></script>",
+        )
+        .unwrap();
+        let a = carpeta.join("a.html");
+        let casa = dir.join("casa");
+        std::fs::create_dir_all(&casa).unwrap();
+        let archivo = de_archivo(&a, Some(&casa)).unwrap();
+        let file = |p: &Path| format!("file://{}", p.canonicalize().unwrap().display());
+
+        let rect = Rect {
+            x: 600.0,
+            y: 50.0,
+            w: 380.0,
+            h: 600.0,
+        };
+        let web = Web::en(madre.clone(), 7, rect, mtm);
+        let sitio = servidor();
+
+        web.abre(&Destino::Web(format!("{sitio}/uno")));
+        lista(&web, &format!("{sitio}/uno"));
+        // Se presenta como Safari: su motor, su versión y al final su nombre.
+        let firma = FIRMA.lock().unwrap().clone();
+        let (motor, safari) = firma
+            .split_once(" Version/")
+            .unwrap_or_else(|| panic!("{firma}"));
+        assert!(motor.ends_with("(KHTML, like Gecko)"), "{firma}");
+        let (version, nombre) = safari.split_once(' ').unwrap_or_else(|| panic!("{firma}"));
+        assert_eq!(nombre, "Safari/605.1.15");
+        assert!(
+            version.contains('.') && version.split('.').all(|n| n.parse::<u32>().is_ok()),
+            "{firma}"
+        );
+        assert_eq!(js(&web, "navigator.userAgent"), firma);
+
+        // De la web no se llega a un archivo de la Mac, ni a otro programa.
+        for a in [
+            file(&a),
+            "mailto:ana@x.dev".into(),
+            "tsuba://x".into(),
+            "data:text/html,x".into(),
+        ] {
+            js(&web, &format!("location.href = '{a}'; 1"));
+            gira(Duration::from_millis(400));
+            assert_eq!(web.estado().url, format!("{sitio}/uno"), "{a}");
+        }
+        let lee = format!(
+            "window.r = ''; fetch('{}').then(() => r = 'leyó', () => r = 'no'); 1",
+            file(&a)
+        );
+        js(&web, &lee);
+        espera("fetch de un archivo", || !js(&web, "window.r").is_empty());
+        assert_eq!(js(&web, "window.r"), "no");
+        // La página no tiene cómo hablarle a la app.
+        assert_eq!(
+            js(
+                &web,
+                "Object.keys((window.webkit || {}).messageHandlers || {}).length"
+            ),
+            "0"
+        );
+
+        // Un enlace de ventana nueva se abre en la misma, y se puede volver.
+        js(&web, "document.getElementById('n').click(); 1");
+        lista(&web, &format!("{sitio}/nueva"));
+        assert!(web.estado().atras && !web.estado().adelante);
+        web.atras();
+        lista(&web, &format!("{sitio}/uno"));
+        assert!(web.estado().adelante);
+
+        // Un archivo que pide la app sí abre, y lee su carpeta y nada más.
+        web.abre(&archivo);
+        lista(&web, &file(&a));
+        assert_eq!(web.estado().archivo, Some(a.canonicalize().unwrap()));
+        assert_eq!(js(&web, "String(window.dentro)"), "1");
+        assert_eq!(js(&web, "String(window.fuera)"), "undefined");
+        js(
+            &web,
+            "window.r = ''; fetch('dentro.js').then(() => r = 'leyó', () => r = 'no'); 1",
+        );
+        espera("fetch de otro archivo", || !js(&web, "window.r").is_empty());
+        assert_eq!(js(&web, "window.r"), "no");
+        // De la web se regresa a él con adelante.
+        web.atras();
+        lista(&web, &format!("{sitio}/uno"));
+        web.adelante();
+        lista(&web, &file(&a));
+        // Recargar trae lo nuevo de su carpeta.
+        std::fs::write(carpeta.join("dentro.js"), "window.dentro = 2").unwrap();
+        web.recarga();
+        espera("el archivo nuevo", || {
+            js(&web, "String(window.dentro)") == "2"
+        });
+
+        // En la carpeta de la casa, solo el archivo: ni lo de al lado, ni ir a otro.
+        let solo = de_archivo(&a, Some(&carpeta)).unwrap();
+        assert!(matches!(solo, Destino::Suelto { .. }));
+        let otra = Web::en(madre.clone(), 8, rect, mtm);
+        otra.abre(&solo);
+        espera("el suelto", || js(&otra, "document.title") == "a");
+        gira(Duration::from_millis(300));
+        assert_eq!(js(&otra, "String(window.dentro)"), "undefined");
+        let con_ruta = format!(
+            "window.r = ''; const s = document.createElement('script'); s.src = '{}'; \
+         s.onload = () => r = 'leyó'; s.onerror = () => r = 'no'; document.head.append(s); 1",
+            file(&carpeta.join("dentro.js"))
+        );
+        js(&otra, &con_ruta);
+        gira(Duration::from_millis(500));
+        assert_ne!(js(&otra, "window.r"), "leyó");
+        assert_eq!(js(&otra, "String(window.dentro)"), "undefined");
+        js(&otra, &format!("location.href = '{}'; 1", file(&a)));
+        gira(Duration::from_millis(400));
+        assert_eq!(otra.estado().archivo, None);
+        drop(otra);
+
+        // Lo que no carga lo dice, con la dirección que falló y no la que abrió la app.
+        let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        escucha(tx);
+        let rx = RefCell::new(rx);
+        let sucesos = || -> Vec<Suceso> {
+            let mut rx = rx.borrow_mut();
+            let salen = std::iter::from_fn(|| rx.try_recv().ok());
+            salen
+                .map(|(serie, s)| {
+                    assert_eq!(serie, 7);
+                    s
+                })
+                .collect()
+        };
+        let falla = || -> Falla {
+            let dio = RefCell::new(None);
+            espera("una falla", || {
+                for s in sucesos() {
+                    if let Suceso::Fallo(f) = s {
+                        *dio.borrow_mut() = Some(f);
+                    }
+                }
+                dio.borrow().is_some()
+            });
+            dio.take().unwrap()
+        };
+        let cerrado = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        let caida = format!("http://{}/x", cerrado.unwrap());
+        let dos = format!("{sitio}/dos");
+        web.abre(&Destino::Web(dos.clone()));
+        lista(&web, &dos);
+        sucesos();
+        js(&web, &format!("location.href = '{caida}'; 1"));
+        let f = falla();
+        assert_eq!(f.motivo, Motivo::NadieEscucha);
+        assert_eq!((f.url, f.archivo), (caida.clone(), None));
+        // La página desde donde se salió sigue ahí, y Atrás se la saltaría.
+        assert_eq!(web.estado().url, dos);
+        assert_eq!(js(&web, "document.title"), "/dos");
+        web.atras();
+        espera("que se sepa que navega", || {
+            sucesos().iter().any(|s| matches!(s, Suceso::Navega))
+        });
+        gira(Duration::from_millis(300));
+        assert_ne!(web.estado().url, dos);
+
+        // Un enlace de un boceto a un archivo fuera de su carpeta: WebKit no dice cuál, y no se culpa a otro.
+        std::fs::write(dir.join("afuera.html"), "<title>afuera</title>").unwrap();
+        web.abre(&archivo);
+        lista(&web, &file(&a));
+        sucesos();
+        js(&web, "location.href = '../afuera.html'; 1");
+        let f = falla();
+        assert_eq!(f.motivo, Motivo::Fuera);
+        assert_eq!((f.url.as_str(), f.archivo), ("", None));
+        assert_eq!(web.estado().url, file(&a), "sigue donde estaba");
+
+        // Una dirección que abre la app y no carga: el boceto sigue debajo, y se sabe que es él.
+        web.abre(&Destino::Web(caida.clone()));
+        assert_eq!(falla().url, caida);
+        assert!(web.estado().es_de(&archivo), "{:?}", web.estado());
+        assert_eq!(js(&web, "document.title"), "a");
+
+        // Una carpeta con acentos: macOS los puede escribir de dos maneras, y la página tiene que reconocerse en su destino.
+        for nombre in ["dise\u{f1}o \u{e9}", "disen\u{303}o e\u{301}"] {
+            let acentos = dir.join(format!("{nombre} x"));
+            std::fs::create_dir_all(&acentos).unwrap();
+            let a = acentos.join("p\u{e1}gina.html");
+            std::fs::write(&a, "<title>con acentos</title>").unwrap();
+            let destino = de_archivo(&a, Some(&casa)).unwrap();
+            web.abre(&destino);
+            espera("la de los acentos", || {
+                js(&web, "document.title") == "con acentos"
+            });
+            assert!(
+                web.estado().es_de(&destino),
+                "{:?} y {destino:?}",
+                web.estado()
+            );
+            web.abre(&Destino::Web(dos.clone()));
+            lista(&web, &dos);
+            assert!(!web.estado().es_de(&destino));
+        }
+
+        // Cambiar la dirección sin navegar también se sabe.
+        web.abre(&Destino::Web(dos.clone()));
+        lista(&web, &dos);
+        gira(Duration::from_millis(300));
+        sucesos();
+        js(&web, "history.pushState(1, '', '/empujada'); 1");
+        espera("que se sepa del pushState", || !sucesos().is_empty());
+        assert_eq!(web.estado().url, format!("{sitio}/empujada"));
+
+        // Sigue a la ventana sin que nadie la mueva.
+        win.setContentSize(NSSize::new(1200.0, 800.0));
+        let r = web.vista.frame();
+        assert_eq!(
+            (r.origin.x, r.size.width, r.size.height),
+            (800.0, 380.0, 700.0)
+        );
+        win.setContentSize(NSSize::new(1000.0, 700.0));
+        web.marco(rect);
+        assert_eq!(unsafe { web.vista.layer() }.unwrap().zPosition(), -1.0);
+
+        // Los clics: de la página, salvo donde algo la tapa.
+        let es_suyo = |x: f64, y: f64| {
+            let padre = unsafe { madre.superview() }.unwrap();
+            // El padre mide desde abajo.
+            let toca = unsafe { padre.hitTest(NSPoint::new(x, 700.0 - y)) };
+            toca.is_some_and(|v| unsafe { v.isDescendantOf(&web.vista) })
+        };
+        assert!(es_suyo(700.0, 300.0) && !es_suyo(300.0, 300.0));
+        tapa(Tapa {
+            todo: false,
+            rects: vec![Rect {
+                x: 650.0,
+                y: 250.0,
+                w: 100.0,
+                h: 100.0,
+            }],
+        });
+        assert!(!es_suyo(700.0, 300.0) && es_suyo(900.0, 300.0));
+        tapa(Tapa {
+            todo: true,
+            rects: vec![],
+        });
+        assert!(!es_suyo(900.0, 300.0));
+        tapa(Tapa::default());
+
+        // Las teclas: con la página enfocada, las de Tsuba le llegan a Tsuba y las letras no. Con la terminal enfocada, la
+        // página no se queda con ninguna.
+        activa(Some(&web));
+        let teclea = |letra: &str, mods| {
+            let letra = NSString::from_str(letra);
+            let evento = unsafe {
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown, NSPoint::new(0.0, 0.0), mods, 0.0, win.windowNumber(), None, &letra, &letra, false, 0,
+            )
+        }
+        .unwrap();
+            unsafe { app.sendEvent(&evento) };
+            if !web.enfocada() {
+                let se_la_queda: bool =
+                    unsafe { msg_send![&web.vista, performKeyEquivalent: &*evento] };
+                assert!(!se_la_queda, "sin el foco, ningún atajo es de la página");
+            }
+            TECLAS.take()
+        };
+        let cmd = NSEventModifierFlags::NSEventModifierFlagCommand;
+        web.enfoca(true);
+        assert!(web.enfocada());
+        for l in ["w", "t", "k", "1", "9", "b"] {
+            assert_eq!(teclea(l, cmd), l);
+        }
+        assert_eq!(
+            teclea("h", NSEventModifierFlags::NSEventModifierFlagOption),
+            "h"
+        );
+        for (l, mods) in [
+            ("c", cmd),
+            // ⌘←: en la página elige texto, no mueve la pestaña.
+            ("\u{f702}", cmd),
+            ("z", cmd),
+            ("a", NSEventModifierFlags::empty()),
+        ] {
+            assert_eq!(teclea(l, mods), "", "{l}");
+        }
+        web.enfoca(false);
+        assert!(!web.enfocada());
+        teclea("k", cmd);
+
+        // Al irse, se va de la ventana y suelta el foco.
+        web.enfoca(true);
+        drop(web);
+        assert!(unsafe { madre.subviews() }.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        prueba::todo();
+        println!("la página con WebKit: bien");
+    }
+}

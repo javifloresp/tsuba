@@ -13,10 +13,10 @@ use crate::cajon::carpeta;
 use crate::chrome::{BAR, FOOT};
 use crate::dividers::Dividers;
 use crate::frame::Plate;
-use crate::grid::GridView;
+use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::keys::mods;
-use crate::layout::Rect;
+use crate::layout::{Dir, Rect};
 use crate::look;
 use crate::paths::Direccion;
 use crate::rail;
@@ -84,7 +84,7 @@ impl App {
             .iter()
             .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
-        let controls = header::controls(&geometry, &self.chrome);
+        let controls = self.controles(&geometry);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
         #[cfg(target_os = "macos")]
         {
@@ -100,6 +100,7 @@ impl App {
         let plate = Plate {
             opacity: self.opacidad(),
             tab: slide,
+            pagina: self.pagina_en_la_placa(),
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -111,6 +112,8 @@ impl App {
         let frame = stack![
             canvas(plate).width(Fill).height(Fill),
             self.panes_view(),
+            // Bajo las tarjetas y las capas. Su lugar es fijo, con un hueco si la pestaña no tiene.
+            self.pagina_view(),
             tarjeta.unwrap_or_else(|| space().into()),
             // El riel y el pie van pegados a las orillas de la ventana, no en el lugar que dice `chrome`: al arrastrar
             // el borde, iced dibuja esta vista en el tamaño nuevo antes de que llegue `Resized`, y con un lugar fijo
@@ -122,7 +125,8 @@ impl App {
             ))
             .padding(Padding::ZERO.top(BAR).bottom(FOOT))
             .height(Fill),
-            container(status::footer(&self.chrome, self.pie()))
+            container(status::footer(&self.chrome_del_pie(), self.pie()))
+                .padding(Padding::ZERO.right(self.lado_de_la_pagina()))
                 .width(Fill)
                 .align_bottom(Fill),
             pin(header::header(HeaderState {
@@ -141,6 +145,7 @@ impl App {
                 advance: self.ui_advance,
             }))
             .position(Point::new(header.x, header.y)),
+            self.boton_del_explorador(),
         ];
         // El aviso al volver, bajo las capas: una hoja que se abra queda encima de él. Si no hay, un hueco en su lugar:
         // se va solo, y sin él las capas cambiarían de lugar y su campo perdería el foco (iced lo guarda por posición).
@@ -163,7 +168,14 @@ impl App {
     /// Los rects de los controles del encabezado, en px lógicos de la ventana: ahí un clic no arrastra la ventana
     /// (`frame::zone_at`).
     pub fn controls(&self) -> Vec<Rect> {
-        header::controls(&self.header_layout(&self.growth()), &self.chrome)
+        self.controles(&self.header_layout(&self.growth()))
+    }
+
+    /// Los de la fila `geometry` y el botón del explorador.
+    fn controles(&self, geometry: &Layout) -> Vec<Rect> {
+        let mut controles = header::controls(geometry, &self.chrome);
+        controles.extend(self.boton_del_explorador_rect());
+        controles
     }
 
     /// La fila de fichas, la del proyecto activo, con `growth`: `Growth::default()` da la fila ya quieta, adonde va
@@ -174,7 +186,7 @@ impl App {
             &self.tab_labels(),
             &self.tab_marks(),
             renaming,
-            &self.chrome,
+            &self.chrome_de_las_fichas(),
             self.ui_advance,
             growth,
         )
@@ -233,7 +245,7 @@ impl App {
             plan: self.plan_en_la_barra(),
             taisho: self
                 .taisho_en_la_barra()
-                .map(|(panel, card)| (card, self.ultima(panel, card))),
+                .map(|(panel, card)| (card, self.ultima(panel, card, true))),
             notice: self.notice_text(),
             clock: &self.clock,
             hora: self.hora,
@@ -278,6 +290,16 @@ impl App {
                 .map(|i| (i.text.as_str(), NoticeKind::Info)))
     }
 
+    /// Si el cursor de `id` va lleno: las teclas son suyas. Si no, hueco, también bajo una capa que se las queda o al
+    /// renombrar una pestaña.
+    pub(crate) fn cursor_lleno(&self, id: PaneId) -> bool {
+        self.window_focused
+            && self.focused == Some(id)
+            && !self.pagina_con_teclas()
+            && !self.capa_con_teclas()
+            && self.renaming.is_none()
+    }
+
     /// Los paneles visibles en sus rects, sobre la placa, y los divisores encima. La capa cubre toda la ventana:
     /// los rects ya vienen en px lógicos de la ventana y el encajado al px físico no queda corrido por el origen
     /// de la capa.
@@ -297,7 +319,7 @@ impl App {
                 metrics: self.metrics,
                 palette: look::tema().rejilla,
                 bg_alpha: self.opacidad(),
-                focused: self.window_focused && self.focused == Some(id),
+                focused: self.cursor_lleno(id),
                 cursor_on,
                 family: self.family.clone(),
                 mods,
@@ -312,7 +334,11 @@ impl App {
         layers.push(
             canvas(Dividers {
                 dividers: self.dividers(),
-                dragging: self.drag.as_ref().map(|d| d.dir),
+                pagina: self.divisor_de_la_pagina(),
+                dragging: match &self.drag {
+                    Some(d) => Some(d.dir),
+                    None => self.arrastra_la_pagina().then_some(Dir::Right),
+                },
                 scale: self.metrics.scale,
             })
             .width(Fill)
@@ -366,6 +392,7 @@ mod tests {
         let plate = Plate {
             opacity,
             tab,
+            pagina: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

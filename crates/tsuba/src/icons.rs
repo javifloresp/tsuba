@@ -1,5 +1,5 @@
 //! Los íconos de Phosphor (regular, MIT: `assets/icons/LICENSE`), vendorizados en `assets/icons/<nombre>.svg`. Solo
-//! los que se usan. Salen de los bocetos, menos `x-circle`, que no está en ninguno: ese es de
+//! los que se usan. Salen de los bocetos, menos `x-circle`, `caret-down` y `caret-up`, que no están en ninguno: son de
 //! github.com/phosphor-icons/core, `assets/regular`, en el commit `0c99124b394356fc8180d3ec020d89625b484a2e`, cuyo
 //! `package.json` dice 2.1.1 (esa versión no tiene etiqueta).
 //!
@@ -66,6 +66,18 @@ static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
         ("x-circle", include_str!("../assets/icons/x-circle.svg")),
         ("copy", include_str!("../assets/icons/copy.svg")),
         ("plus", include_str!("../assets/icons/plus.svg")),
+        ("browser", include_str!("../assets/icons/browser.svg")),
+        ("caret-down", include_str!("../assets/icons/caret-down.svg")),
+        ("caret-up", include_str!("../assets/icons/caret-up.svg")),
+        ("arrow-left", include_str!("../assets/icons/arrow-left.svg")),
+        (
+            "arrow-right",
+            include_str!("../assets/icons/arrow-right.svg"),
+        ),
+        (
+            "arrow-clockwise",
+            include_str!("../assets/icons/arrow-clockwise.svg"),
+        ),
     ]
     .into_iter()
     .map(|(name, svg)| (name, path_data(svg).and_then(|d| parse(d).ok())))
@@ -406,7 +418,24 @@ mod tests {
 
     /// Los doce íconos del boceto `proyectos-github-sesiones.html` y los cinco nuevos de `barra-panel-markdown.html`
     /// (sus `<symbol>`), tal cual, y `x-circle`.
-    const MOCK: [(&str, &str); 18] = [
+    const MOCK: [(&str, &str); 24] = [
+        // Los de la página de una pestaña, de la misma colección (Phosphor).
+        (
+            "browser",
+            "M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,16V88H40V56Zm0,144H40V104H216v96Z",
+        ),
+        (
+            "arrow-left",
+            "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
+        ),
+        (
+            "arrow-right",
+            "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+        ),
+        (
+            "arrow-clockwise",
+            "M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z",
+        ),
         (
             "magnifying-glass",
             "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
@@ -475,7 +504,15 @@ mod tests {
             "plus",
             "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
         ),
-        // De Phosphor, en el commit de arriba: ningún boceto lo trae.
+        // De Phosphor, en el commit de arriba: ningún boceto los trae.
+        (
+            "caret-down",
+            "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
+        ),
+        (
+            "caret-up",
+            "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
+        ),
         (
             "x-circle",
             "M165.66,101.66,139.31,128l26.35,26.34a8,8,0,0,1-11.32,11.32L128,139.31l-26.34,26.35a8,8,0,0,1-11.32-11.32L116.69,128,90.34,101.66a8,8,0,0,1,11.32-11.32L128,116.69l26.34-26.35a8,8,0,0,1,11.32,11.32ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z",
@@ -502,7 +539,8 @@ mod tests {
         assert!(lit(&pixels, 28, 14, 28) > 20, "la × se ve en su caja");
         for (name, _) in ICONS.iter() {
             let pixels = render(icon(name, 14.0, INK), Size::new(14.0, 14.0));
-            assert!(lit(&pixels, 14, 0, 14) > 20, "{name}");
+            // Los menos, una flecha: un solo trazo.
+            assert!(lit(&pixels, 14, 0, 14) > 15, "{name}");
             // Relleno, no solo un contorno: a 64 px hay tinta llena de lado a lado de algún trazo.
             let pixels = render(icon(name, 64.0, INK), Size::new(64.0, 64.0));
             let full = pixels
@@ -527,7 +565,7 @@ mod tests {
 
     #[test]
     fn the_vendored_icons_are_the_mock_ones() {
-        assert_eq!(ICONS.len(), 16);
+        assert_eq!(ICONS.len(), 22);
         for &(name, _) in ICONS.iter() {
             let svg = ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
             let mock = MOCK
@@ -561,7 +599,7 @@ mod tests {
             assert!(lo.x >= 0.0 && lo.y >= 0.0, "{name}: {lo:?}");
             assert!(hi.x <= VIEW && hi.y <= VIEW, "{name}: {hi:?}");
             assert!(
-                hi.x - lo.x > 100.0 && hi.y - lo.y > 100.0,
+                hi.x - lo.x > 90.0 && hi.y - lo.y > 90.0,
                 "{name}: {lo:?} {hi:?}"
             );
         }

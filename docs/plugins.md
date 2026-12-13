@@ -559,10 +559,10 @@ marca, y una lista vacía las quita todas. Si el plugin se apaga o se reinicia, 
 {"t":"worktree_badges","root":"/Users/ana/Sites/tsuba","badges":[["/Users/ana/Sites/tsuba-panel","PR #321 · CI pasa","green"]]}
 ```
 
-**`plan_card`.** El plan que corre el agente de un panel, o el de la carpeta del panel: su tarjeta arriba a la derecha y
-su pastilla en el pie. `null` lo quita. Se ignora si el panel no es de esta app o ya se cerró, y se borra cuando el panel
-se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con
-su propio reloj. La `card` lleva:
+**`plan_card`.** El plan que lleva el agente de un panel: su tarjeta arriba a la derecha y su pastilla en el pie. Las
+terminales y los demás agentes de la carpeta no la tienen. `null` lo quita. Se ignora si el panel no es de esta app o ya
+se cerró, y se borra cuando el panel se cierra o el plugin se apaga o se reinicia. Las horas van en segundos desde la
+época (UTC): la app dice cuánto hace con su propio reloj. La `card` lleva:
 - `id`: el mismo en todos los paneles donde sale el plan. Esconderlo o cerrarlo en una pestaña es para todas;
 - `number`: «7» o «6c», o `null`; `name` y `branch`;
 - `started` (o `null`), cuándo empezó, y `updated`, cuándo cambió por última vez;
@@ -570,14 +570,16 @@ su propio reloj. La `card` lleva:
 - `current`: la que corre, `{n, title, started}`, o `null`;
 - `finished`: las hechas, cada una con lo que tardó en segundos (`secs`, o `null`), y las que volvieron a arreglarse
   mientras corre otra, con `failed: true`;
+- `pending`: las demás, las que faltan, como `current` y en el orden del plan. Una que corre a la vez que `current`
+  también va aquí;
 - `agent`: el panel del agente que lo corre, a donde va el clic en la tarea, o `null`, y `working`, si trabaja;
 - `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
   o `note`, con lo que dice la tarea detenida.
 
-Se pueden omitir `number`, `started`, `current`, `finished`, `agent`, `working` y `stuck`.
+Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working` y `stuck`.
 
 ```json
-{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
+{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
@@ -589,7 +591,10 @@ como en `plan_card`. La `card` lleva:
 - `ctx`: el contexto que ha usado quien manda, de 0 a 1, o `null` si todavía no se sabe;
 - `stuck`: qué espera quien manda, como en `plan_card`, o `null`;
 - `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
-  tiene (`total` en 0: de ese plan no hay avisos); `current`, el número de la que corre, o `null`; `updated`, cuándo cambió;
+  tiene (`total` en 0: de ese plan no hay avisos); `current`, la que corre, como en `plan_card`, o `null`; `stage`, qué le hacen
+  (`building`, `reviewing` o `fixing`), o `null` si está detenida; `next`, el nombre de la primera que falta, o `null`;
+  `last`, la última que terminó, como en `finished` de `plan_card`, o `null`; `updated`, cuándo cambió o, si ya
+  acabó, cuándo terminó;
   `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
   quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
@@ -598,10 +603,10 @@ como en `plan_card`. La `card` lleva:
   mando, vacío si es un agente nuevo, o `null` si no hay o si ya pasaron 10 minutos sin que lo tome. Que lo tome un agente
   nuevo siempre se puede, y no viene en `choices`.
 
-Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `busy`, `chosen` y los dos `stuck`.
+Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `agent`, `busy`, `chosen` y los dos `stuck`.
 
 ```json
-{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":4,"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 
@@ -705,8 +710,9 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
   cuando deja `pending` y su `finished` al pasar a `approved`. Las horas que trae el contrato se respetan; las que no
   trae, y el `sha`, son las que esa tarea ya tenía. Lo que no se sabe no se inventa: una tarea que se aprueba sin haber
   empezado no dice cuánto tardó. Al cambiar una tarea, la `note` que no se repite se quita.
-- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta (`tsuba-agentes
-  instalar`), y en los de la carpeta `worktree`. Sin la línea envuelta, solo en estos.
+- **En qué panel sale:** solo en el del agente que lleva el plan. Es el de la `session`, que el plugin conoce por la línea
+  de estado envuelta (`tsuba-agentes instalar`); si no la conoce o ya no está abierta, el primero que corra un agente en
+  la carpeta `worktree`. Al pasar un mando, sus planes son de la sesión que lo tomó, aunque el archivo diga la de antes.
 - **Al instante:** después de escribir, el comando se conecta a `agentes/avance.sock` (0600) y el plugin relee la
   carpeta. Por el socket no viaja nada. Si nadie contesta en 200 ms, sigue: el plugin también revisa cada 2 s.
 - **Los de Raccoon:** el plugin lee además `~/.local/state/raccoon/progress/` y su `archivo/`, y nunca escribe ahí.

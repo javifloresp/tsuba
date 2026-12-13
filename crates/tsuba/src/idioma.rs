@@ -146,6 +146,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("menu-archivo", "Archivo", "File"),
     ("menu-pestana", "Pestaña nueva", "New Tab"),
     ("menu-carpeta", "Abrir carpeta…", "Open Folder…"),
+    ("menu-pagina", "Abrir página…", "Open Page…"),
     ("menu-edicion", "Edición", "Edit"),
     ("menu-ver", "Ver", "View"),
     (
@@ -184,6 +185,78 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("zoom", "Zoom", "Zoom"),
     ("cerrar", "Cerrar", "Close"),
     ("nombrar-la-pestana", "Nombrar la pestaña", "Rename the tab"),
+    // El explorador (`pagina.rs`).
+    ("pagina", "Explorador", "Browser"),
+    (
+        "pagina-direccion",
+        "Escribe una dirección",
+        "Type an address",
+    ),
+    ("pagina-nada", "Nada abierto.", "Nothing open."),
+    ("pagina-desde", "Desde la terminal", "From the terminal"),
+    ("pagina-clic", "⌘ + clic", "⌘ + click"),
+    ("pagina-una", "Una dirección", "An address"),
+    ("pagina-arriba", "arriba, y Enter", "above, then Enter"),
+    ("pagina-elegir", "Elegir archivo…", "Choose file…"),
+    ("pagina-no-contesta", "No contesta.", "No answer."),
+    ("pagina-sitio", "Sitio", "Site"),
+    ("pagina-motivo", "Motivo", "Reason"),
+    ("pagina-volver", "Volver", "Go back"),
+    ("pagina-otro-archivo", "otro archivo", "another file"),
+    (
+        "pagina-fuera",
+        "está fuera de su carpeta",
+        "it is outside its folder",
+    ),
+    ("pagina-reintentar", "Reintentar", "Try again"),
+    // Los motivos (`pagina::Motivo`).
+    (
+        "pagina-nadie-escucha",
+        "nadie escucha ahí",
+        "nothing is listening there",
+    ),
+    (
+        "pagina-sin-sitio",
+        "ese sitio no existe",
+        "that site does not exist",
+    ),
+    ("pagina-sin-internet", "no hay internet", "you are offline"),
+    ("pagina-tardo", "tardó demasiado", "it took too long"),
+    (
+        "pagina-se-corto",
+        "se cortó la conexión",
+        "the connection dropped",
+    ),
+    (
+        "pagina-insegura",
+        "su conexión no es segura",
+        "its connection is not secure",
+    ),
+    (
+        "pagina-sin-archivo",
+        "el archivo ya no está",
+        "the file is gone",
+    ),
+    (
+        "pagina-se-cerro",
+        "la página se cerró sola",
+        "the page closed on its own",
+    ),
+    (
+        "pagina-no-se-pudo",
+        "no se pudo abrir",
+        "it could not be opened",
+    ),
+    (
+        "pagina-no-es",
+        "eso no es una dirección ni un archivo",
+        "that is not an address or a file",
+    ),
+    (
+        "pagina-no-existe",
+        "no encontré ese archivo",
+        "that file was not found",
+    ),
     (
         "tambien-dividen",
         "% y \" también dividen, como en tmux",
@@ -214,6 +287,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("permiso", "permiso", "permission"),
     ("respuesta", "respuesta", "answer"),
     ("sesion", "sesión", "sign-in"),
+    ("faltan", "Faltan", "Left"),
     ("hechas", "Hechas", "Done"),
     ("y-mas", "y {n} más", "and {n} more"),
     (
@@ -229,6 +303,21 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("contexto", "contexto", "context"),
     ("queda", "queda {n} %", "{n}% left"),
     ("sin-avisos", "sin avisos", "no updates"),
+    // En qué anda un plan. `{tarea}` es el nombre de una de las suyas.
+    ("construye", "Construye: {tarea}", "Building: {tarea}"),
+    ("en-revision", "En revisión: {tarea}", "In review: {tarea}"),
+    ("corrige", "Corrige: {tarea}", "Fixing: {tarea}"),
+    ("detenida", "Detenida: {tarea}", "Blocked: {tarea}"),
+    ("sigue", "Sigue: {tarea}", "Next: {tarea}"),
+    ("hecha", "Hecha: {tarea}", "Last done: {tarea}"),
+    ("termino", "Terminó", "Finished"),
+    ("pide-permiso", "Te pide un permiso", "Asks for permission"),
+    ("pregunta", "Te hizo una pregunta", "Asked you a question"),
+    (
+        "pide-sesion",
+        "Te pide iniciar sesión",
+        "Asks you to sign in",
+    ),
     (
         "te-espera-hace",
         "{plan} te espera hace {t}.",

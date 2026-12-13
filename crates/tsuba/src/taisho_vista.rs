@@ -1,7 +1,8 @@
-//! El tablero del taisho (将), quien dirige varios planes: un renglón por plan, el contexto que le queda y qué espera de
-//! ti (boceto `tablero-taisho.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va
-//! en el lugar de la tarjeta del plan (`plan_vista.rs`), de la que toma la cabeza, el nombre y la raya. Mientras el
-//! taisho ofrece el mando, abajo va la lista de a quién pasárselo.
+//! El tablero del taisho (将), quien dirige varios planes: en qué anda cada uno, el contexto que le queda y qué espera
+//! de ti (bocetos `tablero-taisho.html` y, lo que dice de cada plan, `taisho-descriptivo.html`). Lo manda un plugin
+//! para el panel de quien manda (`FromPlugin::TaishoCard`) y va en el lugar de la tarjeta del plan (`plan_vista.rs`),
+//! de la que toma la cabeza, el nombre y la raya. Mientras el taisho ofrece el mando, abajo va la lista de a quién
+//! pasárselo.
 
 use std::time::UNIX_EPOCH;
 
@@ -9,7 +10,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, canvas, column, container, row, space, stack, text};
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{
-    BlockedKind, Choice, Relief, RunState, Stuck, TaishoCard, TaishoPlan, ToPlugin,
+    BlockedKind, Choice, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard, TaishoPlan, ToPlugin,
 };
 
 use crate::app::{App, Message};
@@ -23,14 +24,14 @@ use crate::look::{self, UI_FONT, UI_SIZE};
 use crate::panel_vista::Fundido;
 use crate::plan_vista::{
     CABECERA_H, CHECK, CHECK_ICONO, GAP, LINEA_MIN, MARGEN, NODO, TITULO, TITULO_H, VALOR, Vista,
-    cabeza, en_su_lugar, hace_en, libre, placa, punto, que_espera, raya_con_nodo, sub, titulo,
+    cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
 
 // Las medidas del boceto que no son las de la tarjeta del plan.
 
 /// El tablero (`.tablero`), y el ancho de sus textos: sin el borde ni los márgenes.
-const W: f32 = 340.0;
+const W: f32 = 400.0;
 const ROOM: f32 = W - 2.0 - 2.0 * MARGEN;
 /// El contexto (`.ctx`): lo de arriba, su renglón, lo de abajo y lo que separa sus partes.
 const CTX_TOP: f32 = 16.0;
@@ -39,6 +40,12 @@ const CTX_GAP: f32 = 10.0;
 /// Un plan (`.fila`), y cuántos se ven.
 const FILA_H: f32 = 32.0;
 const FILAS: usize = 6;
+/// Lo que dice bajo su nombre (`.mas`): el renglón del nombre, más junto, cada uno de los suyos, su letra y lo de abajo
+/// de todos.
+const NOMBRE_H: f32 = 26.0;
+const DETALLE_H: f32 = 17.0;
+const DETALLE: f32 = 11.5;
+const DETALLE_BOTTOM: f32 = 12.0;
 /// La última línea (`.resumen`): lo de arriba de su raya, lo que hay entre las dos y lo de abajo.
 const ULTIMA_TOP: f32 = 8.0;
 const ULTIMA_GAP: f32 = 12.0;
@@ -57,12 +64,12 @@ const PASAR_BOTTOM: f32 = 16.0;
 const RADIO: f32 = 6.0;
 
 pub(crate) const KANJI: char = '将';
-/// El hoplita detrás (`.arte`): de su derecha a la orilla, desde dónde va, su alto y su opacidad.
-const ARTE: Grabado = Grabado::Hoplita;
-const ARTE_DERECHA: f32 = 24.0;
+/// El samurái detrás (`.arte`): lo que se sale por la derecha, desde dónde va, su alto y su opacidad.
+const ARTE: Grabado = Grabado::Taisho;
+const ARTE_FUERA: f32 = 52.0;
 const ARTE_TOP: f32 = 8.0;
-const ARTE_H: f32 = 270.0;
-const ARTE_ALPHA: f32 = 0.34;
+const ARTE_H: f32 = 300.0;
+const ARTE_ALPHA: f32 = 0.3;
 
 /// Desde cuánto contexto usado es poco el que queda, en por ciento.
 const POCO: f32 = 80.0;
@@ -77,15 +84,33 @@ struct Forma<'a> {
     /// El de quien manda.
     panel: PaneId,
     card: &'a TaishoCard,
-    /// Los planes que se ven, en su orden.
-    planes: Vec<&'a TaishoPlan>,
+    /// Los planes que se ven, en su orden, con lo que dice cada uno bajo su nombre.
+    planes: Vec<(&'a TaishoPlan, Vec<Detalle>)>,
+}
+
+/// De qué habla un renglón de un plan, en el orden en que se quedan si no caben todos.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Que {
+    Espera,
+    Corre,
+    Sigue,
+    /// La última que terminó, o cuándo terminó el plan.
+    Hecha,
+}
+
+/// Un renglón bajo el nombre de un plan: lo que dice, su valor a la derecha y su color.
+struct Detalle {
+    que: Que,
+    texto: String,
+    valor: String,
+    color: Color,
 }
 
 impl Forma<'_> {
     fn size(&self) -> Size {
-        let n = self.planes.len();
-        let mas = usize::from(n < self.card.plans.len());
-        Size::new(W, alto(n + mas, oferta(self.card)))
+        let mas = f32::from(u8::from(self.planes.len() < self.card.plans.len()));
+        let planes: f32 = self.planes.iter().map(|(_, d)| alto_de_plan(d)).sum();
+        Size::new(W, alto(planes + mas * FILA_H, oferta(self.card)))
     }
 }
 
@@ -113,16 +138,123 @@ impl App {
     fn forma_del_tablero(&self) -> Option<Forma<'_>> {
         let (panel, card) = self.de_la_pestana(&self.taishos)?;
         let vista = self.vista_de_plan(&llave(card));
-        let libre = libre(self.window);
+        let libre = self.libre();
         if matches!(vista, Vista::Pastilla | Vista::Cerrada) || W > libre.width {
             return None;
         }
-        let planes = caben(card, libre.height)?;
-        Some(Forma {
+        let mut forma = Forma {
             panel,
             card,
-            planes,
-        })
+            planes: caben(card, libre.height)?
+                .into_iter()
+                .map(|plan| (plan, Vec::new()))
+                .collect(),
+        };
+        // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
+        if oferta(card).is_some() {
+            return Some(forma);
+        }
+        for (plan, detalles) in &mut forma.planes {
+            *detalles = self.detalles(plan);
+        }
+        // En una ventana baja, cada plan dice menos: primero se va lo que ya hizo.
+        for hasta in [Some(Que::Sigue), Some(Que::Corre), Some(Que::Espera), None] {
+            if forma.size().height <= libre.height {
+                break;
+            }
+            for (_, detalles) in &mut forma.planes {
+                detalles.retain(|d| Some(d.que) <= hasta);
+            }
+        }
+        Some(forma)
+    }
+
+    /// En qué anda `plan`, con palabras: lo que espera de ti, la tarea que corre, la que sigue y la última que terminó.
+    fn detalles(&self, plan: &TaishoPlan) -> Vec<Detalle> {
+        let (hora, lang) = (self.hora, self.lang);
+        let hace = |since| desde(since, hora, lang);
+        let tarea = |clave, title: &str| t(lang, clave).replace("{tarea}", &field_text(title));
+        let nombre = |tarea: &PlanTask| match &*tarea.title {
+            "" => format!("T{}", tarea.n),
+            title => title.to_owned(),
+        };
+        let mut v = Vec::new();
+        let mut dice = |que, texto, valor, color| {
+            v.push(Detalle {
+                que,
+                texto,
+                valor,
+                color,
+            });
+        };
+        match &plan.stuck {
+            Some(Stuck::Note { text }) if !text.trim().is_empty() => {
+                let advance = self.ui_advance * DETALLE / UI_SIZE;
+                for renglon in partido(&field_text(text), advance, cabe(0.0)) {
+                    dice(Que::Espera, renglon, String::new(), look::ambar());
+                }
+            }
+            // Sin nota, al menos cuál es.
+            Some(Stuck::Note { .. }) => {
+                if let Some(actual) = &plan.current {
+                    let cual = tarea("detenida", &nombre(actual));
+                    dice(Que::Espera, cual, String::new(), look::ambar());
+                }
+            }
+            Some(Stuck::Waiting { kind, since }) => {
+                let clave = match kind {
+                    BlockedKind::Permission => "pide-permiso",
+                    BlockedKind::Auth => "pide-sesion",
+                    BlockedKind::Question | BlockedKind::None => "pregunta",
+                };
+                let agente = plan.agent.as_deref().and_then(|a| self.our_pane(a));
+                let valor = if self.volvio_igual(agente, *kind) {
+                    String::new()
+                } else {
+                    hace(*since)
+                };
+                dice(Que::Espera, t(lang, clave).to_owned(), valor, look::ambar());
+            }
+            None => {}
+        }
+        if let (Some(actual), Some(stage)) = (&plan.current, plan.stage) {
+            let clave = match stage {
+                Stage::Building => "construye",
+                Stage::Reviewing => "en-revision",
+                Stage::Fixing => "corrige",
+            };
+            let va = actual.started.map_or_else(String::new, hace);
+            dice(Que::Corre, tarea(clave, &nombre(actual)), va, look::suave());
+        }
+        if let Some(sigue) = plan.next.as_ref().filter(|s| !s.is_empty()) {
+            dice(
+                Que::Sigue,
+                tarea("sigue", sigue),
+                String::new(),
+                look::apagado(),
+            );
+        }
+        if listo(plan) {
+            let hace = hace_en("hace", "ahora", &hace(plan.updated), lang);
+            dice(
+                Que::Hecha,
+                t(lang, "termino").to_owned(),
+                hace,
+                look::apagado(),
+            );
+        } else if let Some(hecha) = plan.last.as_ref().filter(|h| !h.title.is_empty()) {
+            let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let tardo = hecha
+                .secs
+                .map_or_else(String::new, |s| hace(ahora.saturating_sub(s.max(60))));
+            dice(
+                Que::Hecha,
+                tarea("hecha", &hecha.title),
+                tardo,
+                look::apagado(),
+            );
+        }
+        v
     }
 
     pub(crate) fn tamano_del_tablero(&self) -> Option<Size> {
@@ -131,7 +263,7 @@ impl App {
 
     pub(crate) fn taisho_view(&self) -> Option<Element<'_, Message>> {
         let forma = self.forma_del_tablero()?;
-        Some(en_su_lugar(self.tablero(forma)))
+        Some(self.en_su_lugar(self.tablero(forma)))
     }
 
     /// A quién se le pasaría el mando de `card`: a quien eligió la persona o, de entrada, a un agente nuevo.
@@ -196,8 +328,13 @@ impl App {
             ),
             contexto(card.ctx, advance, lang),
         ];
-        for plan in &planes {
-            c = c.push(fila(plan, advance, lang));
+        // Con la nota ya bajo su plan, la última línea no la repite.
+        let nota_a_la_vista = planes.iter().any(|(plan, detalles)| {
+            matches!(plan.stuck, Some(Stuck::Note { .. }))
+                && detalles.iter().any(|d| d.que == Que::Espera)
+        });
+        for (plan, detalles) in &planes {
+            c = c.push(fila(plan, detalles, advance, lang));
         }
         if planes.len() < card.plans.len() {
             let faltan = card.plans.len() - planes.len();
@@ -215,7 +352,11 @@ impl App {
                 column![
                     raya(ROOM, 1.0, look::linea_suave()),
                     space().height(ULTIMA_GAP),
-                    valor(self.ultima(panel, card), VALOR, look::suave()),
+                    valor(
+                        self.ultima(panel, card, !nota_a_la_vista),
+                        VALOR,
+                        look::suave()
+                    ),
                 ]
                 .padding(Padding::from([0.0, MARGEN]).top(ULTIMA_TOP)),
             ),
@@ -225,8 +366,8 @@ impl App {
 
     /// Lo que el tablero de quien manda en `panel` necesita de ti: lo que te espera desde hace más, sea él o uno de sus
     /// planes, y, si nada, en qué va el relevo. Mientras se ofrece el mando, la lista va en su lugar y solo la dice la
-    /// pastilla.
-    pub(crate) fn ultima(&self, panel: PaneId, card: &TaishoCard) -> String {
+    /// pastilla. La nota de un plan se dice tal cual, salvo que ya se lea en otro lado (`con_nota`).
+    pub(crate) fn ultima(&self, panel: PaneId, card: &TaishoCard, con_nota: bool) -> String {
         let (hora, lang) = (self.hora, self.lang);
         let advance = self.ui_advance * VALOR / UI_SIZE;
         // `nombre` en el `hueco` de `frase`, cortado para que quepa lo demás.
@@ -262,7 +403,7 @@ impl App {
                 _ if cuantos > 1 => {
                     t(lang, "te-esperan").replace("{n}", &(cuantos - 1).to_string())
                 }
-                Stuck::Note { text } if !text.trim().is_empty() => {
+                Stuck::Note { text } if con_nota && !text.trim().is_empty() => {
                     return cortar(&field_text(text), advance, ROOM);
                 }
                 Stuck::Waiting { kind, .. } if !self.volvio_igual(panel, *kind) => {
@@ -316,8 +457,16 @@ fn se_ofrece(card: &TaishoCard, opcion: &str) -> bool {
     oferta(card).is_some_and(|r| opcion == NUEVO || candidatos(r).iter().any(libre))
 }
 
-/// Lo que mide el tablero, con su borde: `filas` son los renglones de sus planes y el que dice cuántos faltan.
-fn alto(filas: usize, relevo: Option<&Relief>) -> f32 {
+/// Lo que mide un plan con lo que dice bajo su nombre.
+fn alto_de_plan(detalles: &[Detalle]) -> f32 {
+    match detalles.len() {
+        0 => FILA_H,
+        n => NOMBRE_H + n as f32 * DETALLE_H + DETALLE_BOTTOM,
+    }
+}
+
+/// Lo que mide el tablero, con su borde: `planes` es lo de sus planes y el renglón que dice cuántos faltan.
+fn alto(planes: f32, relevo: Option<&Relief>) -> f32 {
     let abajo = match relevo {
         Some(relevo) => {
             let opciones = (1 + candidatos(relevo).len()) as f32 * FILA_H;
@@ -326,7 +475,7 @@ fn alto(filas: usize, relevo: Option<&Relief>) -> f32 {
         }
         None => ULTIMA_TOP + 1.0 + ULTIMA_GAP + VALOR + ULTIMA_BOTTOM,
     };
-    CABECERA_H + CTX_TOP + VALOR + CTX_BOTTOM + filas as f32 * FILA_H + abajo + 2.0
+    CABECERA_H + CTX_TOP + VALOR + CTX_BOTTOM + planes + abajo + 2.0
 }
 
 /// Los planes que se ven en `libre` px de alto, en su orden; `None` si el tablero no cabe. Son los primeros `FILAS`.
@@ -336,10 +485,10 @@ fn caben(card: &TaishoCard, libre: f32) -> Option<Vec<&TaishoPlan>> {
     let relevo = oferta(card);
     // Con más de los que caben, el renglón que dice cuántos faltan.
     let todas = card.plans.len().min(FILAS + 1);
-    let n = if alto(todas, relevo) <= libre {
+    let n = if alto(todas as f32 * FILA_H, relevo) <= libre {
         FILAS
     } else {
-        let filas = (libre - alto(0, Some(relevo?))) / FILA_H;
+        let filas = (libre - alto(0.0, Some(relevo?))) / FILA_H;
         if filas < 1.0 {
             return None;
         }
@@ -385,12 +534,12 @@ pub(crate) fn queda(ctx: f32, lang: &str) -> String {
     t(lang, "queda").replace("{n}", &(100.0 - por_ciento(ctx)).to_string())
 }
 
-/// El hoplita, que se va hacia abajo.
+/// El samurái, que se va hacia abajo y hacia las letras.
 fn fondo<'a>() -> Element<'a, Message> {
     let (iw, ih) = ARTE.tamano();
     let w = ARTE_H * iw / ih;
     let lugar = Rectangle::new(
-        Point::new(W - 2.0 - ARTE_DERECHA - w, ARTE_TOP),
+        Point::new(W - 2.0 + ARTE_FUERA - w, ARTE_TOP),
         Size::new(w, ARTE_H),
     );
     stack![
@@ -440,17 +589,29 @@ fn contexto<'a>(ctx: Option<f32>, advance: f32, lang: &str) -> Element<'a, Messa
     .into()
 }
 
-/// Un plan: su punto o su ✓, su nombre y en qué va. Un clic lleva a su agente.
-fn fila<'a>(plan: &TaishoPlan, advance: f32, lang: &str) -> Element<'a, Message> {
+/// Si el plan terminó.
+fn listo(plan: &TaishoPlan) -> bool {
+    plan.total > 0 && plan.done >= plan.total
+}
+
+/// Un plan: su punto o su ✓, su nombre, cuántas van y en qué anda. Sin `detalles`, en qué anda va junto a la cuenta. Un
+/// clic lleva a su agente.
+fn fila<'a>(
+    plan: &TaishoPlan,
+    detalles: &[Detalle],
+    advance: f32,
+    lang: &str,
+) -> Element<'a, Message> {
     let van = format!("{}/{}", plan.done, plan.total);
     let sin_avisos = plan.total == 0;
-    let listo = !sin_avisos && plan.done >= plan.total;
+    let listo = listo(plan);
     let espera = plan.stuck.is_some();
-    let dice = match (&plan.stuck, plan.current) {
+    let dice = match (&plan.stuck, &plan.current) {
         _ if sin_avisos => t(lang, "sin-avisos").to_owned(),
+        _ if !detalles.is_empty() => van,
         (Some(Stuck::Waiting { kind, .. }), _) => format!("{} · {van}", que_espera(*kind, lang)),
         _ if listo => format!("{} · {van}", t(lang, "listo").to_lowercase()),
-        (_, Some(n)) => format!("T{n} · {van}"),
+        (_, Some(tarea)) => format!("T{} · {van}", tarea.n),
         (_, None) => van,
     };
     let (nombre, color) = match espera {
@@ -469,13 +630,46 @@ fn fila<'a>(plan: &TaishoPlan, advance: f32, lang: &str) -> Element<'a, Message>
         punto(NODO, look::oxido())
     };
     let textos = [(&*plan.name, nombre), (&*dice, color)];
-    button(renglon(marca, textos, look::alzado(), advance))
-        .padding([0.0, MARGEN])
-        .width(Fill)
-        .height(FILA_H)
-        .on_press_maybe(plan.agent.clone().map(Message::IrAlAgente))
-        .style(|_, _| button::Style::default())
-        .into()
+    let nombre = renglon(marca, textos, look::alzado(), advance);
+    let alto = if detalles.is_empty() {
+        FILA_H
+    } else {
+        NOMBRE_H
+    };
+    button(
+        column![container(nombre).height(alto)]
+            .extend(detalles.iter().map(|d| detalle(d, advance))),
+    )
+    .padding([0.0, MARGEN])
+    .width(Fill)
+    .height(alto_de_plan(detalles))
+    .on_press_maybe(plan.agent.clone().map(Message::IrAlAgente))
+    .style(|_, _| button::Style::default())
+    .into()
+}
+
+/// Lo que le queda a un renglón bajo el nombre de un plan, con un valor de `valor` px a la derecha.
+fn cabe(valor: f32) -> f32 {
+    let junto = if valor > 0.0 { valor + 2.0 * GAP } else { 0.0 };
+    ROOM - CHECK - GAP - junto
+}
+
+/// Un renglón bajo el nombre de un plan, alineado con él.
+fn detalle<'a>(d: &Detalle, advance: f32) -> Element<'a, Message> {
+    let advance = advance * DETALLE / UI_SIZE;
+    let w = text_width(cells(&d.valor), advance);
+    let texto = cortar(&d.texto, advance, cabe(w));
+    let letra =
+        |s: String, color| con_halo_fuerte(s, UI_FONT, DETALLE, DETALLE_H, color, look::alzado());
+    let mut fila = row![space().width(CHECK), letra(texto, d.color)]
+        .spacing(GAP)
+        .height(DETALLE_H);
+    if !d.valor.is_empty() {
+        fila = fila
+            .push(space::horizontal())
+            .push(letra(d.valor.clone(), d.color));
+    }
+    fila.into()
 }
 
 /// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, la raya y su valor.
@@ -628,7 +822,7 @@ fn tinta_encima() -> Color {
 pub(crate) mod tests {
     use iced::advanced::widget::Tree;
     use iced::{Theme, mouse};
-    use tsuba_plugin::FromPlugin;
+    use tsuba_plugin::{FromPlugin, PlanDone};
 
     use super::*;
     use crate::bindings::Action;
@@ -652,7 +846,14 @@ pub(crate) mod tests {
             name: name.into(),
             done,
             total,
-            current,
+            current: current.map(|n| PlanTask {
+                n,
+                title: format!("tarea {n}"),
+                started: None,
+            }),
+            stage: None,
+            next: None,
+            last: None,
             updated: AHORA - 3 * 60,
             agent: None,
             stuck: None,
@@ -759,7 +960,9 @@ pub(crate) mod tests {
     fn dice(app: &App) -> Vec<(String, Rectangle)> {
         let Size { width, height } = app.window;
         let mut t = textos(app);
-        t.retain(|(_, r)| r.x > width - 362.0 && r.y > 54.0 && r.y < height - crate::chrome::FOOT);
+        t.retain(|(_, r)| {
+            r.x > width - W - 22.0 && r.y > 54.0 && r.y < height - crate::chrome::FOOT
+        });
         t.sort_by(|(_, a), (_, b)| {
             (a.center_y().round(), a.x)
                 .partial_cmp(&(b.center_y().round(), b.x))
@@ -820,7 +1023,7 @@ pub(crate) mod tests {
         let pregunta = donde(&t, "¿A quién le paso el mando?").y;
         let boton = donde(&t, "Pasar el mando").y;
         // A 3 px de la orilla de cada renglón, antes de su marca.
-        let x = app.window.width - 362.0 + 1.0 + 6.0 + 3.0;
+        let x = app.window.width - W - 22.0 + 1.0 + 6.0 + 3.0;
         let negros: Vec<_> = t
             .iter()
             .filter(|(_, r)| r.y > pregunta + 10.0 && r.y < boton - 10.0 && r.x < x + 60.0)
@@ -856,9 +1059,13 @@ pub(crate) mod tests {
                 "Pagos con QR",
                 "T4 · 3/6",
                 "Corte de caja",
-                "permiso · 6/9",
+                "6/9",
+                "Te pide un permiso",
+                "6 min",
                 "Impresora",
-                "listo · 8/8",
+                "8/8",
+                "Terminó",
+                "hace 3 min",
                 "Corte de caja te espera hace 6 min.",
             ]
         );
@@ -866,7 +1073,7 @@ pub(crate) mod tests {
         assert!(cerca(punto_de(&app, "Corte de caja"), AMBER));
         for (texto, ambar) in [
             ("Corte de caja", true),
-            ("permiso · 6/9", true),
+            ("Te pide un permiso", true),
             ("Pagos con QR", false),
             ("T4 · 3/6", false),
             ("queda 58 %", false),
@@ -874,14 +1081,169 @@ pub(crate) mod tests {
         ] {
             assert_eq!(en_ambar(&app, texto), ambar, "{texto}");
         }
-        // 340 px, a 22 de la derecha y 54 de arriba, y los 259 de alto del boceto.
+        // 400 px, a 22 de la derecha y 54 de arriba, y los 259 de alto del boceto, más los dos renglones de abajo de su nombre.
         let pixels = render(app.view(), VENTANA);
         let dentro = |x: f32, y: f32| cerca(px(&pixels, VENTANA.width, x, y), ALZADO);
-        let (izq, der) = (VENTANA.width - 362.0, VENTANA.width - 22.0);
+        let (izq, der) = (VENTANA.width - W - 22.0, VENTANA.width - 22.0);
         assert!(!dentro(izq - 2.0, 60.0) && dentro(izq + 3.0, 60.0));
         assert!(dentro(der - 3.0, 60.0) && !dentro(der + 2.0, 60.0));
         assert!(!dentro(izq + 5.0, 52.0) && dentro(izq + 5.0, 57.0));
-        assert!(dentro(izq + 5.0, 54.0 + 256.0) && !dentro(izq + 5.0, 54.0 + 260.0));
+        assert!(dentro(izq + 5.0, 54.0 + 302.0) && !dentro(izq + 5.0, 54.0 + 306.0));
+    }
+
+    /// El del boceto `taisho-descriptivo.html`, el tercero.
+    fn con_detalles() -> TaishoCard {
+        let mut card = al_mando();
+        let tarea = |n, title: &str, min: u64| {
+            Some(PlanTask {
+                n,
+                title: title.into(),
+                started: Some(AHORA - min * 60),
+            })
+        };
+        let hecha = |title: &str, min: u64| {
+            Some(PlanDone {
+                title: title.into(),
+                secs: Some(min * 60),
+                failed: false,
+            })
+        };
+        let [qr, caja, impresora] = &mut card.plans[..] else {
+            panic!("son tres");
+        };
+        qr.current = tarea(4, "Leer el código", 12);
+        qr.stage = Some(Stage::Building);
+        qr.next = Some("Cobrar sin conexión".into());
+        qr.last = hecha("La pantalla del QR", 48);
+        caja.current = tarea(7, "Las propinas", 6);
+        caja.stuck = nota("¿El corte lleva las propinas?");
+        caja.next = Some("El cierre del día".into());
+        caja.last = hecha("Contar el efectivo", 25);
+        impresora.updated = AHORA - 40 * 60;
+        impresora.last = hecha("El cierre", 10);
+        card
+    }
+
+    #[test]
+    fn each_plan_says_what_it_does() {
+        let alta = Size::new(1200.0, 700.0);
+        let en = |card: TaishoCard| {
+            let mut app = mesa(1, alta);
+            llega(&mut app, 100, Some(card));
+            app
+        };
+        let app = en(con_detalles());
+        let t = dice(&app);
+        let textos: Vec<_> = t.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(
+            textos[8..],
+            [
+                "Pagos con QR",
+                "3/6",
+                "Construye: Leer el código",
+                "12 min",
+                "Sigue: Cobrar sin conexión",
+                "Hecha: La pantalla del QR",
+                "48 min",
+                "Corte de caja",
+                "6/9",
+                "¿El corte lleva las propinas?",
+                "Sigue: El cierre del día",
+                "Hecha: Contar el efectivo",
+                "25 min",
+                "Impresora",
+                "8/8",
+                "Terminó",
+                "hace 40 min",
+                // La pregunta ya se lee arriba.
+                "Corte de caja te espera.",
+            ]
+        );
+        assert!(en_ambar(&app, "¿El corte lleva las propinas?"));
+        assert!(!en_ambar(&app, "Construye: Leer el código"));
+        // Alineado bajo el nombre, y todo dentro del tablero.
+        let x = |s: &str| donde(&t, s).x;
+        assert!((x("Construye: Leer el código") - x("Pagos con QR")).abs() < 1.0);
+        let ultima = donde(&t, "Corte de caja te espera.");
+        let r = app.tarjeta_rect().unwrap();
+        assert!((r.y + r.h - ultima.y - ultima.height - 15.0).abs() < 1.0);
+        // Con un permiso, dice qué pide, desde cuándo y en qué estaba.
+        let mut card = con_detalles();
+        card.plans[1].stuck = espera(BlockedKind::Permission, 6);
+        card.plans[1].stage = Some(Stage::Fixing);
+        let app = en(card.clone());
+        let t = dice(&app);
+        assert!(hay(&t, "Te pide un permiso") && hay(&t, "Corrige: Las propinas"));
+        assert!(en_ambar(&app, "Te pide un permiso"));
+        // Una pregunta larga va entera, en dos renglones.
+        let larga = "¿El corte lleva las propinas de la noche pasadas o solo las del turno?";
+        card.plans[1].stuck = nota(larga);
+        let entera = |app: &App| {
+            let t = dice(app);
+            t.windows(2)
+                .any(|w| format!("{} {}", w[0].0, w[1].0) == larga)
+        };
+        assert!(entera(&en(card.clone())));
+        // En cualquier ventana sale entera, o la última línea dice lo que cabe de ella.
+        for alto in (365..700).step_by(5) {
+            let mut app = mesa(1, Size::new(1200.0, alto as f32));
+            llega(&mut app, 100, Some(card.clone()));
+            let t = dice(&app);
+            let ultima = &t.last().unwrap().0;
+            assert_ne!(
+                entera(&app),
+                ultima.starts_with("¿El corte"),
+                "{alto}: {t:?}"
+            );
+        }
+        // La de un plan que no se ve la dice la última línea.
+        let mut muchos = card.clone();
+        muchos.plans = (1..=7)
+            .map(|n| un_plan(&format!("plan {n}"), 1, 2, None))
+            .collect();
+        muchos.plans[0] = card.plans[0].clone();
+        muchos.plans[6].stuck = nota("¿A o B?");
+        assert_eq!(dice(&en(muchos)).last().unwrap().0, "¿A o B?");
+        // Sin nota, cuál es; y una tarea sin título, su número.
+        card.plans[1].stuck = nota(" ");
+        card.plans[0].current.as_mut().unwrap().title.clear();
+        card.plans[0].next = Some(String::new());
+        let t = dice(&en(card));
+        assert!(hay(&t, "Detenida: Las propinas") && hay(&t, "Construye: T4"));
+        assert!(!t.iter().any(|(s, _)| s == "Sigue: "), "{t:?}");
+    }
+
+    #[test]
+    fn a_low_window_says_less_of_each_plan() {
+        let ve = |alto: f32| {
+            let mut app = mesa(1, Size::new(1200.0, alto));
+            llega(&mut app, 100, Some(con_detalles()));
+            let r = app.tarjeta_rect()?;
+            assert!(r.y + r.h <= alto - crate::chrome::FOOT - 10.0, "{alto}");
+            let t = dice(&app);
+            Some(
+                [
+                    "Hecha: La pantalla del QR",
+                    "Sigue: Cobrar sin conexión",
+                    "Construye: Leer el código",
+                    "T4 · 3/6",
+                ]
+                .map(|s| hay(&t, s)),
+            )
+        };
+        assert_eq!(ve(700.0), Some([true, true, true, false]));
+        assert_eq!(ve(490.0), Some([false, true, true, false]));
+        assert_eq!(ve(450.0), Some([false, true, true, false]));
+        assert_eq!(ve(420.0), Some([false, false, true, false]));
+        // Donde no cabe nada de eso, como antes.
+        assert_eq!(ve(370.0), Some([false, false, false, true]));
+        assert_eq!(ve(350.0), None);
+        // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
+        let mut card = con_detalles();
+        card.relief = el_relevo().relief;
+        let mut app = mesa(1, Size::new(1200.0, 900.0));
+        llega(&mut app, 100, Some(card));
+        assert!(hay(&dice(&app), "T4 · 3/6"));
     }
 
     #[test]
@@ -889,7 +1251,9 @@ pub(crate) mod tests {
         let fila = |plan: TaishoPlan| {
             let mut card = al_mando();
             card.plans = vec![plan];
-            let app = con(card);
+            // Tan baja que cada plan solo lleva su renglón.
+            let mut app = mesa(1, Size::new(1200.0, 300.0));
+            llega(&mut app, 100, Some(card));
             let t = dice(&app);
             let y = donde(&t, "Uno").center_y();
             let valor = t.iter().rfind(|(_, r)| (r.center_y() - y).abs() < 2.0);
@@ -986,7 +1350,7 @@ pub(crate) mod tests {
         let mut dice = |card: &TaishoCard, es: &str, en: &str| {
             for (lang, esperado) in [("es", es), ("en", en)] {
                 app.lang = lang;
-                assert_eq!(app.ultima(100, card), esperado);
+                assert_eq!(app.ultima(100, card, true), esperado);
             }
         };
         let permiso = |min| espera(BlockedKind::Permission, min);
@@ -1133,7 +1497,7 @@ pub(crate) mod tests {
             px(&pixels, VENTANA.width, r.x - 20.0, r.center_y()),
             INK
         ));
-        let x = VENTANA.width - 362.0 + 5.0;
+        let x = VENTANA.width - W - 22.0 + 5.0;
         let dentro = |y: f32| cerca(px(&pixels, VENTANA.width, x, y), ALZADO);
         assert!(dentro(54.0 + 432.0) && !dentro(54.0 + 436.0));
         // En inglés, y sin nadie más abierto.
@@ -1446,7 +1810,7 @@ pub(crate) mod tests {
         let mut ultima = |card: &TaishoCard, es: &str, en: &str| {
             for (lang, esperado) in [("es", es), ("en", en)] {
                 app.lang = lang;
-                assert_eq!(app.ultima(100, card), esperado);
+                assert_eq!(app.ultima(100, card, true), esperado);
             }
         };
         let permiso = |min| espera(BlockedKind::Permission, min);
@@ -1508,7 +1872,7 @@ pub(crate) mod tests {
         );
         // Los 259 del boceto sin sus tres renglones de 32.
         let pixels = render(app.view(), VENTANA);
-        let x = VENTANA.width - 362.0 + 5.0;
+        let x = VENTANA.width - W - 22.0 + 5.0;
         let dentro = |y: f32| cerca(px(&pixels, VENTANA.width, x, y), ALZADO);
         assert!(dentro(54.0 + 160.0) && !dentro(54.0 + 164.0));
     }
@@ -1539,22 +1903,22 @@ pub(crate) mod tests {
         app.al_volver.insert(101, volvio);
         let mut card = al_mando();
         card.plans[1].agent = Some(app.pane_ref(101));
-        assert_eq!(app.ultima(100, &card), "Corte de caja te espera.");
+        assert_eq!(app.ultima(100, &card, true), "Corte de caja te espera.");
         // Si ya espera otra cosa, o es otro agente, esa hora sí se sabe.
         let hace = "Corte de caja te espera hace 6 min.";
         card.plans[1].stuck = espera(BlockedKind::Question, 6);
-        assert_eq!(app.ultima(100, &card), hace);
+        assert_eq!(app.ultima(100, &card, true), hace);
         card.plans[1].stuck = espera(BlockedKind::Permission, 6);
         card.plans[1].agent = Some(app.pane_ref(100));
-        assert_eq!(app.ultima(100, &card), hace);
+        assert_eq!(app.ultima(100, &card, true), hace);
         // Lo mismo el taisho, por el panel donde va su tablero.
         card.plans[1].stuck = None;
         card.stuck = espera(BlockedKind::Permission, 6);
-        assert_eq!(app.ultima(101, &card), "El taisho te espera.");
+        assert_eq!(app.ultima(101, &card, true), "El taisho te espera.");
         let hace = "El taisho te espera hace 6 min.";
-        assert_eq!(app.ultima(100, &card), hace);
+        assert_eq!(app.ultima(100, &card, true), hace);
         card.stuck = espera(BlockedKind::Question, 6);
-        assert_eq!(app.ultima(101, &card), hace);
+        assert_eq!(app.ultima(101, &card, true), hace);
         // Y así lo dice el tablero de ese panel.
         card.stuck = espera(BlockedKind::Permission, 6);
         llega(&mut app, 101, Some(card));
@@ -1581,7 +1945,7 @@ pub(crate) mod tests {
         assert!(hay(&t, "8/16") && hay(&t, "8 planes · empezó hace 2 h"));
         // La última línea queda dentro, con sus 14 px y el borde.
         let ultima = donde(&t, "Nada te espera.");
-        let abajo = 54.0 + alto(7, None);
+        let abajo = 54.0 + alto(7.0 * FILA_H, None);
         assert!(
             (abajo - ultima.y - ultima.height - 15.0).abs() < 1.0,
             "{ultima:?}"
@@ -1669,7 +2033,14 @@ pub(crate) mod tests {
         assert!(ultima.starts_with("Dos renglones") && ultima.ends_with("… te espera hace 6 min."));
         card.plans[1].stuck = nota(&"palabra ".repeat(25));
         let (_, ultima) = mira(&card);
-        assert!(ultima.starts_with("palabra") && ultima.ends_with('…'));
+        assert!(ultima.starts_with("Dos renglones") && ultima.ends_with("… te espera."));
+        // Lo que dice cada plan bajo su nombre, también.
+        let mut con_todo = con_detalles();
+        let qr = &mut con_todo.plans[0];
+        qr.current.as_mut().unwrap().title = largo.into();
+        qr.next = Some(largo.into());
+        qr.last.as_mut().unwrap().title = largo.into();
+        assert_eq!(mira(&con_todo).0, 3);
         // Los de la lista del relevo, también: el libre, el elegido y el ocupado.
         card.relief = el_relevo().relief;
         for choice in &mut card.relief.as_mut().unwrap().choices {
@@ -1722,7 +2093,7 @@ pub(crate) mod tests {
             (app.drag.is_some(), app.sobre_el_plan())
         };
         // A 5 px de la orilla izquierda: ahí no llega la tarjeta del plan, que es más angosta.
-        let izq = VENTANA.width - 362.0;
+        let izq = VENTANA.width - W - 22.0;
         assert_eq!(aprieta(&mut app, izq + 5.0), (false, true));
         assert_eq!(aprieta(&mut app, izq - 5.0), (true, false));
         // Ni a la terminal.
@@ -1808,7 +2179,7 @@ pub(crate) mod tests {
 
     /// Guarda la orilla derecha de la ventana en PNG en la ruta de `TSUBA_TAISHO_PNG`, a 2x, para compararla a ojo con
     /// el boceto: `TSUBA_TAISHO_PNG=tablero.png cargo test -p tsuba paints_the_board -- --ignored`. `TSUBA_TAISHO_CASO`
-    /// elige cuál: `al-mando`, el de fábrica, `paso`, `relevo`, `pastilla`,
+    /// elige cuál: `al-mando`, el de fábrica, `detalles`, `paso`, `relevo`, `pastilla`,
     /// `pastilla-poco` o `pastilla-espera`.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
@@ -1821,6 +2192,7 @@ pub(crate) mod tests {
         let (mut card, alto) = match caso.as_str() {
             "paso" => (el_mando_paso(), 400.0),
             "relevo" => (el_relevo(), 560.0),
+            "detalles" => (con_detalles(), 600.0),
             "pastilla" => (al_mando(), 180.0),
             "pastilla-espera" => (al_mando(), 180.0),
             "pastilla-poco" => (el_relevo(), 180.0),
@@ -1850,7 +2222,7 @@ pub(crate) mod tests {
         let mut tree = Tree::new(vista.as_widget());
         let pixels = render_a(ZOOM, &Theme::Dark, &mut tree, vista, ventana);
         // La orilla derecha, con el tablero.
-        let (w, h) = (380 * ZOOM, ventana.height as u32 * ZOOM);
+        let (w, h) = (440 * ZOOM, ventana.height as u32 * ZOOM);
         let ancho = ventana.width as u32 * ZOOM;
         let orilla: Vec<u8> = pixels
             .chunks_exact(ancho as usize * 4)

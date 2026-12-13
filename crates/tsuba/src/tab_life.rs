@@ -737,7 +737,7 @@ impl App {
             _ => (None, 0),
         };
         self.panes.remove(&id);
-        let body = self.body();
+        let body = self.cuerpo();
         let tab = &mut self.tabs[t];
         let next = [Toward::Left, Toward::Up, Toward::Right, Toward::Down]
             .into_iter()
@@ -875,6 +875,7 @@ impl App {
             || self.layers.moving(self.now)
             || self.aviso_moving()
             || self.partidas_moving()
+            || self.pagina_moviendo()
             || self.ajustes.moviendo(self.now)
     }
 }
@@ -1391,8 +1392,11 @@ pub(crate) mod tests {
         assert_eq!(still.xs.len(), 3);
         let w = size.width;
         let top = app.chrome.header.y + PILL_Y;
-        let right = app.chrome.header.x + app.chrome.header.w;
-        let plate = px(&pixels, w, right - 20.0, top + PILL_H / 2.0);
+        // Hasta el botón del explorador, que va en la orilla.
+        let right = app
+            .boton_del_explorador_rect()
+            .map_or(app.chrome.header.x + app.chrome.header.w, |r| r.x);
+        let plate = px(&pixels, w, right - 4.0, top + PILL_H / 2.0);
         let differs = |(x, y, fw, fh): (f32, f32, f32, f32)| {
             (y as usize..(y + fh) as usize).any(|row| {
                 (x as usize..(x + fw) as usize)
@@ -1408,7 +1412,7 @@ pub(crate) mod tests {
         assert!(differs((still.add_x + 2.0, top + 2.0, 36.0, PILL_H - 4.0)));
         let after = still.add_x + 40.0 + 2.0;
         assert!(
-            !differs((after, top + 2.0, right - 30.0 - after, PILL_H - 4.0)),
+            !differs((after, top + 2.0, right - 4.0 - after, PILL_H - 4.0)),
             "algo se dibuja tras el `+`"
         );
     }

@@ -63,6 +63,7 @@ For Macs with Apple silicon (M1 or later).
 | Project panel | `⌘⇧G` | `Ctrl+Shift+G` |
 | Agent panel | `⌘J` | `Ctrl+Shift+J` |
 | Agent plan | `⌘⇧E` | `Ctrl+Shift+E` |
+| Browser beside the terminal | `⌘⇧B` | — |
 | Agent usage | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
 | Move the tab | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+PgUp` · `Ctrl+Shift+PgDn` |
@@ -148,7 +149,7 @@ The code's comments and the two guides in `docs/` are in Spanish.
 
 ## // Art and license
 
-The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and five from
+The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and six from
 our own images, generated with Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) lists where each one comes from.
 The typefaces are Fraunces, Space Grotesk and Space Mono, under the OFL.
 
