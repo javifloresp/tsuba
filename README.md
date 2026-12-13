@@ -152,7 +152,7 @@ The code's comments and the two guides in `docs/` are in Spanish.
 
 ## // Art and license
 
-The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and six from
+The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and eight from
 our own images, generated with Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) lists where each one comes from.
 The typefaces are Fraunces, Space Grotesk and Space Mono, under the OFL.
 
