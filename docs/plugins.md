@@ -593,7 +593,8 @@ como en `plan_card`. La `card` lleva:
 - `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
   tiene (`total` en 0: de ese plan no hay avisos); `current`, la que corre, como en `plan_card`, o `null`; `stage`, qué le hacen
   (`building`, `reviewing` o `fixing`), o `null` si está detenida; `next`, el nombre de la primera que falta, o `null`;
-  `last`, la última que terminó, como en `finished` de `plan_card`, o `null`; `updated`, cuándo cambió;
+  `last`, la última que terminó, como en `finished` de `plan_card`, o `null`; `updated`, cuándo cambió o, si ya
+  acabó, cuándo terminó;
   `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
   quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el

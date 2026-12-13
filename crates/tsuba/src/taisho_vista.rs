@@ -1,5 +1,5 @@
-//! El tablero del taisho (将), quien dirige varios planes: un renglón por plan, el contexto que le queda y qué espera de
-//! ti (boceto `tablero-taisho.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va
+//! El tablero del taisho (将), quien dirige varios planes: en qué anda cada uno, el contexto que le queda y qué espera
+//! de ti (bocetos `tablero-taisho.html` y, lo que dice de cada plan, `taisho-descriptivo.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va
 //! en el lugar de la tarjeta del plan (`plan_vista.rs`), de la que toma la cabeza, el nombre y la raya. Mientras el
 //! taisho ofrece el mando, abajo va la lista de a quién pasárselo.
 
@@ -9,7 +9,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, canvas, column, container, row, space, stack, text};
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{
-    BlockedKind, Choice, Relief, RunState, Stage, Stuck, TaishoCard, TaishoPlan, ToPlugin,
+    BlockedKind, Choice, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard, TaishoPlan, ToPlugin,
 };
 
 use crate::app::{App, Message};
@@ -39,13 +39,12 @@ const CTX_GAP: f32 = 10.0;
 /// Un plan (`.fila`), y cuántos se ven.
 const FILA_H: f32 = 32.0;
 const FILAS: usize = 6;
-/// Lo que dice bajo su nombre (`.mas`): el renglón del nombre, más junto, cada uno de los suyos, su letra, lo de abajo de
-/// todos y cuántos pueden ser.
+/// Lo que dice bajo su nombre (`.mas`): el renglón del nombre, más junto, cada uno de los suyos, su letra y lo de abajo
+/// de todos.
 const NOMBRE_H: f32 = 26.0;
 const DETALLE_H: f32 = 17.0;
 const DETALLE: f32 = 11.5;
 const DETALLE_BOTTOM: f32 = 12.0;
-const DETALLES: usize = 5;
 /// La última línea (`.resumen`): lo de arriba de su raya, lo que hay entre las dos y lo de abajo.
 const ULTIMA_TOP: f32 = 8.0;
 const ULTIMA_GAP: f32 = 12.0;
@@ -88,8 +87,19 @@ struct Forma<'a> {
     planes: Vec<(&'a TaishoPlan, Vec<Detalle>)>,
 }
 
+/// De qué habla un renglón de un plan, en el orden en que se quedan si no caben todos.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Que {
+    Espera,
+    Corre,
+    Sigue,
+    /// La última que terminó, o cuándo terminó el plan.
+    Hecha,
+}
+
 /// Un renglón bajo el nombre de un plan: lo que dice, su valor a la derecha y su color.
 struct Detalle {
+    que: Que,
     texto: String,
     valor: String,
     color: Color,
@@ -147,12 +157,12 @@ impl App {
             *detalles = self.detalles(plan);
         }
         // En una ventana baja, cada plan dice menos: primero se va lo que ya hizo.
-        for n in (0..DETALLES).rev() {
+        for hasta in [Some(Que::Sigue), Some(Que::Corre), Some(Que::Espera), None] {
             if forma.size().height <= libre.height {
                 break;
             }
             for (_, detalles) in &mut forma.planes {
-                detalles.truncate(n);
+                detalles.retain(|d| Some(d.que) <= hasta);
             }
         }
         Some(forma)
@@ -163,19 +173,31 @@ impl App {
         let (hora, lang) = (self.hora, self.lang);
         let hace = |since| desde(since, hora, lang);
         let tarea = |clave, title: &str| t(lang, clave).replace("{tarea}", &field_text(title));
+        let nombre = |tarea: &PlanTask| match &*tarea.title {
+            "" => format!("T{}", tarea.n),
+            title => title.to_owned(),
+        };
         let mut v = Vec::new();
-        let mut dice = |texto, valor, color| {
+        let mut dice = |que, texto, valor, color| {
             v.push(Detalle {
+                que,
                 texto,
                 valor,
                 color,
             });
         };
         match &plan.stuck {
-            Some(Stuck::Note { text }) => {
+            Some(Stuck::Note { text }) if !text.trim().is_empty() => {
                 let advance = self.ui_advance * DETALLE / UI_SIZE;
-                for renglon in partido(&field_text(text), advance, ROOM - CHECK - GAP) {
-                    dice(renglon, String::new(), look::ambar());
+                for renglon in partido(&field_text(text), advance, cabe(0.0)) {
+                    dice(Que::Espera, renglon, String::new(), look::ambar());
+                }
+            }
+            // Sin nota, al menos cuál es.
+            Some(Stuck::Note { .. }) => {
+                if let Some(actual) = &plan.current {
+                    let cual = tarea("detenida", &nombre(actual));
+                    dice(Que::Espera, cual, String::new(), look::ambar());
                 }
             }
             Some(Stuck::Waiting { kind, since }) => {
@@ -190,7 +212,7 @@ impl App {
                 } else {
                     hace(*since)
                 };
-                dice(t(lang, clave).to_owned(), valor, look::ambar());
+                dice(Que::Espera, t(lang, clave).to_owned(), valor, look::ambar());
             }
             None => {}
         }
@@ -201,20 +223,35 @@ impl App {
                 Stage::Fixing => "corrige",
             };
             let va = actual.started.map_or_else(String::new, hace);
-            dice(tarea(clave, &actual.title), va, look::suave());
+            dice(Que::Corre, tarea(clave, &nombre(actual)), va, look::suave());
         }
-        if let Some(sigue) = &plan.next {
-            dice(tarea("sigue", sigue), String::new(), look::apagado());
+        if let Some(sigue) = plan.next.as_ref().filter(|s| !s.is_empty()) {
+            dice(
+                Que::Sigue,
+                tarea("sigue", sigue),
+                String::new(),
+                look::apagado(),
+            );
         }
         if listo(plan) {
             let hace = hace_en("hace", "ahora", &hace(plan.updated), lang);
-            dice(t(lang, "termino").to_owned(), hace, look::apagado());
-        } else if let Some(hecha) = &plan.last {
+            dice(
+                Que::Hecha,
+                t(lang, "termino").to_owned(),
+                hace,
+                look::apagado(),
+            );
+        } else if let Some(hecha) = plan.last.as_ref().filter(|h| !h.title.is_empty()) {
             let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let tardo = hecha
                 .secs
                 .map_or_else(String::new, |s| hace(ahora.saturating_sub(s.max(60))));
-            dice(tarea("hecha", &hecha.title), tardo, look::apagado());
+            dice(
+                Que::Hecha,
+                tarea("hecha", &hecha.title),
+                tardo,
+                look::apagado(),
+            );
         }
         v
     }
@@ -291,7 +328,10 @@ impl App {
             contexto(card.ctx, advance, lang),
         ];
         // Con la nota ya bajo su plan, la última línea no la repite.
-        let nota_a_la_vista = planes.iter().any(|(_, detalles)| !detalles.is_empty());
+        let nota_a_la_vista = planes.iter().any(|(plan, detalles)| {
+            matches!(plan.stuck, Some(Stuck::Note { .. }))
+                && detalles.iter().any(|d| d.que == Que::Espera)
+        });
         for (plan, detalles) in &planes {
             c = c.push(fila(plan, detalles, advance, lang));
         }
@@ -607,22 +647,28 @@ fn fila<'a>(
     .into()
 }
 
+/// Lo que le queda a un renglón bajo el nombre de un plan, con un valor de `valor` px a la derecha.
+fn cabe(valor: f32) -> f32 {
+    let junto = if valor > 0.0 { valor + 2.0 * GAP } else { 0.0 };
+    ROOM - CHECK - GAP - junto
+}
+
 /// Un renglón bajo el nombre de un plan, alineado con él.
 fn detalle<'a>(d: &Detalle, advance: f32) -> Element<'a, Message> {
     let advance = advance * DETALLE / UI_SIZE;
     let w = text_width(cells(&d.valor), advance);
-    let texto = cortar(&d.texto, advance, ROOM - CHECK - 2.0 * GAP - w);
+    let texto = cortar(&d.texto, advance, cabe(w));
     let letra =
         |s: String, color| con_halo_fuerte(s, UI_FONT, DETALLE, DETALLE_H, color, look::alzado());
-    row![
-        space().width(CHECK),
-        letra(texto, d.color),
-        space::horizontal(),
-    ]
-    .push((!d.valor.is_empty()).then(|| letra(d.valor.clone(), d.color)))
-    .spacing(GAP)
-    .height(DETALLE_H)
-    .into()
+    let mut fila = row![space().width(CHECK), letra(texto, d.color)]
+        .spacing(GAP)
+        .height(DETALLE_H);
+    if !d.valor.is_empty() {
+        fila = fila
+            .push(space::horizontal())
+            .push(letra(d.valor.clone(), d.color));
+    }
+    fila.into()
 }
 
 /// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, la raya y su valor.
@@ -775,7 +821,7 @@ fn tinta_encima() -> Color {
 pub(crate) mod tests {
     use iced::advanced::widget::Tree;
     use iced::{Theme, mouse};
-    use tsuba_plugin::{FromPlugin, PlanDone, PlanTask};
+    use tsuba_plugin::{FromPlugin, PlanDone};
 
     use super::*;
     use crate::bindings::Action;
@@ -1128,11 +1174,42 @@ pub(crate) mod tests {
         let t = dice(&app);
         assert!(hay(&t, "Te pide un permiso") && hay(&t, "Corrige: Las propinas"));
         assert!(en_ambar(&app, "Te pide un permiso"));
-        // Una pregunta larga va en dos renglones.
-        card.plans[1].stuck =
-            nota("¿El corte lleva las propinas de la noche anterior o solo las del turno?");
+        // Una pregunta larga va entera, en dos renglones.
+        let larga = "¿El corte lleva las propinas de la noche pasadas o solo las del turno?";
+        card.plans[1].stuck = nota(larga);
+        let entera = |app: &App| {
+            let t = dice(app);
+            t.windows(2)
+                .any(|w| format!("{} {}", w[0].0, w[1].0) == larga)
+        };
+        assert!(entera(&en(card.clone())));
+        // En cualquier ventana sale entera, o la última línea dice lo que cabe de ella.
+        for alto in (365..700).step_by(5) {
+            let mut app = mesa(1, Size::new(1200.0, alto as f32));
+            llega(&mut app, 100, Some(card.clone()));
+            let t = dice(&app);
+            let ultima = &t.last().unwrap().0;
+            assert_ne!(
+                entera(&app),
+                ultima.starts_with("¿El corte"),
+                "{alto}: {t:?}"
+            );
+        }
+        // La de un plan que no se ve la dice la última línea.
+        let mut muchos = card.clone();
+        muchos.plans = (1..=7)
+            .map(|n| un_plan(&format!("plan {n}"), 1, 2, None))
+            .collect();
+        muchos.plans[0] = card.plans[0].clone();
+        muchos.plans[6].stuck = nota("¿A o B?");
+        assert_eq!(dice(&en(muchos)).last().unwrap().0, "¿A o B?");
+        // Sin nota, cuál es; y una tarea sin título, su número.
+        card.plans[1].stuck = nota(" ");
+        card.plans[0].current.as_mut().unwrap().title.clear();
+        card.plans[0].next = Some(String::new());
         let t = dice(&en(card));
-        assert!(hay(&t, "¿El corte lleva las propinas de la noche"), "{t:?}");
+        assert!(hay(&t, "Detenida: Las propinas") && hay(&t, "Construye: T4"));
+        assert!(!t.iter().any(|(s, _)| s == "Sigue: "), "{t:?}");
     }
 
     #[test]
@@ -1155,9 +1232,10 @@ pub(crate) mod tests {
         };
         assert_eq!(ve(700.0), Some([true, true, true, false]));
         assert_eq!(ve(490.0), Some([false, true, true, false]));
-        assert_eq!(ve(450.0), Some([false, false, true, false]));
+        assert_eq!(ve(450.0), Some([false, true, true, false]));
         // Donde no cabe nada de eso, como antes.
-        assert_eq!(ve(420.0), Some([false, false, false, true]));
+        assert_eq!(ve(420.0), Some([false, false, true, false]));
+        assert_eq!(ve(370.0), Some([false, false, false, true]));
         assert_eq!(ve(350.0), None);
         // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
         let mut card = con_detalles();

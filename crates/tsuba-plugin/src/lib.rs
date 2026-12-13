@@ -356,7 +356,7 @@ pub struct TaishoPlan {
     /// La última que terminó.
     #[serde(default)]
     pub last: Option<PlanDone>,
-    /// Cuándo cambió por última vez.
+    /// Cuándo cambió por última vez o, si ya acabó, cuándo terminó.
     pub updated: u64,
     /// El panel de su agente: ahí va el clic.
     #[serde(default)]

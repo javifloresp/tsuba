@@ -301,7 +301,15 @@ fn renglones(
                 .filter(|t| t.state == Estado::Approved)
                 .max_by_key(|t| t.finished)
                 .map(PlanDone::from),
-            updated: epoca(p.updated),
+            // El archivo puede llevar otros planes, que lo cambian aunque este ya acabara.
+            updated: epoca(
+                p.tasks
+                    .iter()
+                    .filter_map(|t| t.finished)
+                    .max()
+                    .filter(|_| !p.sigue())
+                    .unwrap_or(p.updated),
+            ),
             agent: agente.cloned(),
             // Lo que espera quien manda va una vez, en la tarjeta: en sus planes solo queda la nota.
             stuck: p.stuck(agente.filter(|a| *a != pane), panes),
@@ -805,12 +813,13 @@ mod tests {
             let t = mesa.tableros(&[m], &[p]).remove("1-1").unwrap();
             let p = t.plans[0].clone();
             let last = p.last.map(|l| (l.title, l.secs));
-            (p.current.map(|c| c.n), p.stage, p.next, last)
+            let cambio = p.updated;
+            ((p.current.map(|c| c.n), p.stage, p.next, last), cambio)
         };
         use Estado::{Approved, Blocked, Fixing, Pending, Reviewing};
         let t = |n: u32| format!("tarea {n}");
         assert_eq!(
-            dice(&[Approved, Approved, Reviewing, Pending, Pending]),
+            dice(&[Approved, Approved, Reviewing, Pending, Pending]).0,
             (
                 Some(3),
                 Some(Stage::Reviewing),
@@ -819,15 +828,16 @@ mod tests {
             )
         );
         assert_eq!(
-            dice(&[Pending, Fixing]),
+            dice(&[Pending, Fixing]).0,
             (Some(2), Some(Stage::Fixing), Some(t(1)), None)
         );
         // La detenida la cuenta su nota.
-        assert_eq!(dice(&[Pending, Blocked]), (Some(2), None, Some(t(1)), None));
-        assert_eq!(
-            dice(&[Approved]),
-            (None, None, None, Some((t(1), Some(300))))
-        );
+        let (detenida, cambio) = dice(&[Pending, Blocked]);
+        assert_eq!(detenida, (Some(2), None, Some(t(1)), None));
+        assert_eq!(cambio, 600);
+        // Uno que acabó dice cuándo terminó, aunque su archivo cambiara después.
+        let acabo = (None, None, None, Some((t(1), Some(300))));
+        assert_eq!(dice(&[Approved]), (acabo, 400));
     }
 
     #[test]

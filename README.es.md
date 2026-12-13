@@ -146,7 +146,7 @@ para Hyprland están en [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
 
 ## // Arte y licencia
 
-El código es [MIT](LICENSE). Siete grabados salen de obras de dominio público del Metropolitan Museum of Art y cinco de
+El código es [MIT](LICENSE). Siete grabados salen de obras de dominio público del Metropolitan Museum of Art y seis de
 imágenes propias, generadas con Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) dice de dónde viene cada uno.
 Las letras son Fraunces, Space Grotesk y Space Mono, con licencia OFL.
 

@@ -300,6 +300,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("construye", "Construye: {tarea}", "Building: {tarea}"),
     ("en-revision", "En revisión: {tarea}", "In review: {tarea}"),
     ("corrige", "Corrige: {tarea}", "Fixing: {tarea}"),
+    ("detenida", "Detenida: {tarea}", "Blocked: {tarea}"),
     ("sigue", "Sigue: {tarea}", "Next: {tarea}"),
     ("hecha", "Hecha: {tarea}", "Last done: {tarea}"),
     ("termino", "Terminó", "Finished"),
