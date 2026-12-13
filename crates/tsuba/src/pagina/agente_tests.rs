@@ -446,6 +446,49 @@ fn the_socket_always_answers() {
     );
 }
 
+/// Un pedido que no cabe o que llega a medias también se contesta, y sin hacer esperar al comando, que primero escribe todo
+/// y después lee (`tsuba-agentes pagina`).
+#[test]
+fn the_socket_answers_a_broken_request_at_once() {
+    use std::net::Shutdown;
+
+    let pregunta = |manda: &[u8], cierra: bool| -> (Respuesta, Duration) {
+        // Por un socket con su nombre, como el de la app: un par no cierra igual.
+        let sock = std::env::temp_dir().join(format!("tsuba-roto-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let oye = UnixListener::bind(&sock).unwrap();
+        let mut yo = UnixStream::connect(&sock).unwrap();
+        let (conexion, _) = oye.accept().unwrap();
+        let _ = std::fs::remove_file(&sock);
+        let (tx, _rx) = unbounded();
+        let empieza = Instant::now();
+        let hilo = std::thread::spawn(move || atender(conexion, &tx, Duration::from_secs(5)));
+        let _ = yo.write_all(manda);
+        if cierra {
+            let _ = yo.shutdown(Shutdown::Write);
+        }
+        // Con lo mismo que lee el comando.
+        let dio = read_line(&mut yo, usize::MAX, Instant::now() + Duration::from_secs(5));
+        let dio = String::from_utf8(dio.unwrap_or_default()).unwrap();
+        let tardo = empieza.elapsed();
+        drop(yo);
+        hilo.join().unwrap();
+        let dio = serde_json::from_str(&dio).unwrap_or_else(|_| panic!("no contestó: {dio:?}"));
+        (dio, tardo)
+    };
+    let (dio, tardo) = pregunta(&vec![b'a'; MAX_PEDIDO * 4], false);
+    assert!(matches!(dio, Respuesta::No { .. }), "no cabe");
+    assert!(tardo < Duration::from_secs(1), "no cabe: {tardo:?}");
+    let medio = br#"{"pane":"1-1","#;
+    let (dio, tardo) = pregunta(medio, true);
+    assert!(matches!(dio, Respuesta::No { .. }), "se cortó");
+    assert!(tardo < Duration::from_secs(1), "se cortó: {tardo:?}");
+    // Sin cerrar, a lo más lo que se espera un pedido.
+    let (dio, tardo) = pregunta(medio, false);
+    assert!(matches!(dio, Respuesta::No { .. }), "a medias");
+    assert!(tardo < PIDE + Duration::from_secs(1), "a medias: {tardo:?}");
+}
+
 #[test]
 fn the_permission_knows_whose_page_it_is() {
     let mut p = Permiso::default();

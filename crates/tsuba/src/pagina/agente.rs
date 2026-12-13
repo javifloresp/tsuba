@@ -101,28 +101,53 @@ fn escuchar(oye: &UnixListener, tx: &UnboundedSender<(Pedido, Contesta)>) {
     }
 }
 
-/// Un pedido, en su hilo: aunque la app o la página no contesten, aquí se contesta a tiempo.
+/// Un pedido, en su hilo: aunque la app o la página no contesten, aquí se contesta a tiempo. Uno que no cabe o que llega a
+/// medias también: el comando no se queda esperando.
 fn atender(mut conexion: UnixStream, tx: &UnboundedSender<(Pedido, Contesta)>, espera: Duration) {
-    let Some(linea) = read_line(&mut conexion, MAX_PEDIDO, Instant::now() + PIDE) else {
-        return;
-    };
+    let linea = read_line(&mut conexion, MAX_PEDIDO, Instant::now() + PIDE);
     let lang = crate::idioma::del_sistema();
     let no = |clave| Respuesta::No {
         por: t(lang, clave).to_owned(),
     };
-    let respuesta = match serde_json::from_slice(&linea) {
-        Ok(pedido) => {
+    let roto = linea.is_none();
+    let respuesta = match linea.map(|l| serde_json::from_slice(&l)) {
+        None => no("agente-pedido-roto"),
+        Some(Ok(pedido)) => {
             let (contesta, rx) = Contesta::nueva();
             let _ = tx.unbounded_send((pedido, contesta));
             rx.recv_timeout(espera)
                 .unwrap_or_else(|_| no("agente-no-contesta"))
         }
-        Err(_) => no("agente-otra-version"),
+        Some(Err(_)) => no("agente-otra-version"),
     };
     let mut linea = serde_json::to_vec(&respuesta).unwrap_or_default();
     linea.push(b'\n');
     let _ = conexion.set_write_timeout(Some(PIDE));
     let _ = conexion.write_all(&linea);
+    if roto {
+        tirar_lo_que_falta(&mut conexion);
+    }
+}
+
+/// Lee sin guardar lo que el comando siga mandando, hasta que termine o pase `PIDE`. Si la app cerrara con eso sin leer, el
+/// comando no podría leer la respuesta: el sistema le diría que la conexión se cortó.
+fn tirar_lo_que_falta(conexion: &mut UnixStream) {
+    use std::io::Read;
+
+    let _ = conexion.shutdown(std::net::Shutdown::Write);
+    let fin = Instant::now() + PIDE;
+    let mut tira = [0; 4096];
+    while let Some(falta) = fin.checked_duration_since(Instant::now()) {
+        if falta.is_zero() || conexion.set_read_timeout(Some(falta)).is_err() {
+            return;
+        }
+        match conexion.read(&mut tira) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// Lo que pide abrir un agente: una dirección con su esquema, un servidor de esta Mac, o un archivo, de `desde` si es

@@ -277,6 +277,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Tsuba did not answer in time. Try again.",
     ),
     (
+        "agente-pedido-roto",
+        "El pedido llegó incompleto o es demasiado largo. Vuelve a intentarlo con una ruta más corta.",
+        "The request arrived incomplete or is too long. Try again with a shorter path.",
+    ),
+    (
         "agente-otra-version",
         "No entendí el pedido: el comando es de otra versión de Tsuba. Copia el de la app a ~/.local/bin.",
         "The request was not understood: the command is from another version of Tsuba. Copy the app's one to ~/.local/bin.",
