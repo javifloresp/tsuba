@@ -509,6 +509,10 @@ fn an_agent_can_only_open_files_and_addresses() {
     for mal in [".git-credentials", "llave.html"] {
         assert_eq!(abre(mal), Err("agente-solo-paginas"), "{mal}");
     }
+    // Un enlace duro se llama como quiera y es el mismo archivo.
+    std::fs::write(dir.join("secreto"), "la llave").unwrap();
+    std::fs::hard_link(dir.join("secreto"), dir.join("duro.html")).unwrap();
+    assert_eq!(abre("duro.html"), Err("agente-enlace-duro"));
     assert_eq!(
         abre("no.html"),
         Err("agente-no-existe"),
@@ -529,6 +533,44 @@ fn an_agent_can_only_open_files_and_addresses() {
     ] {
         assert_eq!(abre(mal), Err("agente-esquema"), "{mal}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo que se lee es lo que se revisó: cambiar el enlace mientras tanto no deja leer otro archivo.
+#[test]
+fn a_page_is_checked_and_read_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = scratch("una-vez");
+    std::fs::write(dir.join("bueno.html"), "<p>bueno").unwrap();
+    std::fs::write(dir.join("secreto"), "la llave").unwrap();
+    std::os::unix::fs::symlink(dir.join("bueno.html"), dir.join("x.html")).unwrap();
+    // La casa es su carpeta: sale suelto, y lo lee la app.
+    let casa = dir.clone();
+    let para = Arc::new(AtomicBool::new(false));
+    let cambia = {
+        let (dir, para) = (dir.clone(), Arc::clone(&para));
+        std::thread::spawn(move || {
+            let mut a = true;
+            while !para.load(Ordering::Relaxed) {
+                let destino = if a { "secreto" } else { "bueno.html" };
+                let _ = std::os::unix::fs::symlink(dir.join(destino), dir.join("y.html"));
+                let _ = std::fs::rename(dir.join("y.html"), dir.join("x.html"));
+                a = !a;
+            }
+        })
+    };
+    let fin = Instant::now() + Duration::from_secs(4);
+    let mut leyo = 0;
+    while Instant::now() < fin {
+        if let Ok(Destino::Suelto { dice, .. }) = que_abrir("x.html", &dir, Some(&casa)) {
+            assert_ne!(&*dice, b"la llave", "leyó el secreto");
+            leyo += 1;
+        }
+    }
+    para.store(true, Ordering::Relaxed);
+    cambia.join().unwrap();
+    assert!(leyo > 0, "nunca abrió la buena");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

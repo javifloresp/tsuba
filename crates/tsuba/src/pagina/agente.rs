@@ -22,7 +22,7 @@ use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use tsuba_plugin::pagina::{CONTESTA, MAX_PEDIDO, Pedido, Que, Respuesta, SOCK};
 use tsuba_plugin::socket::{bind, read_line};
 
-use super::destino::{Destino, Mira, Visto, de_archivo, es_de_aqui};
+use super::destino::{Destino, Mira, Visto, es_de_aqui, lectura};
 use super::nativa::{Web, una_forma};
 use super::{Aviso, Pagina, es_html};
 use crate::app::{App, Message};
@@ -168,12 +168,8 @@ fn que_abrir(que: &str, desde: &Path, home: Option<&Path>) -> Result<Destino, &'
     if ruta.is_dir() {
         return Err("agente-carpeta");
     }
-    // Solo páginas, y por lo que de verdad son: un enlace llamado `x.html` puede llevar a cualquier archivo.
-    if ruta.is_file() && !ruta.canonicalize().is_ok_and(|real| es_html(&real)) {
-        return Err("agente-solo-paginas");
-    }
-    if let Some(destino) = de_archivo(&ruta, home) {
-        return Ok(destino);
+    if ruta.is_file() {
+        return pagina_del_agente(&ruta, home);
     }
     // Después del archivo, que pudo llamarse así.
     let local = format!("http://{que}");
@@ -190,6 +186,50 @@ fn que_abrir(que: &str, desde: &Path, home: Option<&Path>) -> Result<Destino, &'
         "agente-esquema"
     } else {
         "agente-no-existe"
+    })
+}
+
+/// La página que pide abrir un agente, resuelta una sola vez: un enlace simbólico llamado `x.html` puede llevar a cualquier
+/// archivo, y cambiarse en cualquier momento. Se mira el nombre del archivo al que lleva, y se abre ese, sin seguir otro
+/// enlace; uno con más de un nombre en el disco (un enlace duro) no se abre, porque cualquiera de ellos puede ser el de un
+/// secreto. Un boceto suelto se lee de lo que se abrió, y es lo que se revisó. Uno con carpeta lo vuelve a leer WebKit por
+/// su ruta, igual que lo demás de ella: eso no se revisa (`docs/plugins.md`).
+fn pagina_del_agente(ruta: &Path, home: Option<&Path>) -> Result<Destino, &'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let real = ruta.canonicalize().map_err(|_| "agente-no-existe")?;
+    if !es_html(&real) {
+        return Err("agente-solo-paginas");
+    }
+    let mut abierto = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&real)
+        .map_err(|_| "agente-no-existe")?;
+    let datos = abierto.metadata().map_err(|_| "agente-no-existe")?;
+    if !datos.is_file() {
+        return Err("agente-no-existe");
+    }
+    if datos.nlink() > 1 {
+        return Err("agente-enlace-duro");
+    }
+    let home = home.and_then(|h| h.canonicalize().ok());
+    Ok(match lectura(&real, home.as_deref()) {
+        Some(carpeta) => Destino::Archivo {
+            carpeta: carpeta.to_owned(),
+            archivo: real,
+        },
+        None => {
+            let mut dice = Vec::new();
+            abierto
+                .read_to_end(&mut dice)
+                .map_err(|_| "agente-no-existe")?;
+            Destino::Suelto {
+                dice: dice.into(),
+                archivo: real,
+            }
+        }
     })
 }
 

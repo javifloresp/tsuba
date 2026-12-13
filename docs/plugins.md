@@ -782,9 +782,16 @@ tsuba-agentes pagina consola
   (`tsuba_plugin::pagina`). Siempre contesta, a lo más en 10 s.
 - **En qué pestaña:** la del panel que dice `TSUBA_PANE`. Es una variable: evita errores, no es un muro. Lo que cuida a la
   persona es lo que sigue, que no depende de ella.
-- **Qué abre:** una página, un archivo `.html` o `.htm` (por lo que es de verdad, no por cómo se llama un enlace), desde la
-  carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta Mac (`localhost:3000`) van sin
-  esquema. Lo que la página cargue de su carpeta, sí. Ningún otro archivo, ni `javascript:`, `data:`, `file:` u otras apps.
+- **Qué abre:** una página, desde la carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta
+  Mac (`localhost:3000`) van sin esquema. Ningún otro archivo, ni `javascript:`, `data:`, `file:` u otras apps. Una página
+  es un archivo cuyo nombre termina en `.html` o `.htm`, mirado una sola vez: si es un enlace simbólico, el del archivo al
+  que lleva, que se abre sin seguir otro enlace; y con un solo nombre en el disco, porque un enlace duro puede llamarse como
+  quiera. Solo se mira el nombre, no lo que dice. Hasta ahí llega:
+  - Un boceto suelto (el que está en la carpeta de la casa, que la página no puede leer) lo lee la app del mismo archivo
+    que revisó.
+  - Uno con carpeta lo vuelve a leer WebKit por su ruta, y la página lee su carpeta entera: lo que cargue de ahí no se
+    revisa. Un enlace duro ahí dentro a un archivo de fuera se puede ver, y cambiar el archivo justo después de revisarlo
+    tampoco se impide: un boceto con carpeta es tan seguro como lo que hay en ella.
 - **No interrumpe:** no cambia de pestaña, y la página no le quita las teclas a la terminal: ni al abrirse ni con
   `autofocus` o `focus()`. Solo las toma con un clic de la persona en ella, o si Tsuba se las da. Si la persona tiene el
   foco en esa página, escribe en su dirección o lee en ella un sitio que abrió ella, contesta que está ocupada y no abre

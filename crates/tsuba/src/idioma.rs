@@ -252,6 +252,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Only pages can be opened: .html or .htm files. Put whatever else it uses (CSS, images, JS) in its folder.",
     ),
     (
+        "agente-enlace-duro",
+        "Ese archivo tiene más de un nombre en el disco (un enlace duro), y no lo abro. Abre una copia.",
+        "That file has more than one name on disk (a hard link), so it was not opened. Open a copy.",
+    ),
+    (
         "agente-esquema",
         "Solo se abren archivos y direcciones http o https. Si es un archivo, da su ruta.",
         "Only files and http or https addresses can be opened. If it is a file, give its path.",

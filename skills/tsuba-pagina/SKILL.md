@@ -38,8 +38,8 @@ tsuba-agentes pagina consola                  # lo que escribió en su consola, 
 - **Lo que Tsuba no nota:** que la persona entre a una cuenta sin teclear (un código QR, una llave de acceso) en un sitio
   que abriste tú, y lo que haga en `localhost`, que siempre cuenta como de esta Mac. No le pidas que entre a nada en lo que
   abriste, y si ves algo suyo, no lo leas ni lo copies.
-- **Solo abre páginas:** archivos `.html` o `.htm`, o direcciones. Lo que use la página (CSS, imágenes, JS) va en su
-  carpeta.
+- **Solo abre páginas:** archivos `.html` o `.htm` con un solo nombre en el disco (sin enlaces duros), o direcciones. Lo
+  que use la página (CSS, imágenes, JS) va en su carpeta.
 - **Si la persona escondió el explorador,** no lo vuelve a sacar que abras lo mismo. Déjalo así.
 - **Los sitios de fuera se abren sin la sesión de nadie:** si uno pide entrar con una cuenta, no lo vas a ver por dentro.
 - **En Linux** solo abre el navegador; `captura`, `texto` y `consola` dicen que ahí no se puede.
