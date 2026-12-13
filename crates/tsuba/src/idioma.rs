@@ -113,6 +113,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("ir-a-la", "Ir a la 1–9", "Go to 1–9"),
     ("siguiente", "Siguiente", "Next"),
     ("anterior", "Anterior", "Previous"),
+    ("mover-antes", "Mover antes", "Move earlier"),
+    ("mover-despues", "Mover después", "Move later"),
     ("cerrar-el-panel", "Cerrar el panel", "Close the pane"),
     (
         "dividir-a-la-derecha",
@@ -154,6 +156,16 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("menu-ventana", "Ventana", "Window"),
     ("menu-siguiente", "Pestaña siguiente", "Next Tab"),
     ("menu-anterior", "Pestaña anterior", "Previous Tab"),
+    (
+        "menu-mover-antes",
+        "Mover la pestaña antes",
+        "Move Tab Earlier",
+    ),
+    (
+        "menu-mover-despues",
+        "Mover la pestaña después",
+        "Move Tab Later",
+    ),
     ("menu-zoom", "Zoom al panel", "Zoom the Pane"),
     ("menu-ayuda", "Ayuda", "Help"),
     ("menu-atajos", "Todos los atajos", "All Shortcuts"),

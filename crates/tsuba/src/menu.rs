@@ -8,7 +8,7 @@
 use iced::Task;
 
 use crate::app::{App, Message};
-use crate::bindings::Action;
+use crate::bindings::{Action, Lado};
 use crate::layout::Dir;
 
 /// Lo que hace un renglón.
@@ -70,6 +70,8 @@ pub const MENUS: [(&str, &[Renglon]); 5] = [
         &[
             hace("menu-siguiente", Action::NextTab),
             hace("menu-anterior", Action::PrevTab),
+            hace("menu-mover-antes", Action::MoverPestana(Lado::Antes)),
+            hace("menu-mover-despues", Action::MoverPestana(Lado::Despues)),
             hace("nombrar-la-pestana", Action::RenameTab),
             None,
             hace("menu-zoom", Action::Zoom),
@@ -101,6 +103,9 @@ fn tecla(atajo: &str) -> Option<(&str, bool, bool, bool, bool)> {
     let letra = match letra {
         "Enter" => "\r",
         "Tab" => "\t",
+        // `NSLeftArrowFunctionKey` y `NSRightArrowFunctionKey`.
+        "←" => "\u{f702}",
+        "→" => "\u{f703}",
         l => l,
     };
     Some((letra, con("Cmd"), con("Ctrl"), con("Alt"), con("Shift")))

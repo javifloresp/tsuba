@@ -12,7 +12,7 @@ use objc2::{ClassType, DeclaredClass, declare_class};
 use tsuba_term::{Cmd, KeyInput, Mods, MouseAction, MouseInput, WheelInput};
 
 use crate::app::{App, Message};
-use crate::bindings::{Action, Os, Resolved};
+use crate::bindings::{Action, Lado, Os, Resolved};
 use crate::chrome::Chrome;
 use crate::dividers::grabs;
 use crate::frame::{Grab, Zone, zone_at};
@@ -92,6 +92,8 @@ impl App {
                 {
                     Resolved::PassThrough if kept || from_field => {}
                     Resolved::Action(action) if (kept || from_field) && action.on_pane() => {}
+                    // En un campo, ⌘⇧ y una flecha eligen el texto.
+                    Resolved::Action(Action::MoverPestana(_)) if from_field => {}
                     Resolved::PassThrough => {
                         if let (Some(id), Some(input)) = (self.focused, key_input(ev)) {
                             self.pressed.insert(*physical_key, id);
@@ -133,6 +135,7 @@ impl App {
                     self.select_tab((r + step) % n);
                 }
             }
+            Action::MoverPestana(lado) => self.mover_pestana(lado),
             Action::Split(dir) => self.split(dir),
             Action::Focus(toward) => {
                 let body = self.body();
@@ -589,6 +592,8 @@ pub fn shortcut(os: Os, action: Action) -> &'static str {
         }
         Action::NextTab => ("Ctrl+Tab", "Ctrl+Tab"),
         Action::PrevTab => ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
+        Action::MoverPestana(Lado::Antes) => ("Cmd+Shift+←", "Ctrl+Shift+PgUp"),
+        Action::MoverPestana(Lado::Despues) => ("Cmd+Shift+→", "Ctrl+Shift+PgDn"),
         Action::Split(Dir::Right) => ("Alt+Enter", "Alt+Enter"),
         Action::Split(Dir::Down) => ("Alt+Shift+Enter", "Alt+Shift+Enter"),
         Action::Focus(Toward::Left) => ("Alt+H", "Alt+H"),
