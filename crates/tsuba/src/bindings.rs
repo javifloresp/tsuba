@@ -12,12 +12,22 @@ pub enum Os {
     Linux,
 }
 
+/// A qué lado de la fila se mueve una pestaña.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lado {
+    Antes,
+    Despues,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewTab,
     GoToTab(u8),
     NextTab,
     PrevTab,
+    /// La pestaña activa cambia de lugar con la de ese lado: Cmd+Shift y la flecha en la Mac, Ctrl+Shift+RePág y AvPág en
+    /// Linux, donde las flechas así son de los programas.
+    MoverPestana(Lado),
     Split(Dir),
     Focus(Toward),
     Zoom,
@@ -72,6 +82,7 @@ impl Action {
             | Action::GoToTab(_)
             | Action::NextTab
             | Action::PrevTab
+            | Action::MoverPestana(_)
             | Action::Split(_)
             | Action::Focus(_)
             | Action::Zoom
@@ -254,6 +265,12 @@ fn lookup(os: Os, mods: u8, key: Pressed) -> Option<Bound> {
         (_, CTRL_SHIFT, N(Named::Tab)) | (_, ALT, Char('p')) | (Mac, CMD_SHIFT, Char('[')) => {
             Action::PrevTab
         }
+        (Mac, CMD_SHIFT, N(Named::ArrowLeft)) | (Linux, CTRL_SHIFT, N(Named::PageUp)) => {
+            Action::MoverPestana(Lado::Antes)
+        }
+        (Mac, CMD_SHIFT, N(Named::ArrowRight)) | (Linux, CTRL_SHIFT, N(Named::PageDown)) => {
+            Action::MoverPestana(Lado::Despues)
+        }
         (_, ALT, N(Named::Enter)) => Action::Split(Dir::Right),
         (_, ALT_SHIFT, N(Named::Enter)) => Action::Split(Dir::Down),
         (_, ALT, Char(c @ ('h' | 'j' | 'k' | 'l'))) => Action::Focus(toward(c)),
@@ -340,6 +357,12 @@ pub fn tabla(os: Os) -> Vec<Atajo> {
         ),
         atajo("pestanas", "siguiente", Action::NextTab),
         atajo("pestanas", "anterior", Action::PrevTab),
+        atajo("pestanas", "mover-antes", Action::MoverPestana(Lado::Antes)),
+        atajo(
+            "pestanas",
+            "mover-despues",
+            Action::MoverPestana(Lado::Despues),
+        ),
         atajo("pestanas", "cerrar-el-panel", Action::ClosePane),
         atajo("paneles", "dividir-a-la-derecha", Action::Split(Dir::Right)),
         atajo("paneles", "dividir-abajo", Action::Split(Dir::Down)),
@@ -750,6 +773,8 @@ mod tests {
         Action::GoToTab(_) => [Action::GoToTab(1), Action::GoToTab(5), Action::GoToTab(9)],
         Action::NextTab => [Action::NextTab],
         Action::PrevTab => [Action::PrevTab],
+        Action::MoverPestana(Lado::Antes) => [Action::MoverPestana(Lado::Antes)],
+        Action::MoverPestana(Lado::Despues) => [Action::MoverPestana(Lado::Despues)],
         Action::Split(Dir::Right) => [Action::Split(Dir::Right)],
         Action::Split(Dir::Down) => [Action::Split(Dir::Down)],
         Action::Focus(Toward::Left) => [Action::Focus(Toward::Left)],

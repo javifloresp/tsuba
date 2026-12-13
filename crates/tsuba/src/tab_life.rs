@@ -16,6 +16,7 @@ use tsuba_term::CommandSpec;
 use crate::acomodo::{NodoGuardado, prune};
 use crate::agente_dibujo::Agente;
 use crate::app::{App, Message};
+use crate::bindings::Lado;
 use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
@@ -450,6 +451,36 @@ impl App {
             if let Some(a) = &mut self.arrastre {
                 a.movida = true;
             }
+        }
+    }
+
+    /// La pestaña activa cambia de lugar con la de ese `lado`, si hay: las dos llegan al suyo desde donde se veían.
+    pub(crate) fn mover_pestana(&mut self, lado: Lado) {
+        let still = self.header_layout(&Growth::default());
+        let Some(r) = self.en_fila(self.active) else {
+            return;
+        };
+        let con = match lado {
+            Lado::Antes => r.checked_sub(1),
+            Lado::Despues => Some(r + 1),
+        };
+        // Una que no cabe en la fila tampoco se cambia: no se vería a dónde fue.
+        let Some(con) = con.filter(|&c| c.max(r) < still.xs.len()) else {
+            return;
+        };
+        let hover = self.hover;
+        let iba = self.tabs[self.active]
+            .desvio
+            .as_ref()
+            .map_or(0.0, |d| d.at(self.now));
+        self.cambiar_fichas(r, con, &still);
+        self.hover = hover;
+        self.renaming = None;
+        self.layout_changed = true;
+        if !self.reducir {
+            let ahora = self.header_layout(&Growth::default());
+            let desde = still.xs[r] + iba - ahora.xs[con];
+            self.tabs[self.active].desvio = Some(Desvio::new(desde, self.now));
         }
     }
 
@@ -1564,6 +1595,29 @@ pub(crate) mod tests {
         raton(&mut app, SUELTA);
         assert_eq!(se_ven(&app).0[0], first);
         assert!(!app.moving());
+    }
+
+    #[test]
+    fn the_shortcut_moves_the_tab_you_are_in() {
+        use crate::bindings::Action::MoverPestana;
+        let mut app = with_tabs(&["a", "b", "c"], 1);
+        let xs = app.header_layout(&Growth::default()).xs;
+        let _ = app.action(MoverPestana(Lado::Despues));
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        assert_eq!(app.active, 2);
+        // Ninguna brinca: salen de donde estaban, y la forma va con la suya.
+        let (ahora, _) = se_ven(&app);
+        assert!((ahora[2] - xs[1]).abs() < 0.01 && (ahora[1] - xs[2]).abs() < 0.01);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        assert_eq!(se_ven(&app).0, app.header_layout(&Growth::default()).xs);
+        // En la punta se queda.
+        let _ = app.action(MoverPestana(Lado::Despues));
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        for _ in 0..3 {
+            let _ = app.action(MoverPestana(Lado::Antes));
+        }
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        assert_eq!(app.active, 0);
     }
 
     #[test]

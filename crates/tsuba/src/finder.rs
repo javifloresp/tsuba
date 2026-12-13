@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::app::App;
-use crate::bindings::Action;
+use crate::bindings::{Action, Lado};
 use crate::grid::PaneId;
 use crate::idioma::t;
 use crate::input::shortcut;
@@ -54,10 +54,12 @@ pub struct Found {
 /// abierta), salir e ir a una pestaña (los paneles ya están en su grupo). Dividir y mover el foco van una vez por
 /// dirección (Ruling R2). Las de GitHub solo salen con GitHub (`App::con_github`), y la
 /// del plan, con uno en la pestaña.
-pub const ACTIONS: [Action; 23] = [
+pub const ACTIONS: [Action; 25] = [
     Action::NewTab,
     Action::NextTab,
     Action::PrevTab,
+    Action::MoverPestana(Lado::Antes),
+    Action::MoverPestana(Lado::Despues),
     Action::RenameTab,
     Action::Split(Dir::Right),
     Action::Split(Dir::Down),
@@ -91,6 +93,8 @@ pub fn name(action: Action, lang: &str) -> &'static str {
         Action::GoToTab(_) => "Ir a la pestaña",
         Action::NextTab => "Pestaña siguiente",
         Action::PrevTab => "Pestaña anterior",
+        Action::MoverPestana(Lado::Antes) => t(lang, "menu-mover-antes"),
+        Action::MoverPestana(Lado::Despues) => t(lang, "menu-mover-despues"),
         Action::RenameTab => "Nombrar la pestaña",
         Action::Split(Dir::Right) => "Dividir a la derecha",
         Action::Split(Dir::Down) => "Dividir abajo",
@@ -564,6 +568,10 @@ pub(crate) mod tests {
                     "Shift" => mods |= Modifiers::SHIFT,
                     "Enter" => key = Key::Named(Named::Enter),
                     "Tab" => key = Key::Named(Named::Tab),
+                    "←" => key = Key::Named(Named::ArrowLeft),
+                    "→" => key = Key::Named(Named::ArrowRight),
+                    "PgUp" => key = Key::Named(Named::PageUp),
+                    "PgDn" => key = Key::Named(Named::PageDown),
                     c => key = Key::Character(c.to_lowercase().into()),
                 }
             }

@@ -386,7 +386,13 @@ mod prueba {
             teclea("h", NSEventModifierFlags::NSEventModifierFlagOption),
             "h"
         );
-        for (l, mods) in [("c", cmd), ("z", cmd), ("a", NSEventModifierFlags::empty())] {
+        for (l, mods) in [
+            ("c", cmd),
+            // ⌘←: en la página elige texto, no mueve la pestaña.
+            ("\u{f702}", cmd),
+            ("z", cmd),
+            ("a", NSEventModifierFlags::empty()),
+        ] {
             assert_eq!(teclea(l, mods), "", "{l}");
         }
         web.enfoca(false);

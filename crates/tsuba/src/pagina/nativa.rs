@@ -561,6 +561,14 @@ unsafe fn tecla(event: &NSEvent, madre: &NSView) -> bool {
                     edita(accion);
                     return false;
                 }
+                // ⌘ con una flecha o con borrar mueve el cursor, elige texto o va al principio de la página.
+                let mueve = matches!(
+                    letra.as_str(),
+                    "\u{f700}" | "\u{f701}" | "\u{f702}" | "\u{f703}" | "\u{7f}"
+                );
+                if cmd && mueve {
+                    return true;
+                }
                 let de_tsuba = cmd
                     || (ctrl && matches!(letra.as_str(), "\t" | "\u{19}"))
                     || (alt && matches!(letra.as_str(), "h" | "j" | "k" | "l" | "\r"));
