@@ -551,7 +551,7 @@ fn contar_con(mut leidos: Leidos, cuenta: impl Fn(&Path) -> Option<u32> + Sync) 
 /// pestaña de su proyecto (`Message::Ubicada`); si git no pudo, su error. Corre git: nunca en el hilo de la interfaz.
 pub(crate) fn creado(root: PathBuf, rama: String) -> Message {
     match crear_worktree(&root, &rama) {
-        Ok(dir) => ubicada(dir),
+        Ok(dir) => ubicada(dir, None),
         Err(err) => Message::WorktreeFallido(err),
     }
 }
@@ -713,7 +713,7 @@ impl App {
                     let todas: Vec<usize> = (0..n).collect();
                     crate::mesa::abrir(self, &id.clone(), &todas)
                 }
-                _ => self.abrir_en(root.clone()),
+                _ => self.abrir_en(root.clone(), None),
             },
             (Fila::Sueltas(_), _) => self.elegir_proyecto(ProyectoId::Sueltas),
             (Fila::AbrirCarpeta, _) => elegir_carpeta(),
@@ -747,7 +747,7 @@ impl App {
                 }
                 Task::none()
             }
-            None => self.abrir_en(worktrees[w].dir.clone()),
+            None => self.abrir_en(worktrees[w].dir.clone(), None),
         }
     }
 
@@ -1421,13 +1421,13 @@ fn pastilla<'a>(
 
 /// Pide una carpeta con el selector de la Mac y abre ahí una pestaña, del proyecto de la carpeta (`Message::Ubicada`,
 /// como `App::abrir_en`). Fuera de git va a «Sueltas», y se dice: no es lo que se espera de «abrir un proyecto».
-fn elegir_carpeta() -> Task<Message> {
+pub(crate) fn elegir_carpeta() -> Task<Message> {
     // Aquí y no dentro del `async`, que corre en otro hilo.
     let elegida = crate::input::pick_folder();
     Task::future(async move {
         let dir = elegida.await.ok()?;
         let at = dir.clone();
-        let abre = tokio::task::spawn_blocking(move || ubicada(at))
+        let abre = tokio::task::spawn_blocking(move || ubicada(at, None))
             .await
             .ok()?;
         Some((dir, abre))
@@ -1820,6 +1820,7 @@ mod tests {
                 worktree: None,
             },
             origin: None,
+            texto: None,
         };
         let cuantos = |m| con_aviso(dir.clone(), m).len();
         assert_eq!(cuantos(en(repo_id("a"))), 1);
@@ -2086,8 +2087,8 @@ mod tests {
         let id = ProyectoId::Repo(root.clone());
         let mut app = crate::app::tests::app();
         ready(&mut app);
-        let _ = app.update(ubicada(root.clone()));
-        let _ = app.update(ubicada(wx.clone()));
+        let _ = app.update(ubicada(root.clone(), None));
+        let _ = app.update(ubicada(wx.clone(), None));
         assert_eq!((app.tabs.len(), app.active), (3, 2));
         // En la principal, que es la activa.
         let _ = app.update(Message::SelectTab(0));
@@ -2117,7 +2118,7 @@ mod tests {
         let ubicar = app.cajon_elegir(i);
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 3);
-        let _ = app.update(ubicada(wy.clone()));
+        let _ = app.update(ubicada(wy.clone(), None));
         assert_eq!(app.tabs.len(), 4);
         let tab = &app.tabs[app.active];
         assert_eq!(tab.proyecto, id);
@@ -2229,7 +2230,7 @@ mod tests {
         let id = ProyectoId::Repo(root.clone());
         let mut app = crate::app::tests::app();
         ready(&mut app);
-        let _ = app.update(ubicada(root.clone()));
+        let _ = app.update(ubicada(root.clone(), None));
         assert_eq!(app.tabs.len(), 2);
         let _ = app.action(Action::Cajon);
         // «+ nuevo worktree» se vuelve el campo «Rama».

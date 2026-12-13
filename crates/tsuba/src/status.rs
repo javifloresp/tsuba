@@ -2,7 +2,7 @@
 //! carpeta y la rama del panel con foco y los campos que mandan los plugins: textos, medidores y anillos. A la
 //! derecha, el aviso de la app, si hay, y el agente del panel: su punto, su dibujo, su estado y desde cuándo, un
 //! botón a su panel. Sin agente, ahí van los demás eventos y el reloj. Antes del agente o del reloj, la pastilla de
-//! un plan escondido (`plan_vista.rs`).
+//! un plan (`plan_vista.rs`) o de un tablero del taisho (`taisho_vista.rs`) escondidos.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -18,7 +18,7 @@ use iced::{
     Background, Border, Center, Color, Element, Fill, Padding, Radians, Rectangle, Renderer, Theme,
     mouse,
 };
-use tsuba_plugin::{BlockedKind, Field, PlanCard, RunState};
+use tsuba_plugin::{BlockedKind, Field, PlanCard, RunState, TaishoCard};
 
 use crate::agente_dibujo::{self, dibujo};
 use crate::app::Message;
@@ -27,10 +27,11 @@ use crate::header::{MIN_CELLS, cells, cortar, state_color, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
-use crate::plan_vista::{KANJI, Vista, hechas, listo, punto};
+use crate::plan_vista::{self, NODO, Vista, hechas, listo, punto};
 use crate::rail::{Glyph, boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
+use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
 
 /// Lo que se ve si la hora local no se puede saber.
 const NO_CLOCK: &str = "--:--";
@@ -70,8 +71,8 @@ const EVENT_OUT: f32 = 8.0;
 /// El punto de un estado, y el grosor del que va en contorno.
 const DOT: f32 = 7.0;
 const DOT_LINE: f32 = 1.5;
-/// La pastilla de un plan (`.pastilla` del boceto del plan): su alto, lo que separa sus partes, su punto, su kanji y su
-/// letra, y el alfa de su borde cuando el plan espera.
+/// La pastilla de un plan o de un tablero (`.pastilla` de sus bocetos): su alto, lo que separa sus partes, el punto de
+/// un plan (el de un tablero es `NODO`), su kanji y su letra, y el alfa de su borde en ámbar.
 const PLAN_H: f32 = 20.0;
 const PLAN_GAP: f32 = 8.0;
 const PLAN_PUNTO: f32 = 6.0;
@@ -187,6 +188,8 @@ pub struct Pie<'a> {
     pub fields: &'a [Field],
     /// El plan del agente, si va en su pastilla (`plan_vista.rs`).
     pub plan: Option<&'a PlanCard>,
+    /// El tablero del taisho, si va en su pastilla, y su última línea (`taisho_vista.rs`).
+    pub taisho: Option<(&'a TaishoCard, String)>,
     pub notice: Option<(&'a str, NoticeKind)>,
     /// El reloj, ya escrito, y la hora con la que se cuenta desde cuándo.
     pub clock: &'a str,
@@ -333,8 +336,7 @@ enum Pieza<'a> {
     Campo(&'a Field),
     Aviso(String, NoticeKind),
     Evento(Evento<'a>),
-    /// El plan del agente y lo que dice su pastilla.
-    Plan(&'a PlanCard, String),
+    Pastilla(Pastilla),
     Reloj(&'a str),
 }
 
@@ -346,9 +348,9 @@ impl<'a> Pieza<'a> {
             Pieza::Campo(field) => ancho_de(field, advance),
             Pieza::Aviso(s, _) => width(s),
             Pieza::Evento(e) => e.fijo(advance) + width(&e.dice),
-            Pieza::Plan(_, s) => {
-                let letras = text_width(cells(s), advance * PLAN_LETRA / UI_SIZE);
-                2.0 * PILL_PAD + PLAN_PUNTO + PLAN_KANJI + 2.0 * PLAN_GAP + letras
+            Pieza::Pastilla(p) => {
+                let letras = text_width(cells(&p.dice), advance * PLAN_LETRA / UI_SIZE);
+                2.0 * PILL_PAD + p.lado + PLAN_KANJI + 2.0 * PLAN_GAP + letras
             }
             Pieza::Reloj(s) => width(s),
         }
@@ -370,7 +372,7 @@ impl<'a> Pieza<'a> {
             Pieza::Campo(field) => campo(field, advance),
             Pieza::Aviso(s, kind) => label(s, kind.color(), advance),
             Pieza::Evento(e) => e.vista(advance),
-            Pieza::Plan(card, s) => pastilla_del_plan(card, s, w),
+            Pieza::Pastilla(p) => p.vista(w),
             Pieza::Reloj(s) => label(s, look::apagado(), advance),
         }
     }
@@ -442,7 +444,7 @@ fn ancho_de(field: &Field, advance: f32) -> f32 {
 /// izquierda, y el aviso, llevan `ITEM_GAP` detrás.
 ///
 /// Primero el agente, que nunca se corta (solo si él solo no cabe), o el reloj. Luego el aviso, cortado a lo que
-/// quede; luego el plan, entero y pegado al agente o al reloj; luego, sin agente, los eventos de los demás plugins,
+/// quede; luego la pastilla, entera y pegada al agente o al reloj; luego, sin agente, los eventos de los demás plugins,
 /// también cortados. De lo de la izquierda, la rama es lo último que se va, y antes se corta; lo demás se queda por
 /// su `keep`, el mayor primero y, si son iguales, el que va antes, hasta el primero que no cabe.
 fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pieza<'a>>; 2] {
@@ -469,11 +471,16 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
         derecha.push(Pieza::Aviso(s, kind));
         libre -= derecha[0].ancho(a) + ITEM_GAP;
     }
-    let plan = pie
-        .plan
-        .map(|card| Pieza::Plan(card, dice_el_plan(card, pie.lang)))
+    // Nunca las dos: con un tablero en la pestaña no hay plan (`plan_a_la_vista`).
+    let tablero = pie
+        .taisho
+        .as_ref()
+        .map(|(card, ultima)| Pastilla::del_tablero(card, ultima, pie.lang));
+    let pastilla = tablero
+        .or_else(|| pie.plan.map(|card| Pastilla::del_plan(card, pie.lang)))
+        .map(Pieza::Pastilla)
         .filter(|p| p.ancho(a) + ITEM_GAP <= libre);
-    if let Some(p) = &plan {
+    if let Some(p) = &pastilla {
         libre -= p.ancho(a) + ITEM_GAP;
     }
     if !con_agente {
@@ -489,7 +496,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
             derecha.push(e);
         }
     }
-    derecha.extend(plan);
+    derecha.extend(pastilla);
     derecha.push(ultimo);
 
     let nombre = |s: &str, room: f32| en(&field_text(s), (room - ICON - GAP).min(NOMBRE_MAX), a);
@@ -682,50 +689,105 @@ fn dice_el_plan(card: &PlanCard, lang: &str) -> String {
     }
 }
 
-/// La pastilla de un plan escondido, de `w` px: un clic abre su tarjeta. Con el mouse encima dice cuál es la tarea.
-fn pastilla_del_plan<'a>(card: &PlanCard, texto: String, w: f32) -> Element<'a, Message> {
-    let (tono, letra, borde) = if card.stuck.is_some() {
-        let ambar = look::ambar();
-        (ambar, ambar, fade(ambar, PLAN_BORDE))
-    } else if listo(card) {
-        (look::verde(), look::tinta(), look::linea_fuerte())
-    } else {
-        (look::oxido(), look::tinta(), look::linea_fuerte())
-    };
-    let dentro = row![
-        punto(PLAN_PUNTO, tono),
-        text(KANJI.to_string())
-            .font(GHOST_FONT)
-            .size(PLAN_KANJI)
-            .line_height(1.0)
-            .width(PLAN_KANJI)
-            .color(letra),
-        text(texto)
-            .font(UI_FONT)
-            .size(PLAN_LETRA)
-            .wrapping(Wrapping::None)
-            .color(letra),
-    ]
-    .spacing(PLAN_GAP)
-    .align_y(Center)
-    .height(Fill);
-    let boton = button(dentro)
-        .padding([0.0, PILL_PAD])
-        .width(w)
-        .height(PLAN_H)
-        .on_press(Message::VistaDePlan(card.id.clone(), Vista::Completa))
-        .style(move |_, status| {
-            let encima = matches!(status, Status::Hovered | Status::Pressed);
-            button::Style {
-                background: encima.then(|| Background::Color(look::realce())),
-                border: iced::border::rounded(PILL_RADIUS).width(1.0).color(borde),
-                ..button::Style::default()
-            }
-        });
-    hint(boton, asoma_del_plan(card), Position::Top)
+/// La pastilla de un plan o de un tablero escondidos, con sus textos ya hechos.
+#[derive(Clone, Debug, PartialEq)]
+struct Pastilla {
+    /// De quién es, en `App::vistas_de_plan`.
+    id: String,
+    kanji: char,
+    dice: String,
+    /// Lo que dice con el mouse encima.
+    asoma: String,
+    /// Lo que mide su punto.
+    lado: f32,
+    /// El color del punto, si nada espera a la persona.
+    tono: Color,
+    /// Algo espera a la persona o queda poco contexto: toda en ámbar.
+    ambar: bool,
 }
 
-/// Lo que dice la pastilla con el mouse encima: la tarea que corre o, si no hay, el nombre del plan.
+impl Pastilla {
+    fn del_plan(card: &PlanCard, lang: &str) -> Pastilla {
+        let tono = if listo(card) {
+            look::verde()
+        } else {
+            look::oxido()
+        };
+        Pastilla {
+            id: card.id.clone(),
+            kanji: plan_vista::KANJI,
+            dice: dice_el_plan(card, lang),
+            asoma: asoma_del_plan(card),
+            lado: PLAN_PUNTO,
+            tono,
+            ambar: card.stuck.is_some(),
+        }
+    }
+
+    /// La del tablero `card`, con su última línea: cuántos planes y cómo van o, si le queda poco contexto, cuánto. En
+    /// ámbar, por eso o porque algo espera a la persona, también su respuesta a quién pasarle el mando.
+    fn del_tablero(card: &TaishoCard, ultima: &str, lang: &str) -> Pastilla {
+        let poco = card.ctx.filter(|ctx| poco(*ctx));
+        let espera = card.stuck.is_some()
+            || oferta(card).is_some()
+            || card.plans.iter().any(|p| p.stuck.is_some());
+        Pastilla {
+            id: llave(card),
+            kanji: taisho_vista::KANJI,
+            dice: poco.map_or_else(
+                || format!("{} · {}", cuantos(card, lang), van(card)),
+                |ctx| queda(ctx, lang),
+            ),
+            asoma: ultima.to_owned(),
+            lado: NODO,
+            tono: look::oxido(),
+            ambar: poco.is_some() || espera,
+        }
+    }
+
+    /// De `w` px: un clic trae completo lo que esconde.
+    fn vista<'a>(self, w: f32) -> Element<'a, Message> {
+        let (tono, letra, borde) = if self.ambar {
+            let ambar = look::ambar();
+            (ambar, ambar, fade(ambar, PLAN_BORDE))
+        } else {
+            (self.tono, look::tinta(), look::linea_fuerte())
+        };
+        let dentro = row![
+            punto(self.lado, tono),
+            text(self.kanji.to_string())
+                .font(GHOST_FONT)
+                .size(PLAN_KANJI)
+                .line_height(1.0)
+                .width(PLAN_KANJI)
+                .color(letra),
+            text(self.dice)
+                .font(UI_FONT)
+                .size(PLAN_LETRA)
+                .wrapping(Wrapping::None)
+                .color(letra),
+        ]
+        .spacing(PLAN_GAP)
+        .align_y(Center)
+        .height(Fill);
+        let boton = button(dentro)
+            .padding([0.0, PILL_PAD])
+            .width(w)
+            .height(PLAN_H)
+            .on_press(Message::VistaDePlan(self.id, Vista::Completa))
+            .style(move |_, status| {
+                let encima = matches!(status, Status::Hovered | Status::Pressed);
+                button::Style {
+                    background: encima.then(|| Background::Color(look::realce())),
+                    border: iced::border::rounded(PILL_RADIUS).width(1.0).color(borde),
+                    ..button::Style::default()
+                }
+            });
+        hint(boton, self.asoma, Position::Top)
+    }
+}
+
+/// Lo que dice la pastilla de un plan con el mouse encima: la tarea que corre o, si no hay, el nombre del plan.
 fn asoma_del_plan(card: &PlanCard) -> String {
     let tip = match &card.current {
         Some(tarea) => format!("T{} · {}", tarea.n, tarea.title),
@@ -831,6 +893,7 @@ mod tests {
     use crate::panel_proyecto::tests::{donde, hay, textos, textos_de};
     use crate::plan_vista::tests::{espera, plan_7};
     use crate::tab_life::tests::with_tabs;
+    use crate::taisho_vista::tests::al_mando;
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
 
@@ -940,6 +1003,7 @@ mod tests {
             rama: Some("main"),
             fields,
             plan: None,
+            taisho: None,
             notice: None,
             clock: "21:40",
             hora: a_las(HORA),
@@ -1085,6 +1149,10 @@ mod tests {
         assert_eq!(asoma_del_plan(&plan), "T8 · La ventana de ajustes");
         plan.current = None;
         assert_eq!(asoma_del_plan(&plan), "GitHub, nativo");
+        // La de un tablero dice su última línea, entera.
+        let ultima = "Corte de caja te espera hace 6 min.";
+        let pastilla = Pastilla::del_tablero(&al_mando(), ultima, "es");
+        assert_eq!(pastilla.asoma, ultima);
     }
 
     /// `fields` con el plan del boceto en su pastilla.
@@ -1230,6 +1298,85 @@ mod tests {
         let (texto, punto) = dice(&plan);
         assert_eq!(texto, "listo · 7/7");
         assert!(es_de(punto, look::verde()), "{punto:?}");
+    }
+
+    /// `fields` con el tablero `card` en su pastilla.
+    fn con_tablero<'a>(fields: &'a [Field], card: &'a TaishoCard) -> Pie<'a> {
+        Pie {
+            taisho: Some((card, "Nada te espera.".into())),
+            ..pie(fields)
+        }
+    }
+
+    /// Lo que dice la pastilla del tablero `card`, y los colores de su punto, su letra y su borde.
+    fn pastilla_de(card: &TaishoCard) -> (String, [[u8; 3]; 3]) {
+        space_mono();
+        let fields = claude(trabaja());
+        let textos = en_barra(1200.0, con_tablero(&fields, card));
+        let i = textos.iter().position(|(s, _)| s == "将").expect("将");
+        let (kanji, (texto, r)) = (textos[i].1, textos[i + 1].clone());
+        let pixels = pinta(1200.0, con_tablero(&fields, card));
+        let ancho = ventana(1200.0).width;
+        let punto = kanji.x - 8.0 - 3.5;
+        let borde = (0..3)
+            .map(|dx| px(&pixels, ancho, punto - 3.5 - 9.0 + dx as f32, r.center_y()))
+            .max_by_key(|p| p[0])
+            .expect("hay tres");
+        let punto = px(&pixels, ancho, punto, r.center_y());
+        (texto, [punto, mas_claro(&pixels, ancho, r), borde])
+    }
+
+    #[test]
+    fn the_pill_warns_of_low_context() {
+        let mut card = al_mando();
+        card.plans[1].stuck = None;
+        for (ctx, en_ambar, dice) in [
+            (Some(0.42), false, "3 planes · 17/23"),
+            (Some(0.79), false, "3 planes · 17/23"),
+            (None, false, "3 planes · 17/23"),
+            // Con el redondeo del tablero.
+            (Some(0.796), true, "queda 20 %"),
+            (Some(0.86), true, "queda 14 %"),
+        ] {
+            card.ctx = ctx;
+            let (texto, [punto, letra, borde]) = pastilla_de(&card);
+            assert_eq!(texto, dice);
+            let (tono, tinta) = if en_ambar {
+                (look::ambar(), look::ambar())
+            } else {
+                (look::oxido(), look::tinta())
+            };
+            assert!(es_de(punto, tono), "{ctx:?}: {punto:?}");
+            assert!(es_de(letra, tinta), "{ctx:?}: {letra:?}");
+            assert_eq!(borde[0] > 2 * borde[2], en_ambar, "{ctx:?}: {borde:?}");
+        }
+        (card.ctx, card.plans) = (Some(0.42), card.plans[..1].to_vec());
+        assert_eq!(pastilla_de(&card).0, "1 plan · 3/6");
+    }
+
+    #[test]
+    fn the_pill_is_amber_if_something_waits() {
+        // El taisho, uno de sus planes o la respuesta a su oferta: el texto no cambia.
+        let mut el = al_mando();
+        el.stuck = el.plans[1].stuck.take();
+        let mut ofrece = al_mando();
+        ofrece.plans[1].stuck = None;
+        ofrece.relief = Some(tsuba_plugin::Relief {
+            choices: Vec::new(),
+            chosen: None,
+        });
+        let mut contestada = ofrece.clone();
+        contestada.relief.as_mut().unwrap().chosen = Some(String::new());
+        let (texto, [punto, ..]) = pastilla_de(&contestada);
+        assert_eq!(texto, "3 planes · 17/23");
+        assert!(es_de(punto, look::oxido()), "{punto:?}");
+        for card in [al_mando(), el, ofrece] {
+            let (texto, [punto, letra, borde]) = pastilla_de(&card);
+            assert_eq!(texto, "3 planes · 17/23");
+            assert!(es_de(punto, look::ambar()), "{punto:?}");
+            assert!(es_de(letra, look::ambar()), "{letra:?}");
+            assert!(borde[0] > 2 * borde[2], "{borde:?}");
+        }
     }
 
     #[test]

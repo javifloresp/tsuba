@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::grid::PaneId;
 use crate::layout::Node;
-use crate::motion::Grow;
+use crate::motion::{Desvio, Grow};
 use crate::proyecto::ProyectoId;
 
 pub struct Tab {
@@ -17,6 +17,8 @@ pub struct Tab {
     pub zoom: bool,
     /// Mientras su ficha nace: cuánto se ve. La pestaña ya existe entera; solo la ficha crece.
     pub grow: Option<Grow>,
+    /// Mientras su ficha va a un lugar nuevo de la fila.
+    pub desvio: Option<Desvio>,
     /// El proyecto donde se abrió: no cambia aunque sus paneles hagan `cd` a otro repo.
     pub proyecto: ProyectoId,
     /// La rama, si se abrió en un worktree: sin nombre puesto, la ficha la muestra.
@@ -36,6 +38,7 @@ impl Tab {
             focus: id,
             zoom: false,
             grow: None,
+            desvio: None,
             proyecto,
             rama: None,
             serie: SERIE.fetch_add(1, Ordering::Relaxed),

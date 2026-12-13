@@ -231,7 +231,7 @@ fn enlace(
 /// Dónde va la primera URL suelta de `texto[rango]`, que puede acabar después: hasta un espacio o algo que no es de
 /// una URL, también escrito como entidad (`&lt;`), sin la puntuación de la frase ni un paréntesis o corchete que no se
 /// abrió en ella, como en GitHub.
-fn url(texto: &str, rango: Range<usize>) -> Option<Range<usize>> {
+pub(crate) fn url(texto: &str, rango: Range<usize>) -> Option<Range<usize>> {
     texto[rango.clone()]
         .match_indices("://")
         .find_map(|(i, _)| {

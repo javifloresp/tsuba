@@ -792,7 +792,7 @@ impl canvas::Program<Message> for Raya {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::Instant;
 

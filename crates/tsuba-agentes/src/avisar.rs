@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use crate::avance::{DIR, MAX_FILE};
 use crate::estado::local;
 use crate::lineas::{file_name, read_upto, write_json};
+use crate::mando;
 
 /// El socket que hace que el plugin relea, en la carpeta de estado de Tsuba.
 pub const SOCK: &str = "agentes/avance.sock";
@@ -91,6 +92,10 @@ pub fn avisar(
     sesion: Option<&str>,
     ahora: SystemTime,
 ) -> Result<(), String> {
+    let sesion = sesion.filter(|s| !s.is_empty());
+    if let Some(id) = sesion.and_then(|s| relevada(state_dir, &pedido.plan, s)) {
+        return Err(mando::ajeno(&id));
+    }
     let dir = state_dir.join(DIR);
     let guardar = |err: io::Error| format!("no pude guardar en {}: {err}", dir.display());
     fs::DirBuilder::new()
@@ -121,7 +126,7 @@ pub fn avisar(
         }
     };
     v.insert("updated".into(), hora.into());
-    if let Some(s) = sesion.filter(|s| !s.is_empty()) {
+    if let Some(s) = sesion {
         v.insert("session".into(), s.into());
     }
     let bytes = serde_json::to_vec_pretty(&v).map_err(|e| guardar(e.into()))?;
@@ -132,6 +137,18 @@ pub fn avisar(
     drop(candado);
     tocar(&state_dir.join(SOCK));
     Ok(())
+}
+
+/// El mando que lleva `plan` y que `sesion` ya entregó. Quien lo tomó es quien avisa ahora.
+fn relevada(state_dir: &Path, plan: &str, sesion: &str) -> Option<String> {
+    mando::todos(state_dir)
+        .into_iter()
+        .find(|(_, m)| {
+            m.plans.iter().any(|p| p == plan)
+                && m.session != sesion
+                && m.antes.iter().any(|s| s == sesion)
+        })
+        .map(|(id, _)| id)
 }
 
 fn contrato(bytes: &[u8]) -> Option<Map<String, Value>> {
@@ -226,7 +243,7 @@ fn horas(tarea: &mut Map<String, Value>, antes: Option<&Map<String, Value>>, hor
 }
 
 /// Toca el socket del plugin. En otro hilo, para no esperar de más a uno que no contesta.
-fn tocar(sock: &Path) {
+pub(crate) fn tocar(sock: &Path) {
     let sock = sock.to_path_buf();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {

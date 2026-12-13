@@ -454,6 +454,8 @@ mod tests {
             "Ir a la 1–9",
             "Siguiente",
             "Anterior",
+            "Mover antes",
+            "Mover después",
             "Cerrar el panel",
             "PREFIJO ⌥A, LUEGO",
             "Nombrar la pestaña",

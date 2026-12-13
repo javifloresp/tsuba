@@ -18,6 +18,7 @@ use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::keys::mods;
 use crate::layout::Rect;
 use crate::look;
+use crate::paths::Direccion;
 use crate::rail;
 use crate::status::{self, NoticeKind, Pie};
 use crate::tabs::{Tab, folder_name, tab_label};
@@ -68,7 +69,8 @@ impl App {
             .as_ref()
             .and_then(|(t, v)| Some((self.en_fila(*t)?, v.as_str())));
         // Una sola vez por vista: la usan el dibujo y los controles de la placa.
-        let geometry = self.header_layout(&self.growth());
+        let mut geometry = self.header_layout(&self.growth());
+        let levantada = self.mover_fichas(&mut geometry);
         // Con la ventana de ajustes al frente, ninguna ficha va resaltada (spec 6.9).
         let slide = (!self.ajustes.enfocada)
             .then(|| self.slide.as_ref().map(|s| s.at(self.now)))
@@ -77,6 +79,10 @@ impl App {
         let badges: Vec<_> = fila
             .iter()
             .map(|&t| self.tab_badge(&self.tabs[t]))
+            .collect();
+        let agentes: Vec<_> = fila
+            .iter()
+            .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
         let controls = header::controls(&geometry, &self.chrome);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
@@ -99,9 +105,13 @@ impl App {
             os: self.os,
         };
         let header = self.chrome.header;
+        // El tablero del taisho o la tarjeta del plan del agente, bajo todo lo que se abra y bajo el pie, que su sombra
+        // oscurecería. Su lugar es uno y fijo, con un hueco si no se ve ninguno, por lo mismo que el del aviso.
+        let tarjeta = self.taisho_view().or_else(|| self.plan_view());
         let frame = stack![
             canvas(plate).width(Fill).height(Fill),
             self.panes_view(),
+            tarjeta.unwrap_or_else(|| space().into()),
             // El riel y el pie van pegados a las orillas de la ventana, no en el lugar que dice `chrome`: al arrastrar
             // el borde, iced dibuja esta vista en el tamaño nuevo antes de que llegue `Resized`, y con un lugar fijo
             // irían siempre un cuadro atrás.
@@ -119,9 +129,12 @@ impl App {
                 layout: &geometry,
                 panes: &panes,
                 badges: &badges,
+                agentes: &agentes,
                 // Sin pestañas en la fila, ninguna ficha es la activa.
                 active: self.en_fila(self.active).unwrap_or(usize::MAX),
-                hover: self.hover,
+                // Las que pasan bajo la levantada no enseñan su ×.
+                hover: self.hover.filter(|_| levantada.is_none()),
+                levantada,
                 renaming,
                 chrome: &self.chrome,
                 slide,
@@ -129,9 +142,6 @@ impl App {
             }))
             .position(Point::new(header.x, header.y)),
         ];
-        // La tarjeta del plan del agente, bajo todo lo que se abra. Su lugar es fijo, con un hueco si no se ve, por lo
-        // mismo que el del aviso.
-        let frame = frame.push(self.plan_view().unwrap_or_else(|| space().into()));
         // El aviso al volver, bajo las capas: una hoja que se abra queda encima de él. Si no hay, un hueco en su lugar:
         // se va solo, y sin él las capas cambiarían de lugar y su campo perdería el foco (iced lo guarda por posición).
         let frame = frame.push(self.aviso_view().unwrap_or_else(|| space().into()));
@@ -212,7 +222,7 @@ impl App {
     }
 
     /// Lo que se ve en la barra de abajo: lo del panel con foco.
-    fn pie(&self) -> Pie<'_> {
+    pub(crate) fn pie(&self) -> Pie<'_> {
         Pie {
             carpeta: self
                 .tabs
@@ -221,6 +231,9 @@ impl App {
             rama: self.branch.name(),
             fields: self.footer_fields(),
             plan: self.plan_en_la_barra(),
+            taisho: self
+                .taisho_en_la_barra()
+                .map(|(panel, card)| (card, self.ultima(panel, card))),
             notice: self.notice_text(),
             clock: &self.clock,
             hora: self.hora,
@@ -272,6 +285,7 @@ impl App {
         let mods = mods(self.modifiers);
         // Sin parpadeo el cursor se ve siempre, aunque el último tick lo haya dejado apagado.
         let cursor_on = self.cursor_on || !self.blinks();
+        let direccion = self.direccion_a_la_vista();
         let mut layers: Vec<Element<'_, Message>> = Vec::new();
         for (id, r) in self.visible() {
             let Some(slot) = self.panes.get(&id) else {
@@ -287,6 +301,7 @@ impl App {
                 cursor_on,
                 family: self.family.clone(),
                 mods,
+                enlace: direccion.as_ref().is_some_and(|d| d.0 == id),
             };
             layers.push(
                 pin(shader(grid).width(r.w).height(r.h))
@@ -304,6 +319,22 @@ impl App {
             .height(Fill)
             .into(),
         );
+        // El subrayado de la dirección que un clic abriría. Va al final, para que nada de lo de antes cambie de lugar.
+        if let Some((_, r, Direccion { tramos, .. })) = direccion {
+            let (w, h) = self.min_cell();
+            for (line, first, last) in tramos {
+                let raya = container(space())
+                    .width(f32::from(last - first + 1) * w)
+                    .height(1)
+                    .style(|_| container::Style::default().background(look::acento()));
+                let y = r.y + (line as f32 + 1.0) * h - 2.0;
+                layers.push(
+                    pin(raya)
+                        .position(Point::new(r.x + f32::from(first) * w, y))
+                        .into(),
+                );
+            }
+        }
         stack(layers).width(Fill).height(Fill).into()
     }
 }

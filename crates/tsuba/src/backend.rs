@@ -723,7 +723,10 @@ pub(crate) mod tests {
         let _ = app.update(Message::NewTab);
         let _ = app.update(Message::Plugin(
             "agentes".into(),
-            tsuba_plugin::FromPlugin::OpenTab { cwd: None },
+            tsuba_plugin::FromPlugin::OpenTab {
+                cwd: None,
+                text: None,
+            },
         ));
         let _ = app.update(Message::Wake);
         assert!(app.tabs.is_empty() && app.panes.is_empty());

@@ -18,6 +18,7 @@ use tsuba_plugin::RunState;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::agente_dibujo::{Agente, marca};
 use crate::app::Message;
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
@@ -40,8 +41,9 @@ pub const SLOT_GAP: f32 = 7.0;
 pub const FICHA_GAP: f32 = 2.0;
 /// El texto de las fichas: Space Mono de 12 px.
 pub const FICHA_SIZE: f32 = 12.0;
-/// Lo que va antes de cada nombre, como «// Profile» en Ryoku. Cuenta en el ancho de la ficha (`ficha_width`).
-pub const MARK: &str = "//";
+/// El lado de la marca que va antes de cada nombre: el logo del agente o una terminal (`agente_dibujo::marca`). Cuenta en
+/// el ancho de la ficha (`ficha_width`).
+const MARK: f32 = 14.0;
 /// Entre la marca y el nombre: la separación menos 2 px, como en el boceto (`.mk`, `margin-right: -2px`).
 const MARK_GAP: f32 = SLOT_GAP - 2.0;
 /// Lo más que mide una ficha; el texto que no cabe se corta con «…».
@@ -91,7 +93,7 @@ const RENAME_W: f32 = 160.0;
 const AROUND: f32 = 2.0 * (FICHA_PAD + SLOT + SLOT_GAP);
 
 /// El texto de una ficha y su ancho, para una etiqueta (`tab_label`) y el avance de la fuente de la interfaz: la
-/// ficha entera, o cortada en `FICHA_MAX` (`ficha_cut`). El ancho cuenta la marca «//» (`lead`).
+/// ficha entera, o cortada en `FICHA_MAX` (`ficha_cut`). El ancho cuenta la marca (`LEAD`).
 pub fn ficha_width(label: &str, advance: f32) -> (String, f32) {
     ficha_cut(label, advance, FICHA_MAX)
 }
@@ -101,7 +103,7 @@ pub fn ficha_width(label: &str, advance: f32) -> (String, f32) {
 /// entonces `cap`. El ancho del texto se redondea hacia arriba al px: las fichas caen en px enteros y la pastilla no
 /// se ve borrosa. `advance` es el de `UI_SIZE`; el texto va a `FICHA_SIZE`.
 pub fn ficha_cut(label: &str, advance: f32, cap: f32) -> (String, f32) {
-    let around = AROUND + lead(advance);
+    let around = AROUND + LEAD;
     let room = cap - around;
     let advance = ficha_advance(advance);
     let all = cells(label);
@@ -116,11 +118,8 @@ fn ficha_advance(advance: f32) -> f32 {
     advance * FICHA_SIZE / UI_SIZE
 }
 
-/// Lo que la marca «//» le suma al texto de una ficha: su ancho y el hueco hasta el nombre. `advance` es el de
-/// `UI_SIZE`.
-fn lead(advance: f32) -> f32 {
-    text_width(cells(MARK), ficha_advance(advance)) + MARK_GAP
-}
+/// Lo que la marca le suma al texto de una ficha: su ancho y el hueco hasta el nombre.
+const LEAD: f32 = MARK + MARK_GAP;
 
 /// `label` entero si cabe en `room` px con `advance` por celda; si no, cortado entre clusters, nunca dentro de uno, con
 /// «…». Cada cluster mide sus celdas (`unicode-width`).
@@ -146,7 +145,7 @@ pub fn cortar(label: &str, advance: f32, room: f32) -> String {
 /// Lo menos que mide una ficha recortada: sus ranuras y márgenes, su marca y `MIN_CELLS` celdas de texto. Una ficha
 /// cuyo texto entero es más corto mide lo suyo.
 pub fn ficha_min(advance: f32) -> f32 {
-    AROUND + lead(advance) + text_width(MIN_CELLS, ficha_advance(advance))
+    AROUND + LEAD + text_width(MIN_CELLS, ficha_advance(advance))
 }
 
 /// El x de cada ficha, de izquierda a derecha desde `start`. Cada una llega como el ancho que se ve y la parte de
@@ -413,9 +412,13 @@ pub struct HeaderState<'a> {
     pub panes: &'a [PaneId],
     /// El estado de cada pestaña, en su orden: el más urgente de sus paneles (`urgent`), en la ranura izquierda.
     pub badges: &'a [Option<RunState>],
+    /// El agente de cada pestaña, en su orden, si corre alguno (`App::agente_de`).
+    pub agentes: &'a [Option<Agente>],
     pub active: usize,
     /// La ficha que tiene el mouse encima: muestra su ×.
     pub hover: Option<usize>,
+    /// La ficha que se lleva con el mouse: va encima de las demás, que pasan por debajo.
+    pub levantada: Option<usize>,
     /// La pestaña que se renombra y lo escrito hasta ahora.
     pub renaming: Option<(usize, &'a str)>,
     pub chrome: &'a Chrome,
@@ -436,6 +439,9 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     let geometry = state.layout;
     let (brand_x, brand_w) = geometry.brand;
     let at = |x: f32| Point::new(x - header.x, PILL_Y);
+    let arriba = state
+        .levantada
+        .and_then(|r| Some((*geometry.xs.get(r)?, *geometry.widths.get(r)?)));
     let al_frente = |x: f32, w: f32| {
         let center = x + w / 2.0;
         state
@@ -456,10 +462,32 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         let close = state.panes.get(i).copied().filter(|_| shows_x);
         let badge = state.badges.get(i).copied().flatten();
         let new = geometry.marks.get(i).copied().unwrap_or(false);
-        let frente = al_frente(x, width);
-        let body = ficha_body(label, width, frente, new, renaming, state.advance);
-        let ficha = ficha(i, body, width, close, badge, frente);
-        fichas.push(pin(ficha).position(at(x)).into());
+        let es_la_levantada = state.levantada == Some(i);
+        let frente = match state.levantada {
+            Some(_) => es_la_levantada,
+            None => al_frente(x, width),
+        };
+        let agente = state.agentes.get(i).copied().flatten();
+        let body = ficha_body(
+            marca(agente, MARK, tonos(frente).1),
+            label,
+            width,
+            frente,
+            new,
+            renaming,
+            state.advance,
+        );
+        let ficha = ficha(i, body, width, close, badge, frente, es_la_levantada);
+        // Lo que la levantada tapa de esta no se dibuja: sus textos se leerían encimados.
+        let (x0, x1) = match arriba {
+            Some((lx, lw)) if !es_la_levantada => a_la_vista((x, x + width), (lx, lx + lw)),
+            _ => (x, x + width),
+        };
+        let cortada = container(pin(ficha).x(x - x0))
+            .width(x1 - x0)
+            .height(PILL_H)
+            .clip(true);
+        fichas.push(pin(cortada).position(at(x0)).into());
     }
     fichas.push(
         pin(
@@ -495,6 +523,19 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     .width(header.w)
     .height(header.h)
     .into()
+}
+
+/// Lo que se ve de una ficha que va de `ficha.0` a `ficha.1` con otra encima, en `tapa`: el lado que queda más grande.
+fn a_la_vista(ficha: (f32, f32), tapa: (f32, f32)) -> (f32, f32) {
+    if tapa.1 <= ficha.0 || ficha.1 <= tapa.0 {
+        return ficha;
+    }
+    let (izquierda, derecha) = (tapa.0 - ficha.0, ficha.1 - tapa.1);
+    if izquierda >= derecha {
+        (ficha.0, ficha.0 + izquierda.max(0.0))
+    } else {
+        (tapa.1, ficha.1)
+    }
 }
 
 /// El bloque de marca: el samurái y «TSUBA», en la línea de las fichas.
@@ -577,10 +618,20 @@ pub fn faded_dot<'a>(state: Option<RunState>, alpha: f32) -> Element<'a, Message
         .into()
 }
 
-/// Lo de en medio de una ficha de ancho `width`: el campo del renombrado, o la marca «//» y el texto, con la marca
-/// «NUEVO» detrás si lleva `new`. En la activa (`al_frente`) el texto va en tinta y la marca en `look::apagado`; en las
+/// Los tonos de una ficha: el de su texto y el de su marca.
+fn tonos(al_frente: bool) -> (Color, Color) {
+    if al_frente {
+        (look::tinta(), look::apagado())
+    } else {
+        (look::apagado(), look::tenue())
+    }
+}
+
+/// Lo de en medio de una ficha de ancho `width`: el campo del renombrado, o la `marca` y el texto, con la
+/// marca «NUEVO» detrás si lleva `new`. En la activa (`al_frente`) el texto va en tinta y la marca en `look::apagado`; en las
 /// demás, en `look::apagado` y `look::tenue`. `advance` es el de la fuente de la interfaz.
 fn ficha_body<'a>(
+    marca: Element<'a, Message>,
     label: &str,
     width: f32,
     al_frente: bool,
@@ -588,11 +639,7 @@ fn ficha_body<'a>(
     renaming: Option<&str>,
     advance: f32,
 ) -> Element<'a, Message> {
-    let (ink, faint) = if al_frente {
-        (look::tinta(), look::apagado())
-    } else {
-        (look::apagado(), look::tenue())
-    };
+    let (ink, faint) = tonos(al_frente);
     match renaming {
         Some(value) => text_input("nombre", value)
             .id(RENAME)
@@ -613,7 +660,7 @@ fn ficha_body<'a>(
             })
             .into(),
         None => {
-            let room = width - AROUND - lead(advance);
+            let room = width - AROUND - LEAD;
             let label = if new {
                 row![
                     label_text(label, room - new_extra(advance), ink),
@@ -625,13 +672,7 @@ fn ficha_body<'a>(
             } else {
                 label_text(label, room, ink)
             };
-            let mark = text(MARK)
-                .font(UI_FONT)
-                .size(FICHA_SIZE)
-                .wrapping(Wrapping::None)
-                .color(faint)
-                .width(text_width(cells(MARK), ficha_advance(advance)));
-            row![mark, label].spacing(MARK_GAP).align_y(Center).into()
+            row![marca, label].spacing(MARK_GAP).align_y(Center).into()
         }
     }
 }
@@ -646,6 +687,7 @@ fn ficha<'a>(
     close: Option<PaneId>,
     badge: Option<RunState>,
     al_frente: bool,
+    levantada: bool,
 ) -> Element<'a, Message> {
     // La × solo se pulsa cuando se ve; si no, el clic es de la ficha y la elige.
     let mut cross = mouse_area(
@@ -673,9 +715,14 @@ fn ficha<'a>(
         .clip(true),
     )
     .on_press(Message::SelectTab(i))
+    .on_double_click(Message::RenombrarFicha(i))
     .on_enter(Message::HoverTab(i))
     .on_exit(Message::LeaveTab(i))
-    .interaction(mouse::Interaction::Pointer)
+    .interaction(if levantada {
+        mouse::Interaction::Grabbing
+    } else {
+        mouse::Interaction::Pointer
+    })
     .into()
 }
 
@@ -694,13 +741,21 @@ fn new_mark<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// Una ficha que se va: su marca y su texto como los de una inactiva (o de la activa si su forma la cubre), sin × y
+/// Una ficha que se va: su texto como los de una inactiva (o de la activa si su forma la cubre), sin × y
 /// sin `mouse_area`, porque ya no es de ninguna pestaña.
 fn gone_ficha<'a>(label: &str, width: f32, al_frente: bool, advance: f32) -> Element<'a, Message> {
     container(
         row![
             space().width(SLOT).height(SLOT),
-            ficha_body(label, width, al_frente, false, None, advance)
+            ficha_body(
+                space().width(MARK).into(),
+                label,
+                width,
+                al_frente,
+                false,
+                None,
+                advance
+            )
         ]
         .spacing(SLOT_GAP)
         .align_y(Center),
@@ -882,7 +937,7 @@ pub(crate) mod tests {
     use crate::bindings::Os;
     use crate::chrome::BAR;
     use crate::look::tests::poner;
-    use crate::look::{AMBER, DIM, GREEN, INK, MUTED, NEGRO, RUST};
+    use crate::look::{AMBER, GREEN, INK, MUTED, NEGRO, RUST};
     use crate::tema::tests::tema;
 
     const EPS: f32 = 1e-4;
@@ -891,14 +946,13 @@ pub(crate) mod tests {
     fn ficha_width_is_symmetric() {
         let (text, width) = ficha_width("HTOP", 7.0);
         assert_eq!(text, "HTOP");
-        // A 12 px el avance es 7 × 12 / 11.5: «//» mide 15 px y «HTOP» 30, redondeados hacia arriba; entre la marca
-        // y el nombre van 5.
-        assert_eq!(width, 2.0 * (11.0 + 14.0 + 7.0) + 15.0 + 5.0 + 30.0);
+        // A 12 px el avance es 7 × 12 / 11.5: «HTOP» mide 30 px, redondeado hacia arriba; la marca, 14, y entre ella y
+        // el nombre van 5.
+        assert_eq!(width, 2.0 * (11.0 + 14.0 + 7.0) + 14.0 + 5.0 + 30.0);
         // El mismo aire a cada lado: margen, ranura y separación.
         assert_eq!(AROUND / 2.0, FICHA_PAD + SLOT + SLOT_GAP);
         // La marca cuenta en el ancho aunque no haya nombre.
-        assert_eq!(ficha_width("", 7.0).1, AROUND + lead(7.0));
-        assert_eq!(lead(7.0), 15.0 + 5.0);
+        assert_eq!(ficha_width("", 7.0).1, AROUND + LEAD);
     }
 
     #[test]
@@ -908,13 +962,13 @@ pub(crate) mod tests {
         assert!(text.ends_with('…'), "{text}");
         // Lo que se ve cabe en la ficha: 240 − 64 − 20 = 156 px, 21 celdas de 7.3 px; la última es «…».
         assert_eq!(cells(&text), 21, "{text}");
-        assert!(text_width(cells(&text), ficha_advance(7.0)) <= FICHA_MAX - AROUND - lead(7.0));
+        assert!(text_width(cells(&text), ficha_advance(7.0)) <= FICHA_MAX - AROUND - LEAD);
     }
 
     #[test]
     fn ficha_width_counts_wide_chars() {
         let advance = 7.0;
-        let text_w = |label: &str| ficha_width(label, advance).1 - AROUND - lead(advance);
+        let text_w = |label: &str| ficha_width(label, advance).1 - AROUND - LEAD;
         let cells_w = |cells: usize| text_width(cells, ficha_advance(advance));
         assert_eq!(text_w("界界界"), cells_w(6));
         assert_eq!(text_w("👨\u{200d}👩\u{200d}👧"), cells_w(2));
@@ -1034,7 +1088,7 @@ pub(crate) mod tests {
             }
             assert_eq!(
                 rects[2].w,
-                AROUND + lead(advance) + text_width(6, ficha_advance(advance))
+                AROUND + LEAD + text_width(6, ficha_advance(advance))
             );
             // Ninguno se encima con el siguiente, y el `+` va al final.
             for pair in rects.windows(2) {
@@ -1074,7 +1128,7 @@ pub(crate) mod tests {
         assert!(row.widths[1] < FICHA_MAX && row.widths[1] >= ficha_min(7.0));
         for i in 1..3 {
             assert!(row.texts[i].ends_with('…'), "{}", row.texts[i]);
-            let room = row.widths[i] - AROUND - lead(7.0);
+            let room = row.widths[i] - AROUND - LEAD;
             assert!(text_width(cells(&row.texts[i]), ficha_advance(7.0)) <= room);
         }
         // Todo cabe, y el tope es el más grande: un px más en cada larga ya no cabría.
@@ -1176,7 +1230,7 @@ pub(crate) mod tests {
                 "{text:?}"
             );
             assert!(
-                text_width(cells(text), ficha_advance(7.0)) <= w - AROUND - lead(7.0),
+                text_width(cells(text), ficha_advance(7.0)) <= w - AROUND - LEAD,
                 "{text:?} en {w}"
             );
         }
@@ -1467,8 +1521,10 @@ pub(crate) mod tests {
                     layout: &row,
                     panes: &panes,
                     badges: &[],
+                    agentes: &[],
                     active: 0,
                     hover: None,
+                    levantada: None,
                     renaming: None,
                     chrome: &chrome,
                     slide: Some((row.xs[0], row.widths[0])),
@@ -1539,8 +1595,10 @@ pub(crate) mod tests {
                 layout: &row,
                 panes: &[0, 1, 2],
                 badges,
+                agentes: &[],
                 active: 0,
                 hover: None,
+                levantada: None,
                 renaming: None,
                 chrome: &chrome,
                 slide: Some((row.xs[0], row.widths[0])),
@@ -1557,8 +1615,8 @@ pub(crate) mod tests {
         let advance = crate::font::ui_advance() * FICHA_SIZE / UI_SIZE;
         let (x, w) = (row.xs[i], row.widths[i]);
         let mark_x = x + FICHA_PAD + SLOT + SLOT_GAP;
-        let mark_w = text_width(cells(MARK), advance);
-        let text_x = mark_x + mark_w + MARK_GAP;
+        let mark_w = MARK;
+        let text_x = mark_x + LEAD;
         let text_w = text_width(cells(&row.texts[i]), advance);
         let tall = |x: f32, w: f32| (x, PILL_Y, w, PILL_H);
         [
@@ -1653,18 +1711,72 @@ pub(crate) mod tests {
     #[test]
     fn the_mark_leads_each_label() {
         let (row, pixels, w) = pill_row(&[]);
-        // En la activa, «//» va antes del texto en `MUTED`, más tenue que él.
-        let [_, mark, text, _] = parts(&row, 0);
-        assert!(mark.0 + mark.2 < text.0);
-        let (_, bright) = extremes(&pixels, w, mark);
-        assert!(stroke_of(bright, MUTED, NEGRO), "{bright:?}");
-        // En las demás, en `DIM`, más tenue que su texto.
-        for i in 1..3 {
+        // Va antes del texto y es más tenue que él, en la activa y en las demás.
+        for i in 0..3 {
             let [_, mark, text, _] = parts(&row, i);
             assert!(mark.0 + mark.2 < text.0);
-            let (_, bright) = extremes(&pixels, w, mark);
-            assert!(stroke_of(bright, DIM, NEGRO), "{i}: {bright:?}");
+            assert!(inked(&pixels, w, mark), "{i}");
+            let (_, marca) = extremes(&pixels, w, mark);
+            let (_, texto) = extremes(&pixels, w, text);
+            assert!(light(marca) < light(texto), "{i}: {marca:?} {texto:?}");
         }
+    }
+
+    /// Una fila con cada marca, a 3x: `TSUBA_FICHAS_PNG=fichas.png cargo test -p tsuba paints_the_tabs -- --ignored`.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_tabs() {
+        const ZOOM: u32 = 3;
+        crate::palette::tests::space_mono();
+        let out = std::env::var("TSUBA_FICHAS_PNG").expect("falta TSUBA_FICHAS_PNG");
+        let (mut chrome, advance) = (chrome(Os::Mac), crate::font::ui_advance());
+        chrome.header.w = 1140.0;
+        let labels = ["caja", "pagos", "recibos", "docs", "bocetos", "zsh"].map(str::to_owned);
+        let row = layout(&labels, &[], None, &chrome, advance, &Growth::default());
+        let size = Size::new(chrome.header.w, chrome.header.h);
+        let vista = header(HeaderState {
+            layout: &row,
+            panes: &[0, 1, 2, 3, 4, 5],
+            badges: &[Some(RunState::Working), Some(RunState::Blocked)],
+            agentes: &[
+                Some(Agente::Claude),
+                Some(Agente::Codex),
+                Some(Agente::Antigravity),
+                Some(Agente::Gemini),
+                Some(Agente::OpenCode),
+            ],
+            active: 0,
+            hover: None,
+            levantada: None,
+            renaming: None,
+            chrome: &chrome,
+            slide: Some((row.xs[0], row.widths[0])),
+            advance,
+        });
+        let mut tree = iced::advanced::widget::Tree::new(vista.as_widget());
+        let pixels = render_a(ZOOM, &Theme::Dark, &mut tree, vista, size);
+        let (w, h) = (size.width as u32 * ZOOM, size.height as u32 * ZOOM);
+        let color = ::image::ExtendedColorType::Rgba8;
+        ::image::save_buffer(out, &pixels, w, h, color).unwrap();
+    }
+
+    #[test]
+    fn what_the_lifted_one_covers_is_not_drawn() {
+        let ve = |x, w, tapa| a_la_vista((x, x + w), tapa);
+        assert_eq!(ve(0.0, 100.0, (100.0, 200.0)), (0.0, 100.0), "al lado");
+        assert_eq!(ve(0.0, 100.0, (60.0, 160.0)), (0.0, 60.0), "por la derecha");
+        assert_eq!(
+            ve(0.0, 100.0, (-60.0, 40.0)),
+            (40.0, 100.0),
+            "por la izquierda"
+        );
+        let (x0, x1) = ve(0.0, 100.0, (-10.0, 110.0));
+        assert!(x1 <= x0, "entera");
+        assert_eq!(
+            ve(0.0, 100.0, (10.0, 40.0)),
+            (40.0, 100.0),
+            "en medio: el lado grande"
+        );
     }
 
     #[test]

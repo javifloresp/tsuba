@@ -988,11 +988,12 @@ impl App {
                     (self.opener)(&url);
                 }
             }
-            // La carpeta se ubica en un hilo y la pestaña nace en su proyecto; sin carpeta, en la casa.
-            FromPlugin::OpenTab { cwd } => {
+            // La carpeta se ubica en un hilo y la pestaña nace en su proyecto; sin carpeta, en la casa. El texto solo se
+            // escribe en ella, sin Enter.
+            FromPlugin::OpenTab { cwd, text } => {
                 let abre = match cwd.or_else(|| self.home.clone()) {
-                    Some(dir) => self.abrir_en(dir),
-                    None => self.new_tab_in(None),
+                    Some(dir) => self.abrir_en(dir, text),
+                    None => self.new_tab_in(None, text),
                 };
                 // Con los ajustes al frente no se vería: la principal pasa al frente. Con el campo del token abierto,
                 // no: el resto de lo que se escribe caería en la shell.
@@ -1053,6 +1054,15 @@ impl App {
                     }
                 }
             }
+            FromPlugin::TaishoCard { pane, card } => {
+                if let Some(id) = self.our_pane(&pane) {
+                    match card {
+                        Some(card) => _ = self.taishos.insert(id, (name, *card)),
+                        None => _ = self.taishos.remove(&id),
+                    }
+                    self.revisar_relevos();
+                }
+            }
             FromPlugin::Relaunch { pane, command } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match command {
@@ -1078,13 +1088,15 @@ impl App {
         self.inform(text, OFF_NOTICE);
     }
 
-    /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus campos del
-    /// pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias de worktree y
-    /// cómo relanzar sus paneles. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El arranque
-    /// nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
+    /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus tableros,
+    /// sus campos del pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias
+    /// de worktree y cómo relanzar sus paneles. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El
+    /// arranque nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
     fn drop_marks(&mut self, name: &str) {
         self.badges.retain(|_, (by, _)| by != name);
         self.planes.retain(|_, (by, _)| by != name);
+        self.taishos.retain(|_, (by, _)| by != name);
+        self.revisar_relevos();
         for campos in self.fields.values_mut() {
             campos.poner(name.to_owned(), Vec::new());
         }
@@ -1185,6 +1197,8 @@ impl App {
         self.plugins.unwatch_pane(id);
         self.badges.remove(&id);
         self.planes.remove(&id);
+        self.taishos.remove(&id);
+        self.revisar_relevos();
         self.fields.remove(&id);
         self.told.remove(&id);
         self.al_volver.remove(&id);

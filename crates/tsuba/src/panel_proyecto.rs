@@ -1103,7 +1103,7 @@ pub(crate) mod tests {
         let id = ProyectoId::Repo(root.clone());
         let mut app = crate::app::tests::app();
         ready(&mut app);
-        let _ = app.update(ubicada(root.clone()));
+        let _ = app.update(ubicada(root.clone(), None));
         let tabs = app.tabs.len();
         // El hilo del panel lee los comandos junto con los worktrees.
         fijo(&mut app, &id, leer(&root));
@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
         let id = ProyectoId::Repo(root.clone());
         let mut app = crate::app::tests::app();
         ready(&mut app);
-        let _ = app.update(ubicada(root.clone()));
+        let _ = app.update(ubicada(root.clone(), None));
         let tabs = app.tabs.len();
         fijo(&mut app, &id, leer(&root));
         let open = Some(Layer::Proyecto(id.clone()));
@@ -1225,7 +1225,7 @@ pub(crate) mod tests {
         let en = donde(&ts, "feat/x");
         click(&mut app, Point::new(en.x + 4.0, en.y + en.height / 2.0));
         assert_eq!(app.layers.top(), open.as_ref());
-        let _ = app.update(ubicada(wx.clone()));
+        let _ = app.update(ubicada(wx.clone(), None));
         assert_eq!(app.tabs.len(), tabs + 1);
         assert_eq!(
             app.cwd_of(app.tabs[app.active].focus).as_deref(),

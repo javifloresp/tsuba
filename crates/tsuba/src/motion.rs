@@ -86,6 +86,23 @@ impl Grow {
     }
 }
 
+/// Lo que a una ficha le falta para llegar a su lugar, en px: se aparta de la que se arrastra, o se acomoda al soltarla.
+pub struct Desvio(Animation<f32>);
+
+impl Desvio {
+    pub fn new(px: f32, now: Instant) -> Desvio {
+        Desvio(animation(px).go(0.0, now))
+    }
+
+    pub fn at(&self, now: Instant) -> f32 {
+        value(&self.0, now)
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        !self.0.is_animating(now)
+    }
+}
+
 /// Un valor que se mueve en `MOVE` con `ease_out`.
 fn animation(v: f32) -> Animation<f32> {
     Animation::new(v)

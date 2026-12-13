@@ -184,8 +184,11 @@ pub enum FromPlugin {
     OpenUrl {
         url: String,
     },
+    /// Una pestaña nueva en `cwd`, con `text` escrito en su terminal y sin Enter: nada se ejecuta solo.
     OpenTab {
         cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     /// Una línea para el registro del plugin.
     Log {
@@ -237,6 +240,11 @@ pub enum FromPlugin {
     PlanCard {
         pane: PaneRef,
         card: Option<Box<PlanCard>>,
+    },
+    /// El tablero de los planes que dirige el agente de un panel; `None` lo quita.
+    TaishoCard {
+        pane: PaneRef,
+        card: Option<Box<TaishoCard>>,
     },
 }
 
@@ -300,6 +308,73 @@ pub enum Stuck {
     Waiting { kind: BlockedKind, since: u64 },
     /// La tarea que corre está detenida, y por qué.
     Note { text: String },
+}
+
+/// Quien dirige varios planes (el taisho) y en qué va cada uno. Las horas van como en `PlanCard`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaishoCard {
+    /// El del mando: el mismo aunque cambie quien manda.
+    pub id: String,
+    pub title: String,
+    pub started: u64,
+    /// Cuándo tomó el mando quien manda, si lo recibió de otro.
+    #[serde(default)]
+    pub taken: Option<u64>,
+    /// El contexto que ha usado quien manda, de 0 a 1, si se sabe.
+    #[serde(default)]
+    pub ctx: Option<f32>,
+    /// Qué espera quien manda. Los planes que corre él mismo no lo repiten.
+    #[serde(default)]
+    pub stuck: Option<Stuck>,
+    /// En el orden del mando.
+    pub plans: Vec<TaishoPlan>,
+    /// Solo mientras se ofrece el mando.
+    #[serde(default)]
+    pub relief: Option<Relief>,
+}
+
+/// Un plan en el tablero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaishoPlan {
+    pub name: String,
+    /// Cuántas tareas están hechas.
+    pub done: u32,
+    /// Cuántas tiene. 0: de este plan no hay avisos.
+    pub total: u32,
+    /// El número de la que corre.
+    #[serde(default)]
+    pub current: Option<u32>,
+    /// Cuándo cambió por última vez.
+    pub updated: u64,
+    /// El panel de su agente: ahí va el clic.
+    #[serde(default)]
+    pub agent: Option<PaneRef>,
+    /// Por qué está parado.
+    #[serde(default)]
+    pub stuck: Option<Stuck>,
+}
+
+/// El mando, ofrecido. Que lo tome un agente nuevo siempre se puede, y no viene en la lista.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Relief {
+    /// Los agentes abiertos que lo pueden tomar, en el orden en que se ofrecen.
+    pub choices: Vec<Choice>,
+    /// El nombre del elegido mientras no toma el mando; vacío, un agente nuevo.
+    #[serde(default)]
+    pub chosen: Option<String>,
+}
+
+/// Un agente que puede tomar el mando.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// Su sesión.
+    pub id: String,
+    pub name: String,
+    /// El contexto que le queda, de 0 a 1.
+    pub free: f32,
+    /// Si trabaja, espera algo o dirige otra cosa.
+    #[serde(default)]
+    pub busy: bool,
 }
 
 /// Dónde va una sección en el panel del proyecto. En JSON: `"middle"`, `"bottom"`.
@@ -1206,6 +1281,7 @@ mod tests {
             },
             FromPlugin::OpenTab {
                 cwd: Some("/Users/ana/Sites/tsuba".into()),
+                text: Some("cargo test".into()),
             },
             FromPlugin::Log {
                 text: "leí 3 sesiones".into(),
@@ -1260,6 +1336,10 @@ mod tests {
                 pane: pane(),
                 card: Some(Box::new(plan())),
             },
+            FromPlugin::TaishoCard {
+                pane: pane(),
+                card: Some(Box::new(taisho())),
+            },
         ];
         let seen: BTreeSet<usize> = all
             .iter()
@@ -1279,9 +1359,10 @@ mod tests {
                 FromPlugin::SettingsSection { .. } => 12,
                 FromPlugin::WorktreeBadges { .. } => 13,
                 FromPlugin::PlanCard { .. } => 14,
+                FromPlugin::TaishoCard { .. } => 15,
             })
             .collect();
-        assert_eq!(seen, (0..15).collect(), "falta un ejemplo de FromPlugin");
+        assert_eq!(seen, (0..16).collect(), "falta un ejemplo de FromPlugin");
         all
     }
 
@@ -1341,6 +1422,71 @@ mod tests {
             (card.current, card.stuck, card.working),
             (None, None, false)
         );
+    }
+
+    fn taisho() -> TaishoCard {
+        TaishoCard {
+            id: "2026-12-12-kiosko".into(),
+            title: "Kiosko, la caja".into(),
+            started: 1_797_100_000,
+            taken: Some(1_797_110_000),
+            ctx: Some(0.82),
+            stuck: Some(Stuck::Waiting {
+                kind: BlockedKind::Permission,
+                since: 1_797_112_200,
+            }),
+            plans: vec![TaishoPlan {
+                name: "Corte de caja".into(),
+                done: 3,
+                total: 8,
+                current: Some(4),
+                updated: 1_797_112_000,
+                agent: Some(pane()),
+                stuck: Some(Stuck::Waiting {
+                    kind: BlockedKind::Question,
+                    since: 1_797_112_100,
+                }),
+            }],
+            relief: Some(Relief {
+                choices: vec![Choice {
+                    id: "s-2".into(),
+                    name: "recibos".into(),
+                    free: 0.88,
+                    busy: true,
+                }],
+                chosen: Some("recibos".into()),
+            }),
+        }
+    }
+
+    #[test]
+    fn taisho_card_round_trips() {
+        for card in [None, Some(Box::new(taisho()))] {
+            let pane = pane();
+            let m = FromPlugin::TaishoCard { pane, card };
+            assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+        }
+        // Lo que no se sabe se puede omitir.
+        let corta = r#"{"t":"taisho_card","pane":"4127-3","card":{"id":"x","title":"Uno","started":1,"plans":[{"name":"a","done":0,"total":0,"updated":0}],"relief":{"choices":[{"id":"s","name":"b","free":0.5}]}}}"#;
+        let Ok(FromPlugin::TaishoCard {
+            card: Some(card), ..
+        }) = decode(corta)
+        else {
+            panic!("no se lee");
+        };
+        assert_eq!((card.taken, card.ctx, card.stuck), (None, None, None));
+        let plan = &card.plans[0];
+        assert_eq!(
+            (plan.current, &plan.agent, &plan.stuck),
+            (None, &None, &None)
+        );
+        let relief = card.relief.unwrap();
+        assert_eq!((relief.choices[0].busy, relief.chosen), (false, None));
+        let sin_relevo = r#"{"t":"taisho_card","pane":"4127-3","card":{"id":"x","title":"Uno","started":1,"plans":[]}}"#;
+        assert!(matches!(
+            decode(sin_relevo),
+            Ok(FromPlugin::TaishoCard { card: Some(c), .. }) if c.relief.is_none()
+        ));
     }
 
     /// El valor de `"t"` del mensaje, leído de su JSON.
@@ -1842,6 +1988,18 @@ mod tests {
                 "la doc no muestra {t:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_tab_without_text_goes_as_before() {
+        // Lo mismo que mandaba un plugin de antes de `text`, y se sigue leyendo.
+        let linea = "{\"t\":\"open_tab\",\"cwd\":\"/Users/ana/Sites/tsuba\"}\n";
+        let sin = FromPlugin::OpenTab {
+            cwd: Some("/Users/ana/Sites/tsuba".into()),
+            text: None,
+        };
+        assert_eq!(encode(&sin), linea);
+        assert_eq!(decode::<FromPlugin>(linea).unwrap(), sin);
     }
 
     #[test]

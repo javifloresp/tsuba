@@ -51,6 +51,8 @@ pub struct GridView<'a> {
     pub family: FamilyOwned,
     /// Los modificadores que lleva cada evento del ratón.
     pub mods: Mods,
+    /// El mouse está sobre una dirección que un clic abriría.
+    pub enlace: bool,
 }
 
 impl shader::Program<Message> for GridView<'_> {
@@ -181,7 +183,9 @@ impl shader::Program<Message> for GridView<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if cursor.is_over(bounds) {
+        if cursor.is_over(bounds) && self.enlace {
+            mouse::Interaction::Pointer
+        } else if cursor.is_over(bounds) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::None

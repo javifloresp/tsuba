@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::app::App;
-use crate::bindings::Action;
+use crate::bindings::{Action, Lado};
 use crate::grid::PaneId;
 use crate::idioma::t;
 use crate::input::shortcut;
@@ -54,10 +54,12 @@ pub struct Found {
 /// abierta), salir e ir a una pestaña (los paneles ya están en su grupo). Dividir y mover el foco van una vez por
 /// dirección (Ruling R2). Las de GitHub solo salen con GitHub (`App::con_github`), y la
 /// del plan, con uno en la pestaña.
-pub const ACTIONS: [Action; 22] = [
+pub const ACTIONS: [Action; 24] = [
     Action::NewTab,
     Action::NextTab,
     Action::PrevTab,
+    Action::MoverPestana(Lado::Antes),
+    Action::MoverPestana(Lado::Despues),
     Action::RenameTab,
     Action::Split(Dir::Right),
     Action::Split(Dir::Down),
@@ -90,6 +92,8 @@ pub fn name(action: Action, lang: &str) -> &'static str {
         Action::GoToTab(_) => "Ir a la pestaña",
         Action::NextTab => "Pestaña siguiente",
         Action::PrevTab => "Pestaña anterior",
+        Action::MoverPestana(Lado::Antes) => t(lang, "menu-mover-antes"),
+        Action::MoverPestana(Lado::Despues) => t(lang, "menu-mover-despues"),
         Action::RenameTab => "Nombrar la pestaña",
         Action::Split(Dir::Right) => "Dividir a la derecha",
         Action::Split(Dir::Down) => "Dividir abajo",
@@ -266,7 +270,7 @@ impl App {
         let hay = |action: &Action| match action {
             Action::GithubPrs => self.con_github("github-prs"),
             Action::GithubIssues => self.con_github("github-issues"),
-            Action::Plan => self.plan_a_la_vista().is_some(),
+            Action::Plan => self.taisho_a_la_vista().is_some() || self.plan_a_la_vista().is_some(),
             _ => true,
         };
         entries.extend(ACTIONS.into_iter().filter(hay).map(|action| Entry {
@@ -555,6 +559,10 @@ pub(crate) mod tests {
                     "Shift" => mods |= Modifiers::SHIFT,
                     "Enter" => key = Key::Named(Named::Enter),
                     "Tab" => key = Key::Named(Named::Tab),
+                    "←" => key = Key::Named(Named::ArrowLeft),
+                    "→" => key = Key::Named(Named::ArrowRight),
+                    "PgUp" => key = Key::Named(Named::PageUp),
+                    "PgDn" => key = Key::Named(Named::PageDown),
                     c => key = Key::Character(c.to_lowercase().into()),
                 }
             }
@@ -576,6 +584,14 @@ pub(crate) mod tests {
         assert!(!ofrece(&app));
         llega(&mut app, 100, Some(plan_7()));
         assert!(ofrece(&app));
+        // Un tablero del taisho también, con su plan o sin él.
+        use crate::taisho_vista::tests::{al_mando, llega as llega_tablero};
+        llega_tablero(&mut app, 100, Some(al_mando()));
+        assert!(ofrece(&app));
+        llega(&mut app, 100, None);
+        assert!(ofrece(&app));
+        llega_tablero(&mut app, 100, None);
+        assert!(!ofrece(&app));
     }
 
     #[test]

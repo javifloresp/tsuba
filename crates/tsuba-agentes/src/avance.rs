@@ -3,13 +3,15 @@
 //! Se leen los de Tsuba y los de Raccoon; en los de Raccoon nunca se escribe.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use tsuba_plugin::{FromPlugin, PaneRef, PlanCard, PlanDone, PlanTask, RunState, Stuck};
+use tsuba_plugin::{
+    BlockedKind, FromPlugin, PaneRef, PlanCard, PlanDone, PlanTask, RunState, Stuck,
+};
 
 use crate::estado::{Agent, Panes};
 use crate::lineas::{Relaunches, read_upto};
@@ -18,18 +20,21 @@ use crate::transcripcion::{one_line, parse_time};
 /// Los avances de Tsuba, dentro de su carpeta de estado.
 pub const DIR: &str = "avance";
 
+/// Lo que va antes en el id de sus planes.
+const TSUBA: &str = "tsuba";
+
 /// Los de Raccoon, desde la casa. A los segundos de terminar, mueve el archivo de un plan a `archivo/`.
 const RACCOON: &str = ".local/state/raccoon/progress";
 const ARCHIVO: &str = ".local/state/raccoon/progress/archivo";
 
-/// Un plan sin cambios desde hace más que esto no se ve.
-const VIDA: Duration = Duration::from_secs(24 * 60 * 60);
+/// Un plan sin cambios desde hace más que esto no se ve. Ni un mando, si sus planes tampoco cambiaron (taisho.rs).
+pub const VIDA: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Lo que se lee de cada archivo: lo escribe otro proceso.
 pub const MAX_FILE: u64 = 1 << 20;
-const MAX_PLANES: usize = 16;
+pub const MAX_PLANES: usize = 16;
 const MAX_TAREAS: usize = 64;
-const MAX_TEXTO: usize = 200;
+pub const MAX_TEXTO: usize = 200;
 
 /// En qué va una tarea. Uno que no se conoce no tira la tarea.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +66,8 @@ pub struct Plan {
     pub id: String,
     /// Cuándo cambió por última vez.
     pub updated: SystemTime,
+    /// Lleva más de 24 h sin cambios: solo sale en el tablero de su mando.
+    pub viejo: bool,
     /// La sesión de Claude Code que lo dirige.
     pub session: Option<String>,
     pub name: String,
@@ -91,7 +98,7 @@ impl Lector {
     pub fn new(state_dir: &Path, home: &Path) -> Lector {
         Lector {
             carpetas: [
-                ("tsuba", state_dir.join(DIR)),
+                (TSUBA, state_dir.join(DIR)),
                 ("raccoon", home.join(RACCOON)),
                 ("raccoon", home.join(ARCHIVO)),
             ],
@@ -101,15 +108,21 @@ impl Lector {
     }
 
     /// Los planes que cambiaron en las últimas 24 h, por archivo y en su orden. De un archivo que no se entiende (a
-    /// medio escribir) se queda lo último bueno.
-    pub fn vivos(&mut self, ahora: SystemTime) -> Vec<Plan> {
+    /// medio escribir) se queda lo último bueno. Los de `siempre`, archivos de Tsuba sin su `.json`, vienen aunque lleven
+    /// más: son los de un mando.
+    pub fn vivos(&mut self, ahora: SystemTime, siempre: &BTreeSet<String>) -> Vec<Plan> {
         let viejo = |at: SystemTime| ahora.duration_since(at).is_ok_and(|hace| hace > VIDA);
         let mut leidos = BTreeMap::new();
         let mut planes = Vec::new();
         for (de, carpeta) in &self.carpetas {
             for (path, sello) in archivos(carpeta) {
+                let de_un_mando = *de == TSUBA
+                    && path
+                        .file_stem()
+                        .and_then(|id| id.to_str())
+                        .is_some_and(|id| siempre.contains(id));
                 // El `updated` nunca es más nuevo que el archivo: uno viejo no se abre. Ni uno enorme.
-                if viejo(sello.0) || sello.1 > MAX_FILE {
+                if viejo(sello.0) && !de_un_mando || sello.1 > MAX_FILE {
                     continue;
                 }
                 let leido = match self.leidos.remove(&path) {
@@ -128,7 +141,16 @@ impl Lector {
                         },
                     },
                 };
-                planes.extend(leido.planes.iter().filter(|p| !viejo(p.updated)).cloned());
+                planes.extend(
+                    leido
+                        .planes
+                        .iter()
+                        .filter(|p| de_un_mando || !viejo(p.updated))
+                        .map(|p| Plan {
+                            viejo: viejo(p.updated),
+                            ..p.clone()
+                        }),
+                );
                 leidos.insert(path, leido);
             }
         }
@@ -138,7 +160,7 @@ impl Lector {
 }
 
 /// Los `.json` de `carpeta`, por nombre, con su fecha y su tamaño.
-fn archivos(carpeta: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
+pub fn archivos(carpeta: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let Ok(dentro) = fs::read_dir(carpeta) else {
         return BTreeMap::new();
     };
@@ -184,6 +206,7 @@ fn leer(
             Plan {
                 id,
                 updated,
+                viejo: false,
                 session: session.clone(),
                 name,
                 number: numero(p.get("plan").and_then(Value::as_str).unwrap_or_default()),
@@ -276,7 +299,7 @@ fn cifras(s: &str) -> bool {
 impl Plan {
     /// La tarea que corre: la detenida, que espera a la persona, aunque otra siga; si no, la que empezó al último, y
     /// una que se arregla solo si no corre otra.
-    fn actual(&self) -> Option<&Tarea> {
+    pub fn actual(&self) -> Option<&Tarea> {
         let orden = |t: &Tarea| match t.state {
             Estado::Blocked => Some(2),
             Estado::Implementing | Estado::Reviewing => Some(1),
@@ -291,8 +314,68 @@ impl Plan {
     }
 
     /// Si le falta alguna tarea.
-    fn sigue(&self) -> bool {
+    pub fn sigue(&self) -> bool {
         self.tasks.iter().any(|t| t.state != Estado::Approved)
+    }
+
+    /// Si viene del archivo `id` de la carpeta de Tsuba.
+    pub fn es_de(&self, id: &str) -> bool {
+        let (de, resto) = self.id.split_once(':').unwrap_or_default();
+        de == TSUBA
+            && resto
+                .split_once('/')
+                .is_some_and(|(archivo, _)| archivo == id)
+    }
+
+    /// Si en el panel corre la sesión de Claude Code que lo dirige.
+    fn dirige(&self, pane: &str, panes: &Panes, relanzar: &Relaunches) -> bool {
+        let suya = self.session.as_deref();
+        suya.is_some_and(|s| corre(s, pane, panes, relanzar))
+    }
+
+    /// Si el panel está en su carpeta.
+    fn adentro(&self, pane: &str, panes: &Panes) -> bool {
+        let carpeta = self.worktree.as_deref();
+        carpeta.is_some_and(|w| panes.dir(pane).is_some_and(|dir| dir.starts_with(w)))
+    }
+
+    /// El panel de su agente: el de la sesión que lo dirige y, si no hay, el de uno que corra en su carpeta.
+    pub fn agente<'a>(&self, panes: &'a Panes, relanzar: &Relaunches) -> Option<&'a PaneRef> {
+        panes
+            .refs()
+            .find(|p| self.dirige(p, panes, relanzar))
+            .or_else(|| {
+                panes
+                    .refs()
+                    .find(|p| panes.agent(p).is_some() && self.adentro(p, panes))
+            })
+    }
+
+    /// En qué anda su agente. Con el plan terminado, lo que haga ya es de otra cosa.
+    fn estado(
+        &self,
+        agente: Option<&PaneRef>,
+        panes: &Panes,
+    ) -> Option<(RunState, BlockedKind, SystemTime)> {
+        agente
+            .and_then(|a| panes.estado(a))
+            .filter(|_| self.sigue())
+    }
+
+    /// Por qué está parado: su agente espera algo o, si no, la nota de la tarea detenida.
+    pub fn stuck(&self, agente: Option<&PaneRef>, panes: &Panes) -> Option<Stuck> {
+        match self.estado(agente, panes) {
+            Some((RunState::Blocked, kind, since)) => Some(Stuck::Waiting {
+                kind,
+                since: epoca(since),
+            }),
+            _ => self
+                .actual()
+                .filter(|t| t.state == Estado::Blocked)
+                .map(|t| Stuck::Note {
+                    text: t.note.clone(),
+                }),
+        }
     }
 
     /// La tarjeta, con el panel de su agente.
@@ -315,14 +398,6 @@ impl Plan {
                 failed: t.state == Estado::Fixing,
             })
             .collect();
-        let estado = agente
-            .and_then(|a| panes.estado(a))
-            .filter(|_| self.sigue());
-        let nota = actual
-            .filter(|t| t.state == Estado::Blocked)
-            .map(|t| Stuck::Note {
-                text: t.note.clone(),
-            });
         PlanCard {
             id: self.id.clone(),
             number: self.number.clone(),
@@ -338,21 +413,22 @@ impl Plan {
             }),
             finished,
             agent: agente.cloned(),
-            working: estado.is_some_and(|(run, ..)| run == RunState::Working),
-            stuck: match estado {
-                Some((RunState::Blocked, kind, since)) => Some(Stuck::Waiting {
-                    kind,
-                    since: epoca(since),
-                }),
-                _ => nota,
-            },
+            working: self
+                .estado(agente, panes)
+                .is_some_and(|(run, ..)| run == RunState::Working),
+            stuck: self.stuck(agente, panes),
         }
     }
 }
 
 /// Los segundos desde la época.
-fn epoca(at: SystemTime) -> u64 {
+pub fn epoca(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Si en el panel corre la sesión `session` de Claude Code.
+pub fn corre(session: &str, pane: &str, panes: &Panes, relanzar: &Relaunches) -> bool {
+    panes.agent(pane) == Some(Agent::Claude) && relanzar.session(pane) == Some(session)
 }
 
 /// La tarjeta de cada panel al que le toca un plan: el de la sesión de Claude Code que corre en él (la sabe
@@ -363,38 +439,25 @@ pub fn tarjetas(
     panes: &Panes,
     relanzar: &Relaunches,
 ) -> BTreeMap<PaneRef, PlanCard> {
-    let dirige = |pane: &str, plan: &Plan| {
-        plan.session.is_some()
-            && panes.agent(pane) == Some(Agent::Claude)
-            && relanzar.session(pane) == plan.session.as_deref()
-    };
-    let adentro = |pane: &str, plan: &Plan| {
-        let carpeta = plan.worktree.as_deref();
-        carpeta.is_some_and(|w| panes.dir(pane).is_some_and(|dir| dir.starts_with(w)))
-    };
-    let agente = |plan: &Plan| {
-        panes.refs().find(|p| dirige(p, plan)).or_else(|| {
-            panes
-                .refs()
-                .find(|p| panes.agent(p).is_some() && adentro(p, plan))
-        })
-    };
     panes
         .refs()
         .filter_map(|pane| {
             let (_, plan) = planes
                 .iter()
                 .enumerate()
-                .filter(|(_, plan)| !plan.tasks.is_empty())
+                .filter(|(_, plan)| !plan.tasks.is_empty() && !plan.viejo)
                 .filter_map(|(i, plan)| {
-                    let suyo = dirige(pane, plan);
+                    let suyo = plan.dirige(pane, panes, relanzar);
                     let sigue = plan.sigue();
                     let actual = plan.actual().map(|t| t.started);
-                    (suyo || adentro(pane, plan))
+                    (suyo || plan.adentro(pane, panes))
                         .then_some(((suyo, plan.updated, sigue, actual, Reverse(i)), plan))
                 })
                 .max_by_key(|(orden, _)| *orden)?;
-            Some((pane.clone(), plan.tarjeta(agente(plan), panes)))
+            Some((
+                pane.clone(),
+                plan.tarjeta(plan.agente(panes, relanzar), panes),
+            ))
         })
         .collect()
 }
@@ -420,7 +483,7 @@ pub fn cambios(
 
 #[cfg(test)]
 mod tests {
-    use tsuba_plugin::{BlockedKind, ToPlugin};
+    use tsuba_plugin::ToPlugin;
 
     use super::*;
 
@@ -485,6 +548,8 @@ mod tests {
         parse_time(s).unwrap()
     }
 
+    static NINGUNO: BTreeSet<String> = BTreeSet::new();
+
     /// Cinco minutos después del `updated` de `CONTRATO`.
     fn ese_dia() -> SystemTime {
         a_las("2026-11-12T15:45:00-07:00")
@@ -494,12 +559,13 @@ mod tests {
     fn reads_the_raccoon_contract() {
         let casa = Casa::new("contrato");
         casa.raccoon("2026-11-12-chat.json", CONTRATO);
-        let planes = casa.lector().vivos(ese_dia());
+        let planes = casa.lector().vivos(ese_dia(), &NINGUNO);
         assert_eq!(
             planes,
             [Plan {
                 id: "raccoon:2026-11-12-chat/Imágenes y texto largo".into(),
                 updated: a_las("2026-11-12T15:40:00-07:00"),
+                viejo: false,
                 session: Some("00000000-0000-4000-8000-000000000001".into()),
                 name: "Imágenes y texto largo".into(),
                 number: None,
@@ -547,7 +613,7 @@ mod tests {
         fs::create_dir(casa.home.join(RACCOON).join("d.json")).unwrap();
         let ids: Vec<_> = casa
             .lector()
-            .vivos(ese_dia())
+            .vivos(ese_dia(), &NINGUNO)
             .into_iter()
             .map(|p| p.id)
             .collect();
@@ -573,7 +639,7 @@ mod tests {
                   {"title":"sin número","state":"pending","started":"ayer"}]},
                 {"name":"Sin tareas"}]}"#,
         );
-        let planes = casa.lector().vivos(ese_dia());
+        let planes = casa.lector().vivos(ese_dia(), &NINGUNO);
         let [uno, dos] = &planes[..] else {
             panic!("{planes:?}")
         };
@@ -603,7 +669,7 @@ mod tests {
         let ids = |names: &[&str]| -> Vec<String> {
             let planes: Vec<_> = names.iter().map(|n| plan(n)).collect();
             casa.raccoon("a.json", &format!(r#"{{"plans":[{}]}}"#, planes.join(",")));
-            let planes = casa.lector().vivos(SystemTime::now());
+            let planes = casa.lector().vivos(SystemTime::now(), &NINGUNO);
             planes.into_iter().map(|p| p.id).collect()
         };
         assert_eq!(ids(&["Uno"]), ["raccoon:a/Uno"]);
@@ -643,7 +709,7 @@ mod tests {
         let casa = Casa::new("a-medias");
         let path = casa.raccoon("a.json", CONTRATO);
         let mut lector = casa.lector();
-        let bueno = lector.vivos(ese_dia());
+        let bueno = lector.vivos(ese_dia(), &NINGUNO);
         assert_eq!(bueno.len(), 1);
         for malo in [
             &CONTRATO[..CONTRATO.len() / 2],
@@ -652,13 +718,13 @@ mod tests {
             r#"{"title":"x"}"#,
         ] {
             fs::write(&path, malo).unwrap();
-            assert_eq!(lector.vivos(ese_dia()), bueno, "{malo:?}");
+            assert_eq!(lector.vivos(ese_dia(), &NINGUNO), bueno, "{malo:?}");
         }
         // El siguiente entero lo reemplaza, y borrado se va.
         fs::write(&path, CONTRATO.replace("Imágenes y texto largo", "Otro")).unwrap();
-        assert_eq!(lector.vivos(ese_dia())[0].name, "Otro");
+        assert_eq!(lector.vivos(ese_dia(), &NINGUNO)[0].name, "Otro");
         fs::remove_file(&path).unwrap();
-        assert_eq!(lector.vivos(ese_dia()), []);
+        assert_eq!(lector.vivos(ese_dia(), &NINGUNO), []);
     }
 
     #[test]
@@ -666,7 +732,7 @@ mod tests {
         let casa = Casa::new("mismo-tamano");
         let path = casa.raccoon("a.json", &CONTRATO.replace("approved", "pending"));
         let mut lector = casa.lector();
-        let estado = |lector: &mut Lector| lector.vivos(ese_dia())[0].tasks[0].state;
+        let estado = |lector: &mut Lector| lector.vivos(ese_dia(), &NINGUNO)[0].tasks[0].state;
         let pon = |hora: SystemTime| {
             let f = fs::File::options().write(true).open(&path).unwrap();
             f.set_modified(hora).unwrap();
@@ -691,9 +757,9 @@ mod tests {
             |modo: u32| fs::set_permissions(&path, fs::Permissions::from_mode(modo)).unwrap();
         let mut lector = casa.lector();
         deja(0o000);
-        assert_eq!(lector.vivos(ese_dia()), []);
+        assert_eq!(lector.vivos(ese_dia(), &NINGUNO), []);
         deja(0o600);
-        assert_eq!(lector.vivos(ese_dia()).len(), 1);
+        assert_eq!(lector.vivos(ese_dia(), &NINGUNO).len(), 1);
     }
 
     #[test]
@@ -702,12 +768,12 @@ mod tests {
         let casa = Casa::new("archivo");
         let path = casa.raccoon("a.json", CONTRATO);
         let mut lector = casa.lector();
-        let antes = lector.vivos(ese_dia());
+        let antes = lector.vivos(ese_dia(), &NINGUNO);
         assert_eq!(antes.len(), 1);
         let archivo = casa.home.join(RACCOON).join("archivo");
         fs::create_dir(&archivo).unwrap();
         fs::rename(path, archivo.join("a.json")).unwrap();
-        assert_eq!(lector.vivos(ese_dia()), antes, "con el mismo id");
+        assert_eq!(lector.vivos(ese_dia(), &NINGUNO), antes, "con el mismo id");
     }
 
     #[test]
@@ -715,8 +781,54 @@ mod tests {
         let casa = Casa::new("un-dia");
         casa.raccoon("a.json", CONTRATO);
         let mut lector = casa.lector();
-        assert_eq!(lector.vivos(a_las("2026-11-13T15:39:00-07:00")).len(), 1);
-        assert_eq!(lector.vivos(a_las("2026-11-13T15:41:00-07:00")), []);
+        assert_eq!(
+            lector
+                .vivos(a_las("2026-11-13T15:39:00-07:00"), &NINGUNO)
+                .len(),
+            1
+        );
+        assert_eq!(
+            lector.vivos(a_las("2026-11-13T15:41:00-07:00"), &NINGUNO),
+            []
+        );
+    }
+
+    #[test]
+    fn an_old_plan_of_a_command_has_no_plan_card() {
+        let casa = Casa::new("viejo");
+        // Dos días sin tocar: sin `siempre`, ni se abre.
+        let hace = SystemTime::now() - 2 * VIDA;
+        for path in [
+            casa.estado.join(DIR).join("chat.json"),
+            casa.estado.join(DIR).join("otro.json"),
+            casa.home.join(RACCOON).join("chat.json"),
+        ] {
+            fs::write(&path, CONTRATO).unwrap();
+            let archivo = fs::File::options().write(true).open(&path).unwrap();
+            archivo.set_modified(hace).unwrap();
+        }
+        let mut lector = casa.lector();
+        let siempre = BTreeSet::from(["chat".to_owned()]);
+        let planes = lector.vivos(SystemTime::now(), &siempre);
+        // El de Raccoon se llama igual, pero no es de un mando.
+        let ids: Vec<_> = planes.iter().map(|p| (p.id.as_str(), p.viejo)).collect();
+        assert_eq!(ids, [("tsuba:chat/Imágenes y texto largo", true)]);
+        // La tarjeta del plan no vuelve: ni en el panel de su sesión ni en los de su carpeta.
+        let mut mesa = Mesa::new();
+        mesa.sesion(ORQUESTA, "00000000-0000-4000-8000-000000000001");
+        assert!(mesa.tarjetas(&planes).is_empty());
+        let planes = lector.vivos(ese_dia(), &siempre);
+        assert!(planes.iter().all(|p| !p.viejo), "{planes:?}");
+        assert_eq!(mesa.tarjetas(&planes).len(), 1, "con cambios sí sale");
+        assert!(lector.vivos(SystemTime::now(), &NINGUNO).is_empty());
+    }
+
+    #[test]
+    fn a_plan_knows_its_file() {
+        let mut p = plan("a/b", &[]);
+        assert!(!p.es_de("a"), "es de Raccoon");
+        p.id = "tsuba:uno/a/b".into();
+        assert!(p.es_de("uno") && !p.es_de("un") && !p.es_de("uno/a"));
     }
 
     #[test]
@@ -734,7 +846,7 @@ mod tests {
             let text = CONTRATO.replace(r#""updated": "2026-11-12T15:40:00-07:00""#, otro);
             let path = casa.raccoon("a.json", &text);
             let escrito = fs::metadata(&path).unwrap().modified().unwrap();
-            let planes = casa.lector().vivos(SystemTime::now());
+            let planes = casa.lector().vivos(SystemTime::now(), &NINGUNO);
             assert_eq!(planes[0].updated, escrito, "{otro}");
         }
     }
@@ -779,7 +891,7 @@ mod tests {
                 r#"{{"session":"{sucio}","plans":[{{"name":"{sucio}","branch":"{sucio}","tasks":[{{"title":"{sucio}","note":"{sucio}"}}]}}]}}"#
             ),
         );
-        let p = &casa.lector().vivos(SystemTime::now())[0];
+        let p = &casa.lector().vivos(SystemTime::now(), &NINGUNO)[0];
         for texto in [&p.name, &p.branch, &p.tasks[0].title, &p.tasks[0].note] {
             assert!(!texto.chars().any(char::is_control), "{texto:?}");
             assert!(texto.starts_with("a[31mb c"), "{texto:?}");
@@ -812,7 +924,7 @@ mod tests {
                 "a".repeat(2 << 20)
             ),
         );
-        let planes = casa.lector().vivos(SystemTime::now());
+        let planes = casa.lector().vivos(SystemTime::now(), &NINGUNO);
         let de = |f: &str| {
             let id = format!("raccoon:{f}/");
             planes
@@ -843,6 +955,7 @@ mod tests {
         Plan {
             id: format!("raccoon:a/{name}"),
             updated: min(100),
+            viejo: false,
             session: Some("s-1".into()),
             name: name.into(),
             number: Some("7".into()),

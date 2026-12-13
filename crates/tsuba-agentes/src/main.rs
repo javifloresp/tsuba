@@ -4,10 +4,11 @@
 //! de Claude Code y Codex (consumo.rs). En el panel de cada proyecto llena «Uso» (hoy.rs), y le dice a la app
 //! cómo retomar la sesión de Claude Code de cada panel (lineas.rs). En los ajustes llena las secciones Claude y Codex
 //! (ajustes.rs) y Agentes (ajustes_permisos.rs). De los planes que corren los agentes manda la tarjeta de cada panel
-//! (avance.rs).
+//! (avance.rs), y a quien dirige varios, su tablero (taisho.rs).
 //! `tsuba-agentes linea -- '<comando>'` envuelve la línea de estado de Claude Code (lineas.rs). `tsuba-agentes pide` es
 //! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
-//! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs).
+//! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
+//! varios y a quién le pasa el mando (mando.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 
 mod ajustes;
@@ -22,11 +23,13 @@ mod hoy;
 mod idioma;
 mod instalar;
 mod lineas;
+mod mando;
 mod panel;
 mod permisos;
+mod taisho;
 mod transcripcion;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -46,15 +49,18 @@ use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
 use crate::estado::Panes;
 use crate::lineas::{Capture, Relaunches, Watcher};
+use crate::mando::{Eleccion, Mando};
 use crate::panel::Panel;
 use crate::permisos::{Asks, Concedidas};
+use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | taisho --mando <id> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
+  taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   instalar: envuelve la línea de estado y agrega el hook de permisos en settings.json; muestra el cambio y pregunta
   desinstalar: devuelve la línea de estado y quita el hook; muestra el cambio y pregunta";
 
@@ -65,6 +71,7 @@ fn main() {
         Some(cmd) if cmd == "linea" => linea(args),
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
+        Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
         Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
         Some(_) => {
@@ -161,6 +168,59 @@ fn avance(args: impl Iterator<Item = OsString>) -> i32 {
         eprintln!("tsuba-agentes avance: {err}");
     }
     0
+}
+
+const USO_TAISHO: &str = "uso: tsuba-agentes taisho --mando <id> < contrato.json
+     tsuba-agentes taisho --mando <id> --vigila
+     tsuba-agentes taisho --mando <id> --relevo <traspaso.md>
+     tsuba-agentes taisho --mando <id> --tomar [--sin-relevo]
+  <id>: el nombre del mando, el mismo siempre, como 2026-12-12-mi-proyecto
+  contrato.json: {\"title\": \"Mi proyecto\", \"plans\": [los <id> de sus planes en `avance`]}
+  --vigila y --relevo esperan: córrelos en segundo plano y haz lo que digan al terminar";
+
+/// `tsuba-agentes taisho`: quién dirige unos planes y a quién le pasa el mando (mando.rs). Sale con 2 si no entiende lo
+/// que se le pide y con 1 si no pudo: aquí el agente sí se detiene. Lo que Claude tiene que leer va en la salida.
+fn taisho(args: impl Iterator<Item = OsString>) -> i32 {
+    let falla = |err: String| {
+        eprintln!("tsuba-agentes taisho: {err}");
+        1
+    };
+    let pedido = match mando::pedido(args.map(|a| a.to_string_lossy().into_owned())) {
+        Ok(pedido) => pedido,
+        Err(err) => {
+            falla(format!("{err}\n{USO_TAISHO}"));
+            return 2;
+        }
+    };
+    let Some(yo) = env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return falla(
+            "no sé qué sesión eres: falta CLAUDE_CODE_SESSION_ID. Córrelo desde Claude Code".into(),
+        );
+    };
+    let root = match env::current_dir() {
+        Ok(root) => root,
+        Err(err) => return falla(format!("no sé en qué carpeta estoy: {err}")),
+    };
+    let mut stdin = Vec::new();
+    if pedido.forma == mando::Forma::Guarda {
+        // Como en `avance`: uno más grande se corta, y entonces no es un contrato.
+        let _ = io::stdin()
+            .lock()
+            .take(avance::MAX_FILE)
+            .read_to_end(&mut stdin);
+    }
+    match mando::correr(&pedido, &stdin, &pane_state_dir(), &yo, &root) {
+        Ok(dice) => {
+            if let Some(dice) = dice {
+                println!("{dice}");
+            }
+            0
+        }
+        Err(err) => falla(err),
+    }
 }
 
 /// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»
@@ -281,7 +341,7 @@ fn plugin() {
     }
 }
 
-/// La carpeta de estado de `linea`, `pide` y `avance`, que corren en un panel: la que la app puso en su
+/// La carpeta de estado de `linea`, `pide`, `avance` y `taisho`, que corren en un panel: la que la app puso en su
 /// `TSUBA_STATE_DIR`, si es una ruta absoluta, y si no `state_dir`. Así una build de desarrollo, que usa `tsuba-dev`,
 /// y su plugin se encuentran.
 fn pane_state_dir() -> PathBuf {
@@ -328,8 +388,20 @@ enum Input {
     Section(FromPlugin),
     /// Una pregunta de permiso, o que su hook se fue.
     Pide(permisos::Event),
-    /// Los planes que se pueden ver, porque cambiaron.
-    Avance(Vec<Plan>),
+    /// Los planes y los mandos, porque algo cambió.
+    Avance(Avances),
+}
+
+/// Lo que dicen los archivos de los planes y de quién los dirige.
+#[derive(Clone, Default, PartialEq)]
+struct Avances {
+    planes: Vec<Plan>,
+    /// Los que se ven, con su id.
+    mandos: Vec<(String, Mando)>,
+    /// La elección de cada oferta de ahora.
+    elegidos: BTreeMap<String, Eleccion>,
+    /// Cómo se llama cada sesión de Claude Code. Solo si hay mandos.
+    nombres: BTreeMap<String, String>,
 }
 
 /// Lo que se le pide al hilo del consumo.
@@ -352,12 +424,14 @@ enum Pedido {
 
 /// El plugin: lee mensajes de `input` hasta `bye` o el fin del stdin (Ruling R12: el menú Salir de la Mac cierra la
 /// app sin `bye`), y escribe sus respuestas en `out`. Los rollouts de Codex en `sessions` y las capturas de la línea de
-/// estado (en la carpeta de estado del `hello`) y las transcripciones de Claude Code se leen en otros hilos: este nunca
-/// espera al disco. Lo mismo el consumo y «Uso», de `sessions` y de `projects` (la carpeta de las
-/// transcripciones), con los commits de cada proyecto, y el socket de los permisos, que lee `settings` (el
-/// `settings.json` de Claude Code) para saber si Raccoon también pregunta. Los avances de los planes, de la carpeta de
-/// estado y de la de Raccoon. Y las secciones de los ajustes, de `rutas`;
-/// la de los permisos, además, cambia `settings` si se lo piden sus botones.
+/// estado (en la carpeta de estado del `hello`) y las transcripciones de Claude Code se leen en otros hilos: este no
+/// espera al disco, salvo mientras un taisho ofrece el mando: entonces lee el `.git` de la carpeta de cada agente, una
+/// vez por oferta (`taisho::Sitios`), y guarda a quién se eligió (`elige`). En otros hilos van también el consumo y
+/// «Uso», de `sessions` y de `projects` (la carpeta de las transcripciones), con los commits de cada proyecto, y el
+/// socket de los permisos, que lee `settings` (el `settings.json` de Claude Code) para saber si Raccoon también pregunta.
+/// Los avances de los planes, de la carpeta de estado y de la de Raccoon, con los mandos, sus elecciones y los nombres
+/// de las sesiones. Y las secciones de los ajustes, de `rutas`; la de los permisos, además, cambia `settings` si se lo
+/// piden sus botones.
 fn run(
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
@@ -398,8 +472,13 @@ fn run(
     let mut relaunches = Relaunches::default();
     let mut watched = Vec::new();
     let mut read = Vec::new();
-    let mut planes = Vec::new();
+    let mut avances = Avances::default();
     let mut dichas = BTreeMap::new();
+    let mut dichos = BTreeMap::new();
+    let mut sitios = Sitios::default();
+    // La carpeta de estado del `hello`, y la última elección que guardó este plugin en cada mando.
+    let mut estado = PathBuf::new();
+    let mut elecciones = BTreeMap::new();
     for got in rx {
         let now = SystemTime::now();
         let replies = match got {
@@ -408,6 +487,7 @@ fn run(
                 state_dir, lang, ..
             }) => {
                 eprintln!("agentes: carpeta de estado {}", state_dir.display());
+                estado.clone_from(&state_dir);
                 let lang = idioma::del_hello(&lang);
                 panes.lang = lang;
                 if let Some(tx) = captures_tx.take() {
@@ -465,13 +545,28 @@ fn run(
                             eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
                         }
                     });
-                    thread::spawn(move || read_plans(lector, &relee, AVANCE, &tx));
+                    let claude = rutas.claude.clone();
+                    thread::spawn(move || {
+                        read_plans(lector, &state_dir, claude.as_deref(), &relee, AVANCE, &tx);
+                    });
                 }
                 vec![FromPlugin::Hello {
                     version: VERSION,
                     name: "agentes".into(),
                     shortcuts: vec!["agent-panel".into(), "usage".into()],
                 }]
+            }
+            Input::Msg(ToPlugin::Clicked { layer, button }) if layer == taisho::CAPA => {
+                let at = avance::epoca(now);
+                let clic = taisho::clic(&button, &avances, &panes, &relaunches, &mut sitios, at);
+                // La pestaña se abre solo si la elección quedó guardada.
+                clic.and_then(|(id, e, abre)| {
+                    elige(&estado, id, e, &mut elecciones, &mut avances)
+                        .then_some(abre)
+                        .flatten()
+                })
+                .into_iter()
+                .collect()
             }
             Input::Msg(msg) => {
                 if let (ToPlugin::PaneOpened { pane, .. }, Some(opened)) = (&msg, &opened) {
@@ -504,7 +599,7 @@ fn run(
                             && dir.is_dir()
                         {
                             let cwd = Some(dir.to_path_buf());
-                            out.push(FromPlugin::OpenTab { cwd });
+                            out.push(FromPlugin::OpenTab { cwd, text: None });
                         }
                         match button.as_str() {
                             INSTALAR | QUITAR | COPIAR if id == Some(ajustes_permisos::ID) => {
@@ -587,16 +682,31 @@ fn run(
             }
             Input::Section(section) => vec![section],
             Input::Avance(nuevos) => {
-                planes = nuevos;
+                avances = nuevos;
+                recordar(&mut avances, &elecciones);
                 Vec::new()
             }
         };
-        let tarjetas = avance::tarjetas(&planes, &panes, &relaunches);
+        // En cada vuelta: el panel de quien manda se puede saber después de que su oferta venció. Una por una: a quien ya
+        // se eligió en la anterior no le toca otra.
+        let at = avance::epoca(now);
+        for i in 0..avances.mandos.len() {
+            let (id, m) = &avances.mandos[i];
+            let e = taisho::vencido(id, m, &avances, &panes, &relaunches, &mut sitios, at);
+            if let Some(e) = e {
+                elige(&estado, id.clone(), e, &mut elecciones, &mut avances);
+            }
+        }
+        let tarjetas = avance::tarjetas(&avances.planes, &panes, &relaunches);
         let cambios = avance::cambios(&dichas, &tarjetas);
         dichas = tarjetas;
+        let tableros = taisho::tarjetas(&avances, &panes, &relaunches, &mut sitios, at);
+        let mudanzas = taisho::cambios(&dichos, &tableros);
+        dichos = tableros;
         let replies = replies
             .into_iter()
             .chain(cambios)
+            .chain(mudanzas)
             .chain(panel.refresh(&panes, now))
             .chain(usage.refresh());
         for reply in replies {
@@ -744,17 +854,24 @@ fn read_settings(
     }
 }
 
-/// Revisa las carpetas de los avances `cada` tanto, y en cuanto alguien toca el socket (`relee`), y le manda al bucle
-/// del plugin los planes cuando cambian.
-fn read_plans(mut lector: Lector, relee: &Receiver<()>, cada: Duration, tx: &Sender<Input>) {
-    let mut antes = Vec::new();
+/// Revisa los avances y los mandos `cada` tanto, y en cuanto alguien toca el socket (`relee`), y le manda al bucle del
+/// plugin lo que dicen cuando cambia.
+fn read_plans(
+    mut lector: Lector,
+    state_dir: &Path,
+    claude: Option<&Path>,
+    relee: &Receiver<()>,
+    cada: Duration,
+    tx: &Sender<Input>,
+) {
+    let mut antes = Avances::default();
     loop {
-        let planes = lector.vivos(SystemTime::now());
-        if planes != antes {
-            if tx.send(Input::Avance(planes.clone())).is_err() {
+        let avances = leer_avances(&mut lector, state_dir, claude, SystemTime::now());
+        if avances != antes {
+            if tx.send(Input::Avance(avances.clone())).is_err() {
                 return;
             }
-            antes = planes;
+            antes = avances;
         }
         match relee.recv_timeout(cada) {
             // Varios avisos juntos se leen una vez.
@@ -762,6 +879,71 @@ fn read_plans(mut lector: Lector, relee: &Receiver<()>, cada: Duration, tx: &Sen
             Err(RecvTimeoutError::Timeout) => {}
             // Sin socket (otra app ya lo atiende), solo el reloj.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(cada),
+        }
+    }
+}
+
+/// Lo que dicen los archivos: los avances, los mandos de `state_dir` y los nombres de la carpeta de Claude Code. Un
+/// mando sale con todos sus planes mientras él o alguno haya cambiado en las últimas 24 h.
+fn leer_avances(
+    lector: &mut Lector,
+    state_dir: &Path,
+    claude: Option<&Path>,
+    ahora: SystemTime,
+) -> Avances {
+    let mut mandos = mando::todos(state_dir);
+    let siempre: BTreeSet<String> = mandos.iter().flat_map(|(_, m)| m.plans.clone()).collect();
+    let mut planes = lector.vivos(ahora, &siempre);
+    mandos.retain(|(_, m)| {
+        avance::epoca(ahora).saturating_sub(m.updated) <= avance::VIDA.as_secs()
+            || planes.iter().any(|p| !p.viejo && taisho::lleva(m, p))
+    });
+    // Los viejos solo venían por su mando: se van con él.
+    planes.retain(|p| !p.viejo || mandos.iter().any(|(_, m)| taisho::lleva(m, p)));
+    let elegidos = mandos
+        .iter()
+        .filter_map(|(id, m)| {
+            let e = mando::eleccion(state_dir, id);
+            let (_, e) = mando::respuesta(m, e.as_ref())?;
+            Some((id.clone(), e.clone()))
+        })
+        .collect();
+    let nombres = claude
+        .filter(|_| !mandos.is_empty())
+        .map(taisho::nombres)
+        .unwrap_or_default();
+    Avances {
+        planes,
+        mandos,
+        elegidos,
+        nombres,
+    }
+}
+
+/// Guarda la elección `e` del mando `id` en la carpeta `estado` y la recuerda en `elecciones` y en `avances`. `false` si
+/// no se pudo guardar: entonces no se recuerda nada.
+fn elige(
+    estado: &Path,
+    id: String,
+    e: Eleccion,
+    elecciones: &mut BTreeMap<String, Eleccion>,
+    avances: &mut Avances,
+) -> bool {
+    if let Err(err) = mando::elegir(estado, &id, &e) {
+        eprintln!("agentes: no pude guardar a quién se le pasa el mando «{id}»: {err}");
+        return false;
+    }
+    elecciones.insert(id, e);
+    recordar(avances, elecciones);
+    true
+}
+
+/// Lo último que eligió este plugin gana a lo que se leyó, si es de la oferta de ahora: el hilo que lee los archivos
+/// pudo leerlos antes de que se guardara.
+fn recordar(avances: &mut Avances, elecciones: &BTreeMap<String, Eleccion>) {
+    for (id, m) in &avances.mandos {
+        if let Some((_, e)) = mando::respuesta(m, elecciones.get(id)) {
+            avances.elegidos.insert(id.clone(), e.clone());
         }
     }
 }
@@ -870,9 +1052,10 @@ mod tests {
     use std::io::Cursor;
     use std::thread::JoinHandle;
 
-    use tsuba_plugin::{FromPlugin, RunState, ToPlugin, VERSION, decode, encode};
+    use tsuba_plugin::{FromPlugin, RunState, TaishoCard, ToPlugin, VERSION, decode, encode};
 
     use super::*;
+    use crate::mando::A;
 
     fn talk(msgs: &[ToPlugin]) -> Vec<FromPlugin> {
         let input: String = msgs.iter().map(encode).collect();
@@ -1028,15 +1211,19 @@ mod tests {
         let (toques, relee) = mpsc::channel();
         let listener = permisos::bind(&sock).unwrap();
         thread::spawn(move || listen_plans(&listener, &toques));
-        let lector = Lector::new(&dir.join("estado"), &dir);
+        let estado = dir.join("estado");
+        let lector = Lector::new(&estado, &dir);
         let (tx, rx) = mpsc::channel();
         // Sola, la siguiente lectura sería en una hora.
-        thread::spawn(move || read_plans(lector, &relee, Duration::from_secs(3600), &tx));
+        let cada = Duration::from_secs(3600);
+        thread::spawn(move || read_plans(lector, &estado, None, &relee, cada, &tx));
         for nombre in ["Uno", "Dos"] {
             let text = format!(r#"{{"plans":[{{"name":"{nombre}","tasks":[{{"n":1}}]}}]}}"#);
             fs::write(avances.join("a.json"), text).unwrap();
             drop(UnixStream::connect(&sock).unwrap());
-            let Ok(Input::Avance(planes)) = rx.recv_timeout(Duration::from_secs(20)) else {
+            let Ok(Input::Avance(Avances { planes, .. })) =
+                rx.recv_timeout(Duration::from_secs(20))
+            else {
                 panic!("no releyó");
             };
             assert_eq!(planes[0].name, nombre);
@@ -1115,6 +1302,450 @@ mod tests {
         assert_eq!(tarea(wait), Some(None));
         send(ToPlugin::Bye);
         plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// El mando `id` de la sesión `session`, sin tocar desde `updated`, con un solo plan.
+    fn guarda_mando(estado: &Path, id: &str, session: &str, plan: &str, updated: SystemTime) {
+        let dir = estado.join(mando::DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let at = avance::epoca(updated);
+        let text = format!(
+            r#"{{"title":"Kiosko","root":"/r/kiosko-api","session":"{session}","plans":["{plan}"],
+                "started":{at},"updated":{at},"relevo":{{"traspaso":"/r/kiosko.md","desde":{at}}}}}"#
+        );
+        fs::write(dir.join(format!("{id}.json")), text).unwrap();
+    }
+
+    #[test]
+    fn a_day_without_changes_hides_the_board() {
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("mandos-vivos");
+        let estado = dir.join("estado");
+        let avances = estado.join(avance::DIR);
+        fs::create_dir_all(&avances).unwrap();
+        let claude = dir.join("claude");
+        fs::create_dir_all(claude.join("sessions")).unwrap();
+        fs::write(
+            claude.join("sessions/1.json"),
+            r#"{"sessionId":"s-1","name":"caja"}"#,
+        )
+        .unwrap();
+        let ahora = SystemTime::now();
+        let hace = |horas: u64| ahora - Duration::from_secs(horas * 3600);
+        for (id, horas) in [("nuevo", 1), ("viejo", 30), ("otro-viejo", 30)] {
+            let path = avances.join(format!("{id}.json"));
+            fs::write(&path, r#"{"plans":[{"name":"Uno","tasks":[{"n":1}]}]}"#).unwrap();
+            let archivo = fs::File::options().write(true).open(&path).unwrap();
+            archivo.set_modified(hace(horas)).unwrap();
+        }
+        guarda_mando(&estado, "a-de-hoy", "s-1", "viejo", hace(2));
+        guarda_mando(&estado, "b-plan-de-hoy", "s-1", "nuevo", hace(40));
+        guarda_mando(&estado, "c-quieto", "s-1", "otro-viejo", hace(40));
+        let mut lector = Lector::new(&estado, &dir);
+        let mut lee = |ahora| leer_avances(&mut lector, &estado, Some(&claude), ahora);
+        let ids = |a: &Avances| {
+            a.mandos
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let a = lee(ahora);
+        assert_eq!(ids(&a), ["a-de-hoy", "b-plan-de-hoy"]);
+        assert!(a.planes.iter().any(|p| p.es_de("viejo") && p.viejo));
+        // El plan viejo de un mando que ya no se ve se va con él.
+        assert!(!a.planes.iter().any(|p| p.es_de("otro-viejo")));
+        assert_eq!(a.nombres["s-1"], "caja");
+        // Al pasar las 24 h se van, aunque ningún archivo cambie; y sin mandos no se leen los nombres.
+        let despues = lee(ahora + Duration::from_secs(22 * 3600 + 60));
+        assert_eq!(ids(&despues), ["b-plan-de-hoy"]);
+        let despues = lee(ahora + Duration::from_secs(24 * 3600));
+        assert!(ids(&despues).is_empty() && despues.nombres.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_choice_counts_only_for_its_offer() {
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("eleccion-de-su-oferta");
+        let ahora = SystemTime::now();
+        guarda_mando(&dir, "kiosko", "s-1", "uno", ahora);
+        let mut lector = Lector::new(&dir, &dir);
+        let desde = avance::epoca(ahora);
+        for (de, cuenta) in [(desde - 60, false), (desde, true)] {
+            let e = Eleccion {
+                desde: de,
+                a: A::Nuevo,
+                at: desde,
+            };
+            mando::elegir(&dir, "kiosko", &e).unwrap();
+            let a = leer_avances(&mut lector, &dir, None, ahora);
+            assert_eq!(a.elegidos.contains_key("kiosko"), cuenta);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_board_reaches_its_pane() {
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("tablero-a-su-panel");
+        let estado = dir.join("estado");
+        let pane = "4127-9".to_owned();
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let rutas = Rutas {
+            home: Some(dir.join("casa")),
+            ..Rutas::default()
+        };
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some("/no-existe/sessions".into()),
+                Some("/no-existe/projects".into()),
+                None,
+                rutas,
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: estado.clone(),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: None,
+        });
+        // Ya arrancó: una captura de antes no se lee.
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        let mut tablero = || loop {
+            match heard.next(Duration::from_secs(10)) {
+                Some(FromPlugin::TaishoCard { pane, card }) => return (pane, card),
+                Some(_) => {}
+                None => panic!("no llegó el tablero"),
+            }
+        };
+        let captura = r#"{"session_id":"s-1","context_window":{"used_percentage":25}}"#;
+        let mut captura = lineas::parse(captura.as_bytes()).unwrap();
+        captura.pane = Some(pane.clone());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+        guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
+        // Con la máquina cargada, uno puede llegar antes de que se sepa el contexto.
+        let (p, card) = loop {
+            let (p, card) = tablero();
+            let card = card.expect("un tablero");
+            if card.ctx.is_some() {
+                break (p, card);
+            }
+        };
+        assert_eq!((p, card.id.as_str()), (pane.clone(), "kiosko"));
+        assert_eq!((card.ctx, card.plans.len()), (Some(0.25), 1));
+        // Otra sesión toma el mando: este panel se queda sin tablero.
+        guarda_mando(&estado, "kiosko", "s-2", "uno", SystemTime::now());
+        assert_eq!(tablero(), (pane, None));
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// El plugin con el mando «kiosko» de la sesión «s-1» en el panel «4127-9», ofrecido y, con `vencido`, sin que
+    /// nadie eligiera a tiempo. Ya mandó su tablero, que va al final.
+    fn con_relevo(
+        name: &str,
+        vencido: bool,
+    ) -> (
+        PathBuf,
+        io::PipeWriter,
+        Heard,
+        JoinHandle<io::Result<()>>,
+        TaishoCard,
+    ) {
+        let estado = crate::transcripcion::tests::scratch(name).join("estado");
+        guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
+        if vencido {
+            vence(&estado, "kiosko");
+        }
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        let card = tablero(&mut heard);
+        (estado, app, heard, plugin, card)
+    }
+
+    /// El plugin con la carpeta de estado `estado`, ya saludado: las capturas de antes de que arranque no se leen.
+    fn arranca(estado: &Path) -> (io::PipeWriter, Heard, JoinHandle<io::Result<()>>) {
+        let rutas = Rutas {
+            home: Some(estado.with_file_name("casa")),
+            ..Rutas::default()
+        };
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let plugin = thread::spawn(move || {
+            let input = BufReader::new(input);
+            run(input, Lines(out), None, None, None, rutas)
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let hello = ToPlugin::Hello {
+            version: VERSION,
+            state_dir: estado.to_path_buf(),
+            lang: "es".into(),
+        };
+        app.write_all(encode(&hello).as_bytes()).unwrap();
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        (app, heard, plugin)
+    }
+
+    fn abre_panel(app: &mut impl Write, pane: &str) {
+        let abre = ToPlugin::PaneOpened {
+            pane: pane.into(),
+            cwd: None,
+        };
+        app.write_all(encode(&abre).as_bytes()).unwrap();
+    }
+
+    /// Nadie eligió a tiempo en la oferta del mando `id`.
+    fn vence(estado: &Path, id: &str) {
+        cambia_mando(estado, id, |m| m.relevo.as_mut().unwrap().vencido = true);
+    }
+
+    /// Cambia el mando `id`, entero de una vez: el plugin lo está leyendo.
+    fn cambia_mando(estado: &Path, id: &str, cambio: impl FnOnce(&mut Mando)) {
+        let mut m = mando::leer(estado, id).unwrap();
+        cambio(&mut m);
+        let bytes = serde_json::to_vec(&m).unwrap();
+        lineas::write_json(&estado.join(mando::DIR), id, &bytes).unwrap();
+    }
+
+    /// Claude Code corre en `pane` y le dice `stdin` a su línea de estado.
+    fn captura_de(estado: &Path, pane: &str, stdin: &str) {
+        let mut captura = lineas::parse(stdin.as_bytes()).unwrap();
+        captura.pane = Some(pane.into());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+    }
+
+    /// El siguiente tablero que manda el plugin. Antes no abre ninguna pestaña.
+    fn tablero(heard: &mut Heard) -> TaishoCard {
+        loop {
+            match heard.next(PLAZO).expect("un tablero") {
+                FromPlugin::TaishoCard { card, .. } => return *card.expect("con algo"),
+                m => assert!(!matches!(m, FromPlugin::OpenTab { .. }), "{m:?}"),
+            }
+        }
+    }
+
+    /// Clics en el tablero, en estos botones, de una vez.
+    fn toca_tablero(app: &mut impl Write, buttons: &[&str]) {
+        let clics = buttons.iter().map(|b| {
+            encode(&ToPlugin::Clicked {
+                layer: "taisho".into(),
+                button: (*b).into(),
+            })
+        });
+        app.write_all(clics.collect::<String>().as_bytes()).unwrap();
+    }
+
+    /// Cierra el plugin y da las pestañas que abrió en lo que no se había leído.
+    fn pestanas(
+        app: impl Write,
+        mut heard: Heard,
+        plugin: JoinHandle<io::Result<()>>,
+    ) -> Vec<FromPlugin> {
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        std::iter::from_fn(|| heard.next(PLAZO))
+            .filter(|m| matches!(m, FromPlugin::OpenTab { .. }))
+            .collect()
+    }
+
+    /// La que abre «Agente nuevo» en el mando de `guarda_mando`.
+    fn la_del_nuevo() -> FromPlugin {
+        FromPlugin::OpenTab {
+            cwd: Some("/r/kiosko-api".into()),
+            text: Some(taisho::comando("kiosko", Path::new("/r/kiosko.md"))),
+        }
+    }
+
+    #[test]
+    fn a_click_is_saved_and_opens_one_tab() {
+        let (estado, mut app, mut heard, plugin, card) = con_relevo("clic-nuevo", false);
+        assert_eq!(card.relief.unwrap().chosen, None);
+        // El de otra capa no es suyo, y el segundo clic llega antes de que se vea el primero.
+        let otra = ToPlugin::Clicked {
+            layer: "otra".into(),
+            button: "relevo:kiosko:nuevo".into(),
+        };
+        app.write_all(encode(&otra).as_bytes()).unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nadie", "relevo:kiosko:nuevo"]);
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        let abre = std::iter::from_fn(|| heard.next(PLAZO))
+            .find(|m| matches!(m, FromPlugin::OpenTab { .. }));
+        assert_eq!(abre, Some(la_del_nuevo()));
+        // Cuando se abre la pestaña, ya está guardada, y el tablero lo dice enseguida.
+        let m = mando::leer(&estado, "kiosko").unwrap();
+        let e = mando::eleccion(&estado, "kiosko").expect("guardada");
+        assert_eq!((e.a, e.desde), (A::Nuevo, m.relevo.unwrap().desde));
+        let relief = tablero(&mut heard).relief.unwrap();
+        assert_eq!(relief.chosen.as_deref(), Some(""));
+        assert_eq!(pestanas(app, heard, plugin), []);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn an_expired_offer_without_anyone_says_nobody() {
+        let (estado, mut app, heard, plugin, _) = con_relevo("vencido-sin-nadie", true);
+        // El tablero ya salió: la oferta ya se contestó, y sigue en pie.
+        let e = mando::eleccion(&estado, "kiosko").expect("contestada");
+        assert_eq!(e.a, A::Nadie);
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo", "relevo:kiosko:nuevo"]);
+        assert_eq!(pestanas(app, heard, plugin), [la_del_nuevo()]);
+        assert_eq!(mando::eleccion(&estado, "kiosko").unwrap().a, A::Nuevo);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn an_expired_offer_waits_for_the_pane_in_command() {
+        let (estado, mut app, mut heard, plugin, _) = con_relevo("vencido-sin-panel", false);
+        // El otro mando venció, pero quien lo lleva no está en ningún panel de esta app.
+        guarda_mando(&estado, "recibos", "s-2", "dos", SystemTime::now());
+        vence(&estado, "recibos");
+        // Con este cambio a la vista, el plugin ya leyó los dos.
+        cambia_mando(&estado, "kiosko", |m| m.title = "Kiosko, la caja".into());
+        assert_eq!(tablero(&mut heard).title, "Kiosko, la caja");
+        assert_eq!(mando::eleccion(&estado, "recibos"), None);
+        // En cuanto se sabe su panel, elige, sin que cambie ningún mando.
+        abre_panel(&mut app, "4127-10");
+        captura_de(&estado, "4127-10", r#"{"session_id":"s-2"}"#);
+        assert_eq!(tablero(&mut heard).id, "recibos");
+        let e = mando::eleccion(&estado, "recibos").expect("contestada");
+        assert_eq!(e.a, A::Nadie);
+        assert_eq!(mando::eleccion(&estado, "kiosko"), None, "esa no venció");
+        assert_eq!(pestanas(app, heard, plugin), []);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn two_expired_offers_do_not_share_an_agent() {
+        let estado = crate::transcripcion::tests::scratch("dos-vencidos").join("estado");
+        // Los dos son de la misma sesión: al saberse su panel, se contestan en la misma vuelta.
+        for id in ["kiosko", "recibos"] {
+            guarda_mando(&estado, id, "s-1", "uno", SystemTime::now());
+            vence(&estado, id);
+        }
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        // Primero el único libre. Su contexto en el pie dice que ya se sabe.
+        abre_panel(&mut app, "4127-10");
+        captura_de(
+            &estado,
+            "4127-10",
+            r#"{"session_id":"s-2","cwd":"/r/kiosko-api","context_window":{"used_percentage":20}}"#,
+        );
+        loop {
+            match heard.next(PLAZO).expect("el pie") {
+                FromPlugin::Status { pane, fields } if pane == "4127-10" && !fields.is_empty() => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        tablero(&mut heard);
+        let a = |id| mando::eleccion(&estado, id).expect("contestada").a;
+        let libre = A::Agente {
+            session: "s-2".into(),
+            name: None,
+            dir: "/r/kiosko-api".into(),
+        };
+        assert_eq!((a("kiosko"), a("recibos")), (libre, A::Nadie));
+        assert_eq!(pestanas(app, heard, plugin), []);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn a_choice_that_is_not_saved_opens_nothing() {
+        let (estado, mut app, mut heard, plugin, _) = con_relevo("sin-guardar", false);
+        // Donde va la carpeta de las elecciones hay un archivo.
+        let carpeta = estado.join(mando::ELECCION);
+        fs::write(&carpeta, "").unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        // Contesta en orden: con la marca de lo que sigue, ya pasó por el clic.
+        let trabaja = ToPlugin::ProgramStatus {
+            pane: "4127-9".into(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state: RunState::Working,
+            kind: tsuba_plugin::BlockedKind::None,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        };
+        app.write_all(encode(&trabaja).as_bytes()).unwrap();
+        loop {
+            match heard.next(PLAZO).expect("la marca") {
+                FromPlugin::Badge { .. } => break,
+                FromPlugin::OpenTab { .. } => panic!("no se guardó"),
+                FromPlugin::TaishoCard { card, .. } => {
+                    assert_eq!(card.unwrap().relief.unwrap().chosen, None);
+                }
+                _ => {}
+            }
+        }
+        // No se recordó: el siguiente clic sí cuenta.
+        fs::remove_file(&carpeta).unwrap();
+        toca_tablero(&mut app, &["relevo:kiosko:nuevo"]);
+        assert_eq!(pestanas(app, heard, plugin), [la_del_nuevo()]);
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn the_last_choice_wins_over_what_was_read() {
+        let dir = crate::transcripcion::tests::scratch("eleccion-recordada");
+        guarda_mando(&dir, "kiosko", "s-1", "uno", SystemTime::now());
+        let mandos = mando::todos(&dir);
+        let desde = mandos[0].1.relevo.as_ref().unwrap().desde;
+        // Lo que se leyó antes de que se guardara: nada, o un «Nadie».
+        for leido in [None, Some(A::Nadie)] {
+            for (de, queda) in [(desde, Some(A::Nuevo)), (desde - 60, leido.clone())] {
+                let mut avances = Avances {
+                    mandos: mandos.clone(),
+                    elegidos: leido
+                        .clone()
+                        .map(|a| {
+                            (
+                                "kiosko".into(),
+                                Eleccion {
+                                    desde,
+                                    a,
+                                    at: desde,
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Avances::default()
+                };
+                let e = Eleccion {
+                    desde: de,
+                    a: A::Nuevo,
+                    at: de,
+                };
+                recordar(&mut avances, &BTreeMap::from([("kiosko".to_owned(), e)]));
+                let a = avances.elegidos.get("kiosko").map(|e| &e.a);
+                assert_eq!(a, queda.as_ref());
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1653,7 +2284,8 @@ mod tests {
             assert_eq!(
                 heard.next(PLAZO),
                 Some(FromPlugin::OpenTab {
-                    cwd: Some(dir.join(id))
+                    cwd: Some(dir.join(id)),
+                    text: None,
                 })
             );
         }
@@ -1700,7 +2332,8 @@ mod tests {
         fs::create_dir(&claude).unwrap();
         abrir_y_releer();
         let cwd = Some(claude);
-        assert_eq!(heard.next(PLAZO), Some(FromPlugin::OpenTab { cwd }));
+        let abre = FromPlugin::OpenTab { cwd, text: None };
+        assert_eq!(heard.next(PLAZO), Some(abre));
         assert_eq!(off(&mut heard), None);
         drop(app);
         plugin.join().unwrap().unwrap();

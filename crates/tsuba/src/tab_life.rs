@@ -14,14 +14,16 @@ use tsuba_term::Cmd;
 use tsuba_term::CommandSpec;
 
 use crate::acomodo::{NodoGuardado, prune};
+use crate::agente_dibujo::Agente;
 use crate::app::{App, Message};
+use crate::bindings::Lado;
 use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
-use crate::header::{Growth, Leaving, ficha_width};
+use crate::header::{Growth, Layout, Leaving, ficha_width};
 use crate::layers::Layer;
 use crate::layout::Toward;
-use crate::motion::{Grow, Slide};
+use crate::motion::{Desvio, Grow, Slide};
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::panel_proyecto::leido;
 use crate::proyecto::{ProyectoId, Ubicacion, ubicar_con_origin};
@@ -64,42 +66,70 @@ impl PorEscribir {
     }
 }
 
+/// Lo que se mueve el mouse, en px, antes de que un clic en una ficha la levante.
+const ARRASTRA: f32 = 4.0;
+/// La parte de una vecina que la ficha levantada tiene que tapar para tomar su lugar. Es más de la mitad: así, un temblor
+/// justo en la orilla no las cambia de ida y vuelta.
+const TOMA: f32 = 0.6;
+/// Lo que una ficha levantada se puede pasar de cada punta de la fila, en px.
+const ORILLA: f32 = 6.0;
+
+/// Una ficha que se lleva con el mouse.
+#[derive(Clone, Copy, Debug)]
+pub struct Arrastre {
+    /// Su pestaña (`Tab::serie`).
+    pub serie: u64,
+    /// Dónde empezó el clic, y a cuánto de la orilla izquierda de la ficha.
+    pub desde: f32,
+    pub agarre: f32,
+    /// Ya sigue al mouse.
+    pub levantada: bool,
+    /// Ya cambió de lugar.
+    pub movida: bool,
+}
+
 impl App {
     /// Una pestaña nueva (⌘T), en la carpeta del panel con foco y en el proyecto activo (desde «Sueltas», en el de esa
     /// carpeta). La primera, en «Sueltas».
     pub fn new_tab(&mut self) -> Task<Message> {
         let cwd = self.focused.and_then(|id| self.cwd_of(id));
-        self.new_tab_in(cwd)
+        self.new_tab_in(cwd, None)
     }
 
     /// Una pestaña nueva en `cwd` y en el proyecto activo; sin carpeta, en la casa. Hereda también la rama de la
     /// pestaña activa, si se abrió en un worktree (Ruling R15). Sin pestañas no hay proyecto que heredar: va a
     /// «Sueltas» (Ruling R16). «Sueltas» tampoco se hereda: con carpeta, se ubica como la del cajón (`abrir_en`) y
-    /// la pestaña nace en el proyecto de esa carpeta, que sigue siendo «Sueltas» fuera de un repo (Ruling R22).
-    pub(crate) fn new_tab_in(&mut self, cwd: Option<PathBuf>) -> Task<Message> {
+    /// la pestaña nace en el proyecto de esa carpeta, que sigue siendo «Sueltas» fuera de un repo (Ruling R22). Con
+    /// `texto` escrito, como en `open_tab`.
+    pub(crate) fn new_tab_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        texto: Option<String>,
+    ) -> Task<Message> {
         let (proyecto, rama) = match self.tabs.get(self.active) {
             Some(tab) => (self.proyecto_activo.clone(), tab.rama.clone()),
             None => (ProyectoId::Sueltas, None),
         };
         match cwd {
             Some(dir) if proyecto == ProyectoId::Sueltas && !self.tabs.is_empty() => {
-                self.abrir_en(dir)
+                self.abrir_en(dir, texto)
             }
-            cwd => self.open_tab(cwd, proyecto, rama, None),
+            cwd => self.open_tab(cwd, proyecto, rama, None, texto),
         }
     }
 
     /// Ubica `dir` en un hilo (su proyecto, su worktree y el `origin`, que leen git) y luego abre ahí una pestaña de
     /// ese proyecto (`Message::Ubicada`). Es lo que abre una carpeta que no viene del panel con foco (el cajón y el
-    /// `open_tab` de un plugin) y el ⌘T desde «Sueltas». Mientras la app se conecta, nada, como `new_tab_in`.
-    pub fn abrir_en(&mut self, dir: PathBuf) -> Task<Message> {
+    /// `open_tab` de un plugin, que puede traer un `texto`) y el ⌘T desde «Sueltas». Mientras la app se conecta, nada,
+    /// como `new_tab_in`.
+    pub fn abrir_en(&mut self, dir: PathBuf, texto: Option<String>) -> Task<Message> {
         if !self.terminals_known() {
             return Task::none();
         }
         Task::perform(
             async move {
-                let at = dir.clone();
-                tokio::task::spawn_blocking(move || ubicada(at))
+                let (at, escribe) = (dir.clone(), texto.clone());
+                tokio::task::spawn_blocking(move || ubicada(at, escribe))
                     .await
                     .unwrap_or_else(|_| Message::Ubicada {
                         dir,
@@ -108,6 +138,7 @@ impl App {
                             worktree: None,
                         },
                         origin: None,
+                        texto,
                     })
             },
             |m| m,
@@ -187,33 +218,41 @@ impl App {
     }
 
     /// Volvió la ubicación de `abrir_en`: la pestaña nace en `dir`, del proyecto de la carpeta y, en un worktree, con su
-    /// rama.
+    /// rama. Con `texto` escrito, como en `open_tab`.
     pub(crate) fn abrir_ubicada(
         &mut self,
         dir: PathBuf,
         ubicacion: Ubicacion,
         origin: Option<String>,
+        texto: Option<String>,
     ) -> Task<Message> {
         let rama = ubicacion
             .worktree
             .map(|(_, rama)| rama)
             .filter(|r| !r.is_empty());
-        self.open_tab(Some(dir), ubicacion.proyecto, rama, origin)
+        self.open_tab(Some(dir), ubicacion.proyecto, rama, origin, texto)
     }
 
     /// Abre una pestaña en `cwd`, de `proyecto`, y la elige: si es de otro proyecto, la fila cambia a él. El proyecto
     /// se toca en la lista (`Proyectos::tocar`) con el `origin` que se leyó, si se leyó. Mientras la app se conecta,
     /// ninguna: la primera la abre `first_tab` al llegar el resultado. Sin pestañas tampoco se puede dividir, así que
-    /// ningún panel se adelanta.
+    /// ningún panel se adelanta. Con `texto`, queda escrito en su panel, sin Enter; uno que no se puede escribir
+    /// (`escribir_sin_enter`) no se escribe, y la pestaña se abre igual.
     fn open_tab(
         &mut self,
         cwd: Option<PathBuf>,
         proyecto: ProyectoId,
         rama: Option<String>,
         origin: Option<String>,
+        texto: Option<String>,
     ) -> Task<Message> {
         match self.abrir_arbol(&NodoGuardado::Leaf(cwd), proyecto, rama, None, origin) {
-            Ok(_) => Task::none(),
+            Ok(t) => {
+                if let Some((t, texto)) = t.zip(texto) {
+                    self.escribir_sin_enter(self.tabs[t].focus, &texto);
+                }
+                Task::none()
+            }
             Err(err) => self.no_se_abrio(&err),
         }
     }
@@ -340,6 +379,154 @@ impl App {
     /// El lugar en la fila de la pestaña `t`; `None` si es de otro proyecto.
     pub(crate) fn en_fila(&self, t: usize) -> Option<usize> {
         self.visibles().iter().position(|&v| v == t)
+    }
+
+    /// El agente que corre en el panel `id`, por su programa en primer plano.
+    pub(crate) fn agente_en(&self, id: PaneId) -> Option<Agente> {
+        Agente::de(self.told.get(&id)?.1.as_deref()?)
+    }
+
+    /// El agente de la pestaña `tab`: el de su panel con foco y, si no tiene, el del primero que tenga.
+    pub(crate) fn agente_de(&self, tab: &Tab) -> Option<Agente> {
+        std::iter::once(tab.focus)
+            .chain(tab.root.leaves())
+            .find_map(|id| self.agente_en(id))
+    }
+
+    /// La ficha que queda lista para arrastrarse con este clic: la que tiene el mouse encima, que el mismo clic acaba de
+    /// elegir. La × no elige la suya, y la que se renombra no se mueve.
+    pub(crate) fn ficha_pulsada(&self, status: iced::event::Status) -> Option<Arrastre> {
+        let r = self.hover?;
+        let t = *self.visibles().get(r)?;
+        let x = *self.header_layout(&Growth::default()).xs.get(r)?;
+        let elegida = status == iced::event::Status::Captured && t == self.active;
+        (elegida && self.renaming.is_none()).then(|| Arrastre {
+            serie: self.tabs[t].serie,
+            desde: self.pointer.x,
+            agarre: self.pointer.x - x,
+            levantada: false,
+            movida: false,
+        })
+    }
+
+    /// La ficha levantada: su lugar en la fila y el x donde se ve, bajo el mouse y sin salirse de la fila.
+    pub(crate) fn levantada(&self, still: &Layout) -> Option<(usize, f32)> {
+        let a = self.arrastre.filter(|a| a.levantada)?;
+        let r = self
+            .visibles()
+            .iter()
+            .position(|&t| self.tabs[t].serie == a.serie)?;
+        let (first, last) = (*still.xs.first()?, still.xs.last()? + still.widths.last()?);
+        let x = (self.pointer.x - a.agarre).min(last + ORILLA - still.widths.get(r)?);
+        Some((r, x.max(first - ORILLA)))
+    }
+
+    /// Lleva la ficha que se arrastra con el mouse. Al tapar bastante de una vecina toma su lugar, y la vecina se aparta.
+    /// Las de otros proyectos no se mueven.
+    pub(crate) fn arrastrar_ficha(&mut self, x: f32) {
+        let Some(a) = &mut self.arrastre else {
+            return;
+        };
+        a.levantada |= (x - a.desde).abs() >= ARRASTRA;
+        if !a.levantada {
+            return;
+        }
+        loop {
+            let still = self.header_layout(&Growth::default());
+            let Some((r, x)) = self.levantada(&still) else {
+                // Su pestaña se cerró.
+                self.arrastre = None;
+                return;
+            };
+            let derecha = x + still.widths[r];
+            let tapa = |v: usize| Some((*still.xs.get(v)?, *still.widths.get(v)?));
+            let con = if tapa(r + 1).is_some_and(|(x, w)| derecha > x + TOMA * w) {
+                r + 1
+            } else if r > 0 && tapa(r - 1).is_some_and(|(v, w)| x < v + (1.0 - TOMA) * w) {
+                r - 1
+            } else {
+                return;
+            };
+            self.cambiar_fichas(r, con, &still);
+            if let Some(a) = &mut self.arrastre {
+                a.movida = true;
+            }
+        }
+    }
+
+    /// La pestaña activa cambia de lugar con la de ese `lado`, si hay: las dos llegan al suyo desde donde se veían.
+    pub(crate) fn mover_pestana(&mut self, lado: Lado) {
+        let still = self.header_layout(&Growth::default());
+        let Some(r) = self.en_fila(self.active) else {
+            return;
+        };
+        let con = match lado {
+            Lado::Antes => r.checked_sub(1),
+            Lado::Despues => Some(r + 1),
+        };
+        // Una que no cabe en la fila tampoco se cambia: no se vería a dónde fue.
+        let Some(con) = con.filter(|&c| c.max(r) < still.xs.len()) else {
+            return;
+        };
+        let hover = self.hover;
+        let iba = self.tabs[self.active]
+            .desvio
+            .as_ref()
+            .map_or(0.0, |d| d.at(self.now));
+        self.cambiar_fichas(r, con, &still);
+        self.hover = hover;
+        self.renaming = None;
+        self.layout_changed = true;
+        if !self.reducir {
+            let ahora = self.header_layout(&Growth::default());
+            let desde = still.xs[r] + iba - ahora.xs[con];
+            self.tabs[self.active].desvio = Some(Desvio::new(desde, self.now));
+        }
+    }
+
+    /// Cambia de lugar las fichas `r` y `con` de la fila, que son vecinas. La de `con` llega al suyo desde donde se veía.
+    fn cambiar_fichas(&mut self, r: usize, con: usize, still: &Layout) {
+        let fila = self.visibles();
+        let (a, b) = (fila[r], fila[con]);
+        self.tabs.swap(a, b);
+        if self.active == a {
+            self.active = b;
+        } else if self.active == b {
+            self.active = a;
+        }
+        self.slid_to = self.active;
+        // El mouse sigue sobre la misma ficha, en su lugar nuevo.
+        self.hover = Some(con);
+        if !self.reducir {
+            let ahora = self.header_layout(&Growth::default());
+            let vecina = &mut self.tabs[a];
+            let iba = vecina.desvio.as_ref().map_or(0.0, |d| d.at(self.now));
+            vecina.desvio = Some(Desvio::new(still.xs[con] + iba - ahora.xs[r], self.now));
+        }
+    }
+
+    /// Suelta la ficha que se arrastraba: se acomoda en su lugar desde donde quedó. Dice si la fila cambió.
+    pub(crate) fn soltar_ficha(&mut self) -> bool {
+        let still = self.header_layout(&Growth::default());
+        let levantada = self.levantada(&still);
+        let movida = self.arrastre.take().is_some_and(|a| a.movida);
+        if let Some((r, x)) = levantada.filter(|_| !self.reducir) {
+            let t = self.visibles()[r];
+            self.tabs[t].desvio = Some(Desvio::new(x - still.xs[r], self.now));
+        }
+        movida
+    }
+
+    /// `fila` como se ve en este instante: la ficha levantada bajo el mouse y las que van a su lugar, en camino. Da el
+    /// lugar de la levantada.
+    pub(crate) fn mover_fichas(&self, fila: &mut Layout) -> Option<usize> {
+        let still = self.header_layout(&Growth::default());
+        for (x, &t) in fila.xs.iter_mut().zip(&self.visibles()) {
+            *x += self.tabs[t].desvio.as_ref().map_or(0.0, |d| d.at(self.now));
+        }
+        let (r, x) = self.levantada(&still)?;
+        *fila.xs.get_mut(r)? = x;
+        Some(r)
     }
 
     /// Elegir la ficha `i` de la fila (un clic, ⌘1–9), aunque sea la misma, termina el renombrado: el `text_input` ya
@@ -635,6 +822,9 @@ impl App {
             if tab.grow.as_ref().is_some_and(|g| g.done(now)) {
                 tab.grow = None;
             }
+            if tab.desvio.as_ref().is_some_and(|d| d.done(now)) {
+                tab.desvio = None;
+            }
         }
         self.leaving.retain(|l| !l.grow.done(now));
 
@@ -652,12 +842,24 @@ impl App {
             self.slide = None;
             return;
         };
-        let glides = self.active != self.slid_to || self.growing();
+        // La forma va pegada a la ficha que se arrastra.
+        if let Some((r, x)) = self.levantada(&still)
+            && self.en_fila(self.active) == Some(r)
+        {
+            self.slide = Some(Slide::new(x, w));
+            return;
+        }
+        let glides = self.active != self.slid_to || self.growing() || self.acomodando();
         self.slid_to = self.active;
         match &mut self.slide {
             Some(slide) if glides || slide.moving(now) => slide.go(x, w, now),
             _ => self.slide = Some(Slide::new(x, w)),
         }
+    }
+
+    /// Si alguna ficha va a un lugar nuevo de la fila.
+    fn acomodando(&self) -> bool {
+        self.tabs.iter().any(|t| t.desvio.is_some())
     }
 
     /// Si alguna ficha nace o se va.
@@ -668,6 +870,7 @@ impl App {
     /// Si algo del encabezado se mueve o alguna capa se funde en `now`: mientras tanto se piden cuadros.
     pub(crate) fn moving(&self) -> bool {
         self.growing()
+            || self.acomodando()
             || self.slide.as_ref().is_some_and(|s| s.moving(self.now))
             || self.layers.moving(self.now)
             || self.aviso_moving()
@@ -676,14 +879,15 @@ impl App {
     }
 }
 
-/// Lo que hace el hilo de `abrir_en`: ubica `dir` y lee el `origin` de su proyecto. Lee git: nunca en el hilo de la
-/// interfaz.
-pub(crate) fn ubicada(dir: PathBuf) -> Message {
+/// Lo que hace el hilo de `abrir_en`: ubica `dir` y lee el `origin` de su proyecto. `texto` pasa tal cual. Lee git:
+/// nunca en el hilo de la interfaz.
+pub(crate) fn ubicada(dir: PathBuf, texto: Option<String>) -> Message {
     let (ubicacion, origin) = ubicar_con_origin(&dir);
     Message::Ubicada {
         dir,
         ubicacion,
         origin,
+        texto,
     }
 }
 
@@ -1106,7 +1310,7 @@ pub(crate) mod tests {
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 2);
         // Lo que vuelve del hilo abre la pestaña en el proyecto del repo, la fila cambia a él y entra a la lista.
-        let _ = app.update(ubicada(nuevo.clone()));
+        let _ = app.update(ubicada(nuevo.clone(), None));
         assert_eq!(app.tabs.len(), 3);
         let proyecto = ProyectoId::Repo(nuevo.clone());
         assert_eq!(app.tabs[app.active].proyecto, proyecto);
@@ -1137,7 +1341,7 @@ pub(crate) mod tests {
         suelta_en(&mut app, &fuera);
         let ubicar = app.action(crate::bindings::Action::NewTab);
         assert_eq!(ubicar.units(), 1);
-        let _ = app.update(ubicada(fuera.clone()));
+        let _ = app.update(ubicada(fuera.clone(), None));
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(app.tabs[app.active].proyecto, ProyectoId::Sueltas);
         assert_eq!(app.cwd_of(app.tabs[app.active].focus), Some(fuera));
@@ -1209,6 +1413,260 @@ pub(crate) mod tests {
         );
     }
 
+    fn raton(app: &mut App, ev: iced::mouse::Event) {
+        let _ = app.update(Message::Pointer(ev, iced::event::Status::Captured));
+    }
+
+    fn mover(app: &mut App, x: f32) {
+        let position = iced::Point::new(x, 20.0);
+        raton(app, iced::mouse::Event::CursorMoved { position });
+    }
+
+    /// Aprieta el botón sobre la ficha `i`, con los mensajes de iced en su orden.
+    fn apretar(app: &mut App, i: usize) {
+        let still = app.header_layout(&Growth::default());
+        mover(app, still.xs[i] + still.widths[i] / 2.0);
+        let _ = app.update(Message::HoverTab(i));
+        let _ = app.update(Message::SelectTab(i));
+        raton(
+            app,
+            iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+        );
+    }
+
+    const SUELTA: iced::mouse::Event =
+        iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left);
+
+    #[test]
+    fn a_tab_is_dragged_to_its_place() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        apretar(&mut app, 0);
+        // Un temblor no la mueve; pasar la mitad de las otras dos, sí, y sigue siendo la activa.
+        let x = app.pointer.x;
+        mover(&mut app, x + 3.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["b", "c", "a"]);
+        assert_eq!(app.active, 2);
+        raton(&mut app, SUELTA);
+        // Ya suelta, el mouse no la lleva.
+        mover(&mut app, 0.0);
+        assert_eq!(row(&app), ["b", "c", "a"]);
+        // Y de regreso, hasta el principio.
+        apretar(&mut app, 2);
+        mover(&mut app, 0.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+        assert_eq!(app.active, 0);
+        // Si el botón se suelta en otra app, aquí no se supo: al irse la ventana, deja de seguirlo.
+        let _ = app.update(Message::Window(iced::window::Event::Unfocused));
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["a", "b", "c"]);
+    }
+
+    /// Como lo reparte iced, con la ventana dibujada: la ficha se elige y se arrastra con el mismo clic.
+    #[test]
+    fn a_tab_is_dragged_through_the_widgets() {
+        use iced::mouse::Event::{ButtonPressed, CursorMoved};
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        app.window = iced::Size::new(1_200.0, 700.0);
+        app.chrome = crate::chrome::Chrome::new(app.window, app.os);
+        let _ = app.update(Message::Expire);
+        let mut ui = crate::palette::tests::Ui::new(&app);
+        let still = app.header_layout(&Growth::default());
+        let en = |r: usize| {
+            let x = still.xs[r] + still.widths[r] / 2.0;
+            iced::Point::new(x, crate::chrome::AXIS)
+        };
+        ui.mouse(&mut app, CursorMoved { position: en(1) });
+        ui.mouse(&mut app, ButtonPressed(iced::mouse::Button::Left));
+        assert_eq!(app.active, 1);
+        let x = en(1).x;
+        for paso in 1..=20 {
+            let x = x + paso as f32 * (en(2).x + 20.0 - x) / 20.0;
+            let position = iced::Point::new(x, crate::chrome::AXIS);
+            ui.mouse(&mut app, CursorMoved { position });
+        }
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        ui.mouse(&mut app, SUELTA);
+        assert!(app.arrastre.is_none());
+    }
+
+    /// Las fichas como se ven ahora: el x de cada una, y la levantada.
+    fn se_ven(app: &App) -> (Vec<f32>, Option<usize>) {
+        let mut fila = app.header_layout(&app.growth());
+        let levantada = app.mover_fichas(&mut fila);
+        (fila.xs, levantada)
+    }
+
+    #[test]
+    fn a_lifted_tab_follows_the_mouse_and_settles() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        let still = app.header_layout(&Growth::default());
+        let (xs, w) = (still.xs.clone(), still.widths[0]);
+        apretar(&mut app, 0);
+        let x = app.pointer.x;
+        // Sigue al mouse desde donde se tomó, con su forma pegada, y las demás no se mueven todavía.
+        mover(&mut app, x + 10.0);
+        assert_eq!(se_ven(&app), (vec![xs[0] + 10.0, xs[1], xs[2]], Some(0)));
+        assert_eq!(
+            app.slide.as_ref().map(|s| s.at(app.now)),
+            Some((xs[0] + 10.0, w))
+        );
+        // Al tapar bastante de la vecina toma su lugar. La vecina no brinca: sale de donde estaba.
+        mover(&mut app, x + 0.7 * w);
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        assert_eq!(app.hover, Some(1));
+        let (ahora, levantada) = se_ven(&app);
+        assert_eq!(levantada, Some(1));
+        assert!((ahora[0] - xs[1]).abs() < 0.01, "{ahora:?}");
+        assert!((ahora[1] - (xs[0] + 0.7 * w)).abs() < 0.01, "{ahora:?}");
+        assert!(app.moving());
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        assert_eq!(se_ven(&app).0[0], xs[0]);
+        // Un temblor en la orilla no las regresa.
+        mover(&mut app, x + 0.65 * w);
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        // Al soltarla se acomoda desde donde quedó, con su forma.
+        let antes = se_ven(&app).0[1];
+        raton(&mut app, SUELTA);
+        let (ahora, levantada) = se_ven(&app);
+        assert_eq!(levantada, None);
+        assert!((ahora[1] - antes).abs() < 0.01);
+        assert!((app.slide.as_ref().unwrap().at(app.now).0 - antes).abs() < 0.01);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        let still = app.header_layout(&Growth::default());
+        assert_eq!(se_ven(&app).0, still.xs);
+        assert_eq!(app.slide.as_ref().unwrap().at(app.now).0, still.xs[1]);
+        assert!(!app.moving());
+    }
+
+    /// El arrastre, cuadro por cuadro y a 2x:
+    /// `TSUBA_ARRASTRE_PNG=arrastre.png cargo test -p tsuba paints_the_drag -- --ignored`.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_drag() {
+        const ZOOM: u32 = 2;
+        crate::palette::tests::space_mono();
+        let out = std::env::var("TSUBA_ARRASTRE_PNG").expect("falta TSUBA_ARRASTRE_PNG");
+        let mut app = with_tabs(&["caja", "pagos", "recibos"], 0);
+        app.window = iced::Size::new(760.0, 120.0);
+        app.chrome = crate::chrome::Chrome::new(app.window, app.os);
+        for (tab, programa) in app.tabs.iter().zip(["claude", "codex", "zsh"]) {
+            app.told.insert(tab.focus, (None, Some(programa.into())));
+        }
+        let mut todo = Vec::new();
+        let (w, h) = (760 * ZOOM, 56 * ZOOM);
+        let mut cuadro = |app: &App| {
+            let vista = app.view();
+            let mut tree = iced::advanced::widget::Tree::new(vista.as_widget());
+            let tema = iced::Theme::Dark;
+            let px = crate::header::tests::render_a(ZOOM, &tema, &mut tree, vista, app.window);
+            todo.extend_from_slice(&px[..(w * h * 4) as usize]);
+        };
+        apretar(&mut app, 0);
+        let x = app.pointer.x;
+        cuadro(&app);
+        for px in [30.0, 60.0, 90.0] {
+            mover(&mut app, x + px);
+            cuadro(&app);
+        }
+        for _ in 0..2 {
+            let _ = app.update(Message::Frame(app.now + MOVE / 4));
+            cuadro(&app);
+        }
+        raton(&mut app, SUELTA);
+        let _ = app.update(Message::Frame(app.now + MOVE / 4));
+        cuadro(&app);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        cuadro(&app);
+        let color = ::image::ExtendedColorType::Rgba8;
+        ::image::save_buffer(out, &todo, w, h * 8, color).unwrap();
+    }
+
+    #[test]
+    fn a_lifted_tab_stays_in_the_row() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let first = app.header_layout(&Growth::default()).xs[0];
+        apretar(&mut app, 0);
+        mover(&mut app, -5_000.0);
+        assert_eq!(se_ven(&app).0[0], first - ORILLA);
+        // Con «reducir movimiento», al soltarla queda en su lugar sin camino.
+        app.reducir = true;
+        raton(&mut app, SUELTA);
+        assert_eq!(se_ven(&app).0[0], first);
+        assert!(!app.moving());
+    }
+
+    #[test]
+    fn the_shortcut_moves_the_tab_you_are_in() {
+        use crate::bindings::Action::MoverPestana;
+        let mut app = with_tabs(&["a", "b", "c"], 1);
+        let xs = app.header_layout(&Growth::default()).xs;
+        let _ = app.action(MoverPestana(Lado::Despues));
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        assert_eq!(app.active, 2);
+        // Ninguna brinca: salen de donde estaban, y la forma va con la suya.
+        let (ahora, _) = se_ven(&app);
+        assert!((ahora[2] - xs[1]).abs() < 0.01 && (ahora[1] - xs[2]).abs() < 0.01);
+        let _ = app.update(Message::Frame(app.now + MOVE));
+        assert_eq!(se_ven(&app).0, app.header_layout(&Growth::default()).xs);
+        // En la punta se queda.
+        let _ = app.action(MoverPestana(Lado::Despues));
+        assert_eq!(row(&app), ["a", "c", "b"]);
+        for _ in 0..3 {
+            let _ = app.action(MoverPestana(Lado::Antes));
+        }
+        assert_eq!(row(&app), ["b", "a", "c"]);
+        assert_eq!(app.active, 0);
+    }
+
+    #[test]
+    fn dragging_stays_in_its_project() {
+        let (a, b) = (repo_id("a"), repo_id("b"));
+        let mut app = with_projects(&[("a1", &a), ("b1", &b), ("a2", &a)], 0);
+        apretar(&mut app, 0);
+        mover(&mut app, 5_000.0);
+        assert_eq!(row(&app), ["a2", "a1"]);
+        assert_eq!(app.tabs[1].proyecto, b, "la del otro proyecto no se movió");
+        assert_eq!(app.active, 2);
+    }
+
+    #[test]
+    fn a_double_click_renames_the_tab() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let series: Vec<u64> = app.tabs.iter().map(|t| t.serie).collect();
+        apretar(&mut app, 1);
+        raton(&mut app, SUELTA);
+        let _ = app.update(Message::SelectTab(1));
+        let _ = app.update(Message::RenombrarFicha(1));
+        raton(
+            &mut app,
+            iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+        );
+        assert_eq!(app.renaming.as_ref().map(|(t, _)| *t), Some(1));
+        // El mouse que sigue moviéndose no arrastra la ficha que se renombra.
+        mover(&mut app, 0.0);
+        assert_eq!(app.tabs.iter().map(|t| t.serie).collect::<Vec<_>>(), series);
+    }
+
+    #[test]
+    fn a_tab_wears_its_agent() {
+        let mut app = with_tabs(&["a"], 0);
+        let pane = app.tabs[0].focus;
+        let de = |app: &App| app.agente_de(&app.tabs[0]);
+        assert_eq!(de(&app), None);
+        for (programa, agente) in [
+            ("claude", Some(Agente::Claude)),
+            ("2.1.346", Some(Agente::Claude)),
+            ("codex", Some(Agente::Codex)),
+            ("agy", Some(Agente::Antigravity)),
+            ("nvim", None),
+        ] {
+            app.told.insert(pane, (None, Some(programa.into())));
+            assert_eq!(de(&app), agente, "{programa}");
+        }
+    }
+
     #[test]
     fn switching_projects_keeps_each_active_tab() {
         let (a, b) = (repo_id("a"), repo_id("b"));
@@ -1269,7 +1727,7 @@ pub(crate) mod tests {
         assert_eq!(app.tabs.len(), 1, "la primera, en «Sueltas»");
         assert_eq!(app.tabs[0].proyecto, ProyectoId::Sueltas);
         // `abrir_en` no abre nada todavía: ubica la carpeta en un hilo.
-        let ubicar = app.abrir_en(wt.clone());
+        let ubicar = app.abrir_en(wt.clone(), None);
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 1);
         // Tampoco el `open_tab` de un plugin: su carpeta se ubica igual.
@@ -1277,12 +1735,13 @@ pub(crate) mod tests {
             "agentes".into(),
             tsuba_plugin::FromPlugin::OpenTab {
                 cwd: Some(wt.clone()),
+                text: None,
             },
         );
         assert_eq!(ubicar.units(), 1);
         assert_eq!(app.tabs.len(), 1);
         // Lo que vuelve del hilo abre la pestaña: del proyecto principal, con la rama por nombre.
-        let _ = app.update(ubicada(wt.clone()));
+        let _ = app.update(ubicada(wt.clone(), None));
         assert_eq!(app.tabs.len(), 2);
         let principal = ProyectoId::Repo(root);
         let tab = &app.tabs[app.active];
@@ -1435,5 +1894,55 @@ pub(crate) mod tests {
         assert!(vio_salida, "se escribió por el tope, no tras la salida");
         assert!(antes.elapsed() < SIN_SALIDA, "{:?}", antes.elapsed());
         assert!(app.por_escribir.is_empty());
+    }
+
+    /// Lo que espera a la shell de la pestaña que abre un `open_tab` con `text`, ya de vuelta de su hilo.
+    fn espera(app: &mut App, cwd: Option<PathBuf>, text: &str) -> Option<String> {
+        let tabs = app.tabs.len();
+        let abre = tsuba_plugin::FromPlugin::OpenTab {
+            cwd,
+            text: Some(text.into()),
+        };
+        let abre = app.on_plugin("agentes".into(), abre);
+        if let Some(m) = crate::ajustes::temas::tests::primer_mensaje(abre) {
+            let _ = app.update(m);
+        }
+        assert_eq!(app.tabs.len(), tabs + 1, "la pestaña se abre");
+        let nueva = app.tabs[app.active].focus;
+        assert!(app.por_escribir.keys().all(|pane| *pane == nueva));
+        app.por_escribir.remove(&nueva).map(|p| p.texto)
+    }
+
+    #[test]
+    fn a_tab_of_a_plugin_writes_without_enter() {
+        let tmp = crate::proyecto::tests::TempDir::new();
+        let obra = crate::proyecto::tests::repo(&tmp, "kiosko-api");
+        let texto = "claude 'Toma el mando kiosko'";
+        let mut app = app();
+        ready(&mut app);
+        let dice = espera(&mut app, Some(obra.clone()), texto);
+        assert_eq!(dice.as_deref(), Some(texto), "tal cual, sin salto de línea");
+        let tab = &app.tabs[app.active];
+        assert_eq!(app.cwd_of(tab.focus), Some(obra.clone()));
+        assert_eq!(tab.proyecto, ProyectoId::Repo(obra));
+        // En una carpeta que ya no existe la pestaña se abre igual, con su texto.
+        let borrada = tmp.dir("borrada");
+        std::fs::remove_dir(&borrada).unwrap();
+        let dice = espera(&mut app, Some(borrada), texto);
+        assert_eq!(dice.as_deref(), Some(texto));
+        // Sin carpeta y sin casa, la pestaña se abre aquí mismo.
+        app.home = None;
+        assert_eq!(espera(&mut app, None, texto).as_deref(), Some(texto));
+    }
+
+    #[test]
+    fn a_text_with_controls_is_not_written() {
+        let tmp = crate::proyecto::tests::TempDir::new();
+        let obra = tmp.dir("kiosko-api");
+        let mut app = app();
+        ready(&mut app);
+        for texto in ["ls\n", "ls\r", "a\x1b[2J", "a\u{202e}b"] {
+            assert_eq!(espera(&mut app, Some(obra.clone()), texto), None);
+        }
     }
 }

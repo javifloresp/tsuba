@@ -1428,6 +1428,16 @@ impl Fundido {
         }
     }
 
+    /// El del tablero del taisho (su `.arte`): solo abajo.
+    pub(crate) fn tablero(arte: Rectangle) -> Fundido {
+        Fundido {
+            arte,
+            alto: [0.0, 0.62],
+            ancho: [0.0, 1.0],
+            alpha: 1.0,
+        }
+    }
+
     /// El del encabezado del panel (`.cabeza img`): solo a los lados.
     fn cabeza(arte: Rectangle, alpha: f32) -> Fundido {
         Fundido {

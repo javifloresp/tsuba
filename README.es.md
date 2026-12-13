@@ -65,6 +65,7 @@ Para Macs con chip de Apple (M1 o posterior).
 | Plan del agente | `⌘⇧E` | `Ctrl+Shift+E` |
 | Consumo de los agentes | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
+| Mover la pestaña | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+RePág` · `Ctrl+Shift+AvPág` |
 | Pestaña nueva · cerrar panel | `⌘T` · `⌘W` | `Ctrl+Shift+T` · `Ctrl+Shift+W` |
 | Dividir a la derecha · abajo | `⌥↩` · `⌥⇧↩` | `Alt+Enter` · `Alt+Shift+Enter` |
 | Mover el foco | `⌥H J K L` | `Alt+H J K L` |
@@ -82,8 +83,11 @@ cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
 ~/.local/bin/tsuba-agentes instalar      # «desinstalar» lo deshace
 ```
 
-Para que un agente diga en qué va su plan, copia el skill: `cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica
-[`docs/plugins.md`](docs/plugins.md), en «El avance de un plan».
+Para que un agente diga en qué va su plan, copia el skill:
+`mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica [`docs/plugins.md`](docs/plugins.md),
+en «El avance de un plan». Para que uno dirija varios planes y le pase el mando a otro cuando le quede poco contexto, copia
+también el taisho: `cp -R skills/tsuba-taisho ~/.claude/skills/`. Si ya tenías `tsuba-agentes` en `~/.local/bin`, cópialo
+otra vez: el de antes no trae `taisho`.
 
 ## // GitHub
 

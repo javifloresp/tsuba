@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use tsuba_term::{Cell, Width};
 
+use crate::md;
+
 /// Una ruta encontrada en una fila.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -33,6 +35,71 @@ struct Unit<'a> {
     text: &'a str,
     first: u16,
     last: u16,
+}
+
+/// Cuántos renglones se juntan, arriba y abajo del clic, para leer una dirección partida.
+const PARTIDA: usize = 8;
+
+/// Una dirección web de la pantalla y dónde se ve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Direccion {
+    pub url: String,
+    /// Por cada renglón que ocupa: cuál es, y su primera y su última columna.
+    pub tramos: Vec<(usize, u16, u16)>,
+}
+
+/// La dirección web bajo el mouse en (`col`, `line`), entera aunque siga en el renglón de abajo: un renglón lleno hasta su
+/// última columna continúa en el siguiente. La que un programa parte por su cuenta, con margen, se lee hasta donde la
+/// cortó.
+pub fn url_at(rows: &[&[Cell]], line: usize, col: u16) -> Option<Direccion> {
+    let lleno = |i: usize| {
+        let ultima = rows[i].last();
+        ultima.is_some_and(|c| c.width == Width::Spacer || !c.text.trim().is_empty())
+    };
+    rows.get(line)?;
+    let mut desde = line;
+    while desde > 0 && line - desde < PARTIDA && lleno(desde - 1) {
+        desde -= 1;
+    }
+    let mut hasta = line;
+    while hasta + 1 < rows.len() && hasta - line < PARTIDA && lleno(hasta) {
+        hasta += 1;
+    }
+    let mut texto = String::new();
+    // Dónde empieza en `texto` cada unidad, y dónde se ve.
+    let mut donde = Vec::new();
+    let mut clic = None;
+    for (i, row) in rows.iter().enumerate().take(hasta + 1).skip(desde) {
+        for unit in units(row) {
+            if i == line && unit.first <= col && col <= unit.last {
+                clic = Some(texto.len());
+            }
+            donde.push((texto.len(), i, unit.first, unit.last));
+            texto.push_str(if unit.text.is_empty() { " " } else { unit.text });
+        }
+    }
+    let clic = clic?;
+    let mut resto = 0..texto.len();
+    while let Some(url) = md::url(&texto, resto.clone()) {
+        if url.contains(&clic) {
+            let mut tramos: Vec<(usize, u16, u16)> = Vec::new();
+            for &(_, i, first, last) in donde.iter().filter(|d| url.contains(&d.0)) {
+                match tramos.last_mut() {
+                    Some(tramo) if tramo.0 == i => tramo.2 = last,
+                    _ => tramos.push((i, first, last)),
+                }
+            }
+            return Some(Direccion {
+                url: texto[url].to_owned(),
+                tramos,
+            });
+        }
+        if url.start > clic {
+            return None;
+        }
+        resto.start = url.end;
+    }
+    None
 }
 
 /// Las rutas de la fila que caen en `col`, en orden de preferencia, resueltas con `cwd` (si es relativa) y `home`
@@ -300,6 +367,49 @@ mod tests {
         // 界 ocupa las columnas 0 y 1: la «a» de a.rs cae en la 7.
         let s = "界 src/a.rs";
         assert_eq!(find(s, 7), Some(target("/r/src/a.rs", None, None, (3, 10))));
+    }
+
+    #[test]
+    fn url_at_reads_the_whole_address() {
+        let abre = |filas: &[&str], line: usize, col: u16| {
+            let filas: Vec<Vec<Cell>> = filas.iter().map(|f| row(f)).collect();
+            let filas: Vec<&[Cell]> = filas.iter().map(Vec::as_slice).collect();
+            url_at(&filas, line, col).map(|d| d.url)
+        };
+        let s = "ver https://x.dev/a_(b)?q=1,2. ya";
+        for donde in ["https", "x.dev", "q=1"] {
+            let url = abre(&[s], 0, at(s, donde));
+            assert_eq!(url.as_deref(), Some("https://x.dev/a_(b)?q=1,2"), "{donde}");
+        }
+        assert_eq!(abre(&[s], 0, 0), None, "el texto de antes");
+        assert_eq!(abre(&[s], 0, at(s, " ya")), None, "el espacio");
+        let dos = "http://a.dev y https://b.dev";
+        assert_eq!(
+            abre(&[dos], 0, at(dos, "b.dev")).as_deref(),
+            Some("https://b.dev")
+        );
+        // Partida en tres renglones: el clic en cualquiera da la dirección entera.
+        let partida = ["abre https://x.d", "ev/una/ruta/larg", "a/fin ya        "];
+        for (line, col) in [(0, 6), (1, 3), (2, 2)] {
+            let url = abre(&partida, line, col);
+            assert_eq!(
+                url.as_deref(),
+                Some("https://x.dev/una/ruta/larga/fin"),
+                "{line}"
+            );
+        }
+        // Un renglón que no llega al borde no sigue en el de abajo.
+        let url = abre(&["https://x.dev   ", "otra cosa"], 0, 2);
+        assert_eq!(url.as_deref(), Some("https://x.dev"));
+        // Dónde se subraya: un tramo por renglón.
+        let filas: Vec<Vec<Cell>> = partida.iter().map(|f| row(f)).collect();
+        let filas: Vec<&[Cell]> = filas.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            url_at(&filas, 1, 3).map(|d| d.tramos),
+            Some(vec![(0, 5, 15), (1, 0, 15), (2, 0, 4)])
+        );
+        assert_eq!(abre(&["file:///tmp/a.rs"], 0, 9), None);
+        assert_eq!(abre(&["https://x.dev"], 3, 0), None);
     }
 
     #[test]

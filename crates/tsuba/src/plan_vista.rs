@@ -2,6 +2,7 @@
 //! las hechas y por qué está parado. La manda un plugin para cada panel (`FromPlugin::PlanCard`); cómo se ve la de
 //! cada plan es de la app, y es la misma en todas las pestañas.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::text::{LineHeight, Wrapping};
@@ -15,6 +16,7 @@ use crate::dossier::{
     ROTULO, con_halo_fuerte, enmascarado, fantasma, lamina_de, linea, raya, rotulo,
 };
 use crate::grabados::Grabado;
+use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
@@ -23,6 +25,7 @@ use crate::look::{self, DISPLAY_FONT, UI_FONT, UI_SIZE};
 use crate::panel_vista::{cortado, placa_estilo};
 use crate::salir::AlVolver;
 use crate::status::desde;
+use crate::taisho_vista::llave;
 
 // Las medidas del boceto.
 
@@ -32,7 +35,7 @@ const DERECHA: f32 = 22.0;
 const ARRIBA: f32 = 54.0;
 const ABAJO: f32 = 10.0;
 /// El margen de sus textos y el ancho que les queda, sin el borde.
-const MARGEN: f32 = 16.0;
+pub(crate) const MARGEN: f32 = 16.0;
 const ADENTRO: f32 = W - 2.0;
 const ROOM: f32 = ADENTRO - 2.0 * MARGEN;
 /// El rótulo con «–» y «×» (`.cabeza`): su alto, la letra de los dos, lo que mide cada uno para el clic y lo que mide
@@ -50,21 +53,23 @@ const CUENTA: f32 = 13.0;
 /// La rama y desde cuándo (`.sub`).
 const SUB: f32 = 12.0;
 const SUB_TOP: f32 = 5.0;
+/// Lo que miden los tres: el rótulo, el nombre y lo que va bajo él.
+pub(crate) const CABECERA_H: f32 = CABEZA + NOMBRE_TOP + NOMBRE_H + SUB_TOP + SUB;
 /// La raya con su nodo (`.tiempo`): su alto, lo de arriba y lo de abajo, el grosor del tramo hecho y el nodo.
 const RAYA_H: f32 = 14.0;
 const RAYA_TOP: f32 = 12.0;
 const RAYA_BOTTOM: f32 = 10.0;
 const TRAMO: f32 = 3.0;
-const NODO: f32 = 7.0;
+pub(crate) const NODO: f32 = 7.0;
 /// La tarea que corre (`.actual`): su alto, su margen por fuera y por dentro, su letra, la de su tiempo, lo que separa
 /// sus partes, lo que mide «//», su punto y su radio.
 const ACTUAL_H: f32 = 32.0;
 const ACTUAL_X: f32 = 6.0;
 const ACTUAL_PAD: f32 = 10.0;
-const TITULO: f32 = 12.5;
-const TITULO_H: f32 = 16.0;
-const VALOR: f32 = 11.0;
-const GAP: f32 = 8.0;
+pub(crate) const TITULO: f32 = 12.5;
+pub(crate) const TITULO_H: f32 = 16.0;
+pub(crate) const VALOR: f32 = 11.0;
+pub(crate) const GAP: f32 = 8.0;
 const MARCA_W: f32 = 18.0;
 const PUNTO: f32 = 6.0;
 const ACTUAL_RADIO: f32 = 6.0;
@@ -78,9 +83,9 @@ const SEC_BOTTOM: f32 = 4.0;
 const SEC_GAP: f32 = 10.0;
 /// Un renglón de una hecha (`.hecha`): su alto, el de su ✓ y lo menos que mide su línea.
 const HECHA_H: f32 = 24.0;
-const CHECK: f32 = 14.0;
-const CHECK_ICONO: f32 = 11.0;
-const LINEA_MIN: f32 = 12.0;
+pub(crate) const CHECK: f32 = 14.0;
+pub(crate) const CHECK_ICONO: f32 = 11.0;
+pub(crate) const LINEA_MIN: f32 = 12.0;
 /// «Solo la tarea actual» (`.pie-plan`): lo de arriba y lo de abajo. Sin él, lo de abajo se queda.
 const PIE_TOP: f32 = 8.0;
 const PIE_BOTTOM: f32 = 12.0;
@@ -109,7 +114,8 @@ pub enum Vista {
     Encogida,
     /// Escondida: la pastilla de la barra de abajo.
     Pastilla,
-    /// Ni la pastilla, hasta que se pida.
+    /// Ni la pastilla, hasta que se pida. El tablero del taisho sí la deja mientras ofrece el mando
+    /// (`App::taisho_en_la_barra`).
     Cerrada,
 }
 
@@ -132,15 +138,27 @@ struct Forma<'a> {
 
 impl App {
     /// El plan de la pestaña activa: el del panel con foco y, si no tiene, el del primero que tenga.
+    /// Con un tablero del taisho en la pestaña, ninguno, aunque el tablero esté escondido o cerrado.
     pub(crate) fn plan_a_la_vista(&self) -> Option<&PlanCard> {
+        match self.taisho_a_la_vista() {
+            Some(_) => None,
+            None => self.de_la_pestana(&self.planes).map(|(_, card)| card),
+        }
+    }
+
+    /// De lo que los plugins mandan por panel, lo de la pestaña activa y en qué panel está: lo del que tiene el foco
+    /// y, si no tiene, lo del primero que tenga.
+    pub(crate) fn de_la_pestana<'a, T>(
+        &self,
+        por_panel: &'a HashMap<PaneId, (String, T)>,
+    ) -> Option<(PaneId, &'a T)> {
         let tab = self.tabs.get(self.active)?;
         std::iter::once(tab.focus)
             .chain(tab.root.leaves())
-            .find_map(|id| self.planes.get(&id))
-            .map(|(_, card)| card)
+            .find_map(|id| por_panel.get(&id).map(|(_, card)| (id, card)))
     }
 
-    /// Cómo se ve el plan `id` en todas sus pestañas.
+    /// Cómo se ve el plan o el tablero `id` en todas sus pestañas.
     pub(crate) fn vista_de_plan(&self, id: &str) -> Vista {
         self.vistas_de_plan.get(id).copied().unwrap_or_default()
     }
@@ -169,12 +187,16 @@ impl App {
         }
     }
 
-    /// Esconde la tarjeta del plan a la vista; escondida, cerrada o sin lugar, la trae completa.
+    /// Esconde el tablero o la tarjeta del plan de la pestaña; escondido, cerrado o sin lugar, lo trae completo.
     pub(crate) fn alternar_plan(&mut self) {
-        let Some(id) = self.plan_a_la_vista().map(|card| card.id.clone()) else {
+        let (id, se_ve) = if let Some(card) = self.taisho_a_la_vista() {
+            (llave(card), self.tamano_del_tablero().is_some())
+        } else if let Some(card) = self.plan_a_la_vista() {
+            (card.id.clone(), self.forma_del_plan().is_some())
+        } else {
             return;
         };
-        let otra = if self.forma_del_plan().is_some() {
+        let otra = if se_ve {
             Vista::Pastilla
         } else {
             Vista::Completa
@@ -192,11 +214,11 @@ impl App {
         let agente = card.agent.as_deref().and_then(|p| self.our_pane(p));
         let volvio = agente.and_then(|id| self.al_volver.get(&id));
         let avisos = avisos(card, volvio, self.hora, self.ui_advance, self.lang);
-        let libre = self.window.height - ARRIBA - FOOT - ABAJO;
-        if self.window.width < RAIL + 2.0 * DERECHA + W || alto(card, None, avisos.len()) > libre {
+        let libre = libre(self.window);
+        if W > libre.width || alto(card, None, avisos.len()) > libre.height {
             return None;
         }
-        let caben = caben(card, avisos.len(), libre);
+        let caben = caben(card, avisos.len(), libre.height);
         Some(Forma {
             card,
             hechas: caben.filter(|_| vista == Vista::Completa),
@@ -205,26 +227,65 @@ impl App {
         })
     }
 
-    /// Va pegada a la orilla de la ventana y no en un lugar que dice `chrome`, como la barra de abajo (`App::view`). Se
-    /// queda con los clics que caen en ella.
     pub(crate) fn plan_view(&self) -> Option<Element<'_, Message>> {
         let forma = self.forma_del_plan()?;
-        Some(
-            container(opaque(tarjeta(self, forma)))
-                .padding(Padding::ZERO.top(ARRIBA).right(DERECHA))
-                .align_right(Fill)
-                .into(),
-        )
+        Some(en_su_lugar(tarjeta(self, forma)))
     }
 
-    /// Si el mouse está sobre la tarjeta.
+    /// Si el mouse está sobre la tarjeta del plan o sobre el tablero, que va en su lugar.
     pub(crate) fn sobre_el_plan(&self) -> bool {
-        self.forma_del_plan().is_some_and(|f| {
-            let h = alto(f.card, f.hechas, f.avisos.len());
-            let x = self.window.width - DERECHA - W;
-            Rectangle::new(Point::new(x, ARRIBA), Size::new(W, h)).contains(self.pointer)
-        })
+        let plan = self
+            .forma_del_plan()
+            .map(|f| Size::new(W, alto(f.card, f.hechas, f.avisos.len())));
+        plan.or_else(|| self.tamano_del_tablero())
+            .is_some_and(|size| {
+                let x = self.window.width - DERECHA - size.width;
+                Rectangle::new(Point::new(x, ARRIBA), size).contains(self.pointer)
+            })
     }
+}
+
+/// Lo que le deja la ventana a la tarjeta o al tablero.
+pub(crate) fn libre(ventana: Size) -> Size {
+    Size::new(
+        ventana.width - RAIL - 2.0 * DERECHA,
+        ventana.height - ARRIBA - FOOT - ABAJO,
+    )
+}
+
+/// La tarjeta o el tablero, arriba a la derecha: pegados a la orilla de la ventana y no en un lugar que dice `chrome`,
+/// como la barra de abajo (`App::view`). Se quedan con los clics que caen en ellos.
+pub(crate) fn en_su_lugar<'a>(tarjeta: Element<'a, Message>) -> Element<'a, Message> {
+    container(opaque(tarjeta))
+        .padding(Padding::ZERO.top(ARRIBA).right(DERECHA))
+        .align_right(Fill)
+        .into()
+}
+
+/// La placa de `size`, con su borde: `fondo` detrás y `c` encima, cortados en la orilla.
+pub(crate) fn placa<'a>(
+    size: Size,
+    fondo: Element<'a, Message>,
+    c: Column<'a, Message>,
+) -> Element<'a, Message> {
+    let dentro = Size::new(size.width - 2.0, size.height - 2.0);
+    container(
+        stack![
+            // Un `stack` no corta su primera capa.
+            space(),
+            fondo,
+            c.width(dentro.width),
+        ]
+        .width(dentro.width)
+        .height(dentro.height)
+        .clip(true),
+    )
+    .padding(1)
+    .width(size.width)
+    .height(size.height)
+    .clip(true)
+    .style(|_| placa_estilo(1.0))
+    .into()
 }
 
 /// Las hechas de verdad: las que no hay que arreglar.
@@ -265,7 +326,7 @@ fn caben(card: &PlanCard, avisos: usize, libre: f32) -> Option<Hechas> {
 
 /// Lo que mide la tarjeta, con su borde.
 fn alto(card: &PlanCard, hechas: Option<Hechas>, avisos: usize) -> f32 {
-    let mut h = CABEZA + NOMBRE_TOP + NOMBRE_H + SUB_TOP + SUB + RAYA_TOP + RAYA_H + RAYA_BOTTOM;
+    let mut h = CABECERA_H + RAYA_TOP + RAYA_H + RAYA_BOTTOM;
     if card.current.is_some() {
         h += ACTUAL_H;
     }
@@ -322,7 +383,7 @@ fn avisos(
     }
 }
 
-fn que_espera(kind: BlockedKind, lang: &str) -> &'static str {
+pub(crate) fn que_espera(kind: BlockedKind, lang: &str) -> &'static str {
     let clave = match kind {
         BlockedKind::Permission => "permiso",
         BlockedKind::Auth => "sesion",
@@ -332,7 +393,7 @@ fn que_espera(kind: BlockedKind, lang: &str) -> &'static str {
 }
 
 /// El texto de `clave` con cuánto hace, o el de `ahora` si acaba de pasar.
-fn hace_en(clave: &'static str, ahora: &'static str, hace: &str, lang: &str) -> String {
+pub(crate) fn hace_en(clave: &'static str, ahora: &'static str, hace: &str, lang: &str) -> String {
     if hace == t(lang, "ahora") {
         t(lang, ahora).to_owned()
     } else {
@@ -365,10 +426,16 @@ fn tarjeta<'a>(app: &App, forma: Forma<'_>) -> Element<'a, Message> {
         avisos,
     } = forma;
     let alto = alto(card, hechas, avisos.len());
+    let mut rotulo = format!("{KANJI} · {}", t(lang, "plan"));
+    if let Some(n) = &card.number {
+        rotulo.push(' ');
+        rotulo.push_str(n);
+    }
+    let cuenta = format!("{}/{}", self::hechas(card), card.total);
     let mut c: Column<'a, Message> = column![
-        cabeza(card, lang),
-        titulo(card, advance),
-        sub(card, hora, advance, lang),
+        cabeza(rotulo, &card.id),
+        titulo(&card.name, cuenta, ROOM, advance),
+        sub(&card.branch, card.started, ROOM, hora, advance, lang),
         avance(card),
     ];
     if let Some(tarea) = &card.current {
@@ -387,23 +454,7 @@ fn tarjeta<'a>(app: &App, forma: Forma<'_>) -> Element<'a, Message> {
         c = c.push(pie(card, hechas.is_some(), lang));
     }
     let dentro = Size::new(ADENTRO, alto - 2.0);
-    container(
-        stack![
-            // Un `stack` no corta su primera capa.
-            space(),
-            fondo(dentro, hechas.is_some()),
-            c.width(ADENTRO),
-        ]
-        .width(dentro.width)
-        .height(dentro.height)
-        .clip(true),
-    )
-    .padding(1)
-    .width(W)
-    .height(alto)
-    .clip(true)
-    .style(|_| placa_estilo(1.0))
-    .into()
+    placa(Size::new(W, alto), fondo(dentro, hechas.is_some()), c)
 }
 
 /// El samurái y, con la tarjeta completa, el kanji.
@@ -430,13 +481,8 @@ fn fondo<'a>(dentro: Size, completa: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// «計 · PLAN 7», con «–» para esconderla y «×» para cerrarla.
-fn cabeza<'a>(card: &PlanCard, lang: &str) -> Element<'a, Message> {
-    let mut texto = format!("{KANJI} · {}", t(lang, "plan"));
-    if let Some(n) = &card.number {
-        texto.push(' ');
-        texto.push_str(n);
-    }
+/// El rótulo («計 · PLAN 7»), con «–» para esconder la tarjeta o el tablero `id` y «×» para cerrarlos.
+pub(crate) fn cabeza<'a>(texto: String, id: &str) -> Element<'a, Message> {
     let ctl = |signo: &str, vista| {
         boton(
             container(con_halo_fuerte(
@@ -449,7 +495,7 @@ fn cabeza<'a>(card: &PlanCard, lang: &str) -> Element<'a, Message> {
             ))
             .center_x(CTL_W)
             .align_bottom(CABEZA),
-            Message::VistaDePlan(card.id.clone(), vista),
+            Message::VistaDePlan(id.to_owned(), vista),
         )
     };
     row![
@@ -478,11 +524,15 @@ fn boton<'a>(dentro: impl Into<Element<'a, Message>>, clic: Message) -> Element<
         .into()
 }
 
-/// El nombre y cuántas van.
-fn titulo<'a>(card: &PlanCard, advance: f32) -> Element<'a, Message> {
-    let cuenta = format!("{}/{}", hechas(card), card.total);
+/// El nombre y cuántas van, en `room` px: si no caben, se corta el nombre.
+pub(crate) fn titulo<'a>(
+    nombre: &str,
+    cuenta: String,
+    room: f32,
+    advance: f32,
+) -> Element<'a, Message> {
     let w = text_width(cells(&cuenta), advance * CUENTA / UI_SIZE);
-    let nombre = cortado(&card.name, NOMBRE, ROOM - NOMBRE_GAP - w);
+    let nombre = cortado(nombre, NOMBRE, room - NOMBRE_GAP - w);
     row![
         linea(nombre, DISPLAY_FONT, NOMBRE, NOMBRE_H, look::tinta(), 1.0),
         space::horizontal(),
@@ -501,19 +551,25 @@ fn titulo<'a>(card: &PlanCard, advance: f32) -> Element<'a, Message> {
     .into()
 }
 
-/// La rama y desde cuándo corre: si no caben, se corta la rama.
-fn sub<'a>(card: &PlanCard, hora: SystemTime, advance: f32, lang: &str) -> Element<'a, Message> {
+/// Lo que va bajo el nombre, `que` (la rama de un plan) y cuándo empezó, en `room` px: si no caben, se corta `que`.
+pub(crate) fn sub<'a>(
+    que: &str,
+    started: Option<u64>,
+    room: f32,
+    hora: SystemTime,
+    advance: f32,
+    lang: &str,
+) -> Element<'a, Message> {
     let advance = advance * SUB / UI_SIZE;
-    let empezo = card
-        .started
-        .map(|s| hace_en("empezo-hace", "empezo-ahora", &desde(s, hora, lang), lang));
-    let partes = match (card.branch.as_str(), empezo) {
+    let empezo =
+        started.map(|s| hace_en("empezo-hace", "empezo-ahora", &desde(s, hora, lang), lang));
+    let partes = match (que, empezo) {
         ("", empezo) => empezo.unwrap_or_default(),
-        (rama, None) => cortar(rama, advance, ROOM),
-        (rama, Some(empezo)) => {
+        (que, None) => cortar(que, advance, room),
+        (que, Some(empezo)) => {
             let fin = format!(" · {empezo}");
-            let libre = ROOM - text_width(cells(&fin), advance);
-            format!("{}{fin}", cortar(rama, advance, libre))
+            let libre = room - text_width(cells(&fin), advance);
+            format!("{}{fin}", cortar(que, advance, libre))
         }
     };
     container(con_halo_fuerte(
@@ -532,31 +588,40 @@ fn sub<'a>(card: &PlanCard, hora: SystemTime, advance: f32, lang: &str) -> Eleme
 /// La raya con lo hecho y su nodo, en óxido o, si terminó, en verde.
 fn avance<'a>(card: &PlanCard) -> Element<'a, Message> {
     let parte = (hechas(card) as f32 / card.total.max(1) as f32).min(1.0);
-    let x = ROOM * parte;
     let color = if listo(card) {
         look::verde()
     } else {
         look::oxido()
     };
+    container(raya_con_nodo(ROOM, parte, look::linea_fuerte(), color))
+        .padding(
+            Padding::from([0.0, MARGEN])
+                .top(RAYA_TOP)
+                .bottom(RAYA_BOTTOM),
+        )
+        .into()
+}
+
+/// Una raya de `w` px con su `parte` marcada en `tramo` y, al final de esta, el nodo en `nodo`.
+pub(crate) fn raya_con_nodo<'a>(
+    w: f32,
+    parte: f32,
+    tramo: Color,
+    nodo: Color,
+) -> Element<'a, Message> {
+    let x = w * parte;
     let en = |x: f32, alto: f32, e| pin(e).position(Point::new(x, (RAYA_H - alto) / 2.0));
-    container(
-        stack![
-            en(0.0, 1.0, raya(ROOM, 1.0, look::linea_suave())),
-            en(0.0, TRAMO, raya(x, TRAMO, look::linea_fuerte())),
-            en(
-                (x - NODO / 2.0).clamp(0.0, ROOM - NODO),
-                NODO,
-                punto(NODO, color)
-            ),
-        ]
-        .width(ROOM)
-        .height(RAYA_H),
-    )
-    .padding(
-        Padding::from([0.0, MARGEN])
-            .top(RAYA_TOP)
-            .bottom(RAYA_BOTTOM),
-    )
+    stack![
+        en(0.0, 1.0, raya(w, 1.0, look::linea_suave())),
+        en(0.0, TRAMO, raya(x, TRAMO, tramo)),
+        en(
+            (x - NODO / 2.0).clamp(0.0, w - NODO),
+            NODO,
+            punto(NODO, nodo)
+        ),
+    ]
+    .width(w)
+    .height(RAYA_H)
     .into()
 }
 

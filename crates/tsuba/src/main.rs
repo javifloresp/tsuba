@@ -36,6 +36,8 @@ mod look;
 mod md;
 #[cfg(feature = "medir")]
 mod medir;
+#[cfg(target_os = "macos")]
+mod menu;
 mod mesa;
 mod metrics;
 mod motion;
@@ -59,6 +61,7 @@ mod sheet_spec;
 mod status;
 mod tab_life;
 mod tabs;
+mod taisho_vista;
 mod tema;
 mod temas;
 mod tinte;

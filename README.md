@@ -65,6 +65,7 @@ For Macs with Apple silicon (M1 or later).
 | Agent plan | `⌘⇧E` | `Ctrl+Shift+E` |
 | Agent usage | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
+| Move the tab | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+PgUp` · `Ctrl+Shift+PgDn` |
 | New tab · close pane | `⌘T` · `⌘W` | `Ctrl+Shift+T` · `Ctrl+Shift+W` |
 | Split right · down | `⌥↩` · `⌥⇧↩` | `Alt+Enter` · `Alt+Shift+Enter` |
 | Move focus | `⌥H J K L` | `Alt+H J K L` |
@@ -83,8 +84,11 @@ cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
 ~/.local/bin/tsuba-agentes instalar      # “desinstalar” undoes it
 ```
 
-To have an agent report where its plan stands, copy the skill: `cp -R skills/tsuba-avance ~/.claude/skills/`. See
-[`docs/plugins.md`](docs/plugins.md), under «El avance de un plan» (in Spanish).
+To have an agent report where its plan stands, copy the skill:
+`mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. See [`docs/plugins.md`](docs/plugins.md),
+under «El avance de un plan» (in Spanish). To have one agent lead several plans and hand over to another when it runs low
+on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. If you already had `tsuba-agentes`
+in `~/.local/bin`, copy it again: the older one has no `taisho`.
 
 ## // GitHub
 

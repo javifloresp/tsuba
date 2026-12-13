@@ -17,7 +17,8 @@ use iced::keyboard::key::Physical;
 use iced::keyboard::{self, Modifiers};
 use iced::{Point, Size, Subscription, Task, Theme, event, mouse, time, window};
 use tsuba_plugin::{
-    Anchor, ButtonId, FromPlugin, LayerId, PaneRef, PlanCard, Row, RunState, Sheet, Summary, Tone,
+    Anchor, ButtonId, FromPlugin, LayerId, PaneRef, PlanCard, Row, RunState, Sheet, Summary,
+    TaishoCard, Tone,
 };
 use tsuba_sesion::{OtraVersion, Spawn};
 use tsuba_term::{
@@ -40,10 +41,12 @@ use crate::git::{Branch, branch_of};
 use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
-use crate::input::{por_ventana, shortcut};
+use crate::input::{ctrl_v, por_ventana, shortcut};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
+#[cfg(target_os = "macos")]
+use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::Slide;
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
@@ -59,6 +62,7 @@ use crate::proyectos::{Cara, Guardador, Proyectos};
 use crate::salir::{AlVolver, Aviso, Vivas};
 use crate::screen::Screen;
 use crate::status::clock;
+use crate::tab_life::Arrastre;
 use crate::tabs::{Tab, Title};
 use crate::tema::{Tema, opacidad_efectiva};
 use crate::temas;
@@ -175,6 +179,8 @@ pub enum Message {
     RenameFocus(bool),
     /// Un clic en la ficha con este lugar en la fila (`App::visibles`).
     SelectTab(usize),
+    /// Doble clic en la ficha `i` de la fila: su nombre se edita ahí mismo.
+    RenombrarFicha(usize),
     /// El mouse entró a una ficha (por su lugar en la fila): la ficha muestra su ×.
     HoverTab(usize),
     /// El mouse salió de una ficha. Lleva cuál: si salta de una ficha a la de su izquierda en un solo evento, la
@@ -199,11 +205,12 @@ pub enum Message {
         name: Option<String>,
     },
     /// Volvió la ubicación de una carpeta que se abre en una pestaña nueva, hecha fuera del hilo de la interfaz
-    /// (`App::abrir_en`): su proyecto, su worktree y el `origin` del proyecto.
+    /// (`App::abrir_en`): su proyecto, su worktree y el `origin` del proyecto, y lo que hay que dejar escrito en ella.
     Ubicada {
         dir: PathBuf,
         ubicacion: Ubicacion,
         origin: Option<String>,
+        texto: Option<String>,
     },
     /// La × de un proyecto del cajón, o ⌘D: la segunda vez lo quita de la lista (`App::cajon_quitar`).
     CajonQuitar(ProyectoId),
@@ -316,6 +323,9 @@ pub enum Message {
     /// «Quit» del menú de la app en la Mac: lo mismo que ⌘Q (`input::free_cmd_q`).
     #[cfg(target_os = "macos")]
     MenuQuit,
+    /// Otro renglón del menú de la Mac (`menu.rs`).
+    #[cfg(target_os = "macos")]
+    Menu(DelMenu),
     /// El mouse entró a la cara de un proyecto en el riel: su resumen se asoma junto a ella (`panel_proyecto.rs`).
     AsomarProyecto(ProyectoId),
     /// El mouse salió de la cara o del resumen: el resumen se va si el mouse ya no está en ninguno de los dos.
@@ -328,10 +338,14 @@ pub enum Message {
     PanelLeido(u64, ProyectoId, crate::panel_proyecto::Leido),
     /// Un clic en un agente del panel fijo: va a su panel de la terminal, y el del proyecto se cierra.
     IrAlPanel(PaneId),
-    /// Un clic en la tarea que corre un plan: va al panel de su agente.
+    /// Un clic en la tarea que corre un plan, o en un plan del tablero: va al panel de su agente.
     IrAlAgente(PaneRef),
-    /// Cómo se ve el plan de este id, en todas sus pestañas.
+    /// Cómo se ve el plan, o el tablero, de este id, en todas sus pestañas.
     VistaDePlan(String, Vista),
+    /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
+    RelevoElegir(String, String),
+    /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
+    PasarElMando(String),
     /// Pasó `panel_proyecto::RELEER` con el panel fijo: se vuelve a leer.
     PanelReleer,
     /// Un clic en el worktree con este lugar en el panel fijo: va a su pestaña o abre una ahí, como en el cajón.
@@ -520,6 +534,8 @@ pub struct App {
     #[cfg(target_os = "macos")]
     pub hits: Arc<std::sync::Mutex<Option<crate::input::Hits>>>,
     pub drag: Option<Divider>,
+    /// La ficha que se arrastra.
+    pub(crate) arrastre: Option<Arrastre>,
     /// La pestaña que se renombra (en `tabs`) y lo escrito hasta ahora.
     pub renaming: Option<(usize, String)>,
     /// La ficha que tiene el mouse encima, por su lugar en la fila.
@@ -621,8 +637,13 @@ pub struct App {
     pub(crate) relanzar_de: HashMap<PaneId, String>,
     /// El plan de cada panel, con el plugin que lo mandó (`FromPlugin::PlanCard`).
     pub(crate) planes: HashMap<PaneId, (String, PlanCard)>,
-    /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta.
+    /// El tablero del taisho de cada panel, con el plugin que lo mandó (`FromPlugin::TaishoCard`).
+    pub(crate) taishos: HashMap<PaneId, (String, TaishoCard)>,
+    /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
+    /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
+    /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
+    pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
@@ -757,6 +778,7 @@ impl App {
             #[cfg(target_os = "macos")]
             hits: Arc::default(),
             drag: None,
+            arrastre: None,
             renaming: None,
             hover: None,
             ui_advance: ui_advance(),
@@ -815,7 +837,9 @@ impl App {
             relanzar: HashMap::new(),
             relanzar_de: HashMap::new(),
             planes: HashMap::new(),
+            taishos: HashMap::new(),
             vistas_de_plan: HashMap::new(),
+            relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
             paneles: HashMap::new(),
@@ -996,11 +1020,15 @@ impl App {
             Message::Pointer(ev, status) => return self.pointer(ev, status),
             // Un pegado que se pidió antes de abrir la paleta no llega con ella arriba: pegar es de las acciones que
             // espera (Ruling R6).
-            Message::Pasted(text) => {
-                if let Some(text) = text
-                    && !self.capa_con_teclas()
-                {
-                    self.send_to(self.focused, Cmd::Paste { text, force: false });
+            Message::Pasted(_) if self.capa_con_teclas() => {}
+            Message::Pasted(Some(text)) => {
+                self.send_to(self.focused, Cmd::Paste { text, force: false });
+            }
+            // Sin texto, lo copiado puede ser una imagen, y una terminal no lleva imágenes: los agentes la leen ellos del
+            // portapapeles con Ctrl+V. A los demás programas no les llega nada.
+            Message::Pasted(None) => {
+                if self.focused.is_some_and(|id| self.agente_en(id).is_some()) {
+                    self.send_to(self.focused, Cmd::Key(ctrl_v()));
                 }
             }
             Message::BlinkTick => self.cursor_on = !self.cursor_on,
@@ -1036,6 +1064,13 @@ impl App {
             Message::PaletteChoose => return self.palette_choose(),
             Message::RenameFocus(true) => {}
             Message::SelectTab(i) => self.select_tab(i),
+            Message::RenombrarFicha(i) => {
+                self.select_tab(i);
+                self.arrastre = None;
+                return self.action(Action::RenameTab);
+            }
+            #[cfg(target_os = "macos")]
+            Message::Menu(de) => return self.del_menu(de),
             Message::HoverTab(i) => self.hover = Some(i),
             Message::LeaveTab(i) => {
                 if self.hover == Some(i) {
@@ -1068,7 +1103,8 @@ impl App {
                 dir,
                 ubicacion,
                 origin,
-            } => return self.abrir_ubicada(dir, ubicacion, origin),
+                texto,
+            } => return self.abrir_ubicada(dir, ubicacion, origin, texto),
             Message::CarasListas(pedido, caras) => self.caras_listas(pedido, caras),
             Message::GenericasListas(genericas) => self.genericas_listas(genericas),
             Message::DelSistema { lang, reducir } => {
@@ -1139,6 +1175,8 @@ impl App {
             Message::DejarDeAsomar => self.dejar_de_asomar(),
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
+            Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
+            Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),
             Message::PanelLeido(pedido, id, leido) => self.panel_leido(pedido, &id, leido),
             Message::IrAlPanel(pane) => self.ir_al_panel(pane),

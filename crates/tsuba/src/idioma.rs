@@ -113,6 +113,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("ir-a-la", "Ir a la 1–9", "Go to 1–9"),
     ("siguiente", "Siguiente", "Next"),
     ("anterior", "Anterior", "Previous"),
+    ("mover-antes", "Mover antes", "Move earlier"),
+    ("mover-despues", "Mover después", "Move later"),
     ("cerrar-el-panel", "Cerrar el panel", "Close the pane"),
     (
         "dividir-a-la-derecha",
@@ -133,6 +135,40 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Seleccionar el panel",
         "Select the pane",
     ),
+    // El menú de la Mac (`menu.rs`).
+    ("menu-acerca", "Acerca de Tsuba", "About Tsuba"),
+    ("menu-ajustes", "Ajustes…", "Settings…"),
+    ("menu-servicios", "Servicios", "Services"),
+    ("menu-ocultar", "Ocultar Tsuba", "Hide Tsuba"),
+    ("menu-ocultar-otros", "Ocultar otros", "Hide Others"),
+    ("menu-mostrar-todo", "Mostrar todo", "Show All"),
+    ("menu-salir", "Salir de Tsuba", "Quit Tsuba"),
+    ("menu-archivo", "Archivo", "File"),
+    ("menu-pestana", "Pestaña nueva", "New Tab"),
+    ("menu-carpeta", "Abrir carpeta…", "Open Folder…"),
+    ("menu-edicion", "Edición", "Edit"),
+    ("menu-ver", "Ver", "View"),
+    (
+        "menu-proyectos",
+        "Proyectos y worktrees",
+        "Projects and Worktrees",
+    ),
+    ("menu-ventana", "Ventana", "Window"),
+    ("menu-siguiente", "Pestaña siguiente", "Next Tab"),
+    ("menu-anterior", "Pestaña anterior", "Previous Tab"),
+    (
+        "menu-mover-antes",
+        "Mover la pestaña antes",
+        "Move Tab Earlier",
+    ),
+    (
+        "menu-mover-despues",
+        "Mover la pestaña después",
+        "Move Tab Later",
+    ),
+    ("menu-zoom", "Zoom al panel", "Zoom the Pane"),
+    ("menu-ayuda", "Ayuda", "Help"),
+    ("menu-atajos", "Todos los atajos", "All Shortcuts"),
     ("cajon", "Cajón", "Drawer"),
     ("panel-del-proyecto", "Panel del proyecto", "Project panel"),
     ("worktrees", "Worktrees", "Worktrees"),
@@ -186,6 +222,68 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Current task only",
     ),
     ("ver-las-hechas", "Ver las {n} hechas", "Show the {n} done"),
+    // El tablero del taisho (`taisho_vista.rs`). `{plan}` es el nombre de un plan, o `el-taisho`.
+    ("el-taisho", "El taisho", "The taisho"),
+    ("un-plan", "1 plan", "1 plan"),
+    ("n-planes", "{n} planes", "{n} plans"),
+    ("contexto", "contexto", "context"),
+    ("queda", "queda {n} %", "{n}% left"),
+    ("sin-avisos", "sin avisos", "no updates"),
+    (
+        "te-espera-hace",
+        "{plan} te espera hace {t}.",
+        "{plan} has been waiting for {t}.",
+    ),
+    (
+        "te-espera",
+        "{plan} te espera.",
+        "{plan} is waiting for you.",
+    ),
+    (
+        "te-esperan",
+        "{plan} y {n} más te esperan.",
+        "{plan} and {n} more are waiting for you.",
+    ),
+    (
+        "preparando-el-relevo",
+        "Preparando el relevo.",
+        "Preparing the handoff.",
+    ),
+    (
+        "esperando-al-nuevo",
+        "Esperando al agente nuevo.",
+        "Waiting for the new agent.",
+    ),
+    (
+        "esperando-a",
+        "Esperando a {agente}.",
+        "Waiting for {agente}.",
+    ),
+    // La lista del relevo. `{n}` es el contexto que tiene libre un agente.
+    (
+        "a-quien-el-mando",
+        "¿A quién le paso el mando?",
+        "Who takes command?",
+    ),
+    ("agente-nuevo", "Agente nuevo", "New agent"),
+    ("n-libre", "{n} % libre", "{n}% free"),
+    ("trabajando", "trabajando", "working"),
+    ("pasar-el-mando", "Pasar el mando", "Hand over command"),
+    (
+        "tomo-el-mando-hace",
+        "Tomó el mando hace {t}.",
+        "Took command {t} ago.",
+    ),
+    (
+        "tomo-el-mando-ahora",
+        "Tomó el mando ahora.",
+        "Took command just now.",
+    ),
+    (
+        "nada-te-espera",
+        "Nada te espera.",
+        "Nothing is waiting for you.",
+    ),
     (
         "mientras-no-estabas",
         "mientras no estabas",
@@ -427,6 +525,7 @@ mod tests {
             // Lo que se llena va en los dos o en ninguno.
             for hueco in [
                 "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
+                "{plan}",
             ] {
                 assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
             }

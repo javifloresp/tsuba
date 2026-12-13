@@ -12,13 +12,16 @@ tal cual; uno en otro lenguaje solo tiene que leer y escribir las líneas de est
 Puede:
 - mostrar una marca de estado en la ficha de cada panel y campos en el pie;
 - mostrar capas con botones y recibir un mensaje cuando se pulsa uno;
-- pedirle a la app que abra una URL, una pestaña nueva o la vista previa de un archivo;
+- pedirle a la app que abra una URL, la vista previa de un archivo o una pestaña nueva, que puede traer un texto
+  escrito, sin Enter;
 - llenar secciones del panel del proyecto, marcar sus worktrees y decirle a la app cómo relanzar el programa de un
   panel;
 - llenar su sección de la ventana de ajustes y poner un texto en el portapapeles.
 
-**No puede escribir en la terminal ni lanzar comandos en un panel.** El protocolo no tiene ningún mensaje para eso:
-`relaunch` no ejecuta nada, solo dice qué texto escribir, sin Enter, si la persona relanza ese panel.
+**No puede escribir en un panel que ya está abierto ni lanzar comandos en ninguno.** El protocolo no tiene ningún mensaje
+para eso. `open_tab` solo deja un texto escrito en la pestaña nueva que abre, sin Enter y sin caracteres de control: si se
+ejecuta o no, lo decide la persona. `relaunch` tampoco ejecuta nada, solo dice qué texto escribir, sin Enter, si la persona
+relanza ese panel.
 
 ## Transporte
 
@@ -58,7 +61,7 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide` y `avance` la usan si es una ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `avance` y `taisho` la usan si es una ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
@@ -109,7 +112,7 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
 - **Lo que un panel dejó en disco antes de que arrancara el plugin no se lee.** `tsuba-agentes` ignora las capturas de
   la línea de estado de Claude Code escritas antes de su propio arranque: pudieron ser de un panel de otro arranque con
   el mismo id. Un Claude Code vivo vuelve a escribir la suya en segundos, así que su panel recupera el pie solo. Lo
-  único que se toma de ellas es la sesión, para el `relaunch` y para su `plan_card`: al abrirse un panel (también los que la app vuelve a avisar al
+  único que se toma de ellas es la sesión, para el `relaunch`, su `plan_card` y su `taisho_card`: al abrirse un panel (también los que la app vuelve a avisar al
   arrancar), la captura más nueva que trae ese id dice cómo retomar su conversación, porque un Claude Code quieto no
   escribe otra. El id lleva el pid de la sesión: salvo que el sistema repita un pid, solo coincide con capturas de la
   misma, y la app solo lo usa si en el panel corre Claude Code.
@@ -120,6 +123,9 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
   `clicked` con `layer: "footer"`. Un plugin no debe usar `"footer"` como id de sus capas.
 - **Los ids que empiezan con `settings:` también.** Son los de las secciones de la ventana de ajustes: un clic en un
   botón del dossier de la sección `github` llega como `clicked` con `layer: "settings:github"`.
+- **El id de capa `"taisho"` también.** Es el del tablero del taisho (`taisho_card`), que dibuja la app: elegir a quién se le
+  pasa el mando llega como `clicked` con `layer: "taisho"` y el botón `relevo:<id del mando>:<a quién>`. A quién es `nuevo`,
+  un agente nuevo, o el `id` de uno de `choices`.
 
 ## De la app al plugin
 
@@ -201,12 +207,15 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 ```
 
 **`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
-dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`).
+dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), o se eligió a alguien en el tablero del
+taisho (`layer: "taisho"`).
 
 ```json
 {"t":"clicked","layer":"agente","button":"si"}
 {"t":"clicked","layer":"footer","button":"ev-1"}
 {"t":"clicked","layer":"settings:github","button":"copiar"}
+{"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:nuevo"}
+{"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:00000000-0000-4000-8000-000000000002"}
 ```
 
 **`layer_closed`.** La capa del plugin dejó de estar abierta sin que el plugin lo pidiera: la persona la cerró con Esc
@@ -449,10 +458,15 @@ app (`git-pull-request`, `record`, `git-merge`, `check`, `git-branch`, `terminal
 
 **`open_tab`.** Abre una pestaña nueva, en `cwd` si no es `null`. Si la ventana de ajustes tiene el foco, trae la
 principal al frente, salvo con el campo del token abierto: ahí la pestaña se abre detrás, para no quitarle el foco a lo
-que se escribe.
+que se escribe. Si `cwd` ya no existe, nace en la casa.
+
+`text`, que se puede omitir, queda escrito en la terminal de esa pestaña cuando su shell ya mostró el prompt, sin Enter: la
+app no ejecuta nada. Uno con caracteres de control (un salto de línea, un tabulador, un escape) o que cambian la dirección del
+texto no se escribe, y la pestaña se abre igual.
 
 ```json
 {"t":"open_tab","cwd":"/Users/ana/Sites/tsuba"}
+{"t":"open_tab","cwd":"/Users/ana/Sites/kiosko-api","text":"claude 'Toma el mando 2026-12-12-kiosko con el skill tsuba-taisho. Traspaso: /Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md'"}
 ```
 
 **`log`.** Una línea para el registro del plugin, el mismo archivo que su stderr.
@@ -567,6 +581,30 @@ Se pueden omitir `number`, `started`, `current`, `finished`, `agent`, `working` 
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
+**`taisho_card`.** El tablero del taisho: los planes que dirige el agente de un panel y, si ofrece el mando, quién más
+puede tomarlo. Va solo al panel de quien manda; al pasar el mando, `null` lo quita de ese y sale en el otro. Las horas,
+como en `plan_card`. La `card` lleva:
+- `id`, el del mando, que no cambia con quien manda, y `title`;
+- `started`, cuándo empezó, y `taken`, cuándo lo tomó quien manda si lo recibió de otro, o `null`;
+- `ctx`: el contexto que ha usado quien manda, de 0 a 1, o `null` si todavía no se sabe;
+- `stuck`: qué espera quien manda, como en `plan_card`, o `null`;
+- `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
+  tiene (`total` en 0: de ese plan no hay avisos); `current`, el número de la que corre, o `null`; `updated`, cuándo cambió;
+  `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
+  quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
+- `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
+  orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
+  espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
+  mando, vacío si es un agente nuevo, o `null` si no hay o si ya pasaron 10 minutos sin que lo tome. Que lo tome un agente
+  nuevo siempre se puede, y no viene en `choices`.
+
+Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `busy`, `chosen` y los dos `stuck`.
+
+```json
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":4,"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":null}
+```
+
 ## Valores
 
 | Tipo | Valores |
@@ -674,4 +712,51 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
 - **Los de Raccoon:** el plugin lee además `~/.local/state/raccoon/progress/` y su `archivo/`, y nunca escribe ahí.
 - **Salida:** 2 si no entiende los argumentos; si no, 0 aunque no haya podido, y lo dice en los errores. Cambiar una tarea
   de un archivo con varios planes no se puede: va el contrato entero.
-- **Cuánto se ve:** hasta 24 h después de su último cambio.
+- **Cuánto se ve:** hasta 24 h después de su último cambio. En el tablero de un mando, mientras se vea el tablero.
+
+**El mando.** `tsuba-agentes taisho` guarda quién dirige unos planes y cómo le pasa el mando a otro agente, y el plugin lo
+vuelve el tablero de `taisho_card`. El skill `skills/tsuba-taisho` le dice a un agente cuándo usar cada
+forma. Corre en una sesión de Claude Code; con el contrato por el stdin, crea el mando o le cambia el título y los planes:
+
+```sh
+tsuba-agentes taisho --mando 2026-12-12-kiosko <<'FIN'
+{"title": "Kiosko, la caja", "plans": ["2026-12-12-corte", "2026-12-12-recibos"]}
+FIN
+```
+
+- **Ruta:** `<carpeta de estado>/taisho/<id>.json`, con las reglas de `avance` para el id, los permisos y la escritura. El
+  traspaso que escribe quien se va queda junto, en `<id>.md`.
+- **Forma:** las horas van en segundos desde la época. `root` es la carpeta del proyecto; `session`, la sesión que manda, y
+  `antes`, las que mandaron antes; `plans`, hasta 16 ids de `avance`, en su orden y sin repetir; `tomado`, cuándo lo tomó
+  la que manda, o `null` si lo creó ella; y `relevo`, solo mientras se ofrece: el `traspaso`, `desde` cuándo y si ya está
+  `vencido`.
+
+  ```json
+  {"title":"Kiosko, la caja","root":"/Users/ana/Sites/kiosko-api","session":"00000000-0000-4000-8000-000000000001","antes":[],"plans":["2026-12-12-corte","2026-12-12-recibos"],"started":1797100000,"updated":1797112000,"tomado":null,"relevo":{"traspaso":"/Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md","desde":1797112000,"vencido":false}}
+  ```
+
+- **A quién se eligió:** va aparte, en `taisho/eleccion/<id>.json`: `desde`, el del relevo que contesta (con otro no cuenta),
+  `at`, cuándo se eligió, y `a`: `{"t":"nuevo"}`, `{"t":"agente","session":…,"name":…,"dir":…}` o `{"t":"nadie"}`. La guarda
+  el plugin con el primer clic del tablero que valga: los que siguen no cuentan, salvo después de `nadie` o si pasan 10
+  minutos sin que el elegido tome el mando. Con `nuevo` abre además una pestaña en `root` (`open_tab`) con el comando
+  escrito, que espera el Enter de la persona.
+- **Si nadie elige:** a los 10 minutos el relevo queda `vencido` y el plugin que tiene el panel de quien manda elige al
+  agente libre con más contexto, si le queda al menos la mitad; si no hay, a `nadie`. Sin ese panel no elige, y a los 10
+  segundos `--relevo` contesta `nadie`. Después de `nadie`, `--relevo` no termina: ofrece el mando otra vez, con otro
+  `desde` y otros 10 minutos, y el tablero sigue ofreciendo.
+- **Si el elegido no lo toma:** a los 10 minutos el tablero vuelve a ofrecer. Por esa misma oferta el plugin no elige otra
+  vez: solo la persona, o un `--relevo` nuevo.
+- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
+  Si una sesión lleva varios mandos, sale el que cambió después.
+- **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
+  el comando lo dice en la salida; se arregla con `tsuba-agentes instalar`.
+- **Tomar lo que no se ofrece:** `--tomar` sale con 1. `--tomar --sin-relevo` va solo si la persona lo pide porque quien
+  mandaba ya no está.
+- **Cuánto se ve:** hasta 24 h después del último cambio del mando o de alguno de sus planes. Mientras tanto salen todos,
+  también los que terminaron hace más.
+- **A quién se ofrece:** a las sesiones de Claude Code abiertas en Tsuba que dicen su contexto y trabajan en el mismo
+  repositorio que `root`, worktrees incluidos; si `root` no está en uno, en esa carpeta o adentro. Primero las libres, de la
+  que tiene más contexto a la que menos. Va como ocupada la que trabaja o espera algo; la que dirige otro mando con algún
+  plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
+  que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
+  dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
