@@ -6,6 +6,7 @@ use iced_runtime::{Action as Hace, task};
 use tsuba_term::{Cmd, Mods, MouseAction};
 
 use super::destino::{lectura, permite};
+use super::nativa::FOCO;
 use super::*;
 use crate::bindings::Action;
 use crate::chrome::Chrome;
@@ -50,9 +51,21 @@ fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
 const CMD: Modifiers = Modifiers::LOGO;
 const CMD_SHIFT: Modifiers = CMD.union(Modifiers::SHIFT);
 
-fn enfoca(app: &mut App, si: bool) {
+/// Un clic en la página de la pestaña activa: el foco de la ventana es suyo, y lo avisa.
+fn clic_en_la_pagina(app: &mut App) {
     let serie = app.tabs[app.active].serie;
-    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Foco(si))));
+    FOCO.set(Some(serie));
+    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Foco(true))));
+}
+
+/// Un clic en la terminal: AppKit le da el foco a la vista de Iced, y la dirección dice que no lo tiene.
+fn clic_en_la_terminal(app: &mut App) {
+    let serie = FOCO.take();
+    if let Some(serie) = serie {
+        let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Foco(false))));
+    }
+    let _ = app.update(press((0, 0), Mods::default(), MouseAction::Press));
+    let _ = app.update(Message::Pagina(Aviso::CampoFoco(false)));
 }
 
 /// Los mensajes de `task`, corrida hasta el final.
@@ -293,7 +306,7 @@ fn cmd_click_opens_the_page_on_the_mac_and_the_preview_for_a_line() {
 #[test]
 fn cmd_w_closes_the_page_only_when_it_has_the_focus() {
     let mut app = con_una();
-    enfoca(&mut app, true);
+    clic_en_la_pagina(&mut app);
     let _ = tecla(&mut app, "w", CMD);
     assert!(!app.con_pagina());
     assert_eq!(app.tabs.len(), 2, "la terminal sigue");
@@ -374,6 +387,8 @@ fn a_failure_is_read_in_its_place_and_reload_tries_again() {
     assert_eq!(app.hueco_de_la_pagina(), None);
     let _ = app.update(Message::Pagina(Aviso::Recargar));
     assert!(!lee(&app));
+    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Cambio)));
+    assert_eq!(app.pagina().unwrap().estado.url, "https://x.dev/a");
     // Lo que cuenta la página de una pestaña que ya no está no hace nada.
     let _ = app.update(Message::Pagina(Aviso::Suceso(9_999, Suceso::Foco(true))));
     assert!(!app.pagina_con_teclas());
@@ -387,6 +402,179 @@ fn a_layer_takes_the_clicks_over_the_page() {
     let arriba = app.layers.top().cloned();
     assert_eq!(arriba, Some(Layer::Palette));
     assert!(app.tapa(arriba.as_ref()).todo);
+}
+
+/// Si la señal está entera: encendida (`true`) o apagada.
+fn encendida(app: &App) -> bool {
+    let (luz, filo) = (
+        app.paginas.luz.value(),
+        app.con_luz(look::linea_suave(), look::acento()),
+    );
+    assert_eq!(luz, if app.pagina_encendida() { 1.0 } else { 0.0 });
+    if !app.pagina_moviendo() {
+        let quiere = if luz == 1.0 {
+            look::acento()
+        } else {
+            look::linea_suave()
+        };
+        assert_eq!(filo.into_rgba8(), quiere.into_rgba8());
+    }
+    // Con la página encendida, la tecla no es de la terminal.
+    if luz == 1.0 {
+        assert!(app.pagina_con_teclas());
+    }
+    luz == 1.0
+}
+
+#[test]
+fn the_signal_follows_a_click_in_the_page_and_one_in_the_terminal() {
+    let mut app = con_una();
+    assert!(
+        !encendida(&app),
+        "al abrirse, las teclas siguen en la terminal"
+    );
+    clic_en_la_pagina(&mut app);
+    assert!(encendida(&app));
+    clic_en_la_terminal(&mut app);
+    assert!(!encendida(&app));
+}
+
+#[test]
+fn the_signal_follows_the_keyboard_in_and_out() {
+    let mut app = con_una();
+    let _ = tecla(&mut app, "l", Modifiers::ALT);
+    assert!(encendida(&app));
+    let _ = tecla(&mut app, "h", Modifiers::ALT);
+    assert!(!encendida(&app));
+}
+
+#[test]
+fn the_signal_is_off_after_hiding_the_page_and_bringing_it_back() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    for _ in 0..2 {
+        let _ = tecla(&mut app, "b", CMD_SHIFT);
+        assert!(!encendida(&app) && FOCO.get().is_none());
+    }
+    // Igual si se escondió con la dirección a medias.
+    let _ = app.update(Message::Pagina(Aviso::CampoFoco(true)));
+    let _ = app.update(Message::Pagina(Aviso::Campo("y.dev".into())));
+    assert!(encendida(&app));
+    for _ in 0..2 {
+        let _ = tecla(&mut app, "b", CMD_SHIFT);
+        assert!(!encendida(&app) && !app.escribe_la_direccion());
+    }
+    assert_eq!(app.pagina().unwrap().direccion(None), "https://x.dev/a");
+}
+
+#[test]
+fn a_layer_turns_the_signal_off_and_gives_it_back() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    let _ = tecla(&mut app, "k", CMD);
+    assert!(!encendida(&app) && FOCO.get().is_none());
+    let _ = app.update(Message::CloseLayer);
+    assert!(encendida(&app) && FOCO.get().is_some());
+    // Si las teclas eran de la terminal, siguen siéndolo.
+    clic_en_la_terminal(&mut app);
+    let _ = tecla(&mut app, "k", CMD);
+    let _ = app.update(Message::CloseLayer);
+    assert!(!encendida(&app));
+    // La dirección a medias se deja: la capa se queda las teclas.
+    let _ = app.update(Message::Pagina(Aviso::CampoFoco(true)));
+    let _ = tecla(&mut app, "k", CMD);
+    let _ = app.update(Message::CloseLayer);
+    assert!(!encendida(&app) && !app.escribe_la_direccion());
+    // Renombrar la pestaña también se queda con las teclas.
+    clic_en_la_pagina(&mut app);
+    let _ = app.action(Action::RenameTab);
+    let _ = app.update(Message::BlinkTick);
+    assert!(app.renaming.is_some() && !encendida(&app));
+    let _ = app.update(Message::RenameCancel);
+    assert!(encendida(&app));
+}
+
+#[test]
+fn the_signal_is_off_in_another_tab_and_on_the_way_back() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    let _ = tecla(&mut app, "2", CMD);
+    assert!(!encendida(&app) && FOCO.get().is_none());
+    let _ = tecla(&mut app, "1", CMD);
+    assert!(app.pagina_rect().is_some() && !encendida(&app));
+}
+
+#[test]
+fn closing_the_page_with_cmd_w_leaves_the_keys_in_the_terminal() {
+    // Desde la página, desde su dirección, y con el renglón del menú, que no pasa por las teclas.
+    for (en_la_direccion, menu) in [(false, false), (true, false), (true, true)] {
+        let mut app = con_una();
+        if en_la_direccion {
+            let _ = app.update(Message::Pagina(Aviso::CampoFoco(true)));
+        } else {
+            clic_en_la_pagina(&mut app);
+        }
+        assert!(encendida(&app));
+        let _ = if menu {
+            let task = app.action(Action::ClosePane);
+            let _ = app.update(Message::BlinkTick);
+            task
+        } else {
+            tecla(&mut app, "w", CMD)
+        };
+        assert!(!app.con_pagina() && !encendida(&app) && FOCO.get().is_none());
+        assert_eq!(app.tabs.len(), 2);
+    }
+}
+
+#[test]
+fn the_signal_is_off_without_the_window() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    let _ = app.update(Message::Window(window::Event::Unfocused));
+    assert!(!encendida(&app));
+    let _ = app.update(Message::Window(window::Event::Focused));
+    assert!(encendida(&app), "el foco no se fue de la página");
+}
+
+#[test]
+fn opening_from_the_address_takes_the_focus_to_the_page() {
+    let dir = scratch("foco");
+    std::fs::write(dir.join("a.html"), "x").unwrap();
+    for escrito in ["y.dev".to_owned(), dir.join("a.html").display().to_string()] {
+        let mut app = con_una();
+        // Vacía: todavía no hay página que enfocar.
+        let _ = app.update(Message::SelectTab(1));
+        let _ = tecla(&mut app, "b", CMD_SHIFT);
+        assert!(encendida(&app), "se escribe en la dirección");
+        let _ = app.update(Message::Key(keyboard::Event::ModifiersChanged(
+            Modifiers::empty(),
+        )));
+        let _ = app.update(Message::Pagina(Aviso::Campo(escrito.clone())));
+        for m in corre(app.update(Message::Pagina(Aviso::Ir))) {
+            let _ = app.update(m);
+        }
+        assert!(encendida(&app) && FOCO.get().is_some(), "{escrito}");
+        FOCO.take();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_signal_fades_in_snap_and_jumps_with_reduced_motion() {
+    let mut app = con_una();
+    let luz = |app: &App| app.paginas.luz.interpolate_with(|v| v, app.now);
+    clic_en_la_pagina(&mut app);
+    assert!(app.pagina_moviendo() && luz(&app) < 1.0);
+    let antes = app.pagina_rect();
+    let _ = app.update(Message::Frame(app.now + SNAP));
+    assert!(!app.pagina_moviendo());
+    assert_eq!(luz(&app), 1.0);
+    assert_eq!(app.pagina_rect(), antes, "la página no se mueve");
+    app.reducir = true;
+    clic_en_la_terminal(&mut app);
+    assert!(!app.pagina_moviendo());
+    assert_eq!(luz(&app), 0.0);
 }
 
 #[test]

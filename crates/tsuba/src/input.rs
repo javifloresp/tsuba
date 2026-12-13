@@ -92,6 +92,10 @@ impl App {
                     .resolve(key, modified_key, *modifiers, *repeat)
                 {
                     Resolved::PassThrough if kept || from_field => {}
+                    // Con el foco en la página, también al escribir su dirección, ⌘W la cierra a ella.
+                    Resolved::Action(Action::ClosePane) if self.pagina_encendida() => {
+                        return self.action(Action::ClosePane);
+                    }
                     Resolved::Action(action) if (kept || from_field) && action.on_pane() => {}
                     // En un campo, ⌘⇧ y una flecha eligen el texto.
                     Resolved::Action(Action::MoverPestana(_)) if from_field => {}

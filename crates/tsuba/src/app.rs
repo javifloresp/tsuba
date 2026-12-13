@@ -948,10 +948,10 @@ impl App {
         self.save_proyectos();
         self.tick_aviso();
         let scroll = self.tick_layers();
-        self.acomodar_pagina();
+        let pagina = self.acomodar_pagina();
         let read = self.track_branch();
         let caras = self.pedir_caras();
-        Task::batch([task, panel, scroll, read, caras])
+        Task::batch([task, panel, scroll, read, caras, pagina])
     }
 
     /// La rama del pie sigue a la carpeta del panel con foco de la pestaña activa, la misma de su ficha: cambia con

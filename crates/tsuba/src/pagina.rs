@@ -8,10 +8,13 @@
 //! (`destino::lectura`), ni pedirle al sistema otro esquema que `http` y `https` (`destino::permite`).
 
 mod destino;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 mod nativa;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", test)))]
 #[path = "pagina/nada.rs"]
+mod nativa;
+#[cfg(test)]
+#[path = "pagina/falsa.rs"]
 mod nativa;
 
 use std::collections::hash_map::DefaultHasher;
@@ -19,12 +22,13 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use iced::advanced::widget::{operate, operation::focusable::unfocus};
+use iced::advanced::widget::operation::{Focusable, Operation};
+use iced::advanced::widget::{Id, operate};
 use iced::border::{Border, Radius};
 use iced::futures::channel::mpsc;
 use iced::widget::canvas::path::Builder;
 use iced::widget::{button, column, container, operation, row, space, text, text_input};
-use iced::{Center, Color, Element, Fill, Padding, Point, Size, Task};
+use iced::{Animation, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Task};
 
 use crate::app::{App, Message};
 use crate::bindings::Os;
@@ -35,7 +39,7 @@ use crate::icons::icon;
 use crate::idioma::t;
 use crate::layers::Layer;
 use crate::layout::{Dir, Divider, Rect};
-use crate::look::{self, UI_FONT, fade};
+use crate::look::{self, SNAP, UI_FONT, ease_out, fade};
 use crate::paths::Target;
 use crate::plugins::web_url;
 pub use destino::Suceso;
@@ -119,10 +123,11 @@ pub struct Pagina {
     mirando: bool,
     /// Si al abrirse la capa de arriba tenía el foco: vuelve a ella al cerrarse.
     regresa: bool,
+    /// Se abrió algo desde su dirección: en cuanto esté, el foco es suyo.
+    espera_foco: bool,
 }
 
 /// Las páginas y lo que solo hay de una a la vez.
-#[derive(Default)]
 pub struct Paginas {
     /// Por pestaña (`Tab::serie`).
     todas: std::collections::HashMap<u64, Pagina>,
@@ -130,8 +135,32 @@ pub struct Paginas {
     arrastra: bool,
     /// Si el campo de la dirección tiene el foco de Iced.
     campo: bool,
-    /// Si había una capa arriba la última vez que se acomodó.
+    /// Si algo de Iced pedía las teclas la última vez que se acomodó: una capa, o el nombre de una pestaña.
     con_capa: bool,
+    /// La pestaña cuya página se veía.
+    vista: Option<u64>,
+    /// Cuánto se ve que las teclas van a la página, de 0 a 1 (`App::pagina_encendida`).
+    luz: Animation<f32>,
+}
+
+impl Default for Paginas {
+    fn default() -> Paginas {
+        Paginas {
+            todas: Default::default(),
+            arrastra: false,
+            campo: false,
+            con_capa: false,
+            vista: None,
+            luz: luz(0.0),
+        }
+    }
+}
+
+/// La señal del foco, quieta en `v`: cambia en `SNAP` con `ease_out`.
+fn luz(v: f32) -> Animation<f32> {
+    Animation::new(v)
+        .duration(SNAP)
+        .easing(iced::animation::Easing::Custom(ease_out))
 }
 
 /// Lo que se escribió en la dirección.
@@ -179,6 +208,21 @@ fn buscar_archivo(
         Some(Aviso::Abrir(serie, destino.await.ok().flatten()))
     })
     .then(|a| a.map_or_else(Task::none, |a| Task::done(Message::Pagina(a))))
+}
+
+/// Le quita el foco a la dirección y a nadie más: lo que se abrió encima pudo pedirlo para su campo.
+struct SueltaLaDireccion;
+
+impl Operation<Message> for SueltaLaDireccion {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if id == Some(&Id::new(DIRECCION)) {
+            state.unfocus();
+        }
+    }
 }
 
 /// Si `ruta` es una página.
@@ -369,13 +413,30 @@ impl App {
         operation::is_focused(DIRECCION).map(|si| Message::Pagina(Aviso::CampoFoco(si)))
     }
 
-    /// Con la página enfocada, lo que hace una acción que obra sobre el panel: es de ella. `false` si no la tiene.
+    /// Si lo que se teclea ahora va a la página o a su dirección: es lo que dice su borde. Con una capa arriba que se queda
+    /// las teclas, o con la ventana sin foco, no; el panel fijo de un proyecto no se las queda.
+    pub fn pagina_encendida(&self) -> bool {
+        let capa = self.layers.top();
+        self.window_focused
+            && self.pagina_con_teclas()
+            && capa.is_none_or(|l| matches!(l, Layer::Proyecto(_)))
+    }
+
+    /// Si la señal del foco está a medio cambiar: mientras tanto se piden cuadros.
+    pub fn pagina_moviendo(&self) -> bool {
+        self.paginas.luz.is_animating(self.now)
+    }
+
+    /// Con el foco en la página o en su dirección, lo que hace una acción que obra sobre el panel: es de ella. `false` si
+    /// no lo tiene.
     pub fn accion_de_la_pagina(&mut self, action: crate::bindings::Action) -> bool {
         use crate::bindings::Action;
 
-        if !self.pagina_enfocada() || !action.on_pane() {
+        if !self.pagina_con_teclas() || !action.on_pane() {
             return false;
         }
+        // En la dirección, copiar y pegar los hace el campo con sus teclas.
+        let enfocada = self.pagina_enfocada();
         let edicion = match action {
             Action::ClosePane => {
                 self.cerrar_pagina();
@@ -386,7 +447,7 @@ impl App {
             Action::SelectAll => Edicion::Seleccionar,
             _ => return true,
         };
-        if let Some(web) = self.pagina().and_then(|p| p.web.as_ref()) {
+        if enfocada && let Some(web) = self.pagina().and_then(|p| p.web.as_ref()) {
             web.edita(edicion);
         }
         true
@@ -496,8 +557,12 @@ impl App {
             if p.web.is_none() {
                 p.web = Web::nueva(serie, contenido(rect));
             }
+            let enfoca = std::mem::take(&mut p.espera_foco);
             if let Some(web) = &p.web {
                 web.abre(&destino);
+                if enfoca {
+                    web.enfoca(true);
+                }
             }
         }
     }
@@ -506,7 +571,12 @@ impl App {
         match aviso {
             Aviso::Suceso(serie, suceso) => return self.suceso(serie, suceso),
             Aviso::Abrir(serie, Some(destino)) => self.abrir_en_pagina(serie, destino),
-            Aviso::Abrir(_, None) => self.inform(t(self.lang, "pagina-no-existe").into(), AVISO),
+            Aviso::Abrir(serie, None) => {
+                if let Some(p) = self.paginas.todas.get_mut(&serie) {
+                    p.espera_foco = false;
+                }
+                self.inform(t(self.lang, "pagina-no-existe").into(), AVISO);
+            }
             Aviso::Previa(targets, row, cell_w) => return self.show_preview(targets, row, cell_w),
             Aviso::Elegir => {
                 // Aquí y no dentro del `async`, que corre en otro hilo.
@@ -598,7 +668,11 @@ impl App {
         let (Some(serie), Some(p)) = (self.serie_activa(), self.pagina()) else {
             return Task::none();
         };
-        let va = match leer(&p.direccion(home.as_deref()), home.as_deref()) {
+        let escrito = leer(&p.direccion(home.as_deref()), home.as_deref());
+        if let Some(p) = self.pagina_mut() {
+            p.espera_foco = escrito.is_some();
+        }
+        let va = match escrito {
             Some(Escrito::Web(url)) => {
                 self.abrir_en_pagina(serie, Destino::Web(url));
                 Task::none()
@@ -610,8 +684,7 @@ impl App {
             }
         };
         self.paginas.campo = false;
-        self.con_web(|web| web.enfoca(true));
-        Task::batch([va, operate(unfocus())])
+        Task::batch([va, operate(SueltaLaDireccion)])
     }
 
     /// Esc en la dirección: vuelve a ser la de la página, y las teclas a la terminal.
@@ -620,7 +693,7 @@ impl App {
         if let Some(p) = self.pagina_mut() {
             p.escrito = None;
         }
-        operate(unfocus())
+        operate(SueltaLaDireccion)
     }
 
     fn suceso(&mut self, serie: u64, suceso: Suceso) -> Task<Message> {
@@ -631,10 +704,11 @@ impl App {
             Suceso::Foco(si) => {
                 p.foco = si;
                 if si {
+                    self.renaming = None;
                     // El clic en la página no pasa por Iced: su campo creería que todavía tiene el foco.
                     p.escrito = None;
                     self.paginas.campo = false;
-                    return operate(unfocus());
+                    return operate(SueltaLaDireccion);
                 }
             }
             Suceso::Cambio => {
@@ -686,18 +760,26 @@ impl App {
     }
 
     /// Al final de cada mensaje (`App::update`): suelta las páginas de las pestañas que ya no están, y acomoda la que se ve
-    /// y lo que la tapa.
-    pub fn acomodar_pagina(&mut self) {
+    /// y lo que la tapa. La tarea le quita el foco a la dirección si era de una página que ya no se ve.
+    pub fn acomodar_pagina(&mut self) -> Task<Message> {
         let tabs = &self.tabs;
         self.paginas
             .todas
             .retain(|serie, _| tabs.iter().any(|t| t.serie == *serie));
         let arriba = self.layers.top().cloned();
         if self.paginas.todas.is_empty() {
-            self.paginas.con_capa = arriba.is_some();
-            return;
+            self.paginas.con_capa = arriba.is_some() || self.renaming.is_some();
+            self.paginas.vista = None;
+            self.encender_pagina(true);
+            return Task::none();
         }
         let (rect, activa) = (self.pagina_rect(), self.serie_activa());
+        let vista = activa.filter(|_| rect.is_some());
+        let otra = std::mem::replace(&mut self.paginas.vista, vista) != vista;
+        let mut suelta = Task::none();
+        if self.paginas.campo && vista.is_none() {
+            suelta = self.dejar_la_direccion();
+        }
         nativa::tapa(self.tapa(arriba.as_ref()));
         for (serie, p) in &self.paginas.todas {
             let Some(web) = &p.web else { continue };
@@ -714,11 +796,12 @@ impl App {
                 }
             }
         }
-        // Con una capa arriba las teclas son de Iced; al cerrarla, el foco vuelve a la página si lo tenía.
-        let abre = arriba.is_some();
+        // Con una capa arriba o el nombre de una pestaña a medio escribir, las teclas son de Iced; al terminar, el foco
+        // vuelve a la página si lo tenía.
+        let abre = arriba.is_some() || self.renaming.is_some();
         let cambia = std::mem::replace(&mut self.paginas.con_capa, abre) != abre;
-        if cambia {
-            self.paginas.campo &= !abre;
+        if cambia && abre && self.paginas.campo {
+            suelta = self.dejar_la_direccion();
         }
         let visible = rect.is_some();
         let p = self.pagina_mut();
@@ -736,6 +819,30 @@ impl App {
         }
         let web = self.pagina().filter(|_| visible);
         nativa::activa(web.and_then(|p| p.web.as_ref()));
+        // El foco lo tiene quien dice la ventana: los avisos solo despiertan a la app.
+        for p in self.paginas.todas.values_mut() {
+            if let Some(web) = &p.web {
+                p.foco = web.enfocada();
+            }
+        }
+        self.encender_pagina(otra);
+        suelta
+    }
+
+    /// Lleva la señal del foco a donde va; de golpe con «reducir movimiento» o si la página que se ve es otra.
+    fn encender_pagina(&mut self, de_golpe: bool) {
+        let va = if self.pagina_encendida() { 1.0 } else { 0.0 };
+        if de_golpe || self.reducir {
+            self.paginas.luz = luz(va);
+        } else {
+            self.paginas.luz.go_mut(va, self.now);
+        }
+    }
+
+    /// De `apagado` a `encendido` según la señal del foco en este cuadro.
+    fn con_luz(&self, apagado: Color, encendido: Color) -> Color {
+        let luz = self.paginas.luz.interpolate_with(|v| v, self.now);
+        entre(apagado, encendido, luz)
     }
 
     /// Dónde un clic sobre la página no es de ella.
@@ -769,10 +876,12 @@ impl App {
             ),
             _ => space().into(),
         };
+        // Siempre de 1 px y pintado encima de la página: al encenderse no la mueve ni la encoge.
+        let filo = self.con_luz(look::linea_suave(), look::acento());
         let marco = container(column![self.barra(p), abajo])
             .width(r.w)
             .height(Fill)
-            .style(|_| container::Style::default().border(borde(look::linea_suave(), RADIO)));
+            .style(move |_| container::Style::default().border(borde(filo, RADIO)));
         container(marco)
             .padding(Padding {
                 top: BAR + INSET / 2.0,
@@ -787,6 +896,7 @@ impl App {
 
     fn barra<'a>(&'a self, p: &'a Pagina) -> Element<'a, Message> {
         let hay = p.web.is_some();
+        let tinta = self.con_luz(look::apagado(), look::tinta());
         let campo = text_input(
             t(self.lang, "pagina-direccion"),
             &p.direccion(self.home.as_deref()),
@@ -798,7 +908,10 @@ impl App {
         .font(UI_FONT)
         .size(CAMPO_LETRA)
         .padding(0)
-        .style(|_, _| campo_estilo(1.0));
+        .style(move |_, _| text_input::Style {
+            value: tinta,
+            ..campo_estilo(1.0)
+        });
         let campo = container(campo)
             .padding([0.0, CAMPO_X])
             .height(CAMPO_H)
@@ -807,13 +920,13 @@ impl App {
             .style(|_| container::Style::default().border(borde(look::linea(), CAMPO_RADIO)));
         container(
             row![
-                boton("arrow-left", p.estado.atras, Aviso::Atras),
-                boton("arrow-right", p.estado.adelante, Aviso::Adelante),
-                boton("arrow-clockwise", hay, Aviso::Recargar),
+                boton("arrow-left", p.estado.atras, tinta, Aviso::Atras),
+                boton("arrow-right", p.estado.adelante, tinta, Aviso::Adelante),
+                boton("arrow-clockwise", hay, tinta, Aviso::Recargar),
                 space().width(BARRA_X - HUECO),
                 campo,
                 space().width(BARRA_X - HUECO),
-                boton("x", true, Aviso::Cerrar),
+                boton("x", true, tinta, Aviso::Cerrar),
             ]
             .spacing(HUECO)
             .align_y(Center),
@@ -887,6 +1000,17 @@ impl Pagina {
     }
 }
 
+/// El color a `parte` del camino de `a` a `b`.
+fn entre(a: Color, b: Color, parte: f32) -> Color {
+    let va = |a: f32, b: f32| a + (b - a) * parte;
+    Color {
+        r: va(a.r, b.r),
+        g: va(a.g, b.g),
+        b: va(a.b, b.b),
+        a: va(a.a, b.a),
+    }
+}
+
 /// La página sin su barra.
 fn contenido(r: Rect) -> Rect {
     Rect {
@@ -905,8 +1029,8 @@ fn borde(color: Color, radio: f32) -> Border {
 }
 
 /// Un botón de la barra; apagado y sin clic si no `vale`.
-fn boton<'a>(nombre: &str, vale: bool, aviso: Aviso) -> Element<'a, Message> {
-    let color = fade(look::suave(), if vale { 1.0 } else { APAGADO });
+fn boton<'a>(nombre: &str, vale: bool, tinta: Color, aviso: Aviso) -> Element<'a, Message> {
+    let color = fade(tinta, if vale { 1.0 } else { APAGADO });
     button(container(icon(nombre, ICONO, color)).center(Fill))
         .width(BOTON)
         .height(BOTON)

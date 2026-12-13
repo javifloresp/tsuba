@@ -875,6 +875,7 @@ impl App {
             || self.layers.moving(self.now)
             || self.aviso_moving()
             || self.partidas_moving()
+            || self.pagina_moviendo()
             || self.ajustes.moviendo(self.now)
     }
 }

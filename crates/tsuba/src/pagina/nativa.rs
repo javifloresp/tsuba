@@ -140,11 +140,18 @@ declare_class!(
     }
 );
 
+/// Si el foco de la ventana es de la página o de algo suyo.
 fn enfocada(vista: &Vista) -> bool {
-    vista
-        .window()
-        .and_then(|w| w.firstResponder())
-        .is_some_and(|r| std::ptr::addr_eq(&*r, vista))
+    let Some(r) = vista.window().and_then(|w| w.firstResponder()) else {
+        return false;
+    };
+    // SAFETY: se ve que es una vista antes de tratarla como tal, en el hilo principal.
+    unsafe {
+        r.isKindOfClass(NSView::class()) && {
+            let r: Retained<NSView> = Retained::cast(r);
+            r.isDescendantOf(vista)
+        }
+    }
 }
 
 pub struct Delega {
