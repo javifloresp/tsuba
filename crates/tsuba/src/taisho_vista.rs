@@ -100,11 +100,13 @@ impl App {
         self.de_la_pestana(&self.taishos).map(|(_, card)| card)
     }
 
-    /// El tablero que va en la barra de abajo: el escondido y el que no cabe, como `plan_en_la_barra`.
+    /// El tablero que va en la barra de abajo: el escondido y el que no cabe, como `plan_en_la_barra`. El cerrado, solo
+    /// mientras ofrece el mando: si no, la persona no se enteraría.
     pub(crate) fn taisho_en_la_barra(&self) -> Option<(PaneId, &TaishoCard)> {
         let (panel, card) = self.de_la_pestana(&self.taishos)?;
         let cerrado = self.vista_de_plan(&llave(card)) == Vista::Cerrada;
-        (!cerrado && self.forma_del_tablero().is_none()).then_some((panel, card))
+        let calla = cerrado && oferta(card).is_none();
+        (!calla && self.forma_del_tablero().is_none()).then_some((panel, card))
     }
 
     /// El tablero, si se ve y cabe en la ventana.
@@ -1360,10 +1362,46 @@ pub(crate) mod tests {
         card.plans[1].stuck = espera(BlockedKind::Permission, 6);
         llega(&mut app, 100, Some(card));
         assert_eq!(asoma(&app), "Corte de caja te espera hace 6 min.");
-        // Cerrado, ni la pastilla, ni la del plan.
+        // Cerrado y sin oferta, ni la pastilla, ni la del plan.
+        llega(&mut app, 100, Some(al_mando()));
         let _ = app.update(Message::VistaDePlan(llave(&al_mando()), Vista::Cerrada));
         let t = barra(&app);
         assert!(!t.contains(&"将".to_owned()) && !t.contains(&"計".to_owned()));
+    }
+
+    #[test]
+    fn an_offer_shows_the_pill_of_a_closed_board() {
+        let ve = |app: &App| (app.taisho_view().is_some(), app.pie().taisho.is_some());
+        let mut sin_prisa = el_relevo();
+        sin_prisa.ctx = Some(0.42);
+        // Con poco contexto o con mucho: basta la oferta.
+        for (ofrece, dice) in [(el_relevo(), "queda 14 %"), (sin_prisa, "3 planes · 20/23")] {
+            let mut app = con(al_mando());
+            clic(&mut app, "×");
+            assert_eq!(ve(&app), (false, false));
+            llega(&mut app, 100, Some(ofrece.clone()));
+            assert_eq!(ve(&app), (false, true), "sigue cerrado");
+            let t = textos(&app);
+            let r = donde(&t, dice);
+            let pixels = render(app.view(), VENTANA);
+            // Su punto, que va antes del kanji.
+            let x = donde(&t, "将").x - 8.0 - 3.5;
+            assert!(cerca(px(&pixels, VENTANA.width, x, r.center_y()), AMBER));
+            // Contestada o retirada, la pastilla se va y el tablero sigue cerrado.
+            let mut contestada = ofrece.clone();
+            contestada.relief.as_mut().unwrap().chosen = Some(String::new());
+            let mut retirada = ofrece.clone();
+            retirada.relief = None;
+            for card in [contestada, retirada] {
+                llega(&mut app, 100, Some(card));
+                assert_eq!(ve(&app), (false, false));
+                llega(&mut app, 100, Some(ofrece.clone()));
+                assert_eq!(ve(&app), (false, true));
+            }
+            clic(&mut app, dice);
+            assert_eq!(ve(&app), (true, false));
+            assert!(hay(&textos(&app), "Pasar el mando"));
+        }
     }
 
     #[test]
