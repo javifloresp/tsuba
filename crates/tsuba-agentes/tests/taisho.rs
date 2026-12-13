@@ -22,9 +22,12 @@ impl Casa {
         Casa(dir)
     }
 
-    /// Con el mando «kiosko» de la sesión «ana», que lleva el plan «uno».
+    /// Con el mando «kiosko» de la sesión «ana», que lleva el plan «uno». De ella y de las demás se sabe su contexto.
     fn con_mando(name: &str) -> Casa {
         let casa = Casa::new(name);
+        for yo in ["ana", "beto", "caro"] {
+            casa.captura(yo, Some(0.1));
+        }
         bien(&casa.taisho("ana", &["--mando", "kiosko"], CONTRATO), "");
         casa
     }
@@ -57,6 +60,14 @@ impl Casa {
 
     fn taisho(&self, yo: &str, args: &[&str], stdin: &str) -> Output {
         acaba(self.lanza(yo, args), stdin)
+    }
+
+    /// Lo que su línea de estado dejó de la sesión `yo`.
+    fn captura(&self, yo: &str, usado: Option<f32>) {
+        let dir = self.estado().join("agentes/lineas");
+        fs::create_dir_all(&dir).unwrap();
+        let c = json!({"session": yo, "model": "Opus", "ctx_used": usado});
+        fs::write(dir.join(format!("{yo}.json")), c.to_string()).unwrap();
     }
 
     fn estado(&self) -> PathBuf {
@@ -181,13 +192,7 @@ fn the_offer_waits_for_a_choice() {
 #[test]
 fn the_watch_tells_what_it_saw() {
     let casa = Casa::con_mando("vigila");
-    let lineas = casa.estado().join("agentes/lineas");
-    fs::create_dir_all(&lineas).unwrap();
-    let usado = |x: f32| {
-        let c = json!({"session": "ana", "model": "Opus", "ctx_used": x});
-        fs::write(lineas.join("ana.json"), c.to_string()).unwrap();
-    };
-    usado(0.85);
+    casa.captura("ana", Some(0.85));
     bien(
         &casa.taisho("ana", &["--mando", "kiosko", "--vigila"], ""),
         &format!(
@@ -196,13 +201,51 @@ fn the_watch_tells_what_it_saw() {
         ),
     );
     // Con contexto de sobra sigue esperando.
-    usado(0.5);
+    casa.captura("ana", Some(0.5));
     let mut child = casa.lanza("ana", &["--mando", "kiosko", "--vigila"]);
     thread::sleep(Duration::from_millis(500));
     let sigue = child.try_wait().unwrap().is_none();
     let _ = child.kill();
     let _ = child.wait();
     assert!(sigue);
+}
+
+#[test]
+fn without_a_status_line_it_says_the_watch_is_blind() {
+    const AVISO: &str = "No sé cuánto contexto usa esta sesión, así que --vigila no te avisará cuando quede poco.\n\
+        La persona lo arregla con `tsuba-agentes instalar`.\n";
+    let casa = Casa::new("a-ciegas");
+    let guarda = || casa.taisho("ana", &["--mando", "kiosko"], CONTRATO);
+    let toma = |yo: &str| casa.taisho(yo, &["--mando", "kiosko", "--tomar", "--sin-relevo"], "");
+    bien(&guarda(), AVISO);
+    // Cambiar el que ya es suyo no lo repite.
+    bien(&guarda(), "");
+    bien(
+        &toma("beto"),
+        &format!("Tienes el mando «kiosko».\n{AVISO}"),
+    );
+    // Tampoco sirve una que no se entiende.
+    casa.captura("ana", None);
+    let captura = casa.estado().join("agentes/lineas/ana.json");
+    fs::write(&captura, "{").unwrap();
+    bien(&toma("ana"), &format!("Tienes el mando «kiosko».\n{AVISO}"));
+    // Una sesión recién abierta todavía no dice su contexto: es normal.
+    casa.captura("ana", None);
+    bien(&toma("ana"), "Tienes el mando «kiosko».\n");
+    fs::remove_file(casa.estado().join("taisho/kiosko.json")).unwrap();
+    bien(&guarda(), "");
+
+    // Con un traspaso, el aviso va después de su ruta.
+    fs::write(casa.0.join("t.md"), "").unwrap();
+    let relevo = casa.lanza("ana", &["--mando", "kiosko", "--relevo", "t.md"]);
+    espera(|| casa.mando()["relevo"].is_object());
+    let m = casa.mando();
+    let ruta = m["relevo"]["traspaso"].as_str().unwrap();
+    bien(
+        &casa.taisho("beto", &["--mando", "kiosko", "--tomar"], ""),
+        &format!("Tienes el mando «kiosko». Traspaso: {ruta}\n{AVISO}"),
+    );
+    acaba(relevo, "");
 }
 
 #[test]
@@ -327,6 +370,7 @@ fn each_change_touches_the_socket() {
     use std::os::unix::net::UnixListener;
 
     let casa = Casa::new("toca");
+    casa.captura("ana", None);
     let agentes = casa.estado().join("agentes");
     fs::create_dir_all(&agentes).unwrap();
     let listener = UnixListener::bind(agentes.join("avance.sock")).unwrap();

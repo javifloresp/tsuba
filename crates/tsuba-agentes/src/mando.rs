@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::avance::{MAX_FILE, MAX_PLANES, MAX_TEXTO, epoca};
 use crate::avisar::{SOCK, tocar};
-use crate::lineas::{self, file_name, read_upto, write_json};
+use crate::lineas::{self, Capture, file_name, read_upto, write_json};
 use crate::transcripcion::one_line;
 
 /// Los mandos, dentro de la carpeta de estado de Tsuba. Ahí va también el traspaso de cada uno, en `<id>.md`.
@@ -35,6 +35,12 @@ const GRACIA: Duration = Duration::from_secs(10);
 /// Cada cuánto se releen los archivos con `--vigila` y con `--relevo`.
 const VIGILA: Duration = Duration::from_secs(5);
 const OFRECE: Duration = Duration::from_secs(1);
+
+/// Lo que se dice a quien queda al mando si su línea de estado no pasa por Tsuba: si no, nadie se entera de que
+/// `--vigila` no puede avisar del contexto.
+const A_CIEGAS: &str =
+    "No sé cuánto contexto usa esta sesión, así que --vigila no te avisará cuando quede poco.
+La persona lo arregla con `tsuba-agentes instalar`.";
 
 /// Quién dirige y qué planes lleva. Las horas son segundos desde la época.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -223,7 +229,7 @@ pub fn correr(
     let id = &pedido.mando;
     let ahora = epoca(SystemTime::now());
     match &pedido.forma {
-        Forma::Guarda => guardar(state_dir, id, yo, stdin, root, ahora).map(|()| None),
+        Forma::Guarda => guardar(state_dir, id, yo, stdin, root, ahora),
         Forma::Vigila => esperar(VIGILA, |ahora| {
             let m = leer(state_dir, id).ok_or_else(|| no_hay(id))?;
             let e = eleccion(state_dir, id);
@@ -290,7 +296,7 @@ fn contrato(stdin: &[u8]) -> Result<Contrato, String> {
     Ok(c)
 }
 
-/// Crea el mando en `root`, o le cambia el título y los planes si ya es de `yo`.
+/// Crea el mando en `root`, o le cambia el título y los planes si ya es de `yo`. Al crearlo devuelve `A_CIEGAS`, si toca.
 fn guardar(
     state_dir: &Path,
     id: &str,
@@ -298,10 +304,12 @@ fn guardar(
     stdin: &[u8],
     root: &Path,
     ahora: u64,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let Contrato { title, plans } = contrato(stdin)?;
     let candado = candado(state_dir).map_err(no_pude)?;
-    let m = match leer(state_dir, id) {
+    let antes = leer(state_dir, id);
+    let nuevo = antes.is_none();
+    let m = match antes {
         Some(m) if m.session != yo => return Err(ajeno(id)),
         Some(m) => Mando {
             title,
@@ -324,7 +332,8 @@ fn guardar(
     escribir(&state_dir.join(DIR), id, &m).map_err(no_pude)?;
     drop(candado);
     tocar(&state_dir.join(SOCK));
-    Ok(())
+    let a_ciegas = nuevo && captura(state_dir, yo).is_none();
+    Ok(a_ciegas.then(|| A_CIEGAS.into()))
 }
 
 /// `yo` queda al mando, si se ofreció o si `sin_relevo` (quien mandaba ya no está).
@@ -340,7 +349,8 @@ fn tomar(
     let relevo = m.relevo.take();
     if relevo.is_none() && !sin_relevo {
         return Err(format!(
-            "El mando «{id}» no está ofrecido. Si quien manda ya no está, corre --tomar --sin-relevo."
+            "El mando «{id}» no está ofrecido. Pregúntale a la persona: --tomar --sin-relevo va solo si ella lo pide \
+             porque quien mandaba ya no está."
         ));
     }
     m.antes.push(std::mem::replace(&mut m.session, yo.into()));
@@ -352,10 +362,14 @@ fn tomar(
     olvidar(state_dir, id);
     drop(candado);
     tocar(&state_dir.join(SOCK));
-    Ok(match relevo {
+    let mut dice = match relevo {
         Some(r) => format!("Tienes el mando «{id}». Traspaso: {}", r.traspaso.display()),
         None => format!("Tienes el mando «{id}»."),
-    })
+    };
+    if captura(state_dir, yo).is_none() {
+        dice = format!("{dice}\n{A_CIEGAS}");
+    }
+    Ok(dice)
 }
 
 /// Borra la elección, que ya no contesta nada. Si no se puede, su `desde` tampoco es el de ahora.
@@ -568,10 +582,15 @@ fn vigila(
 
 /// El contexto que ha usado la sesión `yo`, de 0 a 1, según su línea de estado.
 fn usado(state_dir: &Path, yo: &str) -> Option<f32> {
+    captura(state_dir, yo)?.ctx_used
+}
+
+/// Lo último que dijo la línea de estado de la sesión `yo`. Recién abierta, todavía sin contexto.
+fn captura(state_dir: &Path, yo: &str) -> Option<Capture> {
     let path = state_dir
         .join(lineas::DIR)
         .join(format!("{}.json", file_name(yo)?));
-    lineas::load(&read_upto(&path, MAX_FILE)?, SystemTime::now())?.ctx_used
+    lineas::load(&read_upto(&path, MAX_FILE)?, SystemTime::now())
 }
 
 #[cfg(test)]
@@ -602,7 +621,7 @@ mod tests {
             casa
         }
 
-        fn guarda(&self, yo: &str, stdin: &str) -> Result<(), String> {
+        fn guarda(&self, yo: &str, stdin: &str) -> Result<Option<String>, String> {
             guardar(&self.0, ID, yo, stdin.as_bytes(), Path::new("/r/obra"), T0)
         }
 
@@ -754,7 +773,11 @@ mod tests {
     fn a_dead_taisho_can_be_replaced() {
         let casa = Casa::con_mando("muerto");
         let err = tomar(&casa.0, ID, "beto", false, T0 + 1).unwrap_err();
-        assert!(err.contains("--sin-relevo"), "{err}");
+        assert_eq!(
+            err,
+            "El mando «kiosko» no está ofrecido. Pregúntale a la persona: --tomar --sin-relevo va solo si ella lo pide \
+             porque quien mandaba ya no está."
+        );
         assert_eq!(casa.mando().session, "ana");
         tomar(&casa.0, ID, "beto", true, T0 + 1).unwrap();
         let m = casa.mando();

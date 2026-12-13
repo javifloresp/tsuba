@@ -743,6 +743,10 @@ FIN
   segundos `--relevo` contesta `nadie`. Después de `nadie`, el tablero sigue ofreciendo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
   Si una sesión lleva varios mandos, sale el que cambió después.
+- **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
+  el comando lo dice en la salida; se arregla con `tsuba-agentes instalar`.
+- **Tomar lo que no se ofrece:** `--tomar` sale con 1. `--tomar --sin-relevo` va solo si la persona lo pide porque quien
+  mandaba ya no está.
 - **Cuánto se ve:** hasta 24 h después del último cambio del mando o de alguno de sus planes. Mientras tanto salen todos,
   también los que terminaron hace más.
 - **A quién se ofrece:** a las sesiones de Claude Code abiertas en Tsuba que dicen su contexto y trabajan en el mismo
