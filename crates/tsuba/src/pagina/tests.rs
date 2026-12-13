@@ -51,6 +51,28 @@ fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
 const CMD: Modifiers = Modifiers::LOGO;
 const CMD_SHIFT: Modifiers = CMD.union(Modifiers::SHIFT);
 
+fn falla(motivo: Motivo, url: &str) -> Suceso {
+    Suceso::Fallo(Falla {
+        motivo,
+        url: url.into(),
+        archivo: url.strip_prefix("file://").map(Into::into),
+    })
+}
+
+/// Lo que cuenta la página de la pestaña activa.
+fn cuenta(app: &mut App, suceso: Suceso) {
+    let serie = app.tabs[app.active].serie;
+    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, suceso)));
+}
+
+fn web(app: &App) -> &Web {
+    app.pagina().unwrap().web.as_ref().unwrap()
+}
+
+fn lee(app: &App, que: &str) -> bool {
+    textos(app).iter().any(|(t, _)| t == que)
+}
+
 /// Un clic en la página de la pestaña activa: el foco de la ventana es suyo, y lo avisa.
 fn clic_en_la_pagina(app: &mut App) {
     let serie = app.tabs[app.active].serie;
@@ -183,8 +205,8 @@ fn any_change_in_the_folder_is_seen() {
     };
     pon("a.html", "a");
     pon("css/b.css", "b");
-    let mut antes = huella(&dir);
-    assert_eq!(huella(&dir), antes, "quieta");
+    let mut antes = huella(&dir, None);
+    assert_eq!(huella(&dir, None), antes, "quieta");
     for (que, hace) in [
         ("el css", &(|| pon("css/b.css", "bb")) as &dyn Fn()),
         ("uno nuevo", &|| pon("img/c.png", "c")),
@@ -193,18 +215,18 @@ fn any_change_in_the_folder_is_seen() {
         }),
     ] {
         hace();
-        let ahora = huella(&dir);
+        let ahora = huella(&dir, None);
         assert_ne!(ahora, antes, "{que}");
         antes = ahora;
     }
     // Lo que no es del boceto no la recarga.
     pon("node_modules/x/y.js", "x");
     pon(".git/index", "x");
-    assert_eq!(huella(&dir), antes);
+    assert_eq!(huella(&dir, None), antes);
     // Solo un archivo, lo de al lado no cuenta.
-    let uno = huella(&dir.join("css/b.css"));
+    let uno = huella(&dir.join("css/b.css"), None);
     pon("css/otro.css", "x");
-    assert_eq!(huella(&dir.join("css/b.css")), uno);
+    assert_eq!(huella(&dir.join("css/b.css"), None), uno);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -497,7 +519,7 @@ fn what_is_typed_in_the_address_never_reaches_the_shell() {
 fn a_failure_is_read_in_its_place_and_reload_tries_again() {
     let mut app = con_una();
     let serie = app.tabs[0].serie;
-    let falla = Suceso::Fallo(Motivo::NoExiste);
+    let falla = falla(Motivo::NoExiste, "https://x.dev/a");
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
     let lee = |app: &App| textos(app).iter().any(|(t, _)| t == "ese sitio no existe");
     assert!(lee(&app));
@@ -842,7 +864,6 @@ fn the_address_at_rest_tells_the_name_from_the_path() {
 #[test]
 fn a_click_on_the_address_turns_it_into_a_field_and_esc_gives_it_back() {
     let mut app = con_una();
-    let lee = |app: &App, que: &str| textos(app).iter().any(|(t, _)| t == que);
     assert!(lee(&app, "窓") && lee(&app, "x.dev") && lee(&app, "/a"));
     let antes = app.pagina().unwrap().destino.clone();
     let _ = app.update(Message::Pagina(Aviso::Escribir));
@@ -926,7 +947,7 @@ fn the_sheets_say_what_the_mock_says() {
     let _ = app.update(Message::SelectTab(0));
     let serie = app.tabs[0].serie;
     clic_en_la_pagina(&mut app);
-    let falla = Suceso::Fallo(Motivo::NadieEscucha);
+    let falla = falla(Motivo::NadieEscucha, "https://x.dev/a");
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
     dicen(
         &app,
@@ -961,6 +982,362 @@ fn the_terminal_cursor_is_full_only_with_its_keys() {
     assert!(!app.cursor_lleno(id), "al escribir la dirección");
 }
 
+/// Un clic en la terminal con lo que haya abierto: el mismo camino que el de la persona.
+fn oprime_la_terminal(app: &mut App) {
+    let _ = app.update(press((0, 0), Mods::default(), MouseAction::Press));
+}
+
+#[test]
+fn closing_a_fixed_panel_leaves_the_keys_where_they_were_last_used() {
+    let panel = || Layer::Proyecto(crate::proyecto::ProyectoId::Repo("/r/kiosko".into()));
+    let abre = |app: &mut App| {
+        clic_en_la_pagina(app);
+        app.layers.open(panel(), app.now);
+        let _ = app.update(Message::BlinkTick);
+        assert!(FOCO.get().is_none());
+    };
+    // Sin tocar la terminal, el foco vuelve.
+    let mut app = con_una();
+    abre(&mut app);
+    let _ = app.update(Message::CloseLayer);
+    assert!(FOCO.get().is_some());
+    // Con un clic en ella, o una tecla, se queda.
+    for con_el_mouse in [true, false] {
+        let mut app = con_una();
+        abre(&mut app);
+        if con_el_mouse {
+            oprime_la_terminal(&mut app);
+        } else {
+            let _ = tecla(&mut app, "x", Modifiers::empty());
+        }
+        let _ = app.update(Message::CloseLayer);
+        assert!(FOCO.get().is_none() && !encendida(&app), "{con_el_mouse}");
+    }
+}
+
+#[test]
+fn the_terminal_cursor_is_hollow_under_a_layer_with_the_keys() {
+    let mut app = con_una();
+    let id = app.tabs[0].focus;
+    for en_la_pagina in [true, false] {
+        if en_la_pagina {
+            clic_en_la_pagina(&mut app);
+        } else {
+            clic_en_la_terminal(&mut app);
+        }
+        let _ = tecla(&mut app, "k", CMD);
+        assert!(!app.cursor_lleno(id), "las teclas son del buscador");
+        let _ = app.update(Message::CloseLayer);
+        assert_eq!(app.cursor_lleno(id), !en_la_pagina);
+    }
+}
+
+#[test]
+fn a_file_that_arrives_under_a_layer_does_not_take_its_keys() {
+    let dir = scratch("tarde");
+    std::fs::write(dir.join("a.html"), "x").unwrap();
+    let mut app = con_una();
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    let ruta = dir.join("a.html").display().to_string();
+    let _ = app.update(Message::Pagina(Aviso::Campo(ruta.clone())));
+    let busca = app.update(Message::Pagina(Aviso::Ir));
+    let _ = tecla(&mut app, "k", CMD);
+    for m in corre(busca) {
+        let _ = app.update(m);
+    }
+    assert!(FOCO.get().is_none(), "las teclas siguen en el buscador");
+    let _ = app.update(Message::CloseLayer);
+    assert!(
+        FOCO.get().is_some(),
+        "y al cerrarlo van a la página que se pidió"
+    );
+    // Si mientras se buscaba la persona volvió a la terminal, se queda ahí.
+    FOCO.take();
+    let mut app = con_una();
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    let _ = app.update(Message::Pagina(Aviso::Campo(ruta)));
+    let busca = app.update(Message::Pagina(Aviso::Ir));
+    oprime_la_terminal(&mut app);
+    for m in corre(busca) {
+        let _ = app.update(m);
+    }
+    assert!(FOCO.get().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leaving_the_tab_from_a_layer_forgets_the_focus() {
+    let mut app = con_una();
+    clic_en_la_pagina(&mut app);
+    let _ = tecla(&mut app, "k", CMD);
+    // Elegir otra pestaña en el buscador: la capa se cierra y la pestaña cambia en el mismo mensaje.
+    app.layers.close(app.now);
+    let _ = app.update(Message::SelectTab(1));
+    // Y de regreso, también desde el buscador.
+    let _ = tecla(&mut app, "k", CMD);
+    app.layers.close(app.now);
+    let _ = app.update(Message::SelectTab(0));
+    assert!(FOCO.get().is_none() && !encendida(&app));
+}
+
+#[test]
+fn typing_in_one_address_does_not_follow_to_another_tab() {
+    let mut app = con_una();
+    let b = app.tabs[1].serie;
+    let _ = app.update(Message::Pagina(Aviso::Abrir(
+        b,
+        Some(Destino::Web("https://y.dev/b".into())),
+    )));
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    let _ = app.update(Message::Pagina(Aviso::Campo("a medias".into())));
+    let _ = app.update(Message::SelectTab(1));
+    assert!(!app.escribe_la_direccion() && !encendida(&app));
+    let _ = app.update(Message::SelectTab(0));
+    assert!(!app.escribe_la_direccion());
+    assert_eq!(app.pagina().unwrap().direccion(None), "https://x.dev/a");
+}
+
+#[test]
+fn the_header_button_is_off_when_the_page_does_not_fit() {
+    let _aztlan = crate::look::tests::poner(crate::tema::tests::tema("aztlan"));
+    let angosta = Size::new(480.0, 600.0);
+    let fondo = |app: &App| {
+        let r = app.boton_del_explorador_rect().unwrap();
+        let pixels = render_en(&mut Tree::empty(), app.view(), angosta);
+        px(&pixels, angosta.width, r.x + 3.0, r.y + r.h / 2.0)
+    };
+    let mut app = con_una();
+    en_ventana(&mut app, angosta);
+    assert_eq!(app.pagina_rect(), None);
+    let sin_lugar = fondo(&app);
+    let _ = app.update(Message::Pagina(Aviso::Cerrar));
+    assert_eq!(sin_lugar, fondo(&app));
+}
+
+#[test]
+fn the_finder_offers_the_page_before_there_is_one() {
+    let mut app = with_tabs(&["a"], 0);
+    for (os, sale) in [(Os::Mac, true), (Os::Linux, false)] {
+        app.os = os;
+        let hay = app
+            .finder_entries()
+            .iter()
+            .any(|e| e.does == crate::finder::Does::Act(Action::Pagina));
+        assert_eq!(hay, sale, "{os:?}");
+    }
+}
+
+#[test]
+fn the_open_file_is_watched_whatever_else_is_in_the_folder() {
+    let dir = scratch("muchos");
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    for n in 0..ARCHIVOS + 100 {
+        std::fs::write(dir.join(format!("assets/{n:05}.png")), "x").unwrap();
+    }
+    let a = dir.join("z.html");
+    std::fs::write(&a, "uno").unwrap();
+    std::fs::write(dir.join("z.css"), "uno").unwrap();
+    let antes = huella(&dir, Some(&a));
+    std::fs::write(&a, "otro texto").unwrap();
+    let con_el_html = huella(&dir, Some(&a));
+    assert_ne!(con_el_html, antes);
+    std::fs::write(dir.join("z.css"), "otro estilo").unwrap();
+    assert_ne!(
+        huella(&dir, Some(&a)),
+        con_el_html,
+        "lo de al lado, antes que las carpetas"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reloading_by_itself_keeps_what_was_being_typed() {
+    let dir = scratch("suelto");
+    let a = dir.join("a.html");
+    std::fs::write(&a, "x").unwrap();
+    for suelto in [true, false] {
+        let mut app = con_una();
+        // Con la casa adentro de su carpeta, va suelto.
+        app.home = Some(if suelto { dir.clone() } else { scratch("otra") });
+        let serie = app.tabs[0].serie;
+        let destino = de_archivo(&a, app.home.as_deref());
+        assert_eq!(matches!(destino, Some(Destino::Suelto { .. })), suelto);
+        let _ = app.update(Message::Pagina(Aviso::Abrir(serie, destino)));
+        let _ = app.update(Message::Pagina(Aviso::Escribir));
+        let _ = app.update(Message::Pagina(Aviso::Campo("y.dev/a-medias".into())));
+        let _ = app.update(Message::Pagina(Aviso::Huella(serie, 1)));
+        for m in corre(app.update(Message::Pagina(Aviso::Huella(serie, 2)))) {
+            let _ = app.update(m);
+        }
+        assert!(app.escribe_la_direccion());
+        assert_eq!(app.pagina().unwrap().direccion(None), "y.dev/a-medias");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_broken_link_names_what_broke_and_retries_it() {
+    let mut app = con_una();
+    web(&app).va_a("http://localhost:3000/");
+    cuenta(&mut app, Suceso::Navega);
+    // Un enlace a otro sitio, caído: la página de antes sigue debajo.
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    assert!(lee(&app, "localhost:9999") && !lee(&app, "localhost:3000") && !lee(&app, "x.dev"));
+    assert_eq!(
+        app.pagina().unwrap().direccion(None),
+        "http://localhost:9999/x"
+    );
+    let _ = app.update(Message::Pagina(Aviso::Recargar));
+    assert_eq!(web(&app).estado().url, "http://localhost:9999/x");
+    assert!(app.pagina().unwrap().fallo.is_none());
+
+    // Se cayó la página: es ella, y no lo último que abrió la app.
+    web(&app).va_a("https://y.dev/b");
+    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, falla(Motivo::SeCerro, ""));
+    assert!(lee(&app, "y.dev") && lee(&app, "la página se cerró sola"));
+    let _ = app.update(Message::Pagina(Aviso::Recargar));
+    assert_eq!(web(&app).estado().url, "https://y.dev/b");
+}
+
+#[test]
+fn a_link_out_of_the_sketch_folder_blames_nobody() {
+    let mut app = con_una();
+    let serie = app.tabs[0].serie;
+    let boceto = Destino::Archivo {
+        archivo: "/r/b/a.html".into(),
+        carpeta: "/r/b".into(),
+    };
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
+    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, falla(Motivo::Fuera, ""));
+    for que in [
+        "otro archivo",
+        "está fuera de su carpeta",
+        "Volver",
+        "a.html",
+    ] {
+        assert!(lee(&app, que), "falta «{que}»");
+    }
+    assert!(!lee(&app, "Reintentar"));
+    let _ = app.update(Message::Pagina(Aviso::Atras));
+    assert!(app.pagina().unwrap().fallo.is_none());
+    assert_eq!(web(&app).estado().url, "file:///r/b/a.html");
+}
+
+#[test]
+fn a_file_that_failed_is_looked_for_again() {
+    let dir = scratch("volvio");
+    let mut app = con_una();
+    app.home = Some(scratch("volvio-casa"));
+    let a = dir.canonicalize().unwrap().join("a.html");
+    let no_esta = falla(Motivo::SinArchivo, &format!("file://{}", a.display()));
+    cuenta(&mut app, no_esta);
+    assert!(lee(&app, "a.html") && lee(&app, "el archivo ya no está"));
+    // Mientras no esté, la hoja sigue.
+    for m in corre(app.update(Message::Pagina(Aviso::Recargar))) {
+        let _ = app.update(m);
+    }
+    assert!(lee(&app, "el archivo ya no está"));
+    std::fs::write(&a, "x").unwrap();
+    for m in corre(app.update(Message::Pagina(Aviso::Recargar))) {
+        let _ = app.update(m);
+    }
+    assert!(app.pagina().unwrap().fallo.is_none());
+    assert_eq!(web(&app).estado().archivo, Some(a));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failure_goes_away_as_soon_as_the_page_goes_somewhere() {
+    let mut app = con_una();
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    // Terminar, o cambiar su dirección, no la borra: no dice que haya ido a otro lado.
+    cuenta(&mut app, Suceso::Cambio);
+    assert!(lee(&app, "No contesta."));
+    cuenta(&mut app, Suceso::Navega);
+    assert!(!lee(&app, "No contesta."));
+    assert!(app.pagina_en_la_placa().unwrap().hueco, "se ve la página");
+}
+
+#[test]
+fn back_from_a_failure_is_the_page_that_is_still_there() {
+    let mut app = con_una();
+    web(&app).va_a("https://x.dev/dos");
+    cuenta(&mut app, Suceso::Navega);
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    let _ = app.update(Message::Pagina(Aviso::Atras));
+    assert!(app.pagina().unwrap().fallo.is_none());
+    assert_eq!(
+        web(&app).estado().url,
+        "https://x.dev/dos",
+        "no se la salta"
+    );
+    // Sin falla, atrás es el de siempre.
+    let _ = app.update(Message::Pagina(Aviso::Atras));
+    assert_ne!(web(&app).estado().url, "https://x.dev/dos");
+    // Si se cerró sola, debajo no hay nada.
+    cuenta(&mut app, falla(Motivo::SeCerro, ""));
+    assert!(!app.pagina().unwrap().hay_debajo());
+}
+
+#[test]
+fn only_a_file_wakes_the_app_every_second() {
+    let mut app = con_una();
+    assert!(!app.vigila_la_carpeta(), "la web no se mira");
+    let serie = app.tabs[0].serie;
+    let archivo = Destino::Archivo {
+        archivo: "/r/b/a.html".into(),
+        carpeta: "/r/b".into(),
+    };
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(archivo))));
+    cuenta(&mut app, Suceso::Navega);
+    assert!(app.vigila_la_carpeta());
+    // Al seguir un enlace a otro archivo, ese cuenta primero; al irse a la web, ya no se mira.
+    web(&app).va_a("file:///r/b/c.html");
+    cuenta(&mut app, Suceso::Navega);
+    let abierto = app.pagina().unwrap().vigilada().unwrap();
+    assert_eq!(abierto, ("/r/b".into(), "/r/b/c.html".into()));
+    web(&app).va_a("https://y.dev");
+    cuenta(&mut app, Suceso::Navega);
+    assert!(!app.vigila_la_carpeta());
+}
+
+/// Por eso `tapa` y `tomar_la_pagina` no la toman en cuenta.
+#[test]
+fn the_plan_card_never_reaches_the_page_nor_its_divider() {
+    use crate::plan_vista::tests::{llega, plan_7};
+
+    let mut vistas = 0;
+    for ancho in (500..2_000).step_by(50) {
+        let mut app = con_una();
+        llega(&mut app, 100, Some(plan_7()));
+        en_ventana(&mut app, Size::new(ancho as f32, 900.0));
+        for pide in [None, Some(0.0), Some(5_000.0)] {
+            app.pagina_mut().unwrap().ancho = pide;
+            let (Some(divisor), Some(tarjeta)) = (app.divisor_de_la_pagina(), app.tarjeta_rect())
+            else {
+                continue;
+            };
+            vistas += 1;
+            assert!(
+                tarjeta.x + tarjeta.w < divisor.x,
+                "{ancho} px, {pide:?}: {tarjeta:?} y {divisor:?}"
+            );
+        }
+    }
+    assert!(vistas > 20, "{vistas}");
+}
+
 /// `TSUBA_PAGINA_PNG=p.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con el explorador, a 2x. Con
 /// `TSUBA_PAGINA_CASO=terminal`, `vacia` o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
 /// `TSUBA_PAGINA_FOTO`, esa imagen donde iría la página, que es de WebKit y aquí no sale.
@@ -993,7 +1370,7 @@ fn paints_the_page() {
         }
         Ok("fallo") => {
             abre(&mut app, "http://localhost:3000/caja");
-            let falla = Suceso::Fallo(Motivo::NadieEscucha);
+            let falla = falla(Motivo::NadieEscucha, "http://localhost:3000/caja");
             let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
         }
         caso => {

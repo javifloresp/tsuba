@@ -59,7 +59,7 @@ mod prueba {
     };
 
     use crate::layout::Rect;
-    use crate::pagina::destino::{Destino, Motivo, Suceso, de_archivo};
+    use crate::pagina::destino::{Destino, Falla, Motivo, Suceso, de_archivo};
     use crate::pagina::nativa::{Tapa, Web, activa, escucha, tapa};
 
     thread_local! {
@@ -180,7 +180,7 @@ mod prueba {
     fn lista(web: &Web, url: &str) {
         espera(url, || {
             let e = web.estado();
-            e.url.starts_with(url) && !e.cargando
+            e.url.starts_with(url) && !unsafe { web.vista.isLoading() }
         });
     }
 
@@ -329,26 +329,71 @@ mod prueba {
         assert_eq!(otra.estado().archivo, None);
         drop(otra);
 
-        // Lo que no carga lo dice.
-        let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+        // Lo que no carga lo dice, con la dirección que falló y no la que abrió la app.
+        let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         escucha(tx);
-        let cerrado = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        web.abre(&Destino::Web(format!("http://{cerrado}/")));
-        let mut fallo = None;
-        let fin = Instant::now() + Duration::from_secs(10);
-        while fallo.is_none() && Instant::now() < fin {
-            gira(Duration::from_millis(20));
-            while let Ok((serie, s)) = rx.try_recv() {
-                assert_eq!(serie, 7);
-                if let Suceso::Fallo(por) = s {
-                    fallo = Some(por);
+        let rx = RefCell::new(rx);
+        let sucesos = || -> Vec<Suceso> {
+            let mut rx = rx.borrow_mut();
+            let salen = std::iter::from_fn(|| rx.try_recv().ok());
+            salen
+                .map(|(serie, s)| {
+                    assert_eq!(serie, 7);
+                    s
+                })
+                .collect()
+        };
+        let falla = || -> Falla {
+            let dio = RefCell::new(None);
+            espera("una falla", || {
+                for s in sucesos() {
+                    if let Suceso::Fallo(f) = s {
+                        *dio.borrow_mut() = Some(f);
+                    }
                 }
-            }
-        }
-        assert_eq!(fallo, Some(Motivo::NadieEscucha));
+                dio.borrow().is_some()
+            });
+            dio.take().unwrap()
+        };
+        let cerrado = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        let caida = format!("http://{}/x", cerrado.unwrap());
+        let dos = format!("{sitio}/dos");
+        web.abre(&Destino::Web(dos.clone()));
+        lista(&web, &dos);
+        sucesos();
+        js(&web, &format!("location.href = '{caida}'; 1"));
+        let f = falla();
+        assert_eq!(f.motivo, Motivo::NadieEscucha);
+        assert_eq!((f.url, f.archivo), (caida.clone(), None));
+        // La página desde donde se salió sigue ahí, y Atrás se la saltaría.
+        assert_eq!(web.estado().url, dos);
+        assert_eq!(js(&web, "document.title"), "/dos");
+        web.atras();
+        espera("que se sepa que navega", || {
+            sucesos().iter().any(|s| matches!(s, Suceso::Navega))
+        });
+        gira(Duration::from_millis(300));
+        assert_ne!(web.estado().url, dos);
+
+        // Un enlace de un boceto a un archivo fuera de su carpeta: WebKit no dice cuál, y no se culpa a otro.
+        std::fs::write(dir.join("afuera.html"), "<title>afuera</title>").unwrap();
+        web.abre(&archivo);
+        lista(&web, &file(&a));
+        sucesos();
+        js(&web, "location.href = '../afuera.html'; 1");
+        let f = falla();
+        assert_eq!(f.motivo, Motivo::Fuera);
+        assert_eq!((f.url.as_str(), f.archivo), ("", None));
+        assert_eq!(web.estado().url, file(&a), "sigue donde estaba");
+
+        // Cambiar la dirección sin navegar también se sabe.
+        web.abre(&Destino::Web(dos.clone()));
+        lista(&web, &dos);
+        gira(Duration::from_millis(300));
+        sucesos();
+        js(&web, "history.pushState(1, '', '/empujada'); 1");
+        espera("que se sepa del pushState", || !sucesos().is_empty());
+        assert_eq!(web.estado().url, format!("{sitio}/empujada"));
 
         // Sigue a la ventana sin que nadie la mueva.
         win.setContentSize(NSSize::new(1200.0, 800.0));

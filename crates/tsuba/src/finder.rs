@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::app::App;
-use crate::bindings::{Action, Lado};
+use crate::bindings::{Action, Lado, Os};
 use crate::grid::PaneId;
 use crate::idioma::t;
 use crate::input::shortcut;
@@ -273,7 +273,8 @@ impl App {
             Action::GithubPrs => self.con_github("github-prs"),
             Action::GithubIssues => self.con_github("github-issues"),
             Action::Plan => self.taisho_a_la_vista().is_some() || self.plan_a_la_vista().is_some(),
-            Action::Pagina => self.con_pagina(),
+            // En Linux no hay página.
+            Action::Pagina => self.os == Os::Mac,
             _ => true,
         };
         entries.extend(ACTIONS.into_iter().filter(hay).map(|action| Entry {
@@ -658,10 +659,8 @@ pub(crate) mod tests {
         let sin_github: Vec<Action> = ACTIONS
             .into_iter()
             .filter(|a| {
-                !matches!(
-                    a,
-                    Action::GithubPrs | Action::GithubIssues | Action::Plan | Action::Pagina
-                )
+                let sin_pagina = app.os == Os::Linux && *a == Action::Pagina;
+                !sin_pagina && !matches!(a, Action::GithubPrs | Action::GithubIssues | Action::Plan)
             })
             .collect();
         assert_eq!(entries.len(), 10 + sin_github.len());

@@ -57,7 +57,7 @@ use crate::plugins::web_url;
 use crate::rail::hint;
 use crate::salir::act;
 pub use destino::Suceso;
-use destino::{Destino, Edicion, Estado, Motivo, de_archivo};
+use destino::{Destino, Edicion, Estado, Falla, Motivo, de_archivo};
 use nativa::{Tapa, Web};
 
 /// Alto de la barra, el lado de sus botones y el de sus íconos.
@@ -130,6 +130,8 @@ pub enum Aviso {
     Suceso(u64, Suceso),
     /// Abre `Destino` en esa pestaña; `None` si no existe.
     Abrir(u64, Option<Destino>),
+    /// Lo mismo, para recargar: no toca lo que se escribe en la dirección.
+    Reabrir(u64, Option<Destino>),
     /// Se buscó la página de un ⌘+clic y no está: la vista previa dice por qué.
     Previa(Vec<Target>, Rect, f32),
     /// El botón del encabezado.
@@ -162,15 +164,13 @@ pub struct Pagina {
     escondida: bool,
     destino: Option<Destino>,
     estado: Estado,
-    fallo: Option<Motivo>,
+    fallo: Option<Falla>,
     /// Lo que se escribe en la dirección; `None` si no se toca, y se ve la de la página.
     escrito: Option<String>,
     foco: bool,
     /// Lo último que se vio de su carpeta, y si se está mirando ahora.
     huella: Option<u64>,
     mirando: bool,
-    /// Si al abrirse la capa de arriba tenía el foco: vuelve a ella al cerrarse.
-    regresa: bool,
     /// Se abrió algo desde su dirección: en cuanto esté, el foco es suyo.
     espera_foco: bool,
 }
@@ -185,6 +185,9 @@ pub struct Paginas {
     campo: bool,
     /// Si el mouse está sobre el botón del encabezado.
     encima: bool,
+    /// La pestaña de la página a la que vuelve el foco al cerrarse la capa de arriba: lo tenía al abrirse, o lo pidió
+    /// mientras tanto. Se olvida si después se usó la terminal, o si al cerrarse se ve otra pestaña.
+    regresa: Option<u64>,
     /// Si algo de Iced pedía las teclas la última vez que se acomodó: una capa, o el nombre de una pestaña.
     con_capa: bool,
     /// La pestaña cuya página se veía.
@@ -200,6 +203,7 @@ impl Default for Paginas {
             arrastra: false,
             campo: false,
             encima: false,
+            regresa: None,
             con_capa: false,
             vista: None,
             luz: luz(0.0),
@@ -247,8 +251,9 @@ fn leer(escrito: &str, home: Option<&Path>) -> Option<Escrito> {
     (bien && web_url(&url)).then_some(Escrito::Web(url))
 }
 
-/// Abre en la pestaña `serie` un archivo que la persona eligió o escribió, buscándolo fuera del hilo de la interfaz.
+/// Busca un archivo fuera del hilo de la interfaz y lo manda a la pestaña `serie`, para abrirlo o reabrirlo (`aviso`).
 fn buscar_archivo(
+    aviso: fn(u64, Option<Destino>) -> Aviso,
     serie: u64,
     ruta: impl Future<Output = Option<PathBuf>> + Send + 'static,
     home: Option<PathBuf>,
@@ -256,7 +261,7 @@ fn buscar_archivo(
     Task::future(async move {
         let ruta = ruta.await?;
         let destino = tokio::task::spawn_blocking(move || de_archivo(&ruta, home.as_deref()));
-        Some(Aviso::Abrir(serie, destino.await.ok().flatten()))
+        Some(aviso(serie, destino.await.ok().flatten()))
     })
     .then(|a| a.map_or_else(Task::none, |a| Task::done(Message::Pagina(a))))
 }
@@ -293,11 +298,15 @@ fn es_html(ruta: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
-/// Lo que se ve de los archivos de `raiz` (una carpeta o un archivo): cambia si alguno cambia, aparece o se va. Lee el
-/// disco: se llama fuera del hilo de la interfaz.
-fn huella(raiz: &Path) -> u64 {
+/// Lo que se ve de los archivos de `raiz` (una carpeta o un archivo): cambia si alguno cambia, aparece o se va. `abierto`, el
+/// que se ve en la página, cuenta primero: el tope de archivos no lo deja fuera. Lee el disco: se llama fuera del hilo de la
+/// interfaz.
+fn huella(raiz: &Path, abierto: Option<&Path>) -> u64 {
     let mut h = DefaultHasher::new();
     let mut quedan = ARCHIVOS;
+    if let Some(abierto) = abierto {
+        mirar(abierto, 0, &mut quedan, &mut h);
+    }
     mirar(raiz, 0, &mut quedan, &mut h);
     h.finish()
 }
@@ -314,18 +323,21 @@ fn mirar(ruta: &Path, hondo: usize, quedan: &mut usize, h: &mut DefaultHasher) {
     if hondo > HONDO {
         return;
     }
-    let mut dentro: Vec<PathBuf> = std::fs::read_dir(ruta)
+    let mut dentro: Vec<(bool, PathBuf)> = std::fs::read_dir(ruta)
         .into_iter()
         .flatten()
-        .filter_map(|e| Some(e.ok()?.path()))
-        .filter(|p| {
+        .filter_map(|e| {
+            let e = e.ok()?;
+            Some((e.file_type().ok()?.is_dir(), e.path()))
+        })
+        .filter(|(_, p)| {
             let nombre = p.file_name().unwrap_or_default().to_string_lossy();
             !nombre.starts_with('.') && !AJENAS.contains(&&*nombre)
         })
         .collect();
-    // `read_dir` no promete un orden.
+    // `read_dir` no promete un orden. Los archivos, antes que las carpetas: el tope deja fuera lo más hondo.
     dentro.sort();
-    for p in dentro {
+    for (_, p) in dentro {
         if *quedan == 0 {
             return;
         }
@@ -380,7 +392,8 @@ impl App {
         self.paginas.todas.get_mut(&serie)
     }
 
-    /// Si la pestaña activa tiene página: con ella, «Página» sale en el buscador.
+    /// Si la pestaña activa tiene página, se vea o no.
+    #[cfg(test)]
     pub fn con_pagina(&self) -> bool {
         self.pagina().is_some()
     }
@@ -456,7 +469,6 @@ impl App {
     /// Un clic en el divisor de la página lo toma.
     pub fn tomar_la_pagina(&mut self) {
         self.paginas.arrastra = self.layers.top().is_none()
-            && !self.sobre_el_plan()
             && self
                 .divisor_de_la_pagina()
                 .is_some_and(|d| contains(&d, self.pointer));
@@ -511,6 +523,24 @@ impl App {
         self.window_focused
             && self.pagina_con_teclas()
             && capa.is_none_or(|l| matches!(l, Layer::Proyecto(_)))
+    }
+
+    /// Si algo de Iced pide las teclas: una capa, o el nombre de una pestaña a medio escribir. El panel fijo de un proyecto,
+    /// aunque es una capa, se las deja a quien tenga el foco.
+    fn piden_las_teclas(&self) -> bool {
+        self.renaming.is_some()
+            || self
+                .layers
+                .top()
+                .is_some_and(|l| !matches!(l, Layer::Proyecto(_)))
+    }
+
+    /// Se usó la terminal, con un clic o una tecla: el foco ya no es de ninguna página que lo esperaba.
+    pub fn se_uso_la_terminal(&mut self) {
+        self.paginas.regresa = None;
+        for p in self.paginas.todas.values_mut() {
+            p.espera_foco = false;
+        }
     }
 
     /// Si la señal del foco está a medio cambiar: mientras tanto se piden cuadros.
@@ -639,24 +669,43 @@ impl App {
             return;
         }
         let p = self.paginas.todas.entry(serie).or_default();
-        p.destino = Some(destino.clone());
         p.escondida = false;
-        p.fallo = None;
         p.escrito = None;
         p.huella = None;
         self.sync();
+        self.cargar(serie, destino);
+        let espera = self.paginas.todas.get_mut(&serie);
+        if espera.is_some_and(|p| std::mem::take(&mut p.espera_foco)) {
+            self.darle_el_foco(serie);
+        }
+    }
+
+    /// Carga `destino` en la página de `serie`, sin tocar lo que se escribe en su dirección.
+    fn cargar(&mut self, serie: u64, destino: Destino) {
         let rect = self.pagina_rect().unwrap_or(self.body());
-        if let Some(p) = self.paginas.todas.get_mut(&serie) {
-            if p.web.is_none() {
-                p.web = Web::nueva(serie, contenido(rect));
-            }
-            let enfoca = std::mem::take(&mut p.espera_foco);
-            if let Some(web) = &p.web {
-                web.abre(&destino);
-                if enfoca {
-                    web.enfoca(true);
-                }
-            }
+        let Some(p) = self.paginas.todas.get_mut(&serie) else {
+            return;
+        };
+        p.fallo = None;
+        if p.web.is_none() {
+            p.web = Web::nueva(serie, contenido(rect));
+        }
+        if let Some(web) = &p.web {
+            web.abre(&destino);
+        }
+        p.destino = Some(destino);
+    }
+
+    /// El foco a la página de `serie`, que lo pidió al abrirse. Si algo pide las teclas, cuando termine; si ya se ve otra
+    /// pestaña, nada.
+    fn darle_el_foco(&mut self, serie: u64) {
+        if self.serie_activa() != Some(serie) {
+            return;
+        }
+        if self.piden_las_teclas() {
+            self.paginas.regresa = Some(serie);
+        } else {
+            self.con_web(|web| web.enfoca(true));
         }
     }
 
@@ -670,13 +719,17 @@ impl App {
                 }
                 self.inform(t(self.lang, "pagina-no-existe").into(), AVISO);
             }
+            Aviso::Reabrir(serie, Some(destino)) => self.cargar(serie, destino),
+            // Ya no está: se queda lo que se ve.
+            Aviso::Reabrir(_, None) => {}
             Aviso::Previa(targets, row, cell_w) => return self.show_preview(targets, row, cell_w),
             Aviso::Elegir => {
                 // Aquí y no dentro del `async`, que corre en otro hilo.
                 let elegido = crate::input::pick_page();
                 if let Some(serie) = self.serie_activa() {
                     let home = self.home.clone();
-                    return buscar_archivo(serie, async move { elegido.await.ok() }, home);
+                    let elegido = async move { elegido.await.ok() };
+                    return buscar_archivo(Aviso::Abrir, serie, elegido, home);
                 }
             }
             Aviso::Alternar => return self.alternar_pagina(),
@@ -701,7 +754,7 @@ impl App {
                 }
             }
             Aviso::Ir => return self.ir_a_lo_escrito(),
-            Aviso::Atras => self.con_web(Web::atras),
+            Aviso::Atras => self.atras(),
             Aviso::Adelante => self.con_web(Web::adelante),
             Aviso::Recargar => {
                 if let Some(serie) = self.serie_activa() {
@@ -729,29 +782,54 @@ impl App {
         }
     }
 
-    /// Vuelve a cargar la página de la pestaña `serie`. Si la última carga falló no hay qué recargar, y un archivo suelto
-    /// lo lee la app: los dos se abren otra vez.
+    /// Atrás. Si algo no cargó, la página desde donde se salió sigue debajo de la hoja: se vuelve a ella, y no a la de antes.
+    fn atras(&mut self) {
+        match self.pagina_mut() {
+            Some(p) if p.hay_debajo() => p.fallo = None,
+            _ => self.con_web(Web::atras),
+        }
+    }
+
+    /// Vuelve a cargar la página de la pestaña `serie`: lo que falló, si algo falló. Un archivo suelto lo lee la app, así que
+    /// se abre otra vez; y uno que falló también, porque un enlace no le da permiso de leer su carpeta.
     fn recargar(&mut self, serie: u64) -> Task<Message> {
         let Some(p) = self.paginas.todas.get(&serie) else {
             return Task::none();
         };
-        match &p.destino {
-            Some(Destino::Suelto { archivo, .. }) if p.en_su_destino() => {
-                let (ruta, home) = (archivo.clone(), self.home.clone());
-                buscar_archivo(serie, async move { Some(ruta) }, home)
+        let busca = |archivo: &PathBuf| {
+            let (ruta, home) = (archivo.clone(), self.home.clone());
+            buscar_archivo(Aviso::Reabrir, serie, async move { Some(ruta) }, home)
+        };
+        match (&p.fallo, &p.destino) {
+            (
+                Some(Falla {
+                    archivo: Some(a), ..
+                }),
+                _,
+            ) => return busca(a),
+            (Some(f), _) if web_url(&f.url) => {
+                let destino = Destino::Web(f.url.clone());
+                self.cargar(serie, destino);
             }
-            Some(destino) if p.fallo.is_some() => {
+            // No se sabe qué falló: se recarga la que sigue debajo.
+            (Some(_), _) if p.hay_debajo() => {
+                self.atras();
+                self.con_web(Web::recarga);
+            }
+            (Some(_), Some(destino)) => {
                 let destino = destino.clone();
-                self.abrir_en_pagina(serie, destino);
-                Task::none()
+                self.cargar(serie, destino);
+            }
+            (None, Some(Destino::Suelto { archivo, .. })) if p.en_su_destino() => {
+                return busca(archivo);
             }
             _ => {
                 if let Some(web) = &p.web {
                     web.recarga();
                 }
-                Task::none()
             }
         }
+        Task::none()
     }
 
     fn ir_a_lo_escrito(&mut self) -> Task<Message> {
@@ -773,7 +851,9 @@ impl App {
                 self.abrir_en_pagina(serie, Destino::Web(url));
                 Task::none()
             }
-            Some(Escrito::Archivo(ruta)) => buscar_archivo(serie, async move { Some(ruta) }, home),
+            Some(Escrito::Archivo(ruta)) => {
+                buscar_archivo(Aviso::Abrir, serie, async move { Some(ruta) }, home)
+            }
             None => {
                 self.inform(t(self.lang, "pagina-no-es").into(), AVISO);
                 return Task::none();
@@ -783,10 +863,11 @@ impl App {
         Task::batch([va, operate(SueltaLaDireccion)])
     }
 
-    /// Esc en la dirección: vuelve a ser la de la página, y las teclas a la terminal.
+    /// Esc en la dirección: vuelve a ser la de la página, y las teclas a la terminal. Lo que se escribía en la de otra
+    /// pestaña también se olvida: solo se escribe en una.
     pub fn dejar_la_direccion(&mut self) -> Task<Message> {
         self.paginas.campo = false;
-        if let Some(p) = self.pagina_mut() {
+        for p in self.paginas.todas.values_mut() {
             p.escrito = None;
         }
         operate(SueltaLaDireccion)
@@ -807,25 +888,28 @@ impl App {
                     return operate(SueltaLaDireccion);
                 }
             }
-            Suceso::Cambio => {
-                if let Some(web) = &p.web {
-                    p.estado = web.estado();
-                }
-                if p.estado.cargando {
-                    p.fallo = None;
-                }
+            Suceso::Navega => {
+                p.fallo = None;
+                p.lee_el_estado();
             }
-            Suceso::Fallo(por) => {
-                p.fallo = Some(por);
-                p.estado.cargando = false;
+            Suceso::Cambio => p.lee_el_estado(),
+            Suceso::Fallo(mut falla) => {
+                // Se cerró sola: es la que se veía.
+                if falla.url.is_empty() && falla.motivo == Motivo::SeCerro {
+                    falla.url.clone_from(&p.estado.url);
+                    falla.archivo.clone_from(&p.estado.archivo);
+                }
+                p.fallo = Some(falla);
+                p.lee_el_estado();
             }
         }
         Task::none()
     }
 
-    /// Si hay que mirar la carpeta de la página que se ve: es un archivo.
+    /// Si hay que mirar la carpeta de la página que se ve: solo si es un archivo. La web no la mira nadie, y la app no
+    /// despierta por ella.
     pub fn vigila_la_carpeta(&self) -> bool {
-        self.pagina_rect().is_some() && self.pagina().is_some_and(|p| p.web.is_some())
+        self.pagina_rect().is_some() && self.pagina().is_some_and(|p| p.vigilada().is_some())
     }
 
     fn revisar_carpeta(&mut self) -> Task<Message> {
@@ -835,21 +919,14 @@ impl App {
         let Some(p) = self.paginas.todas.get_mut(&serie) else {
             return Task::none();
         };
-        // Una página puede cambiar su dirección sin navegar (`pushState`), y entonces nadie avisa.
-        if let Some(web) = &p.web {
-            p.estado = web.estado();
-        }
-        // Si de ahí se fue a otro lado, ya no.
-        let raiz = match &p.destino {
-            Some(Destino::Archivo { carpeta, .. }) if p.en_su_destino() => carpeta.clone(),
-            Some(Destino::Suelto { archivo, .. }) if p.en_su_destino() => archivo.clone(),
-            _ => return Task::none(),
+        let Some((raiz, abierto)) = p.vigilada() else {
+            return Task::none();
         };
         if std::mem::replace(&mut p.mirando, true) {
             return Task::none();
         }
         Task::future(async move {
-            let vista = tokio::task::spawn_blocking(move || huella(&raiz)).await;
+            let vista = tokio::task::spawn_blocking(move || huella(&raiz, Some(&abierto))).await;
             Message::Pagina(Aviso::Huella(serie, vista.unwrap_or_default()))
         })
     }
@@ -870,9 +947,11 @@ impl App {
         }
         let (rect, activa) = (self.pagina_rect(), self.serie_activa());
         let vista = activa.filter(|_| rect.is_some());
-        let otra = std::mem::replace(&mut self.paginas.vista, vista) != vista;
+        let antes = std::mem::replace(&mut self.paginas.vista, vista);
+        let otra = antes != vista;
         let mut suelta = Task::none();
-        if self.paginas.campo && vista.is_none() {
+        // La dirección que se escribía era de la página que se veía, y no de la de ahora.
+        if self.paginas.campo && (vista.is_none() || (otra && antes.is_some())) {
             suelta = self.dejar_la_direccion();
         }
         nativa::tapa(self.tapa(arriba.as_ref()));
@@ -903,18 +982,15 @@ impl App {
             suelta = self.dejar_la_direccion();
         }
         let visible = rect.is_some();
-        let p = self.pagina_mut();
-        if let Some(p) = p
-            && let Some(web) = &p.web
-        {
-            if cambia && abre {
-                p.regresa = web.enfocada();
-                if p.regresa {
-                    web.enfoca(false);
-                }
-            } else if cambia && std::mem::take(&mut p.regresa) && visible {
-                web.enfoca(true);
+        if cambia && abre {
+            let enfocada = self.pagina().and_then(|p| p.web.as_ref());
+            let enfocada = enfocada.filter(|web| web.enfocada());
+            if let Some(web) = enfocada {
+                web.enfoca(false);
             }
+            self.paginas.regresa = activa.filter(|_| enfocada.is_some());
+        } else if cambia && self.paginas.regresa.take() == activa && visible {
+            self.con_web(|web| web.enfoca(true));
         }
         let web = self.pagina().filter(|_| visible);
         nativa::activa(web.and_then(|p| p.web.as_ref()));
@@ -957,7 +1033,6 @@ impl App {
             None => self.paginas.arrastra || self.drag.is_some() || self.arrastre.is_some(),
         };
         rects.extend(self.aviso_rect());
-        rects.extend(self.tarjeta_rect());
         rects.extend(self.asomado.as_ref().map(|id| self.resumen_rect(id)));
         Tapa { todo, rects }
     }
@@ -968,8 +1043,8 @@ impl App {
         let (Some(p), Some(r)) = (self.pagina(), self.pagina_rect()) else {
             return space().into();
         };
-        let abajo: Element<'_, Message> = match (&p.web, p.fallo) {
-            (_, Some(motivo)) => self.no_contesta(p, motivo, contenido(r)),
+        let abajo: Element<'_, Message> = match (&p.web, &p.fallo) {
+            (_, Some(falla)) => self.no_contesta(p, falla, contenido(r)),
             (None, None) => self.nada_abierto(contenido(r)),
             _ => space().into(),
         };
@@ -1003,7 +1078,7 @@ impl App {
         if self.os != Os::Mac {
             return space().into();
         }
-        let on = self.pagina().is_some_and(|p| !p.escondida);
+        let on = self.pagina_rect().is_some();
         let color = if on || self.paginas.encima {
             look::tinta()
         } else {
@@ -1071,7 +1146,12 @@ impl App {
         };
         let barra = container(
             row![
-                boton("arrow-left", p.estado.atras, tinta, Aviso::Atras),
+                boton(
+                    "arrow-left",
+                    p.estado.atras || p.hay_debajo(),
+                    tinta,
+                    Aviso::Atras
+                ),
                 boton("arrow-right", p.estado.adelante, tinta, Aviso::Adelante),
                 boton("arrow-clockwise", p.web.is_some(), tinta, Aviso::Recargar),
                 dir,
@@ -1147,21 +1227,30 @@ impl App {
         )
     }
 
-    /// Cuando no carga: el espartano, y qué pasó.
-    fn no_contesta(&self, p: &Pagina, motivo: Motivo, at: Rect) -> Element<'_, Message> {
+    /// Cuando no carga: el espartano, y qué pasó. Si no se sabe qué fue, no hay qué reintentar, y se vuelve.
+    fn no_contesta(&self, p: &Pagina, falla: &Falla, at: Rect) -> Element<'_, Message> {
         let t = |clave| t(self.lang, clave);
-        let sitio = p
-            .partes(self.home.as_deref())
-            .map_or_else(String::new, |(sitio, _)| sitio);
+        let (sitio, accion) = if falla.motivo == Motivo::Fuera {
+            (
+                t("pagina-otro-archivo").to_owned(),
+                (t("pagina-volver"), Aviso::Atras),
+            )
+        } else {
+            let sitio = p.partes(self.home.as_deref()).map(|(sitio, _)| sitio);
+            (
+                sitio.unwrap_or_default(),
+                (t("pagina-reintentar"), Aviso::Recargar),
+            )
+        };
         self.hoja(
             at,
             Grabado::Casco,
             t("pagina-no-contesta"),
             [
                 (t("pagina-sitio"), sitio),
-                (t("pagina-motivo"), t(motivo.clave()).to_owned()),
+                (t("pagina-motivo"), t(falla.motivo.clave()).to_owned()),
             ],
-            (t("pagina-reintentar"), Aviso::Recargar),
+            accion,
         )
     }
 
@@ -1228,11 +1317,22 @@ impl App {
 }
 
 impl Pagina {
-    /// Si sigue donde la app la abrió, o no llegó: en un archivo, también si fue a otro de los suyos.
+    fn lee_el_estado(&mut self) {
+        if let Some(web) = &self.web {
+            self.estado = web.estado();
+        }
+    }
+
+    /// Si bajo la hoja de lo que falló sigue la página desde donde se salió.
+    fn hay_debajo(&self) -> bool {
+        let falla = self.fallo.as_ref();
+        falla.is_some_and(|f| f.motivo != Motivo::SeCerro) && !self.estado.url.is_empty()
+    }
+
+    /// Si sigue donde la app la abrió, o todavía no llega: en un archivo, también si fue a otro de los suyos.
     fn en_su_destino(&self) -> bool {
         let url = &self.estado.url;
-        self.fallo.is_some()
-            || url.is_empty()
+        url.is_empty()
             || match &self.destino {
                 Some(Destino::Archivo { .. }) => self.estado.archivo.is_some(),
                 Some(Destino::Suelto { .. }) => url.starts_with("about:"),
@@ -1240,29 +1340,48 @@ impl Pagina {
             }
     }
 
-    /// La dirección en reposo: el nombre del archivo o el sitio, y lo demás. `None` si no hay nada abierto.
-    fn partes(&self, home: Option<&Path>) -> Option<(String, String)> {
-        let archivo = match &self.destino {
-            _ if self.fallo.is_none() && self.estado.archivo.is_some() => {
-                self.estado.archivo.as_deref()
+    /// Lo que hay que mirar para recargarla sola, y el archivo que se ve; `None` si no es un archivo, o si de ahí se fue a
+    /// otro lado.
+    fn vigilada(&self) -> Option<(PathBuf, PathBuf)> {
+        let (raiz, archivo) = match &self.destino {
+            Some(Destino::Archivo { archivo, carpeta }) => (carpeta, archivo),
+            Some(Destino::Suelto { archivo, .. }) => (archivo, archivo),
+            _ => return None,
+        };
+        let abierto = self.estado.archivo.as_ref().unwrap_or(archivo);
+        self.en_su_destino()
+            .then(|| (raiz.clone(), abierto.clone()))
+    }
+
+    /// Dónde está, o lo que falló: la dirección y, si es un archivo, su ruta. Vacía si no hay nada abierto.
+    fn donde(&self) -> (&str, Option<&Path>) {
+        // Si no se sabe qué falló, la página de donde salió.
+        if let Some(f) = self.fallo.as_ref().filter(|f| !f.url.is_empty()) {
+            return (&f.url, f.archivo.as_deref());
+        }
+        match &self.destino {
+            _ if self.estado.archivo.is_some() => {
+                (&self.estado.url, self.estado.archivo.as_deref())
             }
+            Some(Destino::Web(url)) if self.en_su_destino() => (url, None),
             Some(Destino::Archivo { archivo, .. } | Destino::Suelto { archivo, .. })
                 if self.en_su_destino() =>
             {
-                Some(archivo.as_path())
+                ("", Some(archivo))
             }
-            _ => None,
-        };
-        if let Some(archivo) = archivo {
-            let nombre = archivo.file_name()?.to_string_lossy().into_owned();
-            let carpeta = archivo.parent().map(|d| crate::preview::tilde(d, home));
-            return Some((nombre, format!(" · {}", carpeta.unwrap_or_default())));
+            _ => (&self.estado.url, None),
         }
-        let url = match &self.destino {
-            Some(Destino::Web(url)) if self.en_su_destino() => url,
-            _ => &self.estado.url,
+    }
+
+    /// La dirección en reposo: el nombre del archivo o el sitio, y lo demás. `None` si no hay nada abierto.
+    fn partes(&self, home: Option<&Path>) -> Option<(String, String)> {
+        let (url, archivo) = self.donde();
+        let Some(archivo) = archivo else {
+            return sitio_y_ruta(url);
         };
-        sitio_y_ruta(url)
+        let nombre = archivo.file_name()?.to_string_lossy().into_owned();
+        let carpeta = archivo.parent().map(|d| crate::preview::tilde(d, home));
+        Some((nombre, format!(" · {}", carpeta.unwrap_or_default())))
     }
 
     /// Lo que se lee al escribir en la dirección: lo que se escribe o, si no, dónde está; un archivo, con `~` por la casa.
@@ -1270,19 +1389,9 @@ impl Pagina {
         if let Some(escrito) = &self.escrito {
             return escrito.clone();
         }
-        if let Some(archivo) = &self.estado.archivo
-            && self.fallo.is_none()
-        {
-            return crate::preview::tilde(archivo, home);
-        }
-        match &self.destino {
-            Some(Destino::Web(url)) if self.en_su_destino() => url.clone(),
-            Some(Destino::Archivo { archivo, .. } | Destino::Suelto { archivo, .. })
-                if self.en_su_destino() =>
-            {
-                crate::preview::tilde(archivo, home)
-            }
-            _ => self.estado.url.clone(),
+        match self.donde() {
+            (_, Some(archivo)) => crate::preview::tilde(archivo, home),
+            (url, None) => url.to_owned(),
         }
     }
 }

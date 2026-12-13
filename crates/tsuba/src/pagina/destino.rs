@@ -37,7 +37,6 @@ pub struct Estado {
     pub archivo: Option<PathBuf>,
     pub atras: bool,
     pub adelante: bool,
-    pub cargando: bool,
 }
 
 /// Lo que le pasa a una página fuera del ciclo de Iced.
@@ -47,10 +46,21 @@ pub struct Estado {
 pub enum Suceso {
     /// Ganó o perdió el foco de la ventana.
     Foco(bool),
-    /// Empezó a cargar, llegó o terminó.
+    /// Empezó a ir a otro lado, o llegó: lo que haya fallado antes ya no cuenta.
+    Navega,
+    /// Cambió algo de su estado: terminó, o cambió su dirección sin navegar (`pushState`).
     Cambio,
-    /// No cargó, y por qué.
-    Fallo(Motivo),
+    Fallo(Falla),
+}
+
+/// Lo que no cargó. No es siempre lo que abrió la app: también un enlace de la página.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Falla {
+    pub motivo: Motivo,
+    /// Su dirección; vacía si no se sabe.
+    pub url: String,
+    /// Su ruta, si es un archivo.
+    pub archivo: Option<PathBuf>,
 }
 
 /// Por qué no hay página, en palabras de todos los días (`clave`).
@@ -65,6 +75,8 @@ pub enum Motivo {
     SeCorto,
     Insegura,
     SinArchivo,
+    /// Un enlace de un archivo a otro fuera de su carpeta: no se sabe cuál.
+    Fuera,
     SeCerro,
     Otro,
 }
@@ -98,6 +110,7 @@ impl Motivo {
             Motivo::SeCorto => "pagina-se-corto",
             Motivo::Insegura => "pagina-insegura",
             Motivo::SinArchivo => "pagina-sin-archivo",
+            Motivo::Fuera => "pagina-fuera",
             Motivo::SeCerro => "pagina-se-cerro",
             Motivo::Otro => "pagina-no-se-pudo",
         }

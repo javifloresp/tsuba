@@ -59,7 +59,14 @@ impl Web {
         }
     }
 
-    pub fn atras(&self) {}
+    /// Como si la página fuera sola a `url`, por un enlace.
+    pub fn va_a(&self, url: &str) {
+        url.clone_into(&mut self.url.borrow_mut());
+    }
+
+    pub fn atras(&self) {
+        self.va_a("https://x.dev/la-de-antes");
+    }
 
     pub fn adelante(&self) {}
 

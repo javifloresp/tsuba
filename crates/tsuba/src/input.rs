@@ -101,6 +101,7 @@ impl App {
                     Resolved::Action(Action::MoverPestana(_)) if from_field => {}
                     Resolved::PassThrough => {
                         if let (Some(id), Some(input)) = (self.focused, key_input(ev)) {
+                            self.se_uso_la_terminal();
                             self.pressed.insert(*physical_key, id);
                             self.send_to(Some(id), Cmd::Key(input));
                             self.cursor_on = true;
@@ -329,6 +330,7 @@ impl App {
             return Task::none();
         }
         if input.action == MouseAction::Press {
+            self.se_uso_la_terminal();
             self.renaming = None;
             if let Some(tab) = self.tabs.get_mut(self.active)
                 && tab.focus != pane

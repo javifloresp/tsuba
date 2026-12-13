@@ -201,6 +201,13 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("pagina-no-contesta", "No contesta.", "No answer."),
     ("pagina-sitio", "Sitio", "Site"),
     ("pagina-motivo", "Motivo", "Reason"),
+    ("pagina-volver", "Volver", "Go back"),
+    ("pagina-otro-archivo", "otro archivo", "another file"),
+    (
+        "pagina-fuera",
+        "está fuera de su carpeta",
+        "it is outside its folder",
+    ),
     ("pagina-reintentar", "Reintentar", "Try again"),
     // Los motivos (`pagina::Motivo`).
     (

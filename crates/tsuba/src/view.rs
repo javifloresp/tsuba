@@ -290,9 +290,12 @@ impl App {
                 .map(|i| (i.text.as_str(), NoticeKind::Info)))
     }
 
-    /// Si el cursor de `id` va lleno: las teclas son suyas. Si no, hueco.
+    /// Si el cursor de `id` va lleno: las teclas son suyas. Si no, hueco, también bajo una capa que se las queda.
     pub(crate) fn cursor_lleno(&self, id: PaneId) -> bool {
-        self.window_focused && self.focused == Some(id) && !self.pagina_con_teclas()
+        self.window_focused
+            && self.focused == Some(id)
+            && !self.pagina_con_teclas()
+            && !self.capa_con_teclas()
     }
 
     /// Los paneles visibles en sus rects, sobre la placa, y los divisores encima. La capa cubre toda la ventana:

@@ -6,6 +6,7 @@
 //! página suelta el clic (`Tapa`). Sus teclas pasan por `vigila_teclas`.
 
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
@@ -13,15 +14,17 @@ use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use block2::{Block, RcBlock};
 use iced::futures::channel::mpsc::UnboundedSender;
 use objc2::rc::Retained;
-use objc2::runtime::{ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id, sel};
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSResponder, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSData, NSError, NSObject, NSObjectProtocol, NSPoint,
-    NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLErrorDomain, NSURLRequest, ns_string,
+    MainThreadMarker, NSBundle, NSData, NSError, NSKeyValueObservingOptions, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect,
+    NSSize, NSString, NSURL, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest,
+    ns_string,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -29,7 +32,7 @@ use objc2_web_kit::{
     WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use super::destino::{Destino, Edicion, Estado, Motivo, Suceso, permite};
+use super::destino::{Destino, Edicion, Estado, Falla, Motivo, Suceso, permite};
 use crate::layout::Rect;
 
 /// Por dónde cuenta cada página lo que le pasa fuera del ciclo de Iced: lo pone `pagina::sucesos` al arrancar.
@@ -160,6 +163,9 @@ pub struct Delega {
     pedido: RefCell<Option<String>>,
 }
 
+/// Lo que se le pide a WebKit que avise si cambia: pasa sin navegar, y su delegado no se entera.
+const CAMBIAN: [&str; 3] = ["URL", "canGoBack", "canGoForward"];
+
 declare_class!(
     /// Decide a dónde va la página y cuenta en qué va.
     struct Delegado;
@@ -196,12 +202,12 @@ declare_class!(
 
         #[method(webView:didStartProvisionalNavigation:)]
         fn empieza(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            self.cambio();
+            cuenta(self.ivars().serie, Suceso::Navega);
         }
 
         #[method(webView:didCommitNavigation:)]
         fn llega(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            self.cambio();
+            cuenta(self.ivars().serie, Suceso::Navega);
         }
 
         #[method(webView:didFinishNavigation:)]
@@ -210,18 +216,32 @@ declare_class!(
         }
 
         #[method(webView:didFailNavigation:withError:)]
-        fn falla(&self, _web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
-            self.fallo(e);
+        fn falla(&self, web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
+            self.fallo(web, e);
         }
 
         #[method(webView:didFailProvisionalNavigation:withError:)]
-        fn no_llega(&self, _web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
-            self.fallo(e);
+        fn no_llega(&self, web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
+            self.fallo(web, e);
         }
 
         #[method(webViewWebContentProcessDidTerminate:)]
-        fn muere(&self, _web: &WKWebView) {
-            cuenta(self.ivars().serie, Suceso::Fallo(Motivo::SeCerro));
+        fn muere(&self, web: &WKWebView) {
+            self.no_cargo(Motivo::SeCerro, unsafe { web.URL() });
+        }
+    }
+
+    unsafe impl Delegado {
+        // De `NSKeyValueObserving`: cambió algo de `CAMBIAN`.
+        #[method(observeValueForKeyPath:ofObject:change:context:)]
+        fn cambia(
+            &self,
+            _que: Option<&NSString>,
+            _de: Option<&AnyObject>,
+            _cambio: Option<&AnyObject>,
+            _contexto: *mut c_void,
+        ) {
+            self.cambio();
         }
     }
 
@@ -269,21 +289,41 @@ impl Delegado {
     }
 
     /// Lo cancelado (otra navegación ganó, o `decide` dijo que no) no es una falla.
-    fn fallo(&self, e: &NSError) {
+    fn fallo(&self, web: &WKWebView, e: &NSError) {
         const CANCELADA: isize = -999;
         const INTERRUMPIDA: isize = 102;
         if matches!(e.code(), CANCELADA | INTERRUMPIDA) {
             self.cambio();
-        } else {
-            // SAFETY: es una constante de Foundation.
-            let de_red = **e.domain() == **unsafe { NSURLErrorDomain };
-            let motivo = if de_red {
-                Motivo::de_codigo(e.code())
-            } else {
-                Motivo::Otro
-            };
-            cuenta(self.ivars().serie, Suceso::Fallo(motivo));
+            return;
         }
+        let url = la_que_fallo(e);
+        // SAFETY: es una constante de Foundation, y de la página solo se lee dónde está, en el hilo principal.
+        let (de_red, en_archivo) = unsafe {
+            (
+                **e.domain() == **NSURLErrorDomain,
+                web.URL().is_some_and(|u| u.isFileURL()),
+            )
+        };
+        let motivo = if de_red {
+            Motivo::de_codigo(e.code())
+        } else if url.is_none() && en_archivo {
+            // Un enlace a un archivo fuera de su carpeta: WebKit no pregunta (`decide`) ni dice cuál era.
+            Motivo::Fuera
+        } else {
+            Motivo::Otro
+        };
+        self.no_cargo(motivo, url);
+    }
+
+    fn no_cargo(&self, motivo: Motivo, url: Option<Retained<NSURL>>) {
+        // SAFETY: solo se leen propiedades de una dirección.
+        let (url, archivo) = unsafe { direccion(url.as_deref()) };
+        let falla = Falla {
+            motivo,
+            url,
+            archivo,
+        };
+        cuenta(self.ivars().serie, Suceso::Fallo(falla));
     }
 
     /// Si la página puede ir a donde pide `accion` (`pagina::permite`).
@@ -306,6 +346,34 @@ impl Delegado {
             let principal = accion.targetFrame().is_none_or(|m| m.isMainFrame());
             permite(&a, en_archivo, principal)
         }
+    }
+}
+
+/// La dirección que falló, si el error la trae.
+fn la_que_fallo(e: &NSError) -> Option<Retained<NSURL>> {
+    // SAFETY: la llave es una constante de Foundation, y se ve que el valor es una dirección antes de tratarlo como tal.
+    unsafe {
+        let info = e.userInfo();
+        let valor: Option<Retained<NSObject>> =
+            msg_send_id![&info, objectForKey: NSURLErrorFailingURLErrorKey];
+        valor
+            .filter(|v| v.isKindOfClass(NSURL::class()))
+            .map(|v| Retained::cast(v))
+    }
+}
+
+/// Una dirección como texto y, si es un archivo, su ruta.
+unsafe fn direccion(url: Option<&NSURL>) -> (String, Option<PathBuf>) {
+    let Some(url) = url else {
+        return Default::default();
+    };
+    unsafe {
+        let texto = url.absoluteString().map(|s| s.to_string());
+        let ruta = url.isFileURL().then(|| url.path()).flatten();
+        (
+            texto.unwrap_or_default(),
+            ruta.map(|r| r.to_string().into()),
+        )
     }
 }
 
@@ -359,6 +427,14 @@ impl Web {
                 NSAutoresizingMaskOptions::NSViewMinXMargin
                     | NSAutoresizingMaskOptions::NSViewHeightSizable,
             );
+            for que in CAMBIAN {
+                vista.addObserver_forKeyPath_options_context(
+                    &delegado,
+                    &NSString::from_str(que),
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
             madre.addSubview(&vista);
             vigila_teclas(mtm);
             Web {
@@ -405,17 +481,12 @@ impl Web {
     pub fn estado(&self) -> Estado {
         // SAFETY: solo se leen propiedades, en el hilo principal.
         unsafe {
-            let url = self.vista.URL();
-            let archivo = url.as_ref().filter(|u| u.isFileURL());
+            let (url, archivo) = direccion(self.vista.URL().as_deref());
             Estado {
-                archivo: archivo.and_then(|u| u.path()).map(|p| p.to_string().into()),
-                url: url
-                    .and_then(|u| u.absoluteString())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                url,
+                archivo,
                 atras: self.vista.canGoBack(),
                 adelante: self.vista.canGoForward(),
-                cargando: self.vista.isLoading(),
             }
         }
     }
@@ -486,6 +557,10 @@ impl Drop for Web {
         });
         // SAFETY: en el hilo principal, donde vive la app.
         unsafe {
+            for que in CAMBIAN {
+                self.vista
+                    .removeObserver_forKeyPath(&self.delegado, &NSString::from_str(que));
+            }
             self.vista.stopLoading();
             self.vista.removeFromSuperview();
         }
@@ -532,9 +607,10 @@ fn edita(accion: Sel) {
     }
 }
 
-/// Las teclas con la página enfocada: las de Tsuba van a la vista de winit y no llegan a la página; las de editar van a la
-/// página, porque el menú de Tsuba no las atiende (`menu.rs`); las demás siguen su camino. Con el foco en otro lado no toca
-/// nada. Se instala una vez.
+/// Las teclas con la página enfocada. A Tsuba van las de ⌘, Ctrl+Tab, y ⌥ con H, J, K, L o Enter. Las demás de ⌥ no (⌥A, el
+/// prefijo; ⌥T, ⌥N, ⌥P y ⌥1–9): con ⌥ se escriben letras, y en la página son suyas; las pestañas tienen también sus
+/// teclas de ⌘. Las de editar van a la página, porque el menú de Tsuba no las atiende (`menu.rs`), y lo demás sigue su
+/// camino. Con el foco en otro lado no toca nada. Se instala una vez.
 fn vigila_teclas(mtm: MainThreadMarker) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
