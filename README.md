@@ -86,7 +86,8 @@ cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
 To have an agent report where its plan stands, copy the skill:
 `mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. See [`docs/plugins.md`](docs/plugins.md),
 under «El avance de un plan» (in Spanish). To have one agent lead several plans and hand over to another when it runs low
-on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`.
+on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. If you already had `tsuba-agentes`
+in `~/.local/bin`, copy it again: the older one has no `taisho`.
 
 ## // GitHub
 

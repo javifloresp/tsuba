@@ -190,6 +190,40 @@ fn the_offer_waits_for_a_choice() {
 }
 
 #[test]
+fn with_nobody_free_the_offer_keeps_waiting() {
+    let casa = Casa::con_mando("nadie-libre");
+    fs::write(casa.0.join("t.md"), "").unwrap();
+    let mut relevo = casa.lanza("ana", &["--mando", "kiosko", "--relevo", "t.md"]);
+    espera(|| casa.mando()["relevo"].is_object());
+    let m = casa.mando();
+    // Lo que escribe el plugin si nadie puede tomarlo.
+    let dir = casa.estado().join("taisho/eleccion");
+    fs::create_dir_all(&dir).unwrap();
+    let nadie =
+        json!({"desde": m["relevo"]["desde"], "at": m["relevo"]["desde"], "a": {"t": "nadie"}});
+    fs::write(dir.join("e.tmp"), nadie.to_string()).unwrap();
+    fs::rename(dir.join("e.tmp"), dir.join("kiosko.json")).unwrap();
+    espera(|| {
+        relevo.try_wait().unwrap().is_some()
+            || casa.mando()["relevo"]["desde"] != m["relevo"]["desde"]
+    });
+    assert!(relevo.try_wait().unwrap().is_none(), "terminó");
+    assert!(!dir.join("kiosko.json").exists());
+    // Sigue atento: otra sesión lo toma, y es lo único que dice.
+    bien(
+        &casa.taisho("beto", &["--mando", "kiosko", "--tomar"], ""),
+        &format!(
+            "Tienes el mando «kiosko». Traspaso: {}\n",
+            m["relevo"]["traspaso"].as_str().unwrap()
+        ),
+    );
+    bien(
+        &acaba(relevo, ""),
+        "El mando «kiosko» ya es de otra sesión. No sigas.\n",
+    );
+}
+
+#[test]
 fn the_watch_tells_what_it_saw() {
     let casa = Casa::con_mando("vigila");
     casa.captura("ana", Some(0.85));
@@ -389,7 +423,7 @@ fn each_change_touches_the_socket() {
 }
 
 /// Hasta que pase `algo`, sin esperar de más.
-fn espera(algo: impl Fn() -> bool) {
+fn espera(mut algo: impl FnMut() -> bool) {
     let t = Instant::now();
     while !algo() {
         assert!(t.elapsed() < Duration::from_secs(20));

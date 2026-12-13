@@ -96,9 +96,17 @@ fn entregado(m: &Mando, plan: &Plan) -> bool {
     plan.session.as_ref().is_some_and(|s| m.antes.contains(s))
 }
 
+/// Si a `m` le falta algún plan. Uno sin avisos, o sin tareas todavía, sigue.
+fn sigue(m: &Mando, planes: &[Plan]) -> bool {
+    m.plans.iter().any(|id| {
+        let mut suyos = planes.iter().filter(|p| p.es_de(id)).peekable();
+        suyos.peek().is_none() || suyos.any(|p| p.tasks.is_empty() || p.sigue())
+    })
+}
+
 /// Quién puede tomar el mando `id`, si se ofrece: las sesiones de Claude Code del mismo proyecto que se sabe cuánto
 /// contexto llevan. Primero las libres, de la que más tiene a la que menos, y luego las ocupadas. También está ocupada la
-/// que dirige otro mando o un plan que sigue: aunque su turno diga que terminó, espera a sus subagentes. Y la que se
+/// que dirige otro mando o un plan, si siguen: aunque su turno diga que terminó, espera a sus subagentes. Y la que se
 /// eligió para otro mando, mientras le quede tiempo para tomarlo.
 pub fn candidatos(
     id: &str,
@@ -119,7 +127,9 @@ pub fn candidatos(
         return Vec::new();
     };
     let dirige = |session: &str| {
-        mandos.iter().any(|(_, otro)| otro.session == session)
+        mandos
+            .iter()
+            .any(|(_, otro)| otro.session == session && sigue(otro, planes))
             || planes.iter().any(|p| {
                 p.session.as_deref() == Some(session)
                     && p.sigue()
@@ -131,8 +141,7 @@ pub fn candidatos(
         mandos.iter().any(|(otro, m)| {
             otro != id
                 && mando::respuesta(m, elegidos.get(otro)).is_some_and(|(_, e)| {
-                    matches!(&e.a, A::Agente { session: s, .. } if s == session)
-                        && !mando::paso_ya(e.at, mando::ESPERA, ahora)
+                    matches!(&e.a, A::Agente { session: s, .. } if s == session) && e.vigente(ahora)
                 })
         })
     };
@@ -210,16 +219,21 @@ pub fn tarjetas(
         .map(|(pane, (id, m))| {
             let relief = m.relevo.as_ref().map(|_| Relief {
                 choices: candidatos(id, m, avances, panes, relanzar, sitios, ahora),
-                chosen: avances.elegidos.get(id).and_then(|e| match &e.a {
-                    A::Nuevo => Some(String::new()),
-                    // Vacío se leería como uno nuevo.
-                    A::Agente { name, dir, .. } => Some(
-                        name.clone()
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| de_carpeta(dir)),
-                    ),
-                    A::Nadie => None,
-                }),
+                // Si quien manda se cerró, nadie más diría que no lo tomaron.
+                chosen: avances
+                    .elegidos
+                    .get(id)
+                    .filter(|e| e.vigente(ahora))
+                    .and_then(|e| match &e.a {
+                        A::Nuevo => Some(String::new()),
+                        // Vacío se leería como uno nuevo.
+                        A::Agente { name, dir, .. } => Some(
+                            name.clone()
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or_else(|| de_carpeta(dir)),
+                        ),
+                        A::Nadie => None,
+                    }),
             });
             let card = TaishoCard {
                 id: id.clone(),
@@ -298,8 +312,8 @@ pub const CAPA: &str = "taisho";
 const MITAD: f32 = 0.5;
 
 /// El clic en el botón `relevo:<id del mando>:<nuevo | sesión>`: el mando, a quién se le pasa y, si es a uno nuevo, la
-/// pestaña que hay que abrir cuando la elección ya esté guardada. `None` si ya no vale: el mando no se ofrece, ya se
-/// eligió a alguien, o esa sesión no puede tomarlo ahora.
+/// pestaña que hay que abrir cuando la elección ya esté guardada. `None` si ya no vale: el mando no se ofrece, quien se
+/// eligió todavía tiene tiempo de tomarlo, o esa sesión no puede tomarlo ahora.
 pub fn clic(
     button: &str,
     avances: &Avances,
@@ -311,8 +325,8 @@ pub fn clic(
     let (id, a) = button.strip_prefix("relevo:")?.split_once(':')?;
     let (_, m) = avances.mandos.iter().find(|(otro, _)| otro == id)?;
     let relevo = m.relevo.as_ref()?;
-    // Después de «Nadie» el tablero sigue ofreciendo.
-    if avances.elegidos.get(id).is_some_and(|e| e.a != A::Nadie) {
+    // Después de «Nadie», o si nadie lo tomó a tiempo, el tablero sigue ofreciendo.
+    if avances.elegidos.get(id).is_some_and(|e| e.vigente(ahora)) {
         return None;
     }
     let (a, abre) = if a == "nuevo" {
@@ -338,7 +352,7 @@ pub fn clic(
 /// A quién le toca el mando `id` si su oferta venció sin respuesta: al libre con más contexto, si tiene al menos la
 /// mitad, o a nadie. A uno nuevo no: su comando espera el Enter de alguien. Solo si quien manda corre en un panel de
 /// esta app: el plugin de otra, o uno que todavía no conoce sus paneles, diría que no hay nadie. Si ninguno elige,
-/// `--relevo` la cierra solo.
+/// `--relevo` la cierra solo. Una vez por oferta: si el elegido no lo toma, el siguiente lo elige la persona.
 pub fn vencido(
     id: &str,
     m: &Mando,
@@ -1041,11 +1055,25 @@ mod tests {
         a_medias.viejo = true;
         let choices = mesa.ofrece_con(&m, &[], &[a_medias]);
         assert!(!ocupado(choices, "s-a-medias"));
-        // Quien dirige otro mando tampoco está libre.
-        let mut otro = mando(&obra, &[]);
-        otro.session = "s-listo".into();
-        let choices = mesa.ofrece_con(&m, &[de("otro", otro)], &[]);
-        assert!(ocupado(choices, "s-listo"));
+        // Quien dirige otro mando tampoco está libre, si le falta algún plan. Uno sin avisos, o sin tareas, sigue.
+        let mut sin_tareas = plan("vacio", "Vacío", "s-otra", 0);
+        sin_tareas.tasks.clear();
+        let planes = [
+            plan("hecho", "Hecho", "s-otra", 8),
+            plan("sigue", "Sigue", "s-otra", 3),
+            sin_tareas,
+        ];
+        for (plans, esta_ocupado) in [
+            (&["hecho"][..], false),
+            (&["hecho", "sigue"], true),
+            (&["hecho", "sin-archivo"], true),
+            (&["hecho", "vacio"], true),
+        ] {
+            let mut otro = mando(&obra, plans);
+            otro.session = "s-listo".into();
+            let choices = mesa.ofrece_con(&m, &[de("otro", otro)], &planes);
+            assert_eq!(ocupado(choices, "s-listo"), esta_ocupado, "{plans:?}");
+        }
         // Pero el plan que entregó con el mando ya no es suyo, aunque el avance lo siga diciendo.
         let mut m = m;
         m.antes = vec!["s-listo".into()];
@@ -1227,6 +1255,43 @@ mod tests {
         let m = mando(&obra, &[]);
         for a in ["nuevo", "s-beto"] {
             assert!(mesa.clic(&m, a, Some(A::Nadie)).is_some(), "{a}");
+        }
+    }
+
+    #[test]
+    fn a_choice_nobody_took_stops_counting_on_its_board() {
+        let casa = Casa::new("no-lo-tomo");
+        let obra = casa.repo("kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", &obra, Some(0.8));
+        mesa.claude("1-2", "s-beto", &obra, Some(0.2));
+        let mut m = mando(&obra, &[]);
+        m.relevo.as_mut().unwrap().vencido = true;
+        let beto = A::Agente {
+            session: "s-beto".into(),
+            name: None,
+            dir: obra.clone(),
+        };
+        for a in [A::Nuevo, beto] {
+            // Se eligió en el segundo 900.
+            let avances = mesa.lee_uno(&m, Some(a));
+            let (panes, relanzar) = (&mesa.panes, &mesa.relanzar);
+            let sitios = &mut mesa.sitios;
+            let mut en = |ahora| {
+                let t = tarjetas(&avances, panes, relanzar, sitios, ahora);
+                let boton = "relevo:kiosko:s-beto";
+                let hace = clic(boton, &avances, panes, relanzar, sitios, ahora);
+                let solo = vencido("kiosko", &m, &avances, panes, relanzar, sitios, ahora);
+                assert_eq!(solo, None, "otra vez por esa oferta, solo la persona");
+                let relief = t["1-1"].relief.clone().unwrap();
+                (
+                    relief.chosen.is_some(),
+                    hace.map(|(_, e, _)| (e.desde, e.at)),
+                )
+            };
+            assert_eq!(en(1499), (true, None));
+            // A los 10 minutos vuelve la lista, y el clic cuenta.
+            assert_eq!(en(1500), (false, Some((900, 1500))));
         }
     }
 

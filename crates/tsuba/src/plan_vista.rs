@@ -114,7 +114,8 @@ pub enum Vista {
     Encogida,
     /// Escondida: la pastilla de la barra de abajo.
     Pastilla,
-    /// Ni la pastilla, hasta que se pida.
+    /// Ni la pastilla, hasta que se pida. El tablero del taisho sí la deja mientras ofrece el mando
+    /// (`App::taisho_en_la_barra`).
     Cerrada,
 }
 
