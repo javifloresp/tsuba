@@ -893,11 +893,13 @@ fn leer_avances(
 ) -> Avances {
     let mut mandos = mando::todos(state_dir);
     let siempre: BTreeSet<String> = mandos.iter().flat_map(|(_, m)| m.plans.clone()).collect();
-    let planes = lector.vivos(ahora, &siempre);
+    let mut planes = lector.vivos(ahora, &siempre);
     mandos.retain(|(_, m)| {
         avance::epoca(ahora).saturating_sub(m.updated) <= avance::VIDA.as_secs()
             || planes.iter().any(|p| !p.viejo && taisho::lleva(m, p))
     });
+    // Los viejos solo venían por su mando: se van con él.
+    planes.retain(|p| !p.viejo || mandos.iter().any(|(_, m)| taisho::lleva(m, p)));
     let elegidos = mandos
         .iter()
         .filter_map(|(id, m)| {
@@ -1353,6 +1355,8 @@ mod tests {
         let a = lee(ahora);
         assert_eq!(ids(&a), ["a-de-hoy", "b-plan-de-hoy"]);
         assert!(a.planes.iter().any(|p| p.es_de("viejo") && p.viejo));
+        // El plan viejo de un mando que ya no se ve se va con él.
+        assert!(!a.planes.iter().any(|p| p.es_de("otro-viejo")));
         assert_eq!(a.nombres["s-1"], "caja");
         // Al pasar las 24 h se van, aunque ningún archivo cambie; y sin mandos no se leen los nombres.
         let despues = lee(ahora + Duration::from_secs(22 * 3600 + 60));
@@ -1435,8 +1439,14 @@ mod tests {
         captura.pane = Some(pane.clone());
         lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
         guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
-        let (p, card) = tablero();
-        let card = card.expect("un tablero");
+        // Con la máquina cargada, uno puede llegar antes de que se sepa el contexto.
+        let (p, card) = loop {
+            let (p, card) = tablero();
+            let card = card.expect("un tablero");
+            if card.ctx.is_some() {
+                break (p, card);
+            }
+        };
         assert_eq!((p, card.id.as_str()), (pane.clone(), "kiosko"));
         assert_eq!((card.ctx, card.plans.len()), (Some(0.25), 1));
         // Otra sesión toma el mando: este panel se queda sin tablero.

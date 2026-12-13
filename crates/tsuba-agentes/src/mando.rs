@@ -3,6 +3,7 @@
 //! `--relevo` esperan en segundo plano: al terminar, Claude Code despierta a la sesión que los corrió y lee lo que
 //! dijeron.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -108,8 +109,15 @@ pub fn leer(state_dir: &Path, id: &str) -> Option<Mando> {
     let mut m: Mando = leer_json(&state_dir.join(DIR), id)?;
     m.title = one_line(&m.title, MAX_TEXTO);
     m.plans.retain(|p| file_name(p).is_some());
+    sin_repetir(&mut m.plans);
     m.plans.truncate(MAX_PLANES);
     Some(m)
+}
+
+/// Un id repetido cuenta una vez, en su primer lugar.
+fn sin_repetir(plans: &mut Vec<String>) {
+    let mut vistos = BTreeSet::new();
+    plans.retain(|p| vistos.insert(p.clone()));
 }
 
 /// Todos, con su id y en ese orden; los rotos se saltan.
@@ -147,7 +155,9 @@ pub fn elegir(state_dir: &Path, id: &str, e: &Eleccion) -> io::Result<()> {
 }
 
 fn leer_json<T: for<'de> Deserialize<'de>>(dir: &Path, id: &str) -> Option<T> {
-    let bytes = read_upto(&dir.join(format!("{}.json", file_name(id)?)), MAX_FILE)?;
+    let path = dir.join(format!("{}.json", file_name(id)?));
+    // Solo si es un archivo: abrir una FIFO esperaría para siempre.
+    let bytes = path.is_file().then(|| read_upto(&path, MAX_FILE))??;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -292,6 +302,7 @@ fn contrato(stdin: &[u8]) -> Result<Contrato, String> {
     if c.title.is_empty() || largo > MAX_TEXTO {
         return Err(format!("«title» va de 1 a {MAX_TEXTO} letras"));
     }
+    sin_repetir(&mut c.plans);
     if c.plans.len() > MAX_PLANES {
         return Err(format!("un mando lleva hasta {MAX_PLANES} planes"));
     }
@@ -749,7 +760,8 @@ mod tests {
         let casa = Casa::con_mando("contrato");
         let antes = casa.mando();
         let largo = "a".repeat(MAX_TEXTO + 1);
-        let muchos = vec![r#""p""#; MAX_PLANES + 1].join(",");
+        let muchos: Vec<_> = (0..=MAX_PLANES).map(|n| format!(r#""p{n}""#)).collect();
+        let muchos = muchos.join(",");
         for (stdin, dice) in [
             ("no es json".into(), "contrato"),
             (r#"{"title":"sin planes"}"#.into(), "contrato"),
@@ -764,6 +776,47 @@ mod tests {
             assert!(err.contains(dice), "{stdin}: {err}");
             assert_eq!(casa.mando(), antes, "{stdin}");
         }
+    }
+
+    #[test]
+    fn a_repeated_plan_counts_once() {
+        let casa = Casa::con_mando("repetido");
+        // En su primer lugar, y sin gastar los que caben.
+        let repetidos = vec![r#""uno""#; MAX_PLANES].join(",");
+        let stdin = format!(r#"{{"title":"Kiosko","plans":["dos",{repetidos},"tres","dos"]}}"#);
+        casa.guarda("ana", &stdin).unwrap();
+        let path = casa.0.join(DIR).join("kiosko.json");
+        let guardado: Mando = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(guardado.plans, ["dos", "uno", "tres"]);
+        // También en un archivo que los trae repetidos.
+        let mut m = guardado;
+        m.plans = [vec!["uno".into(); MAX_PLANES], vec!["dos".into()]].concat();
+        fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(casa.mando().plans, ["uno", "dos"]);
+    }
+
+    #[test]
+    fn what_is_not_a_file_is_never_opened() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::sync::mpsc;
+
+        // Abrir una FIFO espera a que alguien escriba en ella: el hilo que lee se quedaría ahí.
+        let casa = Casa::con_mando("fifo");
+        fs::create_dir_all(casa.0.join(ELECCION)).unwrap();
+        for fifo in ["taisho/fifo.json", "taisho/eleccion/kiosko.json"] {
+            let path = CString::new(casa.0.join(fifo).as_os_str().as_bytes()).unwrap();
+            // SAFETY: `path` es una cadena de C que vive hasta que la llamada regresa.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+        let dir = casa.0.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let ids: Vec<_> = todos(&dir).into_iter().map(|(id, _)| id).collect();
+            let _ = tx.send((ids, eleccion(&dir, ID)));
+        });
+        let leido = rx.recv_timeout(Duration::from_secs(10));
+        assert_eq!(leido, Ok((vec![ID.to_owned()], None)));
     }
 
     #[test]
