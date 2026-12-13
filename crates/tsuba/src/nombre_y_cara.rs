@@ -106,7 +106,7 @@ const TILE_LABEL_H: f32 = 24.0;
 const TILE_H: f32 = TILE + 2.0 + 1.0 + TILE_LABEL_H;
 const COLS: usize = 4;
 const TILE_GAP: f32 = 10.0;
-/// Las filas del grabado: su rótulo, y «Automático» y las doce miniaturas, cada una de `THUMB` con su borde de 1 px.
+/// Las filas del grabado: su rótulo, y «Automático» y las trece miniaturas, cada una de `THUMB` con su borde de 1 px.
 /// En una sola fila no caben: «Automático» y las `PRIMERA` primeras van arriba y las demás debajo, a `THUMB_GAP`.
 /// «Automático» lleva su rótulo con `AUTO_PAD` a cada lado.
 const THUMB: f32 = 56.0;
@@ -854,7 +854,7 @@ fn auto_w() -> f32 {
     (AUTOMATICO.chars().count() as f32 * advance + 2.0 * AUTO_PAD + 2.0).ceil()
 }
 
-/// Las filas del grabado del panel del proyecto: su rótulo y, debajo, «Automático» y las doce miniaturas en dos filas;
+/// Las filas del grabado del panel del proyecto: su rótulo y, debajo, «Automático» y las trece miniaturas en dos filas;
 /// la elegida con el borde marcado (`look::linea_fuerte`) y las demás con el suave.
 fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
     let marco = |on: bool| {
@@ -1295,21 +1295,21 @@ mod tests {
             "algo se sale de la hoja"
         );
 
-        // El kabuto, el último, queda bajo el pie: sin la rueda, un clic ahí no lo elige.
-        let (x, y) = *miniaturas(&app).last().expect("el kabuto");
-        let kabuto = Point::new(x + 1.0 + THUMB / 2.0, y + 1.0 + THUMB / 2.0);
-        assert!(kabuto.y > fondo_vista, "{kabuto:?} {fondo_vista}");
-        click_in(&mut app, kabuto, size);
+        // El taisho, el último, queda bajo el pie: sin la rueda, un clic ahí no lo elige.
+        let (x, y) = *miniaturas(&app).last().expect("el taisho");
+        let ultimo = Point::new(x + 1.0 + THUMB / 2.0, y + 1.0 + THUMB / 2.0);
+        assert!(ultimo.y > fondo_vista, "{ultimo:?} {fondo_vista}");
+        click_in(&mut app, ultimo, size);
         assert_eq!(edicion(&app).grabado, None);
-        // Con la rueda, lo de arriba baja hasta el fondo y el kabuto queda a la vista: un clic lo elige.
+        // Con la rueda, lo de arriba baja hasta el fondo y el último queda a la vista: un clic lo elige.
         let corrido = ARRIBA_H - vista;
         let sobre = Point::new(at.x + at.w / 2.0, at.y + at.h / 2.0);
-        let en_vista = Point::new(kabuto.x, kabuto.y - corrido);
+        let en_vista = Point::new(ultimo.x, ultimo.y - corrido);
         assert!(en_vista.y + THUMB / 2.0 <= fondo_vista, "{en_vista:?}");
         for m in rueda_y_clic(&mut app, size, sobre, -1e6, en_vista) {
             let _ = app.update(m);
         }
-        assert_eq!(edicion(&app).grabado, Some(Grabado::Kabuto));
+        assert_eq!(edicion(&app).grabado, Some(Grabado::Taisho));
         // «Guardar», con un clic de verdad, lo guarda.
         click_in(
             &mut app,
@@ -1319,8 +1319,8 @@ mod tests {
             ),
             size,
         );
-        assert_eq!(guardado(&app, &id).grabado, Some(Grabado::Kabuto));
-        assert_eq!(app.proyectos.grabado(&id), Grabado::Kabuto);
+        assert_eq!(guardado(&app, &id).grabado, Some(Grabado::Taisho));
+        assert_eq!(app.proyectos.grabado(&id), Grabado::Taisho);
     }
 
     /// El renglón `y` de la columna de la derecha de la hoja `at`, en `pixels` de una ventana de `ancho`.

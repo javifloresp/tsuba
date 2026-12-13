@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tsuba_plugin::{Choice, FromPlugin, PaneRef, Relief, RunState, Stuck, TaishoCard, TaishoPlan};
+use tsuba_plugin::{
+    Choice, FromPlugin, PaneRef, PlanDone, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard,
+    TaishoPlan,
+};
 
 use crate::Avances;
 use crate::avance::{Estado, MAX_FILE, MAX_TEXTO, Plan, archivos, corre, epoca};
@@ -279,8 +282,34 @@ fn renglones(
                 .filter(|t| t.state == Estado::Approved)
                 .count() as u32,
             total: p.tasks.len() as u32,
-            current: p.actual().map(|t| t.n),
-            updated: epoca(p.updated),
+            current: p.actual().map(PlanTask::from),
+            stage: p.actual().and_then(|t| match t.state {
+                Estado::Implementing => Some(Stage::Building),
+                Estado::Reviewing => Some(Stage::Reviewing),
+                Estado::Fixing => Some(Stage::Fixing),
+                _ => None,
+            }),
+            next: p
+                .tasks
+                .iter()
+                .find(|t| t.state == Estado::Pending)
+                .map(|t| t.title.clone()),
+            // La que terminó después; sin horas, la última del plan.
+            last: p
+                .tasks
+                .iter()
+                .filter(|t| t.state == Estado::Approved)
+                .max_by_key(|t| t.finished)
+                .map(PlanDone::from),
+            // El archivo puede llevar otros planes, que lo cambian aunque este ya acabara.
+            updated: epoca(
+                p.tasks
+                    .iter()
+                    .filter_map(|t| t.finished)
+                    .max()
+                    .filter(|_| !p.sigue())
+                    .unwrap_or(p.updated),
+            ),
             agent: agente.cloned(),
             // Lo que espera quien manda va una vez, en la tarjeta: en sus planes solo queda la nota.
             stuck: p.stuck(agente.filter(|a| *a != pane), panes),
@@ -296,6 +325,9 @@ fn renglones(
                 done: 0,
                 total: 0,
                 current: None,
+                stage: None,
+                next: None,
+                last: None,
                 updated: 0,
                 agent: None,
                 stuck: None,
@@ -713,7 +745,18 @@ mod tests {
                 name: "Uno".into(),
                 done: 3,
                 total: 8,
-                current: Some(4),
+                current: Some(PlanTask {
+                    n: 4,
+                    title: "tarea 4".into(),
+                    started: None,
+                }),
+                stage: Some(Stage::Building),
+                next: Some("tarea 5".into()),
+                last: Some(PlanDone {
+                    title: "tarea 3".into(),
+                    secs: None,
+                    failed: false,
+                }),
                 updated: 600,
                 agent: Some("1-1".into()),
                 stuck: None,
@@ -751,6 +794,50 @@ mod tests {
             ]
         );
         assert_eq!(cambios(&ahora, &ahora), []);
+    }
+
+    #[test]
+    fn each_plan_says_what_it_does() {
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        let mut dice = |estados: &[Estado]| {
+            let mut p = plan("uno", "Uno", "s-ana", 0);
+            p.tasks.truncate(estados.len());
+            for (t, e) in p.tasks.iter_mut().zip(estados) {
+                t.state = *e;
+            }
+            // La primera se aprobó al último.
+            (p.tasks[0].started, p.tasks[0].finished) = (Some(a_los(100)), Some(a_los(400)));
+            let m = de("kiosko", mando(obra, &["uno"]));
+            let t = mesa.tableros(&[m], &[p]).remove("1-1").unwrap();
+            let p = t.plans[0].clone();
+            let last = p.last.map(|l| (l.title, l.secs));
+            let cambio = p.updated;
+            ((p.current.map(|c| c.n), p.stage, p.next, last), cambio)
+        };
+        use Estado::{Approved, Blocked, Fixing, Pending, Reviewing};
+        let t = |n: u32| format!("tarea {n}");
+        assert_eq!(
+            dice(&[Approved, Approved, Reviewing, Pending, Pending]).0,
+            (
+                Some(3),
+                Some(Stage::Reviewing),
+                Some(t(4)),
+                Some((t(1), Some(300)))
+            )
+        );
+        assert_eq!(
+            dice(&[Pending, Fixing]).0,
+            (Some(2), Some(Stage::Fixing), Some(t(1)), None)
+        );
+        // La detenida la cuenta su nota.
+        let (detenida, cambio) = dice(&[Pending, Blocked]);
+        assert_eq!(detenida, (Some(2), None, Some(t(1)), None));
+        assert_eq!(cambio, 600);
+        // Uno que acabó dice cuándo terminó, aunque su archivo cambiara después.
+        let acabo = (None, None, None, Some((t(1), Some(300))));
+        assert_eq!(dice(&[Approved]), (acabo, 400));
     }
 
     #[test]
@@ -810,6 +897,9 @@ mod tests {
                 done: 0,
                 total: 0,
                 current: None,
+                stage: None,
+                next: None,
+                last: None,
                 updated: 0,
                 agent: None,
                 stuck: None,
@@ -827,7 +917,7 @@ mod tests {
         p.viejo = true;
         let t = mesa.tableros(&[de("kiosko", mando(obra, &["uno"]))], &[p]);
         let uno = &t["1-1"].plans[0];
-        assert_eq!((uno.done, uno.total, uno.current), (8, 8, None));
+        assert_eq!((uno.done, uno.total, &uno.current), (8, 8, &None));
     }
 
     #[test]
