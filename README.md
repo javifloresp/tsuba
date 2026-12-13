@@ -63,7 +63,7 @@ For Macs with Apple silicon (M1 or later).
 | Project panel | `⌘⇧G` | `Ctrl+Shift+G` |
 | Agent panel | `⌘J` | `Ctrl+Shift+J` |
 | Agent plan | `⌘⇧E` | `Ctrl+Shift+E` |
-| Page beside the terminal | `⌘⇧B` | — |
+| Browser beside the terminal | `⌘⇧B` | — |
 | Agent usage | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
 | Move the tab | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+PgUp` · `Ctrl+Shift+PgDn` |

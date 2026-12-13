@@ -209,13 +209,31 @@ fn any_change_in_the_folder_is_seen() {
 }
 
 #[test]
-fn the_page_takes_its_side_and_the_terminals_the_rest() {
+fn the_page_is_its_own_panel_and_the_terminal_ends_where_the_gap_starts() {
     let mut app = con_una();
     let (b, t, p) = (app.body(), app.cuerpo(), app.pagina_rect().unwrap());
-    assert!((t.x, t.y, t.h) == (b.x, b.y, b.h) && (p.y, p.h) == (b.y, b.h));
-    assert!((p.x + p.w - (b.x + b.w)).abs() < 1.0, "pegada a la derecha");
-    assert!((p.x - (t.x + t.w) - INSET).abs() < 0.01);
+    let terminal = app.panel_de_la_terminal();
+    // Del encabezado al marco de abajo los dos, con un solo marco entre ellos y otro a la derecha.
+    for panel in [terminal, p] {
+        assert_eq!(
+            (panel.y, panel.y + panel.h),
+            (BAR, VENTANA.height - PANEL_GAP)
+        );
+    }
+    assert_eq!(terminal.x, RAIL);
+    assert!((p.x - (terminal.x + terminal.w) - PANEL_GAP).abs() < 0.01);
+    assert!((p.x + p.w - (VENTANA.width - PANEL_GAP)).abs() < 0.01);
+    assert!(
+        (p.x / VENTANA.width - 0.53).abs() < 0.01,
+        "el boceto la pone al 53 %"
+    );
+    // La rejilla conserva su margen adentro de su panel.
+    assert_eq!((t.x, t.y, t.h), (b.x, b.y, b.h));
+    assert!((terminal.x + terminal.w - (t.x + t.w) - INSET).abs() < 0.01);
     assert!((app.visible()[0].1.w - t.w).abs() < 1.0);
+    // El pie, solo bajo la terminal: su barra termina con el panel.
+    let pie = app.chrome_del_pie().footer;
+    assert!((pie.x + pie.w - PANEL_GAP - (terminal.x + terminal.w)).abs() < 0.01);
     // Es de su pestaña: la otra queda entera.
     let _ = app.update(Message::SelectTab(1));
     assert_eq!((app.cuerpo(), app.pagina_rect()), (b, None));
@@ -227,9 +245,106 @@ fn the_page_takes_its_side_and_the_terminals_the_rest() {
 }
 
 #[test]
+fn without_a_page_everything_is_where_it_was() {
+    let mut nunca = with_tabs(&["a", "b"], 0);
+    nunca.os = Os::Mac;
+    en_ventana(&mut nunca, VENTANA);
+    let mut escondida = con_una();
+    let _ = tecla(&mut escondida, "b", CMD_SHIFT);
+    let mut cerrada = con_una();
+    let _ = cerrada.update(Message::Pagina(Aviso::Cerrar));
+    for app in [&nunca, &escondida, &cerrada] {
+        assert_eq!(app.cuerpo(), app.body());
+        assert_eq!(app.chrome_del_pie(), app.chrome);
+        assert_eq!(app.lado_de_la_pagina(), 0.0);
+        assert_eq!(
+            (app.pagina_en_la_placa(), app.divisor_de_la_pagina()),
+            (None, None)
+        );
+        assert_eq!(
+            app.panel_de_la_terminal(),
+            Rect {
+                x: RAIL,
+                y: BAR,
+                w: VENTANA.width - RAIL - PANEL_GAP,
+                h: VENTANA.height - BAR - PANEL_GAP,
+            }
+        );
+    }
+}
+
+#[test]
+fn the_active_tab_is_drawn_over_either_panel_and_over_the_gap() {
+    use crate::look::{marco, terminal};
+
+    let _aztlan = crate::look::tests::poner(crate::tema::tests::tema("aztlan"));
+    let ancho = 600.0;
+    let (t, p) = paneles(VENTANA, Some(ancho));
+    let p = p.unwrap();
+    let hueco = t.x + t.w;
+    let color = |c: Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        [r, g, b]
+    };
+    let (panel, fondo) = (color(terminal(1.0)), color(marco(1.0)));
+    assert_ne!(panel, fondo);
+    for x in [
+        t.x + 100.0,
+        hueco - 100.0,
+        hueco - 60.0,
+        hueco - 57.0,
+        hueco - 40.0,
+        p.x - 2.0,
+        p.x + 3.0,
+        p.x + 100.0,
+    ] {
+        let plate = Plate {
+            opacity: 1.0,
+            tab: Some((x, 120.0)),
+            pagina: Some(Lado {
+                ancho,
+                hueco: false,
+            }),
+            chrome: Chrome::new(Size::ZERO, Os::Mac),
+            controls: Vec::new(),
+            os: Os::Mac,
+        };
+        let pixels = render_en(
+            &mut Tree::empty(),
+            canvas(plate).width(Fill).height(Fill).into(),
+            VENTANA,
+        );
+        let en = |x: f32, y: f32| px(&pixels, VENTANA.width, x, y);
+        for dx in [12.0, 60.0, 108.0] {
+            for y in [12.0, 30.0, BAR - 2.0] {
+                assert_eq!(en(x + dx, y), panel, "la ficha en {x}: ({}, {y})", x + dx);
+            }
+        }
+        // Se une al panel que más tiene debajo, sin una raya entre los dos.
+        let (en_t, en_p) = (hueco.min(x + 120.0) - x, x + 120.0 - p.x.max(x));
+        let centro = if en_t >= en_p {
+            hueco.min(x + 60.0) - 4.0
+        } else {
+            p.x.max(x + 60.0) + 4.0
+        };
+        for y in [BAR - 1.0, BAR, BAR + 1.0] {
+            assert_eq!(en(centro, y), panel, "la ficha en {x}: ({centro}, {y})");
+        }
+        // Y el marco entre los dos sigue ahí, más abajo.
+        assert_eq!(en(hueco + PANEL_GAP / 2.0, 400.0), fondo);
+        assert_eq!(en(hueco - 3.0, 400.0), panel);
+        assert_eq!(en(p.x + 3.0, 400.0), panel);
+    }
+}
+
+#[test]
 fn its_divider_drags_and_stops_before_either_disappears() {
     let mut app = con_una();
-    let d = app.divisor_de_la_pagina().unwrap().rect;
+    let centro = |app: &App| {
+        let d = app.divisor_de_la_pagina().unwrap();
+        d.x + d.w / 2.0
+    };
+    let d = centro(&app);
     let arrastra = |app: &mut App, x: f32| {
         let mueve = iced::mouse::Event::CursorMoved {
             position: Point::new(x, 400.0),
@@ -240,14 +355,17 @@ fn its_divider_drags_and_stops_before_either_disappears() {
         let _ = app.update(Message::Pointer(ev, iced::event::Status::Captured));
     };
     let izq = iced::mouse::Button::Left;
-    arrastra(&mut app, d.x);
+    // Se toma desde más allá de los 6 px que se ven.
+    let toma = app.divisor_de_la_pagina().unwrap();
+    assert!(toma.w >= 2.0 * PANEL_GAP);
+    arrastra(&mut app, toma.x + 1.0);
     boton(&mut app, iced::mouse::Event::ButtonPressed(izq));
     assert!(app.arrastra_la_pagina());
-    arrastra(&mut app, d.x - 100.0);
-    let movido = app.divisor_de_la_pagina().unwrap().rect.x;
-    assert!((movido - (d.x - 100.0)).abs() <= 1.0, "{movido}");
+    arrastra(&mut app, d - 100.0);
+    let movido = centro(&app);
+    assert!((movido - (d - 100.0)).abs() <= 1.0, "{movido}");
     arrastra(&mut app, 0.0);
-    assert!((app.cuerpo().w - MINIMO).abs() <= 1.0);
+    assert!((app.cuerpo().w - MINIMO_TERMINAL).abs() <= 1.0);
     arrastra(&mut app, 2_000.0);
     assert!((app.pagina_rect().unwrap().w - MINIMO).abs() <= 1.0);
     boton(&mut app, iced::mouse::Event::ButtonReleased(izq));
@@ -332,7 +450,10 @@ fn cmd_shift_b_hides_it_and_brings_it_back() {
     let _ = tecla(&mut app, "b", CMD_SHIFT);
     assert!(app.escribe_la_direccion());
     assert!(textos(&app).iter().any(|(t, _)| t == "Elegir archivo…"));
-    assert_eq!(app.hueco_de_la_pagina(), None, "nada que ver por el hueco");
+    assert!(
+        !app.pagina_en_la_placa().unwrap().hueco,
+        "nada que ver por el hueco"
+    );
     // En Linux no hace nada.
     let mut app = with_tabs(&["a"], 0);
     app.os = Os::Linux;
@@ -376,15 +497,11 @@ fn what_is_typed_in_the_address_never_reaches_the_shell() {
 fn a_failure_is_read_in_its_place_and_reload_tries_again() {
     let mut app = con_una();
     let serie = app.tabs[0].serie;
-    let falla = Suceso::Fallo(Some("no se encontró el servidor".into()));
+    let falla = Suceso::Fallo(Motivo::NoExiste);
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
-    let lee = |app: &App| {
-        textos(app)
-            .iter()
-            .any(|(t, _)| t == "no se encontró el servidor")
-    };
+    let lee = |app: &App| textos(app).iter().any(|(t, _)| t == "ese sitio no existe");
     assert!(lee(&app));
-    assert_eq!(app.hueco_de_la_pagina(), None);
+    assert!(!app.pagina_en_la_placa().unwrap().hueco);
     let _ = app.update(Message::Pagina(Aviso::Recargar));
     assert!(!lee(&app));
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Cambio)));
@@ -580,10 +697,11 @@ fn the_signal_fades_in_snap_and_jumps_with_reduced_motion() {
 #[test]
 fn the_plate_paints_nothing_over_the_page() {
     let pinta = |hueco| {
+        let ancho = 500.0;
         let plate = Plate {
             opacity: 1.0,
             tab: Some((200.0, 120.0)),
-            hueco,
+            pagina: Some(Lado { ancho, hueco }),
             chrome: Chrome::new(Size::ZERO, Os::Mac),
             controls: Vec::new(),
             os: Os::Mac,
@@ -593,12 +711,9 @@ fn the_plate_paints_nothing_over_the_page() {
             .style(|_| container::Style::default().background(Color::from_rgb8(255, 0, 0)));
         render_en(&mut Tree::empty(), todo.into(), VENTANA)
     };
-    let (con, sin) = (pinta(Some(500.0)), pinta(None));
-    let (x0, x1) = (VENTANA.width - INSET - 500.0, VENTANA.width - INSET);
-    let (y0, y1) = (
-        BAR + INSET / 2.0 + BARRA,
-        VENTANA.height - FOOT - INSET / 2.0,
-    );
+    let (con, sin) = (pinta(true), pinta(false));
+    let (x0, x1) = (VENTANA.width - PANEL_GAP - 500.0, VENTANA.width - PANEL_GAP);
+    let (y0, y1) = (BAR + BARRA, VENTANA.height - PANEL_GAP);
     let (xm, ym) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let en = |pixels: &[u8], x, y| px(pixels, VENTANA.width, x, y);
     for (x, y) in [
@@ -622,38 +737,296 @@ fn the_plate_paints_nothing_over_the_page() {
     }
 }
 
-/// `TSUBA_PAGINA_PNG=pagina.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con una página, a 2x. Con
-/// `TSUBA_PAGINA_CASO=vacia` o `fallo`, sin nada abierto o sin poder cargar.
+/// Los controles del encabezado que no son la marca, las fichas ni el `+`.
+fn boton_en(app: &App) -> Option<Rect> {
+    let r = app.boton_del_explorador_rect()?;
+    app.controls().contains(&r).then_some(r)
+}
+
+#[test]
+fn the_header_button_never_moves_and_the_tabs_leave_its_place() {
+    let nombres: Vec<String> = (0..30).map(|n| format!("pestaña {n}")).collect();
+    let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
+    for n in [1, 4, 30] {
+        let mut app = with_tabs(&nombres[..n], 0);
+        app.os = Os::Mac;
+        en_ventana(&mut app, VENTANA);
+        let r = boton_en(&app).expect("un clic en él no arrastra la ventana");
+        assert_eq!((r.x + r.w, r.y), (VENTANA.width - ABRIR_RIGHT, ABRIR_TOP));
+        // Ni las fichas ni el `+` llegan a él.
+        let otros = app.controls().into_iter().filter(|c| *c != r);
+        let fin = otros.map(|c| c.x + c.w).fold(0.0, f32::max);
+        assert!(fin < r.x, "{n} pestañas: {fin} y {}", r.x);
+        let _ = app.update(Message::Pagina(Aviso::Alternar));
+        assert_eq!(boton_en(&app), Some(r), "abrir el explorador no lo mueve");
+    }
+    let mut app = with_tabs(&nombres[..2], 0);
+    app.os = Os::Linux;
+    en_ventana(&mut app, VENTANA);
+    assert_eq!(boton_en(&app), None);
+    assert_eq!(app.chrome_de_las_fichas(), app.chrome);
+}
+
+#[test]
+fn the_header_button_does_what_the_shortcut_does() {
+    let estado = |app: &App| {
+        (
+            app.con_pagina(),
+            app.pagina_rect(),
+            app.escribe_la_direccion(),
+        )
+    };
+    let (mut tecleada, mut pulsada) = (con_una(), con_una());
+    for _ in 0..2 {
+        let _ = tecla(&mut tecleada, "b", CMD_SHIFT);
+        let _ = pulsada.update(Message::Pagina(Aviso::Alternar));
+        assert_eq!(estado(&tecleada), estado(&pulsada));
+    }
+    // En una pestaña sin página, la abre vacía.
+    let _ = pulsada.update(Message::SelectTab(1));
+    let _ = pulsada.update(Message::Pagina(Aviso::Alternar));
+    assert!(pulsada.con_pagina() && pulsada.escribe_la_direccion());
+}
+
+#[test]
+fn the_header_button_lights_up_while_the_page_is_in_view() {
+    let _aztlan = crate::look::tests::poner(crate::tema::tests::tema("aztlan"));
+    let mut app = con_una();
+    let r = app.boton_del_explorador_rect().unwrap();
+    let fondo = |app: &App| {
+        let pixels = render_en(&mut Tree::empty(), app.view(), VENTANA);
+        px(&pixels, VENTANA.width, r.x + 3.0, r.y + r.h / 2.0)
+    };
+    let abierta = fondo(&app);
+    let _ = app.update(Message::Pagina(Aviso::Alternar));
+    let cerrada = fondo(&app);
+    assert_ne!(abierta, cerrada);
+    let _ = app.update(Message::Pagina(Aviso::Alternar));
+    assert_eq!(fondo(&app), abierta);
+}
+
+#[test]
+fn the_address_at_rest_tells_the_name_from_the_path() {
+    let home = Some(Path::new("/Users/ana"));
+    for (url, quiere) in [
+        (
+            "http://localhost:3000/caja",
+            Some(("localhost:3000", "/caja")),
+        ),
+        ("https://x.dev", Some(("x.dev", ""))),
+        ("https://x.dev/", Some(("x.dev", ""))),
+        ("https://x.dev?a=/b", Some(("x.dev", "?a=/b"))),
+        // Lo de antes de la arroba se hace pasar por el sitio.
+        ("https://banco.mx@y.dev/a", Some(("y.dev", "/a"))),
+        ("https://x.dev/a@b", Some(("x.dev", "/a@b"))),
+        ("about:blank", None),
+        ("", None),
+    ] {
+        let dio = sitio_y_ruta(url);
+        let dio = dio.as_ref().map(|(s, r)| (s.as_str(), r.as_str()));
+        assert_eq!(dio, quiere, "{url}");
+    }
+    let p = Pagina {
+        destino: Some(Destino::Archivo {
+            archivo: "/Users/ana/mocks/a.html".into(),
+            carpeta: "/Users/ana/mocks".into(),
+        }),
+        ..Pagina::default()
+    };
+    let quiere = ("a.html".to_owned(), " · ~/mocks".to_owned());
+    assert_eq!(p.partes(home), Some(quiere));
+    assert_eq!(p.direccion(home), "~/mocks/a.html", "al escribir, entera");
+    assert_eq!(Pagina::default().partes(home), None);
+}
+
+#[test]
+fn a_click_on_the_address_turns_it_into_a_field_and_esc_gives_it_back() {
+    let mut app = con_una();
+    let lee = |app: &App, que: &str| textos(app).iter().any(|(t, _)| t == que);
+    assert!(lee(&app, "窓") && lee(&app, "x.dev") && lee(&app, "/a"));
+    let antes = app.pagina().unwrap().destino.clone();
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    assert!(app.escribe_la_direccion() && encendida(&app));
+    assert!(lee(&app, "窓") && !lee(&app, "x.dev"), "ya es un campo");
+    let _ = app.update(Message::Pagina(Aviso::Campo("y.dev/otra".into())));
+    let _ = app.update(Message::Escape);
+    assert!(lee(&app, "x.dev") && lee(&app, "/a"));
+    assert!(!app.escribe_la_direccion() && !encendida(&app));
+    assert_eq!(app.pagina().unwrap().destino, antes, "sin navegar");
+}
+
+#[test]
+fn a_long_address_stays_inside_the_bar() {
+    let mut app = con_una();
+    let serie = app.tabs[0].serie;
+    let larga = format!("https://{}.dev/{}", "sitio".repeat(30), "ruta/".repeat(30));
+    let _ = app.update(Message::Pagina(Aviso::Abrir(
+        serie,
+        Some(Destino::Web(larga)),
+    )));
+    let p = app.pagina_rect().unwrap();
+    let fin = p.x + p.w - BARRA_X - BOTON;
+    let barra = textos(&app)
+        .into_iter()
+        .filter(|(t, r)| t != "窓" && r.x > p.x && r.y > BAR && r.y < BAR + BARRA);
+    let mut hay = 0;
+    for (t, r) in barra {
+        hay += 1;
+        assert!(t.is_empty() || t.ends_with('…'), "{t}");
+        assert!(r.x + r.width <= fin, "{t}: {r:?} pasa de {fin}");
+    }
+    assert!(hay > 0);
+}
+
+#[test]
+fn every_reason_is_in_plain_words() {
+    for (codigo, quiere) in [
+        (-1004, "nadie escucha ahí"),
+        (-1003, "ese sitio no existe"),
+        (-1009, "no hay internet"),
+        (-1001, "tardó demasiado"),
+        (-1005, "se cortó la conexión"),
+        (-1202, "su conexión no es segura"),
+        (-1022, "su conexión no es segura"),
+        (-1100, "el archivo ya no está"),
+        (-999_999, "no se pudo abrir"),
+    ] {
+        assert_eq!(
+            t("es", Motivo::de_codigo(codigo).clave()),
+            quiere,
+            "{codigo}"
+        );
+    }
+    assert_eq!(t("es", Motivo::SeCerro.clave()), "la página se cerró sola");
+}
+
+#[test]
+fn the_sheets_say_what_the_mock_says() {
+    let dicen = |app: &App, todos: &[&str]| {
+        let hay = textos(app);
+        for que in todos {
+            assert!(hay.iter().any(|(t, _)| t == que), "falta «{que}»");
+        }
+    };
+    let mut app = con_una();
+    let _ = app.update(Message::SelectTab(1));
+    let _ = app.update(Message::Pagina(Aviso::Alternar));
+    dicen(
+        &app,
+        &[
+            "窓 · EXPLORADOR",
+            "Nada abierto.",
+            "Desde la terminal",
+            "⌘ + clic",
+            "Una dirección",
+            "arriba, y Enter",
+            "Elegir archivo…",
+        ],
+    );
+    let _ = app.update(Message::SelectTab(0));
+    let serie = app.tabs[0].serie;
+    clic_en_la_pagina(&mut app);
+    let falla = Suceso::Fallo(Motivo::NadieEscucha);
+    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
+    dicen(
+        &app,
+        &[
+            "窓 · EXPLORADOR",
+            "No contesta.",
+            "Sitio",
+            "x.dev",
+            "Motivo",
+            "nadie escucha ahí",
+            "Reintentar",
+        ],
+    );
+    assert!(
+        !encendida(&app),
+        "sin página que ver, las teclas vuelven a la terminal"
+    );
+    app.lang = "en";
+    dicen(&app, &["窓 · BROWSER", "No answer.", "Try again"]);
+}
+
+#[test]
+fn the_terminal_cursor_is_full_only_with_its_keys() {
+    let mut app = con_una();
+    let id = app.tabs[0].focus;
+    assert!(app.cursor_lleno(id));
+    clic_en_la_pagina(&mut app);
+    assert!(!app.cursor_lleno(id));
+    clic_en_la_terminal(&mut app);
+    assert!(app.cursor_lleno(id));
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    assert!(!app.cursor_lleno(id), "al escribir la dirección");
+}
+
+/// `TSUBA_PAGINA_PNG=p.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con el explorador, a 2x. Con
+/// `TSUBA_PAGINA_CASO=terminal`, `vacia` o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
+/// `TSUBA_PAGINA_FOTO`, esa imagen donde iría la página, que es de WebKit y aquí no sale.
 #[test]
 #[ignore = "escribe un PNG para verlo a ojo"]
 fn paints_the_page() {
+    use iced::widget::{image, pin};
+
     let _hueso = crate::look::tests::Hueso;
     let out = std::env::var("TSUBA_PAGINA_PNG").expect("falta TSUBA_PAGINA_PNG");
     crate::palette::tests::space_mono();
+    crate::palette::tests::fraunces();
+    crate::caras::tests::ghost_font_installed();
+    let size = Size::new(1200.0, 700.0);
     let mut app = con_una();
+    en_ventana(&mut app, size);
+    if let Ok(nombre) = std::env::var("TSUBA_TEMA") {
+        app.cambiar_tema(crate::tema::tests::tema(&nombre));
+    }
+    app.reducir = true;
     let serie = app.tabs[0].serie;
+    let abre = |app: &mut App, url: &str| {
+        let destino = Destino::Web(url.into());
+        let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(destino))));
+    };
     match std::env::var("TSUBA_PAGINA_CASO").as_deref() {
         Ok("vacia") => {
             app.paginas.todas.clear();
-            let _ = app.pagina_vacia();
+            let _ = app.update(Message::Pagina(Aviso::Alternar));
         }
         Ok("fallo") => {
-            let por = "No se puede conectar al servidor.".to_owned();
-            let _ = app.suceso(serie, Suceso::Fallo(Some(por)));
+            abre(&mut app, "http://localhost:3000/caja");
+            let falla = Suceso::Fallo(Motivo::NadieEscucha);
+            let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
         }
-        _ => {
-            let p = app.pagina_mut().unwrap();
-            p.estado.atras = true;
-            p.estado.url = "https://x.dev/a".into();
+        caso => {
+            let archivo = Destino::Archivo {
+                archivo: "/Users/ana/Sites/mocks/plan-lo-que-falta.html".into(),
+                carpeta: "/Users/ana/Sites/mocks".into(),
+            };
+            app.home = Some("/Users/ana".into());
+            let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(archivo))));
+            if caso != Ok("terminal") {
+                clic_en_la_pagina(&mut app);
+            }
         }
     }
+    app.pagina_mut().unwrap().estado.atras = app.pagina().unwrap().web.is_some();
+    let at = contenido(app.pagina_rect().unwrap());
+    let debajo: Element<'_, Message> = match std::env::var("TSUBA_PAGINA_FOTO") {
+        Ok(foto) => pin(image(foto)
+            .width(at.w)
+            .height(at.h)
+            .content_fit(iced::ContentFit::Fill))
+        .position(Point::new(at.x, at.y))
+        .into(),
+        Err(_) => space().into(),
+    };
+    let todo = stack![space().width(Fill).height(Fill), debajo, app.view()];
     let pixeles = crate::header::tests::render_a(
         2,
         &iced::Theme::Dark,
         &mut Tree::empty(),
-        app.view(),
-        VENTANA,
+        todo.into(),
+        size,
     );
-    let (w, h) = (2 * VENTANA.width as u32, 2 * VENTANA.height as u32);
+    let (w, h) = (2 * size.width as u32, 2 * size.height as u32);
     ::image::save_buffer(out, &pixeles, w, h, ::image::ExtendedColorType::Rgba8).unwrap();
 }

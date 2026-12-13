@@ -63,7 +63,7 @@ Para Macs con chip de Apple (M1 o posterior).
 | Panel del proyecto | `⌘⇧G` | `Ctrl+Shift+G` |
 | Panel del agente | `⌘J` | `Ctrl+Shift+J` |
 | Plan del agente | `⌘⇧E` | `Ctrl+Shift+E` |
-| Página junto a la terminal | `⌘⇧B` | — |
+| Explorador junto a la terminal | `⌘⇧B` | — |
 | Consumo de los agentes | `⌘⇧U` | `Ctrl+Shift+U` |
 | Pull requests · issues | `⌃⌘P` · `⌃⌘I` | `Ctrl+Alt+P` · `Ctrl+Alt+I` |
 | Mover la pestaña | `⌘⇧←` · `⌘⇧→` | `Ctrl+Shift+RePág` · `Ctrl+Shift+AvPág` |

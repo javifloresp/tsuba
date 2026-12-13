@@ -1,5 +1,6 @@
-//! La página de una pestaña: un boceto o una dirección web a la derecha de sus terminales, con su barra (atrás, adelante,
-//! recargar, la dirección y ×) y un divisor que se arrastra. Una por pestaña, y solo mientras viva la app.
+//! El explorador: la página de una pestaña, un boceto o una dirección web en su propio panel a la derecha de las terminales
+//! (boceto `explorador.html`). Lleva su barra (atrás, adelante, recargar, la dirección y ×) y se arrastra por el marco que
+//! los separa. Una por pestaña, y solo mientras viva la app.
 //!
 //! En la Mac la dibuja WebKit (`pagina/nativa.rs`) debajo de lo que pinta Iced, que le deja un hueco en la placa. En Linux
 //! no hay: ahí ⌘+clic abre el navegador.
@@ -27,46 +28,87 @@ use iced::advanced::widget::{Id, operate};
 use iced::border::{Border, Radius};
 use iced::futures::channel::mpsc;
 use iced::widget::canvas::path::Builder;
-use iced::widget::{button, column, container, operation, row, space, text, text_input};
-use iced::{Animation, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Task};
+use iced::widget::text::Wrapping;
+use iced::widget::tooltip::Position;
+use iced::widget::{
+    button, column, container, mouse_area, operation, row, space, stack, text, text_input,
+};
+use iced::{Animation, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Task, mouse};
 
+use crate::ajustes::atajos::junto;
 use crate::app::{App, Message};
-use crate::bindings::Os;
+use crate::bindings::{Action, Os};
 use crate::cajon::campo_estilo;
-use crate::chrome::{BAR, FOOT, INSET};
-use crate::dividers::snap;
+use crate::chrome::{BAR, Chrome, INSET, PANEL_GAP, RAIL};
+use crate::dossier::{
+    VALOR, VALOR_H, con_halo_fuerte, cortados, enmascarado, fila, lamina_de, linea, raya, rotulo,
+};
+use crate::frame::{Lado, TERMINAL_RADIUS, contains, paneles};
+use crate::grabados::Grabado;
+use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
+use crate::input::shortcut;
 use crate::layers::Layer;
-use crate::layout::{Dir, Divider, Rect};
-use crate::look::{self, SNAP, UI_FONT, ease_out, fade};
+use crate::layout::Rect;
+use crate::look::{self, DISPLAY_FONT, GHOST_FONT, SNAP, UI_FONT, UI_SIZE, ease_out, fade};
 use crate::paths::Target;
 use crate::plugins::web_url;
+use crate::rail::hint;
+use crate::salir::act;
 pub use destino::Suceso;
-use destino::{Destino, Edicion, Estado, de_archivo};
+use destino::{Destino, Edicion, Estado, Motivo, de_archivo};
 use nativa::{Tapa, Web};
 
 /// Alto de la barra, el lado de sus botones y el de sus íconos.
 const BARRA: f32 = 36.0;
 const BOTON: f32 = 26.0;
 const ICONO: f32 = 14.0;
-/// El campo de la dirección: su alto, su letra y su margen.
-const CAMPO_H: f32 = 24.0;
-const CAMPO_LETRA: f32 = 12.0;
-const CAMPO_X: f32 = 10.0;
+/// La dirección: su letra, su margen, y su kanji con lo que lo separa de ella.
+const DIR: f32 = 12.0;
+const DIR_X: f32 = 8.0;
+const KANJI: &str = "窓";
+const KANJI_SIZE: f32 = 13.0;
+const KANJI_GAP: f32 = 8.0;
 /// El margen de la barra y entre sus partes.
 const BARRA_X: f32 = 6.0;
 const HUECO: f32 = 2.0;
-/// Las esquinas de la página y las del campo.
-const RADIO: f32 = 8.0;
-const CAMPO_RADIO: f32 = 6.0;
+/// Las esquinas de un botón.
+const BOTON_RADIO: f32 = 6.0;
 /// Lo que ni siquiera hay: sin historia, atrás y adelante se ven apagados.
 const APAGADO: f32 = 0.35;
 
-/// La parte del cuerpo con que nace una página, y lo menos que miden ella y las terminales. Si no caben las dos, la página
-/// no se ve.
-const PARTE: f32 = 0.45;
-const MINIMO: f32 = 220.0;
+/// El botón del encabezado (`.abrir`): su lugar desde la esquina de arriba a la derecha, lo que mide y su ícono.
+const ABRIR: Size = Size::new(30.0, 26.0);
+const ABRIR_TOP: f32 = 13.0;
+const ABRIR_RIGHT: f32 = 12.0;
+const ABRIR_ICONO: f32 = 16.0;
+/// Lo que la fila de fichas le deja: él, su margen y el hueco que lo separa del `+`.
+const RESERVA: f32 = ABRIR.width + ABRIR_RIGHT + 8.0 - INSET;
+
+/// La hoja de cuando no hay página que ver (`.dossier`): sus márgenes, el título y lo que hay bajo el rótulo y el título,
+/// lo más que mide un renglón y lo que los separa, y lo que hay sobre el botón.
+const HOJA_X: f32 = 28.0;
+const HOJA_TOP: f32 = 34.0;
+const ROTULO_GAP: f32 = 12.0;
+const TITULO: f32 = 32.0;
+const TITULO_H: f32 = 34.0;
+const TITULO_GAP: f32 = 26.0;
+const DATO_W: f32 = 360.0;
+const DATO_GAP: f32 = 7.0;
+const ACCION_TOP: f32 = 22.0;
+/// Su grabado: el alto, lo que se sale a la derecha y abajo, y su opacidad.
+const ARTE_H: f32 = 330.0;
+const ARTE_FUERA: (f32, f32) = (24.0, 10.0);
+const ARTE_ALPHA: f32 = 0.34;
+
+/// La parte de la ventana con que nace la página, y lo menos que miden ella y el lugar de las terminales. Si no caben las
+/// dos, la página no se ve.
+const PARTE: f32 = 0.47;
+const MINIMO: f32 = 280.0;
+const MINIMO_TERMINAL: f32 = 220.0;
+/// Cuánto se toma del divisor a cada lado del centro del marco: 12 px en total, más que los 6 que se ven.
+const AGARRE: f32 = 6.0;
 
 /// Cada cuánto se mira si cambió la carpeta de la página.
 pub const REVISAR: Duration = Duration::from_secs(1);
@@ -90,7 +132,13 @@ pub enum Aviso {
     Abrir(u64, Option<Destino>),
     /// Se buscó la página de un ⌘+clic y no está: la vista previa dice por qué.
     Previa(Vec<Target>, Rect, f32),
+    /// El botón del encabezado.
+    Alternar,
     Elegir,
+    /// Un clic en la dirección: se vuelve un campo, con ella entera y seleccionada.
+    Escribir,
+    /// El mouse entró al botón del encabezado, o salió.
+    Encima(bool),
     Campo(String),
     CampoPegado(String),
     CampoFoco(bool),
@@ -109,12 +157,12 @@ pub enum Aviso {
 pub struct Pagina {
     /// `None` mientras no se ha abierto nada.
     web: Option<Web>,
-    /// Lo que mide; `None` hasta que se arrastra su divisor, y entonces es `PARTE` del cuerpo.
+    /// Lo que mide su panel; `None` hasta que se arrastra su divisor, y entonces es `PARTE` de la ventana.
     ancho: Option<f32>,
     escondida: bool,
     destino: Option<Destino>,
     estado: Estado,
-    fallo: Option<String>,
+    fallo: Option<Motivo>,
     /// Lo que se escribe en la dirección; `None` si no se toca, y se ve la de la página.
     escrito: Option<String>,
     foco: bool,
@@ -133,8 +181,10 @@ pub struct Paginas {
     todas: std::collections::HashMap<u64, Pagina>,
     /// Si se arrastra el divisor de la que se ve.
     arrastra: bool,
-    /// Si el campo de la dirección tiene el foco de Iced.
+    /// Si se escribe en la dirección: solo entonces es un campo, y tiene el foco de Iced.
     campo: bool,
+    /// Si el mouse está sobre el botón del encabezado.
+    encima: bool,
     /// Si algo de Iced pedía las teclas la última vez que se acomodó: una capa, o el nombre de una pestaña.
     con_capa: bool,
     /// La pestaña cuya página se veía.
@@ -149,6 +199,7 @@ impl Default for Paginas {
             todas: Default::default(),
             arrastra: false,
             campo: false,
+            encima: false,
             con_capa: false,
             vista: None,
             luz: luz(0.0),
@@ -208,6 +259,17 @@ fn buscar_archivo(
         Some(Aviso::Abrir(serie, destino.await.ok().flatten()))
     })
     .then(|a| a.map_or_else(Task::none, |a| Task::done(Message::Pagina(a))))
+}
+
+/// El sitio de una dirección web, con su puerto, y su ruta. Lo que va antes de una `@` no es el sitio: `https://x.dev@y.dev`
+/// es de `y.dev`.
+fn sitio_y_ruta(url: &str) -> Option<(String, String)> {
+    let (_, resto) = url.split_once("://")?;
+    let fin = resto.find(['/', '?', '#', '\\']).unwrap_or(resto.len());
+    let (autoridad, ruta) = resto.split_at(fin);
+    let sitio = autoridad.rsplit('@').next().unwrap_or_default();
+    let ruta = if ruta == "/" { "" } else { ruta };
+    (!sitio.is_empty()).then(|| (sitio.to_owned(), ruta.to_owned()))
 }
 
 /// Le quita el foco a la dirección y a nadie más: lo que se abrió encima pudo pedirlo para su campo.
@@ -287,16 +349,18 @@ pub fn sucesos() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-/// Agrega a `b` el hueco de la página en una placa de `size`, de `ancho` px. Se mide desde la orilla de la ventana, como la
-/// barra de abajo: al redimensionar, la placa se dibuja en el tamaño nuevo antes de que la app lo sepa.
+/// Agrega a `b` el hueco por donde se ve la página en una placa de `size`: su panel de `ancho` (`frame::paneles`), menos la
+/// barra.
 pub fn hueco(b: &mut Builder, size: Size, ancho: f32) {
-    let arriba = BAR + INSET / 2.0 + BARRA;
-    let alto = size.height - FOOT - INSET / 2.0 - arriba;
-    if alto > 0.0 && ancho > 0.0 {
+    let (_, Some(panel)) = paneles(size, Some(ancho)) else {
+        return;
+    };
+    let at = contenido(panel);
+    if at.h > 0.0 && at.w > 0.0 {
         b.rounded_rectangle(
-            Point::new(size.width - INSET - ancho, arriba),
-            Size::new(ancho, alto),
-            Radius::default().bottom(RADIO),
+            Point::new(at.x, at.y),
+            Size::new(at.w, at.h),
+            Radius::default().bottom(TERMINAL_RADIUS),
         );
     }
 }
@@ -321,42 +385,67 @@ impl App {
         self.pagina().is_some()
     }
 
-    /// La página entera, con su barra, en px lógicos de la ventana; `None` si no se ve.
-    fn pagina_rect(&self) -> Option<Rect> {
+    /// Lo que mide el panel de la página, si se ve.
+    fn pagina_ancho(&self) -> Option<f32> {
         let p = self.pagina().filter(|p| !p.escondida)?;
-        let b = self.body();
-        let max = b.w - INSET - MINIMO;
-        if max < MINIMO {
-            return None;
-        }
-        let w = p.ancho.unwrap_or(b.w * PARTE).clamp(MINIMO, max);
-        let x = b.x + b.w - w;
-        Some(snap(Rect { x, w, ..b }, self.metrics.scale))
+        let w = self.window.width;
+        let max = w - 2.0 * PANEL_GAP - RAIL - 2.0 * INSET - MINIMO_TERMINAL;
+        let pide = p.ancho.unwrap_or(w * PARTE - PANEL_GAP);
+        let px = |v: f32| (v * self.metrics.scale).round() / self.metrics.scale;
+        (max >= MINIMO).then(|| px(pide.clamp(MINIMO, max)))
     }
 
-    /// Donde van las terminales: el cuerpo, menos la página.
+    /// El panel de la página, con su barra, en px lógicos de la ventana; `None` si no se ve.
+    fn pagina_rect(&self) -> Option<Rect> {
+        paneles(self.window, Some(self.pagina_ancho()?)).1
+    }
+
+    /// El panel de la terminal, con el pie adentro: con la página abierta termina donde empieza el marco que los separa.
+    pub(crate) fn panel_de_la_terminal(&self) -> Rect {
+        paneles(self.window, self.pagina_ancho()).0
+    }
+
+    /// Donde van las terminales: el cuerpo, menos el panel de la página.
     pub fn cuerpo(&self) -> Rect {
         let b = self.body();
-        match self.pagina_rect() {
-            Some(p) => Rect {
-                w: p.x - INSET - b.x,
-                ..b
-            },
-            None => b,
+        if self.pagina_ancho().is_none() {
+            return b;
+        }
+        let panel = self.panel_de_la_terminal();
+        Rect {
+            w: panel.x + panel.w - INSET - b.x,
+            ..b
         }
     }
 
-    /// El divisor entre las terminales y la página.
-    pub fn divisor_de_la_pagina(&self) -> Option<Divider> {
+    /// Las franjas de la ventana para el pie, que va solo bajo la terminal.
+    pub fn chrome_del_pie(&self) -> Chrome {
+        let mut chrome = self.chrome;
+        chrome.footer.w -= self.lado_de_la_pagina();
+        chrome
+    }
+
+    /// Lo que la página le quita a la ventana por la derecha: su panel y el marco que la separa. Cero si no se ve.
+    pub(crate) fn lado_de_la_pagina(&self) -> f32 {
+        self.pagina_ancho().map_or(0.0, |w| w + PANEL_GAP)
+    }
+
+    /// Las franjas de la ventana para la fila de fichas, que le deja su lugar al botón del explorador.
+    pub fn chrome_de_las_fichas(&self) -> Chrome {
+        let mut chrome = self.chrome;
+        if self.os == Os::Mac {
+            chrome.header.w -= RESERVA;
+        }
+        chrome
+    }
+
+    /// El marco entre los dos paneles, por donde se arrastra: se toma desde un poco más allá de lo que se ve.
+    pub fn divisor_de_la_pagina(&self) -> Option<Rect> {
         let p = self.pagina_rect()?;
-        Some(Divider {
-            path: Vec::new(),
-            dir: Dir::Right,
-            rect: Rect {
-                x: p.x - INSET / 2.0,
-                w: 1.0,
-                ..p
-            },
+        Some(Rect {
+            x: p.x - PANEL_GAP / 2.0 - AGARRE,
+            w: 2.0 * AGARRE,
+            ..p
         })
     }
 
@@ -370,7 +459,7 @@ impl App {
             && !self.sobre_el_plan()
             && self
                 .divisor_de_la_pagina()
-                .is_some_and(|d| crate::dividers::grabs(&d, self.pointer));
+                .is_some_and(|d| contains(&d, self.pointer));
     }
 
     pub fn soltar_la_pagina(&mut self) {
@@ -378,18 +467,20 @@ impl App {
     }
 
     pub fn mover_la_pagina(&mut self, x: f32) {
-        let b = self.body();
+        let ancho = self.window.width - x - 1.5 * PANEL_GAP;
         if let Some(p) = self.pagina_mut() {
-            p.ancho = Some(b.x + b.w - x - INSET / 2.0);
+            p.ancho = Some(ancho);
         }
         self.sync();
     }
 
-    /// El ancho del hueco de la placa: solo si hay algo que ver por él.
-    pub fn hueco_de_la_pagina(&self) -> Option<f32> {
-        self.pagina()
-            .filter(|p| p.web.is_some() && p.fallo.is_none())?;
-        self.pagina_rect().map(|r| r.w)
+    /// La página en la placa, con su hueco solo si hay algo que ver por él.
+    pub fn pagina_en_la_placa(&self) -> Option<Lado> {
+        let p = self.pagina()?;
+        Some(Lado {
+            ancho: self.pagina_ancho()?,
+            hueco: p.web.is_some() && p.fallo.is_none(),
+        })
     }
 
     /// Si las teclas son de la página o de su dirección, y no de la terminal.
@@ -430,8 +521,6 @@ impl App {
     /// Con el foco en la página o en su dirección, lo que hace una acción que obra sobre el panel: es de ella. `false` si
     /// no lo tiene.
     pub fn accion_de_la_pagina(&mut self, action: crate::bindings::Action) -> bool {
-        use crate::bindings::Action;
-
         if !self.pagina_con_teclas() || !action.on_pane() {
             return false;
         }
@@ -489,6 +578,10 @@ impl App {
         self.paginas.todas.entry(serie).or_default().escondida = false;
         self.layers.close(self.now);
         self.sync();
+        self.escribir_la_direccion()
+    }
+
+    fn escribir_la_direccion(&mut self) -> Task<Message> {
         if let Some(web) = self.pagina().and_then(|p| p.web.as_ref()) {
             web.enfoca(false);
         }
@@ -586,6 +679,9 @@ impl App {
                     return buscar_archivo(serie, async move { elegido.await.ok() }, home);
                 }
             }
+            Aviso::Alternar => return self.alternar_pagina(),
+            Aviso::Escribir => return self.escribir_la_direccion(),
+            Aviso::Encima(si) => self.paginas.encima = si,
             Aviso::Campo(escrito) => {
                 let antes = self.pagina().map(|p| p.direccion(self.home.as_deref()));
                 if self.typed(&antes.unwrap_or_default(), &escrito) {
@@ -720,7 +816,6 @@ impl App {
                 }
             }
             Suceso::Fallo(por) => {
-                let por = por.unwrap_or_else(|| t(self.lang, "pagina-se-cayo").into());
                 p.fallo = Some(por);
                 p.estado.cargando = false;
             }
@@ -786,6 +881,10 @@ impl App {
             match rect.filter(|_| Some(*serie) == activa) {
                 Some(rect) => {
                     web.marco(contenido(rect));
+                    // Sin página que ver, las teclas no pueden ser de ella.
+                    if p.fallo.is_some() && web.enfocada() {
+                        web.enfoca(false);
+                    }
                     web.oculta(p.fallo.is_some());
                 }
                 None => {
@@ -863,30 +962,34 @@ impl App {
         Tapa { todo, rects }
     }
 
-    /// La barra de la página y su marco, o un hueco en su lugar. Pegados a la orilla de la ventana, como `hueco`.
+    /// Lo que se dibuja del panel de la página, o un hueco en su lugar: la barra, la hoja si no hay página que ver, y el
+    /// borde del foco. Pegado a la orilla de la ventana, como la placa (`frame::paneles`).
     pub fn pagina_view(&self) -> Element<'_, Message> {
         let (Some(p), Some(r)) = (self.pagina(), self.pagina_rect()) else {
             return space().into();
         };
-        let abajo: Element<'_, Message> = match (&p.web, &p.fallo) {
-            (_, Some(por)) => self.en_lugar_de_la_pagina(por.clone(), None),
-            (None, None) => self.en_lugar_de_la_pagina(
-                t(self.lang, "pagina-vacia").into(),
-                Some((t(self.lang, "pagina-elegir"), Aviso::Elegir)),
-            ),
+        let abajo: Element<'_, Message> = match (&p.web, p.fallo) {
+            (_, Some(motivo)) => self.no_contesta(p, motivo, contenido(r)),
+            (None, None) => self.nada_abierto(contenido(r)),
             _ => space().into(),
         };
         // Siempre de 1 px y pintado encima de la página: al encenderse no la mueve ni la encoge.
-        let filo = self.con_luz(look::linea_suave(), look::acento());
-        let marco = container(column![self.barra(p), abajo])
+        let filo = self.con_luz(fade(look::acento(), 0.0), look::acento());
+        let marco = container(space()).width(Fill).height(Fill).style(move |_| {
+            container::Style::default().border(Border {
+                color: filo,
+                width: 1.0,
+                radius: TERMINAL_RADIUS.into(),
+            })
+        });
+        let panel = stack![column![self.barra(p, r.w), abajo], marco]
             .width(r.w)
-            .height(Fill)
-            .style(move |_| container::Style::default().border(borde(filo, RADIO)));
-        container(marco)
+            .height(Fill);
+        container(panel)
             .padding(Padding {
-                top: BAR + INSET / 2.0,
-                right: INSET,
-                bottom: FOOT + INSET / 2.0,
+                top: BAR,
+                right: PANEL_GAP,
+                bottom: PANEL_GAP,
                 left: 0.0,
             })
             .align_right(Fill)
@@ -894,73 +997,232 @@ impl App {
             .into()
     }
 
-    fn barra<'a>(&'a self, p: &'a Pagina) -> Element<'a, Message> {
-        let hay = p.web.is_some();
+    /// El botón del explorador, en la orilla derecha del encabezado: hace lo mismo que ⌘⇧B. Encendido mientras la pestaña
+    /// tiene la página a la vista.
+    pub fn boton_del_explorador(&self) -> Element<'_, Message> {
+        if self.os != Os::Mac {
+            return space().into();
+        }
+        let on = self.pagina().is_some_and(|p| !p.escondida);
+        let color = if on || self.paginas.encima {
+            look::tinta()
+        } else {
+            look::apagado()
+        };
+        let boton = button(container(icon("browser", ABRIR_ICONO, color)).center(Fill))
+            .width(ABRIR.width)
+            .height(ABRIR.height)
+            .padding(0)
+            .on_press(Message::Pagina(Aviso::Alternar))
+            .style(move |_, _| button::Style {
+                background: on.then(|| look::linea_suave().into()),
+                border: Border::default().rounded(BOTON_RADIO),
+                ..button::Style::default()
+            });
+        let boton = mouse_area(boton)
+            .on_enter(Message::Pagina(Aviso::Encima(true)))
+            .on_exit(Message::Pagina(Aviso::Encima(false)));
+        let teclas = junto(self.os, shortcut(self.os, Action::Pagina));
+        let dice = format!("{} · {teclas}", t(self.lang, "pagina"));
+        container(hint(boton, dice, Position::Bottom))
+            .padding(Padding::ZERO.top(ABRIR_TOP).right(ABRIR_RIGHT))
+            .align_right(Fill)
+            .into()
+    }
+
+    /// Dónde está el botón: ahí un clic no arrastra la ventana.
+    pub fn boton_del_explorador_rect(&self) -> Option<Rect> {
+        (self.os == Os::Mac).then_some(Rect {
+            x: self.window.width - ABRIR_RIGHT - ABRIR.width,
+            y: ABRIR_TOP,
+            w: ABRIR.width,
+            h: ABRIR.height,
+        })
+    }
+
+    fn barra<'a>(&'a self, p: &'a Pagina, ancho: f32) -> Element<'a, Message> {
         let tinta = self.con_luz(look::apagado(), look::tinta());
-        let campo = text_input(
-            t(self.lang, "pagina-direccion"),
-            &p.direccion(self.home.as_deref()),
+        let room =
+            ancho - 2.0 * BARRA_X - 4.0 * (BOTON + HUECO) - 2.0 * DIR_X - KANJI_SIZE - KANJI_GAP;
+        let kanji = text(KANJI)
+            .font(GHOST_FONT)
+            .size(KANJI_SIZE)
+            .wrapping(Wrapping::None)
+            .color(tinta);
+        let dir = container(
+            row![kanji, self.direccion_view(p, tinta, room)]
+                .spacing(KANJI_GAP)
+                .align_y(Center),
         )
-        .id(DIRECCION)
-        .on_input(|s| Message::Pagina(Aviso::Campo(s)))
-        .on_paste(|s| Message::Pagina(Aviso::CampoPegado(s)))
-        .on_submit(Message::Pagina(Aviso::Ir))
-        .font(UI_FONT)
-        .size(CAMPO_LETRA)
-        .padding(0)
-        .style(move |_, _| text_input::Style {
-            value: tinta,
-            ..campo_estilo(1.0)
-        });
-        let campo = container(campo)
-            .padding([0.0, CAMPO_X])
-            .height(CAMPO_H)
-            .width(Fill)
-            .align_y(Center)
-            .style(|_| container::Style::default().border(borde(look::linea(), CAMPO_RADIO)));
-        container(
+        .padding([0.0, DIR_X])
+        .width(Fill)
+        .height(Fill)
+        .align_y(Center)
+        .clip(true);
+        // El clic en lo que no es el campo, como el kanji, también lo abre. Al soltar y no al oprimir: tras cada pulsación
+        // se le pregunta al campo si tiene el foco (`pregunta_la_direccion`), y todavía no lo tendría.
+        let dir: Element<'a, Message> = if self.escribe_la_direccion() {
+            dir.into()
+        } else {
+            mouse_area(dir)
+                .on_release(Message::Pagina(Aviso::Escribir))
+                .interaction(mouse::Interaction::Text)
+                .into()
+        };
+        let barra = container(
             row![
                 boton("arrow-left", p.estado.atras, tinta, Aviso::Atras),
                 boton("arrow-right", p.estado.adelante, tinta, Aviso::Adelante),
-                boton("arrow-clockwise", hay, tinta, Aviso::Recargar),
-                space().width(BARRA_X - HUECO),
-                campo,
-                space().width(BARRA_X - HUECO),
+                boton("arrow-clockwise", p.web.is_some(), tinta, Aviso::Recargar),
+                dir,
                 boton("x", true, tinta, Aviso::Cerrar),
             ]
             .spacing(HUECO)
             .align_y(Center),
         )
         .padding([0.0, BARRA_X])
-        .height(BARRA)
-        .align_y(Center)
-        .into()
+        .height(BARRA - 1.0)
+        .align_y(Center);
+        column![barra, raya(Fill, 1.0, look::linea_suave())].into()
     }
 
-    /// Lo que se lee donde iría la página, con un botón si lo lleva.
-    fn en_lugar_de_la_pagina(
-        &self,
-        dice: String,
-        ofrece: Option<(&'static str, Aviso)>,
-    ) -> Element<'_, Message> {
-        let dice = text(dice)
-            .font(UI_FONT)
-            .size(CAMPO_LETRA)
-            .color(look::apagado())
-            .center();
-        let boton = ofrece.map(|(texto, aviso)| {
-            button(text(texto).font(UI_FONT).size(CAMPO_LETRA))
-                .padding([5.0, 12.0])
-                .on_press(Message::Pagina(aviso))
-                .style(|_, _| button::Style {
-                    text_color: look::tinta(),
-                    border: borde(look::linea(), CAMPO_RADIO),
-                    ..button::Style::default()
+    /// La dirección: un campo mientras se escribe en ella y, si no, el nombre en `tinta` y la ruta en gris, en `room` px.
+    fn direccion_view<'a>(
+        &'a self,
+        p: &'a Pagina,
+        tinta: Color,
+        room: f32,
+    ) -> Element<'a, Message> {
+        let vacia = t(self.lang, "pagina-direccion");
+        if self.escribe_la_direccion() {
+            return text_input(vacia, &p.direccion(self.home.as_deref()))
+                .id(DIRECCION)
+                .on_input(|s| Message::Pagina(Aviso::Campo(s)))
+                .on_paste(|s| Message::Pagina(Aviso::CampoPegado(s)))
+                .on_submit(Message::Pagina(Aviso::Ir))
+                .font(UI_FONT)
+                .size(DIR)
+                .padding(0)
+                .style(move |_, _| text_input::Style {
+                    placeholder: look::apagado(),
+                    value: tinta,
+                    ..campo_estilo(1.0)
                 })
-        });
-        container(column![dice].push(boton).spacing(14).align_x(Center))
-            .padding(24)
-            .center(Fill)
+                .into();
+        }
+        let advance = self.ui_advance * DIR / UI_SIZE;
+        let (nombre, ruta) = p
+            .partes(self.home.as_deref())
+            .unwrap_or_else(|| (String::new(), vacia.to_owned()));
+        let nombre = cortar(&nombre, advance, room);
+        let queda = room - text_width(cells(&nombre), advance);
+        // Con menos de unas letras, la ruta no dice nada.
+        let ruta = if queda > 6.0 * advance {
+            cortar(&ruta, advance, queda)
+        } else {
+            String::new()
+        };
+        let letra = |s: String, color| {
+            text(s)
+                .font(UI_FONT)
+                .size(DIR)
+                .wrapping(Wrapping::None)
+                .color(color)
+        };
+        row![letra(nombre, tinta), letra(ruta, look::apagado())].into()
+    }
+
+    /// Sin nada abierto: el filósofo, y las maneras de abrir algo.
+    fn nada_abierto(&self, at: Rect) -> Element<'_, Message> {
+        let t = |clave| t(self.lang, clave);
+        self.hoja(
+            at,
+            Grabado::Estoico,
+            t("pagina-nada"),
+            [
+                (t("pagina-desde"), t("pagina-clic").to_owned()),
+                (t("pagina-una"), t("pagina-arriba").to_owned()),
+            ],
+            (t("pagina-elegir"), Aviso::Elegir),
+        )
+    }
+
+    /// Cuando no carga: el espartano, y qué pasó.
+    fn no_contesta(&self, p: &Pagina, motivo: Motivo, at: Rect) -> Element<'_, Message> {
+        let t = |clave| t(self.lang, clave);
+        let sitio = p
+            .partes(self.home.as_deref())
+            .map_or_else(String::new, |(sitio, _)| sitio);
+        self.hoja(
+            at,
+            Grabado::Casco,
+            t("pagina-no-contesta"),
+            [
+                (t("pagina-sitio"), sitio),
+                (t("pagina-motivo"), t(motivo.clave()).to_owned()),
+            ],
+            (t("pagina-reintentar"), Aviso::Recargar),
+        )
+    }
+
+    /// La hoja que va en lugar de la página, en `at`: el rótulo, el título, dos renglones y un botón, sobre un grabado.
+    fn hoja(
+        &self,
+        at: Rect,
+        grabado: Grabado,
+        titulo: &'static str,
+        datos: [(&'static str, String); 2],
+        (accion, aviso): (&'static str, Aviso),
+    ) -> Element<'_, Message> {
+        let room = (at.w - 2.0 * HOJA_X).clamp(0.0, DATO_W);
+        let dato = |(que, valor): (&str, String)| {
+            let (que, valor) = cortados(self.ui_advance, (que, VALOR), (&valor, VALOR), room);
+            fila(
+                linea(que, UI_FONT, VALOR, VALOR_H, look::tinta(), 1.0),
+                con_halo_fuerte(
+                    valor,
+                    UI_FONT,
+                    VALOR,
+                    VALOR_H,
+                    look::suave(),
+                    look::alzado(),
+                ),
+                room,
+                1.0,
+            )
+        };
+        let [uno, dos] = datos.map(dato);
+        let letras = column![
+            rotulo(format!("{KANJI} · {}", t(self.lang, "pagina")), 1.0),
+            space().height(ROTULO_GAP),
+            linea(titulo, DISPLAY_FONT, TITULO, TITULO_H, look::tinta(), 1.0),
+            space().height(TITULO_GAP),
+            uno,
+            space().height(DATO_GAP),
+            dos,
+            space().height(ACCION_TOP),
+            act(None, accion, true, Message::Pagina(aviso), 1.0),
+        ]
+        .padding(Padding::from([HOJA_TOP, HOJA_X]));
+        let (iw, ih) = grabado.tamano();
+        let w = ARTE_H * iw / ih;
+        let lugar = Rectangle::new(
+            Point::new(at.w + ARTE_FUERA.0 - w, at.h + ARTE_FUERA.1 - ARTE_H),
+            Size::new(w, ARTE_H),
+        );
+        let arte = lamina_de(enmascarado(grabado, look::tinta()), lugar, ARTE_ALPHA);
+        container(stack![space().width(Fill).height(Fill), arte, letras])
+            .width(Fill)
+            .height(Fill)
+            .clip(true)
+            .style(|_| container::Style {
+                background: Some(look::alzado().into()),
+                border: Border {
+                    radius: Radius::default().bottom(TERMINAL_RADIUS),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
             .into()
     }
 }
@@ -978,7 +1240,32 @@ impl Pagina {
             }
     }
 
-    /// Lo que se lee en la dirección: lo que se escribe o, si no, dónde está; un archivo, con `~` por la casa.
+    /// La dirección en reposo: el nombre del archivo o el sitio, y lo demás. `None` si no hay nada abierto.
+    fn partes(&self, home: Option<&Path>) -> Option<(String, String)> {
+        let archivo = match &self.destino {
+            _ if self.fallo.is_none() && self.estado.archivo.is_some() => {
+                self.estado.archivo.as_deref()
+            }
+            Some(Destino::Archivo { archivo, .. } | Destino::Suelto { archivo, .. })
+                if self.en_su_destino() =>
+            {
+                Some(archivo.as_path())
+            }
+            _ => None,
+        };
+        if let Some(archivo) = archivo {
+            let nombre = archivo.file_name()?.to_string_lossy().into_owned();
+            let carpeta = archivo.parent().map(|d| crate::preview::tilde(d, home));
+            return Some((nombre, format!(" · {}", carpeta.unwrap_or_default())));
+        }
+        let url = match &self.destino {
+            Some(Destino::Web(url)) if self.en_su_destino() => url,
+            _ => &self.estado.url,
+        };
+        sitio_y_ruta(url)
+    }
+
+    /// Lo que se lee al escribir en la dirección: lo que se escribe o, si no, dónde está; un archivo, con `~` por la casa.
     fn direccion(&self, home: Option<&Path>) -> String {
         if let Some(escrito) = &self.escrito {
             return escrito.clone();
@@ -1020,14 +1307,6 @@ fn contenido(r: Rect) -> Rect {
     }
 }
 
-fn borde(color: Color, radio: f32) -> Border {
-    Border {
-        color,
-        width: 1.0,
-        radius: radio.into(),
-    }
-}
-
 /// Un botón de la barra; apagado y sin clic si no `vale`.
 fn boton<'a>(nombre: &str, vale: bool, tinta: Color, aviso: Aviso) -> Element<'a, Message> {
     let color = fade(tinta, if vale { 1.0 } else { APAGADO });
@@ -1040,7 +1319,7 @@ fn boton<'a>(nombre: &str, vale: bool, tinta: Color, aviso: Aviso) -> Element<'a
             let encima = matches!(estado, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: encima.then(|| look::linea_suave().into()),
-                border: Border::default().rounded(CAMPO_RADIO),
+                border: Border::default().rounded(BOTON_RADIO),
                 ..button::Style::default()
             }
         })

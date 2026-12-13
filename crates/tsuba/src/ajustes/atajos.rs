@@ -92,7 +92,7 @@ fn signo(os: Os, tecla: &str) -> &str {
 }
 
 /// Un atajo en una sola pieza: «⌘/» en la Mac, «Ctrl+/» en Linux.
-fn junto(os: Os, teclas: &str) -> String {
+pub(crate) fn junto(os: Os, teclas: &str) -> String {
     let signos: Vec<&str> = teclas.split('+').map(|k| signo(os, k)).collect();
     signos.join(if os == Os::Mac { "" } else { "+" })
 }

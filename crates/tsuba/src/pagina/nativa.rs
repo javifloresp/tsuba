@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSBundle, NSData, NSError, NSObject, NSObjectProtocol, NSPoint,
-    NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest, ns_string,
+    NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLErrorDomain, NSURLRequest, ns_string,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -29,7 +29,7 @@ use objc2_web_kit::{
     WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use super::destino::{Destino, Edicion, Estado, Suceso, permite};
+use super::destino::{Destino, Edicion, Estado, Motivo, Suceso, permite};
 use crate::layout::Rect;
 
 /// Por dónde cuenta cada página lo que le pasa fuera del ciclo de Iced: lo pone `pagina::sucesos` al arrancar.
@@ -221,7 +221,7 @@ declare_class!(
 
         #[method(webViewWebContentProcessDidTerminate:)]
         fn muere(&self, _web: &WKWebView) {
-            cuenta(self.ivars().serie, Suceso::Fallo(None));
+            cuenta(self.ivars().serie, Suceso::Fallo(Motivo::SeCerro));
         }
     }
 
@@ -275,8 +275,14 @@ impl Delegado {
         if matches!(e.code(), CANCELADA | INTERRUMPIDA) {
             self.cambio();
         } else {
-            let por = e.localizedDescription().to_string();
-            cuenta(self.ivars().serie, Suceso::Fallo(Some(por)));
+            // SAFETY: es una constante de Foundation.
+            let de_red = **e.domain() == **unsafe { NSURLErrorDomain };
+            let motivo = if de_red {
+                Motivo::de_codigo(e.code())
+            } else {
+                Motivo::Otro
+            };
+            cuenta(self.ivars().serie, Suceso::Fallo(motivo));
         }
     }
 

@@ -17,7 +17,7 @@ pub const EDGE: f32 = 6.0;
 /// Grosor del borde de la placa.
 const BORDER_W: f32 = 1.0;
 /// Radio de las esquinas de la terminal.
-const TERMINAL_RADIUS: f32 = 10.0;
+pub(crate) const TERMINAL_RADIUS: f32 = 10.0;
 /// Dónde empieza la ficha activa: llega hasta la terminal, con `AXIS` a media altura.
 const TAB_TOP: f32 = 2.0 * AXIS - BAR;
 /// Radio con que la ficha activa se abre hacia la terminal, abajo a cada lado.
@@ -137,46 +137,108 @@ pub(crate) fn contains(r: &Rect, p: Point) -> bool {
     p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
 }
 
-/// Agrega a `b` la terminal de una ventana de `size`: un panel de esquinas redondas entre el encabezado y el riel, con
-/// `PANEL_GAP` de marco a la derecha y abajo (la barra del pie va dentro), y unida a él por arriba la ficha activa `tab`
-/// (x y ancho). Es un solo contorno: los dos tonos son translúcidos y dos figuras encimadas se notarían.
-fn terminal_outline(b: &mut Builder, size: Size, tab: Option<(f32, f32)>) {
-    let (x0, y0) = (RAIL, BAR);
-    let (x1, y1) = (size.width - PANEL_GAP, size.height - PANEL_GAP);
-    if x1 <= x0 || y1 <= y0 {
+/// La página de una pestaña en la placa (`pagina.rs`): un panel como el de la terminal, a su derecha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lado {
+    /// Lo que mide de ancho, desde el marco de la derecha.
+    pub ancho: f32,
+    /// Si se ve por debajo de la placa, bajo su barra: ahí no se pinta nada.
+    pub hueco: bool,
+}
+
+/// El panel de la terminal de una ventana de `size` y, si la hay, el de su página de `ancho`: entre el encabezado y el
+/// riel, con `PANEL_GAP` de marco a la derecha, abajo (la barra del pie va dentro del de la terminal) y entre los dos. Se
+/// miden desde la orilla de la ventana.
+pub fn paneles(size: Size, ancho: Option<f32>) -> (Rect, Option<Rect>) {
+    let (fin, h) = (size.width - PANEL_GAP, size.height - PANEL_GAP - BAR);
+    let panel = |x: f32, fin: f32| Rect {
+        x,
+        y: BAR,
+        w: fin - x,
+        h,
+    };
+    match ancho {
+        None => (panel(RAIL, fin), None),
+        Some(w) => (panel(RAIL, fin - w - PANEL_GAP), Some(panel(fin - w, fin))),
+    }
+}
+
+/// Agrega a `b` los paneles de una ventana de `size`, de esquinas redondas, y unida a uno por arriba la ficha activa `tab`
+/// (x y ancho). Es un solo contorno por panel: los dos tonos son translúcidos y dos figuras encimadas se notarían.
+///
+/// La ficha nace del panel que más tenga debajo. Si se sale de él, la esquina de ese lado queda recta para unirse a ella;
+/// sin página no se sale nunca, y en una ventana angosta, donde pasaría de las esquinas, no se dibuja.
+fn contorno(b: &mut Builder, size: Size, tab: Option<(f32, f32)>, pagina: Option<Lado>) {
+    let (terminal, pagina) = paneles(size, pagina.map(|l| l.ancho));
+    let tab = tab.filter(|(_, w)| *w > 0.0);
+    let Some(pagina) = pagina else {
+        let cabe = |&(x, w): &(f32, f32)| {
+            let r = radio(&terminal);
+            x - TAB_FLARE >= terminal.x + r && x + w + TAB_FLARE <= terminal.x + terminal.w - r
+        };
+        panel(b, &terminal, tab.filter(cabe));
+        return;
+    };
+    let debajo = |p: &Rect, (x, w): (f32, f32)| (x + w).min(p.x + p.w) - x.max(p.x);
+    let de_la_pagina = tab.is_some_and(|t| debajo(&pagina, t) > debajo(&terminal, t));
+    panel(b, &terminal, tab.filter(|_| !de_la_pagina));
+    panel(b, &pagina, tab.filter(|_| de_la_pagina));
+}
+
+fn radio(p: &Rect) -> f32 {
+    TERMINAL_RADIUS.min(p.w / 2.0).min(p.h / 2.0)
+}
+
+/// Un panel de esquinas redondas, con la ficha `tab` unida por arriba.
+fn panel(b: &mut Builder, at: &Rect, tab: Option<(f32, f32)>) {
+    if at.w <= 0.0 || at.h <= 0.0 {
         return;
     }
+    let (x0, y0, x1, y1) = (at.x, at.y, at.x + at.w, at.y + at.h);
     let p = Point::new;
-    let r = TERMINAL_RADIUS.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
-    b.move_to(p(x0 + r, y0));
-    // En una ventana angosta la ficha no pasa de las esquinas del panel.
-    if let Some((x, w)) = tab
-        && w > 0.0
-        && x - TAB_FLARE >= x0 + r
-        && x + w + TAB_FLARE <= x1 - r
-    {
+    let r = radio(at);
+    // De cada lado, si la ficha cae antes de la esquina redonda.
+    let (izquierda, derecha) = tab.map_or((true, true), |(x, w)| {
+        (x - TAB_FLARE >= x0 + r, x + w + TAB_FLARE <= x1 - r)
+    });
+    b.move_to(if izquierda { p(x0 + r, y0) } else { p(x0, y0) });
+    if let Some((x, w)) = tab {
         let t = TERMINAL_RADIUS.min(w / 2.0);
-        b.line_to(p(x - TAB_FLARE, y0));
-        b.arc_to(p(x, y0), p(x, y0 - TAB_FLARE), TAB_FLARE);
+        if izquierda {
+            b.line_to(p(x - TAB_FLARE, y0));
+            b.arc_to(p(x, y0), p(x, y0 - TAB_FLARE), TAB_FLARE);
+        } else {
+            b.line_to(p(x, y0));
+        }
         b.line_to(p(x, TAB_TOP + t));
         b.arc_to(p(x, TAB_TOP), p(x + t, TAB_TOP), t);
         b.line_to(p(x + w - t, TAB_TOP));
         b.arc_to(p(x + w, TAB_TOP), p(x + w, TAB_TOP + t), t);
-        b.line_to(p(x + w, y0 - TAB_FLARE));
-        b.arc_to(p(x + w, y0), p(x + w + TAB_FLARE, y0), TAB_FLARE);
+        if derecha {
+            b.line_to(p(x + w, y0 - TAB_FLARE));
+            b.arc_to(p(x + w, y0), p(x + w + TAB_FLARE, y0), TAB_FLARE);
+        } else {
+            b.line_to(p(x + w, y0));
+        }
     }
-    b.line_to(p(x1 - r, y0));
-    b.arc_to(p(x1, y0), p(x1, y0 + r), r);
+    if derecha {
+        b.line_to(p(x1 - r, y0));
+        b.arc_to(p(x1, y0), p(x1, y0 + r), r);
+    } else {
+        b.line_to(p(x1, y0));
+    }
     b.line_to(p(x1, y1 - r));
     b.arc_to(p(x1, y1), p(x1 - r, y1), r);
     b.line_to(p(x0 + r, y1));
     b.arc_to(p(x0, y1), p(x0, y1 - r), r);
-    b.line_to(p(x0, y0 + r));
-    b.arc_to(p(x0, y0), p(x0 + r, y0), r);
+    if izquierda {
+        b.line_to(p(x0, y0 + r));
+        b.arc_to(p(x0, y0), p(x0 + r, y0), r);
+    }
     b.close();
 }
 
-/// La placa: el marco (`marco`), la terminal con la ficha activa (`terminal`) y un borde `look::borde` de 1 px. Va
+/// La placa: el marco (`marco`), la terminal y la página con la ficha activa (`terminal`) y un borde `look::borde` de 1 px. Va
 /// debajo de todo y a todo el tamaño de la ventana. Los dos tonos no se enciman, porque son translúcidos y se
 /// sumarían. El trazo se mete medio grosor, para que la orilla de la ventana no lo corte a la mitad.
 ///
@@ -188,8 +250,8 @@ pub struct Plate {
     pub opacity: f32,
     /// El x y el ancho de la ficha activa (`motion::Slide`). `None` si está oculta o ninguna va resaltada.
     pub tab: Option<(f32, f32)>,
-    /// El ancho de la página que se ve por debajo (`pagina::hueco`): ahí no se pinta nada.
-    pub hueco: Option<f32>,
+    /// La página de la pestaña, si se ve.
+    pub pagina: Option<Lado>,
     pub chrome: Chrome,
     pub controls: Vec<Rect>,
     pub os: Os,
@@ -211,7 +273,7 @@ impl canvas::Program<Message> for Plate {
         frame.fill(
             &Path::new(|b| {
                 b.rectangle(Point::ORIGIN, size);
-                terminal_outline(b, size, self.tab);
+                contorno(b, size, self.tab, self.pagina);
             }),
             Fill {
                 rule: Rule::EvenOdd,
@@ -220,9 +282,9 @@ impl canvas::Program<Message> for Plate {
         );
         frame.fill(
             &Path::new(|b| {
-                terminal_outline(b, size, self.tab);
-                if let Some(ancho) = self.hueco {
-                    crate::pagina::hueco(b, size, ancho);
+                contorno(b, size, self.tab, self.pagina);
+                if let Some(lado) = self.pagina.filter(|l| l.hueco) {
+                    crate::pagina::hueco(b, size, lado.ancho);
                 }
             }),
             Fill {

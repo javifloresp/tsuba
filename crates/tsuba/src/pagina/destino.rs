@@ -49,8 +49,59 @@ pub enum Suceso {
     Foco(bool),
     /// Empezó a cargar, llegó o terminó.
     Cambio,
-    /// No cargó, y por qué; `None` si se cayó el proceso de la página.
-    Fallo(Option<String>),
+    /// No cargó, y por qué.
+    Fallo(Motivo),
+}
+
+/// Por qué no hay página, en palabras de todos los días (`clave`).
+// Solo lo dice WebKit, en la Mac.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motivo {
+    NadieEscucha,
+    NoExiste,
+    SinInternet,
+    Tardo,
+    SeCorto,
+    Insegura,
+    SinArchivo,
+    SeCerro,
+    Otro,
+}
+
+impl Motivo {
+    /// El de un error de `NSURLErrorDomain` (NSURLError.h).
+    // Solo lo usa WebKit, en la Mac.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn de_codigo(codigo: isize) -> Motivo {
+        match codigo {
+            -1004 => Motivo::NadieEscucha,
+            // El nombre no está, o no hay quien lo resuelva.
+            -1003 | -1006 => Motivo::NoExiste,
+            -1009 => Motivo::SinInternet,
+            -1001 => Motivo::Tardo,
+            -1005 => Motivo::SeCorto,
+            // Los certificados, y un sitio sin cifrar que macOS no deja abrir.
+            -1206..=-1200 | -1022 => Motivo::Insegura,
+            -1102..=-1100 => Motivo::SinArchivo,
+            _ => Motivo::Otro,
+        }
+    }
+
+    /// Su texto en el catálogo (`idioma.rs`).
+    pub fn clave(self) -> &'static str {
+        match self {
+            Motivo::NadieEscucha => "pagina-nadie-escucha",
+            Motivo::NoExiste => "pagina-sin-sitio",
+            Motivo::SinInternet => "pagina-sin-internet",
+            Motivo::Tardo => "pagina-tardo",
+            Motivo::SeCorto => "pagina-se-corto",
+            Motivo::Insegura => "pagina-insegura",
+            Motivo::SinArchivo => "pagina-sin-archivo",
+            Motivo::SeCerro => "pagina-se-cerro",
+            Motivo::Otro => "pagina-no-se-pudo",
+        }
+    }
 }
 
 /// Si un enlace puede llevar a `url`. `en_archivo`: la página es un archivo, o se vuelve a uno por la historia.

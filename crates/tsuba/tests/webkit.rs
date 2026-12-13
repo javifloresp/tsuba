@@ -59,7 +59,7 @@ mod prueba {
     };
 
     use crate::layout::Rect;
-    use crate::pagina::destino::{Destino, Suceso, de_archivo};
+    use crate::pagina::destino::{Destino, Motivo, Suceso, de_archivo};
     use crate::pagina::nativa::{Tapa, Web, activa, escucha, tapa};
 
     thread_local! {
@@ -143,26 +143,35 @@ mod prueba {
     /// Cómo se presentó la última página que pidió algo.
     static FIRMA: Mutex<String> = Mutex::new(String::new());
 
-    /// Un servidor que contesta siempre una página con su ruta de título y un enlace de ventana nueva.
+    /// Una página con la ruta que se pidió de título y un enlace de ventana nueva.
+    fn contesta(c: &mut impl Write, pide: &str) {
+        let ruta = pide.split(' ').nth(1).unwrap_or("/");
+        let firma = pide.lines().find_map(|l| l.strip_prefix("User-Agent: "));
+        *FIRMA.lock().unwrap() = firma.unwrap_or_default().to_owned();
+        let cuerpo =
+            format!("<title>{ruta}</title><a id=n target=_blank href=/nueva>n</a><p>{ruta}");
+        let _ = write!(
+            c,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
+            cuerpo.len()
+        );
+    }
+
+    /// Un servidor que contesta siempre (`contesta`); da su dirección.
     fn servidor() -> String {
         let oye = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", oye.local_addr().unwrap());
+        // Un hilo por conexión: WebKit abre alguna por adelantado y no pide nada en ella. Atendidas de una en una, esa
+        // dejaba esperando a la que sí pide, y la prueba fallaba a ratos.
         std::thread::spawn(move || {
             for mut c in oye.incoming().flatten() {
-                let mut pide = [0; 2048];
-                let n = c.read(&mut pide).unwrap_or(0);
-                let pide = String::from_utf8_lossy(&pide[..n]).into_owned();
-                let ruta = pide.split(' ').nth(1).unwrap_or("/");
-                let firma = pide.lines().find_map(|l| l.strip_prefix("User-Agent: "));
-                *FIRMA.lock().unwrap() = firma.unwrap_or_default().to_owned();
-                let cuerpo = format!(
-                    "<title>{ruta}</title><a id=n target=_blank href=/nueva>n</a><p>{ruta}"
-                );
-                let _ = write!(
-                    c,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}",
-                    cuerpo.len()
-                );
+                std::thread::spawn(move || {
+                    let mut pide = [0; 2048];
+                    let n = c.read(&mut pide).unwrap_or(0);
+                    if n > 0 {
+                        contesta(&mut c, &String::from_utf8_lossy(&pide[..n]));
+                    }
+                });
             }
         });
         url
@@ -335,11 +344,11 @@ mod prueba {
             while let Ok((serie, s)) = rx.try_recv() {
                 assert_eq!(serie, 7);
                 if let Suceso::Fallo(por) = s {
-                    fallo = por;
+                    fallo = Some(por);
                 }
             }
         }
-        assert!(fallo.is_some_and(|f| !f.is_empty()));
+        assert_eq!(fallo, Some(Motivo::NadieEscucha));
 
         // Sigue a la ventana sin que nadie la mueva.
         win.setContentSize(NSSize::new(1200.0, 800.0));

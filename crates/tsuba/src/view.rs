@@ -13,7 +13,7 @@ use crate::cajon::carpeta;
 use crate::chrome::{BAR, FOOT};
 use crate::dividers::Dividers;
 use crate::frame::Plate;
-use crate::grid::GridView;
+use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::keys::mods;
 use crate::layout::{Dir, Rect};
@@ -84,7 +84,7 @@ impl App {
             .iter()
             .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
-        let controls = header::controls(&geometry, &self.chrome);
+        let controls = self.controles(&geometry);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
         #[cfg(target_os = "macos")]
         {
@@ -100,7 +100,7 @@ impl App {
         let plate = Plate {
             opacity: self.opacidad(),
             tab: slide,
-            hueco: self.hueco_de_la_pagina(),
+            pagina: self.pagina_en_la_placa(),
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -125,7 +125,8 @@ impl App {
             ))
             .padding(Padding::ZERO.top(BAR).bottom(FOOT))
             .height(Fill),
-            container(status::footer(&self.chrome, self.pie()))
+            container(status::footer(&self.chrome_del_pie(), self.pie()))
+                .padding(Padding::ZERO.right(self.lado_de_la_pagina()))
                 .width(Fill)
                 .align_bottom(Fill),
             pin(header::header(HeaderState {
@@ -144,6 +145,7 @@ impl App {
                 advance: self.ui_advance,
             }))
             .position(Point::new(header.x, header.y)),
+            self.boton_del_explorador(),
         ];
         // El aviso al volver, bajo las capas: una hoja que se abra queda encima de él. Si no hay, un hueco en su lugar:
         // se va solo, y sin él las capas cambiarían de lugar y su campo perdería el foco (iced lo guarda por posición).
@@ -166,7 +168,14 @@ impl App {
     /// Los rects de los controles del encabezado, en px lógicos de la ventana: ahí un clic no arrastra la ventana
     /// (`frame::zone_at`).
     pub fn controls(&self) -> Vec<Rect> {
-        header::controls(&self.header_layout(&self.growth()), &self.chrome)
+        self.controles(&self.header_layout(&self.growth()))
+    }
+
+    /// Los de la fila `geometry` y el botón del explorador.
+    fn controles(&self, geometry: &Layout) -> Vec<Rect> {
+        let mut controles = header::controls(geometry, &self.chrome);
+        controles.extend(self.boton_del_explorador_rect());
+        controles
     }
 
     /// La fila de fichas, la del proyecto activo, con `growth`: `Growth::default()` da la fila ya quieta, adonde va
@@ -177,7 +186,7 @@ impl App {
             &self.tab_labels(),
             &self.tab_marks(),
             renaming,
-            &self.chrome,
+            &self.chrome_de_las_fichas(),
             self.ui_advance,
             growth,
         )
@@ -281,6 +290,11 @@ impl App {
                 .map(|i| (i.text.as_str(), NoticeKind::Info)))
     }
 
+    /// Si el cursor de `id` va lleno: las teclas son suyas. Si no, hueco.
+    pub(crate) fn cursor_lleno(&self, id: PaneId) -> bool {
+        self.window_focused && self.focused == Some(id) && !self.pagina_con_teclas()
+    }
+
     /// Los paneles visibles en sus rects, sobre la placa, y los divisores encima. La capa cubre toda la ventana:
     /// los rects ya vienen en px lógicos de la ventana y el encajado al px físico no queda corrido por el origen
     /// de la capa.
@@ -300,9 +314,7 @@ impl App {
                 metrics: self.metrics,
                 palette: look::tema().rejilla,
                 bg_alpha: self.opacidad(),
-                focused: self.window_focused
-                    && self.focused == Some(id)
-                    && !self.pagina_con_teclas(),
+                focused: self.cursor_lleno(id),
                 cursor_on,
                 family: self.family.clone(),
                 mods,
@@ -316,11 +328,8 @@ impl App {
         }
         layers.push(
             canvas(Dividers {
-                dividers: self
-                    .dividers()
-                    .into_iter()
-                    .chain(self.divisor_de_la_pagina())
-                    .collect(),
+                dividers: self.dividers(),
+                pagina: self.divisor_de_la_pagina(),
                 dragging: match &self.drag {
                     Some(d) => Some(d.dir),
                     None => self.arrastra_la_pagina().then_some(Dir::Right),
@@ -378,7 +387,7 @@ mod tests {
         let plate = Plate {
             opacity,
             tab,
-            hueco: None,
+            pagina: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

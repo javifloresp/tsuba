@@ -5,6 +5,7 @@ use iced::widget::canvas;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::app::{App, Message};
+use crate::frame::contains;
 use crate::layout::{Dir, Divider, Rect};
 use crate::look;
 
@@ -51,12 +52,18 @@ pub fn grabs(d: &Divider, p: Point) -> bool {
 pub struct Dividers {
     pub dividers: Vec<Divider>,
     pub dragging: Option<Dir>,
+    /// El marco entre la terminal y la página (`App::divisor_de_la_pagina`): se toma como un divisor, y no lleva línea.
+    pub pagina: Option<Rect>,
     pub scale: f32,
 }
 
 impl Dividers {
     fn at(&self, p: Point) -> Option<&Divider> {
         self.dividers.iter().find(|d| grabs(d, p))
+    }
+
+    fn en_la_pagina(&self, p: Point) -> bool {
+        self.pagina.is_some_and(|r| contains(&r, p))
     }
 }
 
@@ -72,8 +79,9 @@ impl canvas::Program<Message> for Dividers {
     ) -> Option<canvas::Action<Message>> {
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                self.at(cursor.position_in(bounds)?)?;
-                Some(canvas::Action::capture())
+                let p = cursor.position_in(bounds)?;
+                let toma = self.at(p).is_some() || self.en_la_pagina(p);
+                toma.then(canvas::Action::capture)
             }
             _ => None,
         }
@@ -105,10 +113,9 @@ impl canvas::Program<Message> for Dividers {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         let dir = self.dragging.or_else(|| {
-            cursor
-                .position_in(bounds)
-                .and_then(|p| self.at(p))
-                .map(|d| d.dir)
+            let p = cursor.position_in(bounds)?;
+            let de_la_pagina = self.en_la_pagina(p).then_some(Dir::Right);
+            self.at(p).map(|d| d.dir).or(de_la_pagina)
         });
         match dir {
             Some(Dir::Right) => mouse::Interaction::ResizingHorizontally,

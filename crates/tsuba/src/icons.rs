@@ -66,6 +66,7 @@ static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
         ("x-circle", include_str!("../assets/icons/x-circle.svg")),
         ("copy", include_str!("../assets/icons/copy.svg")),
         ("plus", include_str!("../assets/icons/plus.svg")),
+        ("browser", include_str!("../assets/icons/browser.svg")),
         ("arrow-left", include_str!("../assets/icons/arrow-left.svg")),
         (
             "arrow-right",
@@ -415,8 +416,12 @@ mod tests {
 
     /// Los doce íconos del boceto `proyectos-github-sesiones.html` y los cinco nuevos de `barra-panel-markdown.html`
     /// (sus `<symbol>`), tal cual, y `x-circle`.
-    const MOCK: [(&str, &str); 21] = [
-        // Los tres de la barra de una página, de la misma colección (Phosphor).
+    const MOCK: [(&str, &str); 22] = [
+        // Los de la página de una pestaña, de la misma colección (Phosphor).
+        (
+            "browser",
+            "M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,16V88H40V56Zm0,144H40V104H216v96Z",
+        ),
         (
             "arrow-left",
             "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
@@ -549,7 +554,7 @@ mod tests {
 
     #[test]
     fn the_vendored_icons_are_the_mock_ones() {
-        assert_eq!(ICONS.len(), 19);
+        assert_eq!(ICONS.len(), 20);
         for &(name, _) in ICONS.iter() {
             let svg = ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
             let mock = MOCK

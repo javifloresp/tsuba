@@ -185,15 +185,61 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("zoom", "Zoom", "Zoom"),
     ("cerrar", "Cerrar", "Close"),
     ("nombrar-la-pestana", "Nombrar la pestaña", "Rename the tab"),
-    // La página de una pestaña (`pagina.rs`).
-    ("pagina", "Página", "Page"),
-    ("pagina-direccion", "Dirección o archivo", "Address or file"),
+    // El explorador (`pagina.rs`).
+    ("pagina", "Explorador", "Browser"),
     (
-        "pagina-vacia",
-        "Escribe una dirección o abre un archivo.",
-        "Type an address or open a file.",
+        "pagina-direccion",
+        "Escribe una dirección",
+        "Type an address",
     ),
-    ("pagina-elegir", "Elegir archivo…", "Choose File…"),
+    ("pagina-nada", "Nada abierto.", "Nothing open."),
+    ("pagina-desde", "Desde la terminal", "From the terminal"),
+    ("pagina-clic", "⌘ + clic", "⌘ + click"),
+    ("pagina-una", "Una dirección", "An address"),
+    ("pagina-arriba", "arriba, y Enter", "above, then Enter"),
+    ("pagina-elegir", "Elegir archivo…", "Choose file…"),
+    ("pagina-no-contesta", "No contesta.", "No answer."),
+    ("pagina-sitio", "Sitio", "Site"),
+    ("pagina-motivo", "Motivo", "Reason"),
+    ("pagina-reintentar", "Reintentar", "Try again"),
+    // Los motivos (`pagina::Motivo`).
+    (
+        "pagina-nadie-escucha",
+        "nadie escucha ahí",
+        "nothing is listening there",
+    ),
+    (
+        "pagina-sin-sitio",
+        "ese sitio no existe",
+        "that site does not exist",
+    ),
+    ("pagina-sin-internet", "no hay internet", "you are offline"),
+    ("pagina-tardo", "tardó demasiado", "it took too long"),
+    (
+        "pagina-se-corto",
+        "se cortó la conexión",
+        "the connection dropped",
+    ),
+    (
+        "pagina-insegura",
+        "su conexión no es segura",
+        "its connection is not secure",
+    ),
+    (
+        "pagina-sin-archivo",
+        "el archivo ya no está",
+        "the file is gone",
+    ),
+    (
+        "pagina-se-cerro",
+        "la página se cerró sola",
+        "the page closed on its own",
+    ),
+    (
+        "pagina-no-se-pudo",
+        "no se pudo abrir",
+        "it could not be opened",
+    ),
     (
         "pagina-no-es",
         "eso no es una dirección ni un archivo",
@@ -203,11 +249,6 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "pagina-no-existe",
         "no encontré ese archivo",
         "that file was not found",
-    ),
-    (
-        "pagina-se-cayo",
-        "La página dejó de responder. Recárgala para volver a abrirla.",
-        "The page stopped responding. Reload to open it again.",
     ),
     (
         "tambien-dividen",
