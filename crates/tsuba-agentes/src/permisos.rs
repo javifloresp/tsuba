@@ -38,10 +38,9 @@
 //! Claude Code. Nada de esto se registra.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -51,6 +50,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+pub use tsuba_plugin::socket::bind;
+use tsuba_plugin::socket::read_line;
 use tsuba_plugin::{PaneRef, Row, RunState, ToPlugin};
 
 use crate::estado::Waiting;
@@ -324,32 +325,6 @@ fn connect(sock: &Path, within: Duration) -> Option<UnixStream> {
     rx.recv_timeout(within).ok()?.ok()
 }
 
-/// Una línea, sin el fin de línea, antes de `deadline`. Más de `max` bytes, el fin de la conexión o el tiempo: `None`.
-fn read_line(stream: &mut UnixStream, max: usize, deadline: Instant) -> Option<Vec<u8>> {
-    let mut line = Vec::new();
-    let mut buf = [0u8; 1024];
-    loop {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())?;
-        stream.set_read_timeout(Some(left)).ok()?;
-        let n = match stream.read(&mut buf) {
-            Ok(0) => return None,
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        };
-        line.extend_from_slice(&buf[..n]);
-        if let Some(end) = line.iter().position(|&b| b == b'\n') {
-            line.truncate(end);
-            return (end <= max).then_some(line);
-        }
-        if line.len() > max {
-            return None;
-        }
-    }
-}
-
 /// Si el texto de un `settings.json` tiene el hook de Raccoon en `PermissionRequest`.
 pub fn raccoon_asks(settings: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(settings) else {
@@ -414,32 +389,6 @@ pub enum Event {
     },
     /// El hook de esa pregunta se fue (o el plugin cerró su conexión).
     Gone(u64),
-}
-
-/// El socket del plugin: quita uno viejo (de un arranque anterior) y escucha, solo para el dueño (0600). Si alguien
-/// contesta en él (el plugin de otra app abierta), no se toca: `AddrInUse`, y este plugin no escucha. Sus preguntas
-/// van al primero, que no conoce sus paneles y las deja pasar a la terminal.
-pub fn bind(sock: &Path) -> io::Result<UnixListener> {
-    if let Some(dir) = sock.parent() {
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    }
-    match fs::symlink_metadata(sock) {
-        Ok(m) if m.file_type().is_socket() => {
-            if UnixStream::connect(sock).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "otro plugin ya escucha ahí",
-                ));
-            }
-            fs::remove_file(sock)?;
-        }
-        Ok(_) => return Err(io::Error::other("existe y no es un socket")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let listener = UnixListener::bind(sock)?;
-    fs::set_permissions(sock, Permissions::from_mode(0o600))?;
-    Ok(listener)
 }
 
 /// Atiende el socket para siempre: cada conexión en su hilo. `settings` es el `settings.json` de Claude Code (Raccoon).
@@ -1541,6 +1490,8 @@ mod tests {
         let sock = tmp.join(SOCK);
         drop(bind(&sock).unwrap());
         let _listener = rebind(&sock);
+        use std::os::unix::fs::PermissionsExt;
+
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&sock), 0o600);
         assert_eq!(mode(sock.parent().unwrap()), 0o700);

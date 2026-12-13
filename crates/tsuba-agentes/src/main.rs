@@ -9,6 +9,7 @@
 //! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
 //! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
 //! varios y a quién le pasa el mando (mando.rs).
+//! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 
 mod ajustes;
@@ -24,6 +25,7 @@ mod idioma;
 mod instalar;
 mod lineas;
 mod mando;
+mod pagina;
 mod panel;
 mod permisos;
 mod taisho;
@@ -55,12 +57,13 @@ use crate::permisos::{Asks, Concedidas};
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | taisho --mando <id> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
+  pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
   instalar: envuelve la línea de estado y agrega el hook de permisos en settings.json; muestra el cambio y pregunta
   desinstalar: devuelve la línea de estado y quita el hook; muestra el cambio y pregunta";
 
@@ -72,6 +75,7 @@ fn main() {
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
+        Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
         Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
         Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
         Some(_) => {
@@ -221,6 +225,18 @@ fn taisho(args: impl Iterator<Item = OsString>) -> i32 {
         }
         Err(err) => falla(err),
     }
+}
+
+/// `tsuba-agentes pagina`: lo que un agente abre y ve en el explorador de su pestaña (pagina.rs).
+fn pagina(args: impl Iterator<Item = OsString>) -> i32 {
+    let args: Vec<OsString> = args.collect();
+    pagina::pagina(
+        &args,
+        env::var("TSUBA_PANE").ok(),
+        &pane_state_dir(),
+        &env::current_dir().unwrap_or_default(),
+        pagina::textos(|v| env::var(v).ok()),
+    )
 }
 
 /// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»

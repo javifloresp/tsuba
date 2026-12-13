@@ -8,6 +8,7 @@
 //! Lo que una página no puede: abrir un archivo de la Mac desde la web, salir de su carpeta si es un archivo
 //! (`destino::lectura`), ni pedirle al sistema otro esquema que `http` y `https` (`destino::permite`).
 
+mod agente;
 mod destino;
 #[cfg(all(target_os = "macos", not(test)))]
 mod nativa;
@@ -21,7 +22,7 @@ mod nativa;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use iced::advanced::widget::operation::{Focusable, Operation};
 use iced::advanced::widget::{Id, operate};
@@ -44,7 +45,7 @@ use crate::dossier::{
     VALOR, VALOR_H, con_halo_fuerte, cortados, enmascarado, fila, lamina_de, linea, raya, rotulo,
 };
 use crate::frame::{Lado, TERMINAL_RADIUS, contains, paneles};
-use crate::grabados::Grabado;
+use crate::grabados::{Grabado, TODOS};
 use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
@@ -56,8 +57,9 @@ use crate::paths::Target;
 use crate::plugins::web_url;
 use crate::rail::hint;
 use crate::salir::act;
+pub use agente::{Contesta, pedidos};
 pub use destino::Suceso;
-use destino::{Destino, Edicion, Estado, Falla, Motivo, de_archivo};
+use destino::{Destino, Edicion, Estado, Falla, Motivo, Visto, de_archivo};
 use nativa::{Tapa, Web};
 
 /// Alto de la barra, el lado de sus botones y el de sus íconos.
@@ -97,8 +99,10 @@ const TITULO_GAP: f32 = 26.0;
 const DATO_W: f32 = 360.0;
 const DATO_GAP: f32 = 7.0;
 const ACCION_TOP: f32 = 22.0;
-/// Su grabado: el alto, lo que se sale a la derecha y abajo, y su opacidad.
+/// Su grabado: lo menos que mide de alto, la parte del panel que ocupa si cabe (el alto, y a lo más el ancho), lo que se
+/// sale a la derecha y abajo, y su opacidad.
 const ARTE_H: f32 = 330.0;
+const ARTE_PARTE: (f32, f32) = (0.66, 0.8);
 const ARTE_FUERA: (f32, f32) = (24.0, 10.0);
 const ARTE_ALPHA: f32 = 0.34;
 
@@ -152,6 +156,12 @@ pub enum Aviso {
     /// Toca mirar si cambió la carpeta, y lo que se encontró.
     Revisar,
     Huella(u64, u64),
+    /// De un agente (`agente.rs`): lo que pide; lo que abre, ya buscado; que ya se esperó bastante a que cargue; y lo que
+    /// enseñó la página, con la vuelta en que se le preguntó y dónde estaba.
+    Pedido(tsuba_plugin::pagina::Pedido, Contesta),
+    AgenteAbre(u64, Result<Destino, &'static str>, Contesta),
+    AgenteVence(u64, Contesta),
+    AgenteVe(u64, u32, Option<(String, Visto)>, Contesta),
 }
 
 /// La página de una pestaña.
@@ -175,6 +185,11 @@ pub struct Pagina {
     mirando: bool,
     /// Se abrió algo desde su dirección: en cuanto esté, el foco es suyo.
     espera_foco: bool,
+    /// Si lo último que se abrió lo abrió un agente, y los que esperan a que cargue.
+    de_un_agente: bool,
+    esperan: Vec<Contesta>,
+    /// Cuántas páginas nuevas van en esta pestaña: lo que se le preguntó a una no es de la siguiente.
+    vuelta: u32,
 }
 
 /// Las páginas y lo que solo hay de una a la vez.
@@ -198,6 +213,9 @@ pub struct Paginas {
     con_panel: bool,
     /// La pestaña cuya página se veía.
     vista: Option<u64>,
+    /// El busto de la hoja sin nada abierto, por su lugar en `grabados::TODOS`: otro cada vez que sale. `None` hasta la
+    /// primera, que empieza en uno cualquiera.
+    busto: Option<usize>,
     /// Cuánto se ve que las teclas van a la página, de 0 a 1 (`App::pagina_encendida`).
     luz: Animation<f32>,
 }
@@ -214,6 +232,7 @@ impl Default for Paginas {
             pedian: false,
             con_panel: false,
             vista: None,
+            busto: None,
             luz: luz(0.0),
         }
     }
@@ -408,12 +427,27 @@ impl App {
 
     /// Lo que mide el panel de la página, si se ve.
     fn pagina_ancho(&self) -> Option<f32> {
-        let p = self.pagina().filter(|p| !p.escondida)?;
+        self.ancho_de(self.pagina().filter(|p| !p.escondida)?)
+    }
+
+    /// Lo que mide, o mediría, el panel de `p`; `None` si no cabe en la ventana.
+    fn ancho_de(&self, p: &Pagina) -> Option<f32> {
         let w = self.window.width;
         let max = w - 2.0 * PANEL_GAP - RAIL - 2.0 * INSET - MINIMO_TERMINAL;
         let pide = p.ancho.unwrap_or(w * PARTE - PANEL_GAP);
         let px = |v: f32| (v * self.metrics.scale).round() / self.metrics.scale;
         (max >= MINIMO).then(|| px(pide.clamp(MINIMO, max)))
+    }
+
+    /// El panel de la página de `serie`, se vea o no. Si no cabe, con lo menos que mide.
+    fn rect_de(&self, serie: u64) -> Rect {
+        let ancho = self
+            .paginas
+            .todas
+            .get(&serie)
+            .and_then(|p| self.ancho_de(p));
+        let (terminal, pagina) = paneles(self.window, Some(ancho.unwrap_or(MINIMO)));
+        pagina.unwrap_or(terminal)
     }
 
     /// El panel de la página, con su barra, en px lógicos de la ventana; `None` si no se ve.
@@ -672,17 +706,22 @@ impl App {
         }))
     }
 
-    /// Abre `destino` en la página de la pestaña `serie`, que nace si no la tiene.
+    /// La persona abre `destino` en la página de la pestaña `serie`, que nace si no la tiene.
     fn abrir_en_pagina(&mut self, serie: u64, destino: Destino) {
         if !self.tabs.iter().any(|t| t.serie == serie) {
             return;
         }
+        self.ya_no_carga(serie);
         let p = self.paginas.todas.entry(serie).or_default();
         p.escondida = false;
+        p.de_un_agente = false;
         p.escrito = None;
         p.huella = None;
         self.sync();
-        self.cargar(serie, destino);
+        self.cargar(serie, destino.clone());
+        if let Some(web) = self.paginas.todas.get(&serie).and_then(|p| p.web.as_ref()) {
+            web.permiso().la_abre_la_persona(&destino);
+        }
         let espera = self.paginas.todas.get_mut(&serie);
         if espera.is_some_and(|p| std::mem::take(&mut p.espera_foco)) {
             self.darle_el_foco(serie);
@@ -691,13 +730,14 @@ impl App {
 
     /// Carga `destino` en la página de `serie`, sin tocar lo que se escribe en su dirección.
     fn cargar(&mut self, serie: u64, destino: Destino) {
-        let rect = self.pagina_rect().unwrap_or(self.body());
+        // La de su pestaña, aunque no sea la que se ve: si no, se acomodaría a otro ancho y al mostrarla saltaría.
+        let rect = self.rect_de(serie);
         let Some(p) = self.paginas.todas.get_mut(&serie) else {
             return;
         };
         p.fallo = None;
         if p.web.is_none() {
-            p.web = Web::nueva(serie, contenido(rect));
+            p.nace(Web::nueva(serie, contenido(rect)));
         }
         if let Some(web) = &p.web {
             web.abre(&destino);
@@ -776,6 +816,14 @@ impl App {
             }
             Aviso::Cerrar => self.cerrar_pagina(),
             Aviso::Revisar => return self.revisar_carpeta(),
+            Aviso::Pedido(pedido, contesta) => return self.pedido(pedido, contesta),
+            Aviso::AgenteAbre(serie, destino, contesta) => {
+                return self.agente_abre(serie, destino, contesta);
+            }
+            Aviso::AgenteVence(serie, contesta) => self.agente_vence(serie, &contesta),
+            Aviso::AgenteVe(serie, vuelta, visto, contesta) => {
+                return self.agente_ve(serie, vuelta, visto, contesta);
+            }
             Aviso::Huella(serie, nueva) => {
                 if let Some(p) = self.paginas.todas.get_mut(&serie) {
                     p.mirando = false;
@@ -905,12 +953,27 @@ impl App {
                     return operate(SueltaLaDireccion);
                 }
             }
-            Suceso::Navega => {
+            Suceso::Navega { pedida } => {
                 p.fallo = None;
                 p.lee_el_estado();
+                // La persona, o la página por su cuenta, se fue a otro lado: lo que esperaba el agente ya no llega.
+                if !pedida {
+                    self.ya_no_carga(serie);
+                }
+            }
+            Suceso::Llega => {
+                p.fallo = None;
+                p.lee_el_estado();
+                p.reconoce_donde_esta();
             }
             Suceso::Cambio => p.lee_el_estado(),
-            Suceso::Fallo(mut falla) => {
+            Suceso::Termina { pedida } => {
+                p.lee_el_estado();
+                if pedida {
+                    self.contestar_carga(serie);
+                }
+            }
+            Suceso::Fallo { mut falla, pedida } => {
                 // Se cerró sola: es la que se veía.
                 if falla.url.is_empty() && falla.motivo == Motivo::SeCerro {
                     falla.url.clone_from(&p.estado.url);
@@ -918,6 +981,9 @@ impl App {
                 }
                 p.fallo = Some(falla);
                 p.lee_el_estado();
+                if pedida {
+                    self.contestar_carga(serie);
+                }
             }
         }
         Task::none()
@@ -967,6 +1033,14 @@ impl App {
         let vista = activa.filter(|_| rect.is_some());
         let antes = std::mem::replace(&mut self.paginas.vista, vista);
         let otra = antes != vista;
+        if otra && vista.is_some() && self.pagina().is_some_and(|p| p.web.is_none()) {
+            let hora = self.hora.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let busto = self
+                .paginas
+                .busto
+                .map_or(hora.as_secs() as usize, |n| n + 1);
+            self.paginas.busto = Some(busto % TODOS.len());
+        }
         let mut suelta = Task::none();
         // La dirección que se escribía era de la página que se veía, y no de la de ahora.
         if self.paginas.campo && (vista.is_none() || (otra && antes.is_some())) {
@@ -1138,7 +1212,7 @@ impl App {
         } else {
             look::apagado()
         };
-        let boton = button(container(icon("browser", ABRIR_ICONO, color)).center(Fill))
+        let boton = button(container(icon("globe", ABRIR_ICONO, color)).center(Fill))
             .width(ABRIR.width)
             .height(ABRIR.height)
             .padding(0)
@@ -1266,12 +1340,12 @@ impl App {
         row![letra(nombre, tinta), letra(ruta, look::apagado())].into()
     }
 
-    /// Sin nada abierto: el filósofo, y las maneras de abrir algo.
+    /// Sin nada abierto: un busto de la colección, y las maneras de abrir algo.
     fn nada_abierto(&self, at: Rect) -> Element<'_, Message> {
         let t = |clave| t(self.lang, clave);
         self.hoja(
             at,
-            Grabado::Estoico,
+            TODOS[self.paginas.busto.unwrap_or_default()],
             t("pagina-nada"),
             [
                 (t("pagina-desde"), t("pagina-clic").to_owned()),
@@ -1347,11 +1421,10 @@ impl App {
             act(None, accion, true, Message::Pagina(aviso), 1.0),
         ]
         .padding(Padding::from([HOJA_TOP, HOJA_X]));
-        let (iw, ih) = grabado.tamano();
-        let w = ARTE_H * iw / ih;
+        let Size { width, height } = arte_de_hoja(grabado, at);
         let lugar = Rectangle::new(
-            Point::new(at.w + ARTE_FUERA.0 - w, at.h + ARTE_FUERA.1 - ARTE_H),
-            Size::new(w, ARTE_H),
+            Point::new(at.w + ARTE_FUERA.0 - width, at.h + ARTE_FUERA.1 - height),
+            Size::new(width, height),
         );
         let arte = lamina_de(enmascarado(grabado, look::tinta()), lugar, ARTE_ALPHA);
         container(stack![space().width(Fill).height(Fill), arte, letras])
@@ -1383,12 +1456,18 @@ impl Pagina {
         falla.is_some_and(|f| f.motivo != Motivo::SeCerro) && !self.estado.url.is_empty()
     }
 
-    /// Quita la hoja de lo que falló. Si lo que falló lo había abierto la app, lo abierto vuelve a ser lo de antes.
+    /// Quita la hoja de lo que falló.
     fn vuelve_a_la_de_abajo(&mut self) {
         self.fallo = None;
+        self.reconoce_donde_esta();
+    }
+
+    /// Si está en lo de antes y no en lo último que abrió la app, como al volver con Atrás, lo abierto es eso; y lo último
+    /// queda de antes, para Adelante.
+    fn reconoce_donde_esta(&mut self) {
         let es_de = |d: &Option<Destino>| d.as_ref().is_some_and(|d| self.estado.es_de(d));
         if !es_de(&self.destino) && es_de(&self.anterior) {
-            self.destino = self.anterior.take();
+            std::mem::swap(&mut self.destino, &mut self.anterior);
         }
     }
 
@@ -1467,6 +1546,14 @@ impl Pagina {
             (url, None) => url.to_owned(),
         }
     }
+}
+
+/// Lo que mide el grabado de una hoja en `at`: crece con ella.
+fn arte_de_hoja(grabado: Grabado, at: Rect) -> Size {
+    let (iw, ih) = grabado.tamano();
+    let h = (at.h * ARTE_PARTE.0).min(at.w * ARTE_PARTE.1 * ih / iw);
+    let h = h.max(ARTE_H);
+    Size::new(h * iw / ih, h)
 }
 
 /// El color a `parte` del camino de `a` a `b`.

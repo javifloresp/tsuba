@@ -4,6 +4,9 @@
 //! Los nombres en JSON van en `snake_case`: los tipos de mensaje (`"t"`), `RunState`, `BlockedKind`, `Anchor`,
 //! `Tone`, `Slot`, `Load` y `Block`.
 
+pub mod pagina;
+pub mod socket;
+
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;

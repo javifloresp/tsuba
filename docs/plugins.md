@@ -61,7 +61,7 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide`, `avance` y `taisho` la usan si es una ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `avance`, `taisho` y `pagina` la usan si es una ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
@@ -766,3 +766,60 @@ FIN
   plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
   que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
   dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
+
+**Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
+`skills/tsuba-pagina` le dice cuándo usarlo. No da clics ni escribe en la página.
+
+```sh
+tsuba-agentes pagina bocetos/caja.html      # o https://…, o localhost:3000
+tsuba-agentes pagina captura --a caja.png   # sin --a, imprime la ruta de la que guardó la app
+tsuba-agentes pagina texto
+tsuba-agentes pagina consola
+```
+
+- **No pasa por el plugin:** le habla a la app por `<carpeta de estado>/pagina.sock`, con permisos 0600 y la carpeta en 0700.
+  Así, ningún plugin puede pedir lo que hay en una página. Va un pedido por conexión, en una línea JSON, y una respuesta
+  (`tsuba_plugin::pagina`). Siempre contesta, a lo más en 10 s.
+- **En qué pestaña:** la del panel que dice `TSUBA_PANE`. Es una variable: evita errores, no es un muro. Lo que cuida a la
+  persona es lo que sigue, que no depende de ella.
+- **Qué abre:** una página, desde la carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta
+  Mac (`localhost:3000`) van sin esquema. Ningún otro archivo, ni `javascript:`, `data:`, `file:` u otras apps. Una página
+  es un archivo cuyo nombre termina en `.html` o `.htm`, mirado una sola vez: si es un enlace simbólico, el del archivo al
+  que lleva, que se abre sin seguir otro enlace; y con un solo nombre en el disco, porque un enlace duro puede llamarse como
+  quiera. Solo se mira el nombre, no lo que dice. Hasta ahí llega:
+  - Un boceto suelto (el que está en la carpeta de la casa, que la página no puede leer) lo lee la app del mismo archivo
+    que revisó.
+  - Uno con carpeta lo vuelve a leer WebKit por su ruta, y la página lee su carpeta entera: lo que cargue de ahí no se
+    revisa. Un enlace duro ahí dentro a un archivo de fuera se puede ver, y cambiar el archivo justo después de revisarlo
+    tampoco se impide: un boceto con carpeta es tan seguro como lo que hay en ella.
+- **No interrumpe:** no cambia de pestaña, y la página no le quita las teclas a la terminal: ni al abrirse ni con
+  `autofocus` o `focus()`. Solo las toma con un clic de la persona en ella, o si Tsuba se las da. Si la persona tiene el
+  foco en esa página, escribe en su dirección o lee en ella un sitio que abrió ella, contesta que está ocupada y no abre
+  nada nuevo; tener el foco no impide `captura`, `texto` ni `consola`. Si la escondió con ⌘⇧B, solo algo distinto la trae
+  de vuelta.
+- **Qué puede ver:** lo que abrió un agente en esa pestaña (el mismo sitio, o aquel al que llevó esa carga, si fue ella la
+  que llegó) y lo de esta Mac: archivos y `localhost`, que siempre cuenta como de aquí, aunque la persona haya entrado ahí
+  a algo. Deja de ver la página entera, también lo de esta Mac, en cuanto la persona:
+  - llega en ella a un sitio que no abrió el agente, por un enlace o porque la página fue sola;
+  - abre desde la dirección o con ⌘+clic cualquier sitio de fuera de esta Mac, aunque sea uno que abrió el agente (un
+    archivo que elige, no);
+  - escribe, pega o suelta algo en un sitio de fuera, aunque sea en un marco. Lo nota la vista de la página, no solo los
+    guiones de cada marco: cuenta también en un marco sin guiones (`sandbox` sin `allow-scripts`). Un marco `about:blank`
+    cuenta como el sitio que lo creó, y en una página de esta Mac, un marco de otro origen sin guiones cuenta como de
+    fuera. Recorrerla (flechas, avance de página, inicio y fin, Tab, Esc) y los atajos con ⌘ no son escribir; borrar,
+    también con ⌘, sí. Una tecla de función en un campo cuenta como escribir.
+
+  Un clic dentro del mismo sitio no cambia de dueño. Lo que no se nota: entrar a una cuenta sin teclear ni ir a otro sitio
+  (un código QR, una llave de acceso) en un sitio que abrió el agente; y, en una página de esta Mac, escribir en un marco
+  sin guiones que está dentro de un marco de otro sitio, o en uno de otro sitio que se quedó sin guiones sin decirlo en su
+  atributo (porque se lo pide su servidor, o porque la página se lo quitó después de cargarlo). Las páginas de esta Mac
+  las hace el agente y no llevan cookies de nadie. Para volver a ver algo, hay que abrirlo otra vez:
+  nace una página nueva.
+- **Sin cookies de nadie:** un sitio de fuera siempre se abre en una página nueva, con la memoria vacía.
+- **Las capturas** quedan en `<carpeta de estado>/paginas/`, solo para su dueño; se guardan las últimas 20. La copia de `--a`
+  la hace el comando, con sus permisos.
+- **La consola** va desde la primera línea de la página y se vacía al navegar, también al volver con Atrás a una página que
+  guardó la caché: hasta 1 000 líneas y 200 errores del marco principal, de hasta 2 000 caracteres cada una. Lo que escribe
+  se convierte sin llamar a su `toJSON` ni a sus getters, hasta 3 niveles y 50 llaves; pasado el tope de líneas, ya no se
+  mira. Una página solo lo notaría leyendo `console.log.toString()` o escribiendo un `Proxy`, que nota que se le mira.
+- **En Linux** no hay explorador: abre el navegador del sistema, y lo demás dice que ahí no se puede.

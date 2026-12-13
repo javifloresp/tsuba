@@ -106,14 +106,23 @@ const TILE_LABEL_H: f32 = 24.0;
 const TILE_H: f32 = TILE + 2.0 + 1.0 + TILE_LABEL_H;
 const COLS: usize = 4;
 const TILE_GAP: f32 = 10.0;
-/// Las filas del grabado: su rótulo, y «Automático» y las trece miniaturas, cada una de `THUMB` con su borde de 1 px.
-/// En una sola fila no caben: «Automático» y las `PRIMERA` primeras van arriba y las demás debajo, a `THUMB_GAP`.
+/// Las filas del grabado: su rótulo, y «Automático» y las quince miniaturas, cada una de `THUMB` con su borde de 1 px.
+/// Eran 56 px con doce; con quince, para que quepan en dos filas, son 48.
+/// En una sola fila no caben: «Automático» y las `PRIMERA` primeras van arriba y las demás debajo, de a `POR_FILA`, a
+/// `THUMB_GAP`.
 /// «Automático» lleva su rótulo con `AUTO_PAD` a cada lado.
-const THUMB: f32 = 56.0;
+const THUMB: f32 = 48.0;
 const THUMB_GAP: f32 = 8.0;
 const AUTO_PAD: f32 = 12.0;
-const PRIMERA: usize = 5;
-const GRABADO_H: f32 = LABEL_H + FIELD_GAP + 2.0 * (THUMB + 2.0) + THUMB_GAP;
+const PRIMERA: usize = 7;
+const POR_FILA: usize = 9;
+const FILAS: usize = 1 + (TODOS.len() - PRIMERA).div_ceil(POR_FILA);
+/// Lo que mide en el boceto, con dos filas de miniaturas de 56, y lo que sobra con las de ahora, que va arriba: así la
+/// hoja mide lo mismo y las miniaturas siguen al fondo.
+const GRABADO_H: f32 = LABEL_H + FIELD_GAP + 2.0 * (56.0 + 2.0) + THUMB_GAP;
+const SOBRA: f32 =
+    2.0 * (56.0 + 2.0) + THUMB_GAP - FILAS as f32 * (THUMB + 2.0) - (FILAS - 1) as f32 * THUMB_GAP;
+const _: () = assert!(SOBRA >= 0.0);
 /// El lugar donde se suelta una imagen.
 const DROP_H: f32 = 180.0;
 const BUTTON_GAP: f32 = 10.0;
@@ -854,7 +863,7 @@ fn auto_w() -> f32 {
     (AUTOMATICO.chars().count() as f32 * advance + 2.0 * AUTO_PAD + 2.0).ceil()
 }
 
-/// Las filas del grabado del panel del proyecto: su rótulo y, debajo, «Automático» y las trece miniaturas en dos filas;
+/// Las filas del grabado del panel del proyecto: su rótulo y, debajo, «Automático» y las quince miniaturas en dos filas;
 /// la elegida con el borde marcado (`look::linea_fuerte`) y las demás con el suave.
 fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
     let marco = |on: bool| {
@@ -899,8 +908,7 @@ fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
     .height(THUMB + 2.0)
     .align_y(Center)
     .style(move |_| container::Style::default().border(borde(auto_edge)));
-    let mut primera = row![elegir(auto, None)].spacing(THUMB_GAP);
-    let mut segunda = row![].spacing(THUMB_GAP);
+    let mut filas = vec![row![elegir(auto, None)].spacing(THUMB_GAP)];
     for (i, g) in TODOS.into_iter().enumerate() {
         let edge = marco(e.grabado == Some(g));
         let mini = container(
@@ -912,17 +920,20 @@ fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
         )
         .padding(1.0)
         .style(move |_| container::Style::default().border(borde(edge)));
-        if i < PRIMERA {
-            primera = primera.push(elegir(mini, Some(g)));
-        } else {
-            segunda = segunda.push(elegir(mini, Some(g)));
+        if i >= PRIMERA && (i - PRIMERA).is_multiple_of(POR_FILA) {
+            filas.push(row![].spacing(THUMB_GAP));
         }
+        let fila = filas.pop().expect("hay una");
+        filas.push(fila.push(elegir(mini, Some(g))));
     }
     column![
-        rotulo(GRABADO_LABEL, alpha),
-        column![primera, segunda].spacing(THUMB_GAP)
+        space().height(SOBRA),
+        column![
+            rotulo(GRABADO_LABEL, alpha),
+            column(filas.into_iter().map(Element::from)).spacing(THUMB_GAP)
+        ]
+        .spacing(FIELD_GAP)
     ]
-    .spacing(FIELD_GAP)
     .into()
 }
 
@@ -1085,7 +1096,7 @@ mod tests {
     }
 
     /// La esquina de arriba a la izquierda, con su borde, de cada miniatura del grabado, en el orden de `TODOS`:
-    /// las `PRIMERA` primeras a la derecha de «Automático», y las demás en la fila de abajo, desde su orilla.
+    /// las `PRIMERA` primeras a la derecha de «Automático», y las demás en las filas de abajo, desde su orilla.
     fn miniaturas(app: &App) -> Vec<(f32, f32)> {
         let ts = crate::panel_proyecto::tests::textos(app);
         let rotulo = crate::panel_proyecto::tests::donde(&ts, GRABADO_LABEL);
@@ -1097,7 +1108,8 @@ mod tests {
                 if i < PRIMERA {
                     (x0 + auto_w() + THUMB_GAP + i as f32 * paso, y0)
                 } else {
-                    (x0 + (i - PRIMERA) as f32 * paso, y0 + paso)
+                    let (fila, col) = ((i - PRIMERA) / POR_FILA, (i - PRIMERA) % POR_FILA);
+                    (x0 + col as f32 * paso, y0 + (1 + fila) as f32 * paso)
                 }
             })
             .collect()
@@ -1295,13 +1307,17 @@ mod tests {
             "algo se sale de la hoja"
         );
 
-        // El taisho, el último, queda bajo el pie: sin la rueda, un clic ahí no lo elige.
-        let (x, y) = *miniaturas(&app).last().expect("el taisho");
+        // La fila de abajo queda bajo el pie: sin la rueda, un clic en su primera miniatura no la elige. La primera, para no
+        // caer sobre los botones del pie.
+        let (x, y) = miniaturas(&app)[PRIMERA];
         let ultimo = Point::new(x + 1.0 + THUMB / 2.0, y + 1.0 + THUMB / 2.0);
-        assert!(ultimo.y > fondo_vista, "{ultimo:?} {fondo_vista}");
-        click_in(&mut app, ultimo, size);
+        // Su orilla de arriba, que todavía cae dentro de la hoja.
+        let bajo_el_pie = Point::new(ultimo.x, y + 1.0 + 4.0);
+        assert!(bajo_el_pie.y > fondo_vista, "{bajo_el_pie:?} {fondo_vista}");
+        assert!(bajo_el_pie.y < at.y + at.h, "{bajo_el_pie:?} {at:?}");
+        click_in(&mut app, bajo_el_pie, size);
         assert_eq!(edicion(&app).grabado, None);
-        // Con la rueda, lo de arriba baja hasta el fondo y el último queda a la vista: un clic lo elige.
+        // Con la rueda, lo de arriba baja hasta el fondo y la fila queda a la vista: un clic la elige.
         let corrido = ARRIBA_H - vista;
         let sobre = Point::new(at.x + at.w / 2.0, at.y + at.h / 2.0);
         let en_vista = Point::new(ultimo.x, ultimo.y - corrido);
@@ -1309,7 +1325,7 @@ mod tests {
         for m in rueda_y_clic(&mut app, size, sobre, -1e6, en_vista) {
             let _ = app.update(m);
         }
-        assert_eq!(edicion(&app).grabado, Some(Grabado::Taisho));
+        assert_eq!(edicion(&app).grabado, Some(TODOS[PRIMERA]));
         // «Guardar», con un clic de verdad, lo guarda.
         click_in(
             &mut app,
@@ -1319,8 +1335,8 @@ mod tests {
             ),
             size,
         );
-        assert_eq!(guardado(&app, &id).grabado, Some(Grabado::Taisho));
-        assert_eq!(app.proyectos.grabado(&id), Grabado::Taisho);
+        assert_eq!(guardado(&app, &id).grabado, Some(TODOS[PRIMERA]));
+        assert_eq!(app.proyectos.grabado(&id), TODOS[PRIMERA]);
     }
 
     /// El renglón `y` de la columna de la derecha de la hoja `at`, en `pixels` de una ventana de `ancho`.
@@ -1361,15 +1377,15 @@ mod tests {
         assert_eq!(fuera, 0, "px del último renglón que no son el fondo");
         let arriba = ultimo_i - DESVANECE as i32 - 6;
         assert!(con_tinta(&pixels, size.width, at, arriba..=arriba + 4));
-        // Corrida hasta el final, nada se funde: las miniaturas de abajo se ven en los dos últimos renglones, donde con la
-        // franja ya casi no quedaría nada.
+        // Corrida hasta el final, nada se funde: las miniaturas de abajo se ven en los cuatro últimos renglones (los dos
+        // de abajo son su borde y su margen), donde con la franja ya casi no quedaría nada.
         let sobre = Point::new(at.x + at.w / 2.0, at.y + at.h / 2.0);
         let al_final = pinta_tras_rueda(app.view(), size, sobre, -1e6);
         assert!(con_tinta(
             &al_final,
             size.width,
             at,
-            ultimo_i - 1..=ultimo_i
+            ultimo_i - 3..=ultimo_i
         ));
 
         // En la ventana de siempre la hoja cabe: tampoco se funde.
@@ -1382,7 +1398,7 @@ mod tests {
         let ultimo = (at.y + at.h - 1.0 - PIE_H - 1.0) as i32;
         let pixels = render(app.view(), crate::sheet_spec::tests::WINDOW);
         let ancho = crate::sheet_spec::tests::WINDOW.width;
-        assert!(con_tinta(&pixels, ancho, at, ultimo - 1..=ultimo));
+        assert!(con_tinta(&pixels, ancho, at, ultimo - 3..=ultimo));
     }
 
     #[test]

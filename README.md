@@ -88,8 +88,11 @@ cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
 To have an agent report where its plan stands, copy the skill:
 `mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. See [`docs/plugins.md`](docs/plugins.md),
 under «El avance de un plan» (in Spanish). To have one agent lead several plans and hand over to another when it runs low
-on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. If you already had `tsuba-agentes`
-in `~/.local/bin`, copy it again: the older one has no `taisho`.
+on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. And to have it show you a mockup in
+the browser and check it before telling you, `cp -R skills/tsuba-pagina ~/.claude/skills/`: it sees what it opened and
+what is on this Mac (files and `localhost`), and stops seeing a page once you type in a site from outside or go to
+another one. Signing in without typing (a QR code, a passkey) on a site it opened is not noticed. If you already had
+`tsuba-agentes` in `~/.local/bin`, copy it again: the older one has no `taisho` or `pagina`.
 
 ## // GitHub
 
@@ -149,7 +152,7 @@ The code's comments and the two guides in `docs/` are in Spanish.
 
 ## // Art and license
 
-The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and six from
+The code is [MIT](LICENSE). Seven engravings come from public domain works at the Metropolitan Museum of Art, and eight from
 our own images, generated with Gemini; [`FUENTES.md`](crates/tsuba/assets/arte/FUENTES.md) lists where each one comes from.
 The typefaces are Fraunces, Space Grotesk and Space Mono, under the OFL.
 

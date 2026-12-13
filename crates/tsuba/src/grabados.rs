@@ -1,4 +1,4 @@
-//! Los grabados del panel del proyecto (spec principal 6.6, «Qué grabado lleva cada proyecto»): trece grabados de línea,
+//! Los grabados del panel del proyecto (spec principal 6.6, «Qué grabado lleva cada proyecto»): quince grabados de línea,
 //! una sola tinta sobre transparente, que se pintan con la del tema (`Grabado::handle_en`). Están hechos con obras de
 //! dominio público del Met y con imágenes que Javier generó con Gemini (`assets/arte/FUENTES.md`). Cada proyecto lleva
 //! el que se eligió en «Nombre y cara» o, en «Automático», el de su nombre (`por_nombre`), siempre el mismo.
@@ -30,10 +30,12 @@ pub enum Grabado {
     Ronin,
     Kabuto,
     Taisho,
+    Cuernos,
+    Katana,
 }
 
-/// Los trece, en el orden en que se ven en «Nombre y cara».
-pub const TODOS: [Grabado; 13] = [
+/// Los quince, en el orden en que se ven en «Nombre y cara».
+pub const TODOS: [Grabado; 15] = [
     Grabado::Crisipo,
     Grabado::Seneca,
     Grabado::Quilon,
@@ -47,14 +49,16 @@ pub const TODOS: [Grabado; 13] = [
     Grabado::Ronin,
     Grabado::Kabuto,
     Grabado::Taisho,
+    Grabado::Cuernos,
+    Grabado::Katana,
 ];
 
-/// De cuántos elige `por_nombre`, los primeros. El taisho es el de su tablero y solo se elige a mano: con él, casi todos
-/// los proyectos en «Automático» cambiarían de grabado.
+/// De cuántos elige `por_nombre`, los primeros. Los que llegaron después se eligen a mano: con ellos, casi todos los
+/// proyectos en «Automático» cambiarían de grabado.
 const AUTOMATICOS: usize = 12;
 
 /// Los PNG, en el orden de `TODOS`.
-static PNGS: [&[u8]; 13] = [
+static PNGS: [&[u8]; 15] = [
     include_bytes!("../assets/arte/grabado-crisipo.png"),
     include_bytes!("../assets/arte/grabado-seneca.png"),
     include_bytes!("../assets/arte/grabado-quilon.png"),
@@ -68,6 +72,8 @@ static PNGS: [&[u8]; 13] = [
     include_bytes!("../assets/arte/grabado-ronin.png"),
     include_bytes!("../assets/arte/grabado-kabuto.png"),
     include_bytes!("../assets/arte/grabado-taisho.png"),
+    include_bytes!("../assets/arte/grabado-cuernos.png"),
+    include_bytes!("../assets/arte/grabado-katana.png"),
 ];
 
 /// La forma de cada uno: se decodifica una vez, la primera que se pide.
@@ -111,6 +117,8 @@ impl Grabado {
             Grabado::Ronin => 0.13,
             Grabado::Kabuto => 0.44,
             Grabado::Taisho => 0.47,
+            Grabado::Cuernos => 0.42,
+            Grabado::Katana => 0.25,
         }
     }
 
@@ -208,7 +216,9 @@ mod tests {
             .map(|n| por_nombre(&format!("proyecto-{n}")))
             .collect();
         assert!(vistos.len() >= 8, "{vistos:?}");
-        assert!(!vistos.contains(&Grabado::Taisho));
+        for g in [Grabado::Taisho, Grabado::Cuernos, Grabado::Katana] {
+            assert!(!vistos.contains(&g), "{g:?}");
+        }
     }
 
     #[test]

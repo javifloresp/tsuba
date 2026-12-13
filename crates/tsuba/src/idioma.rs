@@ -185,6 +185,117 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("zoom", "Zoom", "Zoom"),
     ("cerrar", "Cerrar", "Close"),
     ("nombrar-la-pestana", "Nombrar la pestaña", "Rename the tab"),
+    // Lo que se le contesta a un agente (`pagina/agente.rs`). «pagina», «captura», «texto» y «consola» son del comando.
+    (
+        "agente-abierta",
+        "La abrí en el explorador de tu pestaña. Revísala con «captura» antes de avisar.",
+        "Opened in your tab's browser. Check it with “captura” before saying it is ready.",
+    ),
+    (
+        "agente-sigue-cargando",
+        "La abrí, pero sigue cargando. Dale un momento antes de pedir «captura».",
+        "Opened, but it is still loading. Give it a moment before asking for “captura”.",
+    ),
+    (
+        "agente-escondida",
+        "La actualicé. La persona escondió el explorador y así se queda; no insistas.",
+        "Updated. The person hid the browser and it stays hidden; do not insist.",
+    ),
+    (
+        "agente-en-el-navegador",
+        "La abrí en el navegador del sistema.",
+        "Opened in the system browser.",
+    ),
+    (
+        "agente-en-linux",
+        "En Linux no hay explorador: «pagina» solo abre el navegador. No hay captura, texto ni consola.",
+        "There is no built-in browser on Linux: “pagina” only opens the system one. No captura, texto or consola.",
+    ),
+    (
+        "agente-sin-panel",
+        "No conozco ese panel: su pestaña se cerró, o es de otra Tsuba. Corre el comando en un panel abierto.",
+        "That pane is unknown: its tab was closed, or it belongs to another Tsuba. Run the command in an open pane.",
+    ),
+    (
+        "agente-ocupada",
+        "La persona está usando el explorador de esta pestaña, y no se lo cambio. No insistas: dale la ruta o la dirección para que la abra con ⌘+clic.",
+        "The person is using this tab's browser, so it was left alone. Do not insist: give them the path or address to open with ⌘+click.",
+    ),
+    (
+        "agente-de-la-persona",
+        "Esa página es de la persona y no la puedes ver. Para enseñar lo tuyo, vuelve a abrirlo con «pagina».",
+        "That page is the person's, and you cannot see it. To show yours, open it again with “pagina”.",
+    ),
+    (
+        "agente-nada-abierto",
+        "No hay nada abierto en esta pestaña. Abre algo primero: tsuba-agentes pagina <archivo o dirección>.",
+        "Nothing is open in this tab. Open something first: tsuba-agentes pagina <file or address>.",
+    ),
+    (
+        "agente-no-cargo",
+        "No cargó: {motivo}. Corrígelo y vuelve a abrirla.",
+        "It did not load: {motivo}. Fix it and open it again.",
+    ),
+    (
+        "agente-no-existe",
+        "No existe ese archivo. Una ruta relativa cuenta desde donde corres el comando; una dirección va entera, con https://.",
+        "That file does not exist. A relative path starts where you run the command; an address goes whole, with https://.",
+    ),
+    (
+        "agente-carpeta",
+        "Es una carpeta. Di qué archivo abrir.",
+        "That is a folder. Say which file to open.",
+    ),
+    (
+        "agente-solo-paginas",
+        "Solo abro páginas, archivos .html o .htm. Lo demás que uses (CSS, imágenes, JS), ponlo en su carpeta.",
+        "Only pages can be opened: .html or .htm files. Put whatever else it uses (CSS, images, JS) in its folder.",
+    ),
+    (
+        "agente-enlace-duro",
+        "Ese archivo tiene más de un nombre en el disco (un enlace duro), y no lo abro. Abre una copia.",
+        "That file has more than one name on disk (a hard link), so it was not opened. Open a copy.",
+    ),
+    (
+        "agente-esquema",
+        "Solo se abren archivos y direcciones http o https. Si es un archivo, da su ruta.",
+        "Only files and http or https addresses can be opened. If it is a file, give its path.",
+    ),
+    (
+        "agente-cambio",
+        "La página cambió mientras la veía. Vuelve a pedirlo.",
+        "The page changed while it was being read. Ask again.",
+    ),
+    (
+        "agente-no-se-ve",
+        "La página no contestó. Espera un momento y vuelve a pedirlo; si sigue igual, revisa «consola».",
+        "The page did not answer. Wait a moment and ask again; if it stays the same, check “consola”.",
+    ),
+    (
+        "agente-no-ha-llegado",
+        "La página todavía no carga. Espera un momento y vuelve a pedirlo.",
+        "The page has not loaded yet. Wait a moment and ask again.",
+    ),
+    (
+        "agente-no-se-guardo",
+        "No pude guardar la captura. Revisa el espacio en disco.",
+        "The capture could not be saved. Check the disk space.",
+    ),
+    (
+        "agente-no-contesta",
+        "Tsuba no contestó a tiempo. Vuelve a intentarlo.",
+        "Tsuba did not answer in time. Try again.",
+    ),
+    (
+        "agente-pedido-roto",
+        "El pedido llegó incompleto o es demasiado largo. Vuelve a intentarlo con una ruta más corta.",
+        "The request arrived incomplete or is too long. Try again with a shorter path.",
+    ),
+    (
+        "agente-otra-version",
+        "No entendí el pedido: el comando es de otra versión de Tsuba. Copia el de la app a ~/.local/bin.",
+        "The request was not understood: the command is from another version of Tsuba. Copy the app's one to ~/.local/bin.",
+    ),
     // El explorador (`pagina.rs`).
     ("pagina", "Explorador", "Browser"),
     (

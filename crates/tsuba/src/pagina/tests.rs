@@ -23,7 +23,7 @@ fn en_ventana(app: &mut App, size: Size) {
 }
 
 /// Dos pestañas en la Mac, la primera con una página.
-fn con_una() -> App {
+pub(super) fn con_una() -> App {
     let mut app = with_tabs(&["a", "b"], 0);
     app.os = Os::Mac;
     en_ventana(&mut app, VENTANA);
@@ -35,7 +35,7 @@ fn con_una() -> App {
     app
 }
 
-fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
+pub(super) fn tecla(app: &mut App, letra: &str, modifiers: Modifiers) -> Task<Message> {
     let key = Key::Character(letra.into());
     app.update(Message::Key(keyboard::Event::KeyPressed {
         modified_key: key.clone(),
@@ -52,11 +52,15 @@ const CMD: Modifiers = Modifiers::LOGO;
 const CMD_SHIFT: Modifiers = CMD.union(Modifiers::SHIFT);
 
 fn falla(motivo: Motivo, url: &str) -> Suceso {
-    Suceso::Fallo(Falla {
+    let falla = Falla {
         motivo,
         url: url.into(),
         archivo: url.strip_prefix("file://").map(Into::into),
-    })
+    };
+    Suceso::Fallo {
+        falla,
+        pedida: true,
+    }
 }
 
 /// Lo que cuenta la página de la pestaña activa.
@@ -65,7 +69,7 @@ fn cuenta(app: &mut App, suceso: Suceso) {
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, suceso)));
 }
 
-fn web(app: &App) -> &Web {
+pub(super) fn web(app: &App) -> &Web {
     app.pagina().unwrap().web.as_ref().unwrap()
 }
 
@@ -74,7 +78,7 @@ fn lee(app: &App, que: &str) -> bool {
 }
 
 /// Un clic en la página de la pestaña activa: el foco de la ventana es suyo, y lo avisa.
-fn clic_en_la_pagina(app: &mut App) {
+pub(super) fn clic_en_la_pagina(app: &mut App) {
     let serie = app.tabs[app.active].serie;
     FOCO.set(Some(serie));
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Foco(true))));
@@ -91,13 +95,14 @@ fn clic_en_la_terminal(app: &mut App) {
 }
 
 /// Los mensajes de `task`, corrida hasta el final.
-fn corre(task: Task<Message>) -> Vec<Message> {
+pub(super) fn corre(task: Task<Message>) -> Vec<Message> {
     use iced::futures::StreamExt;
 
     let Some(mut pasos) = task::into_stream(task) else {
         return Vec::new();
     };
     let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .unwrap();
     tokio.block_on(async {
@@ -1179,7 +1184,7 @@ fn reloading_by_itself_keeps_what_was_being_typed() {
 fn a_broken_link_names_what_broke_and_retries_it() {
     let mut app = con_una();
     web(&app).va_a("http://localhost:3000/");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     // Un enlace a otro sitio, caído: la página de antes sigue debajo.
     cuenta(
         &mut app,
@@ -1196,7 +1201,7 @@ fn a_broken_link_names_what_broke_and_retries_it() {
 
     // Se cayó la página: es ella, y no lo último que abrió la app.
     web(&app).va_a("https://y.dev/b");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(&mut app, falla(Motivo::SeCerro, ""));
     assert!(lee(&app, "y.dev") && lee(&app, "la página se cerró sola"));
     let _ = app.update(Message::Pagina(Aviso::Recargar));
@@ -1212,7 +1217,7 @@ fn a_link_out_of_the_sketch_folder_blames_nobody() {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(&mut app, falla(Motivo::Fuera, ""));
     for que in [
         "otro archivo",
@@ -1261,7 +1266,7 @@ fn a_failure_goes_away_as_soon_as_the_page_goes_somewhere() {
     // Terminar, o cambiar su dirección, no la borra: no dice que haya ido a otro lado.
     cuenta(&mut app, Suceso::Cambio);
     assert!(lee(&app, "No contesta."));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(!lee(&app, "No contesta."));
     assert!(app.pagina_en_la_placa().unwrap().hueco, "se ve la página");
 }
@@ -1270,7 +1275,7 @@ fn a_failure_goes_away_as_soon_as_the_page_goes_somewhere() {
 fn back_from_a_failure_is_the_page_that_is_still_there() {
     let mut app = con_una();
     web(&app).va_a("https://x.dev/dos");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(
         &mut app,
         falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
@@ -1300,15 +1305,15 @@ fn only_a_file_wakes_the_app_every_second() {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(archivo))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(app.vigila_la_carpeta());
     // Al seguir un enlace a otro archivo, ese cuenta primero; al irse a la web, ya no se mira.
     web(&app).va_a("file:///r/b/c.html");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     let abierto = app.pagina().unwrap().vigilada().unwrap();
     assert_eq!(abierto, ("/r/b".into(), "/r/b/c.html".into()));
     web(&app).va_a("https://y.dev");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(!app.vigila_la_carpeta());
 }
 
@@ -1391,7 +1396,7 @@ fn con_un_boceto() -> App {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     let _ = app.update(Message::Pagina(Aviso::Huella(serie, 1)));
     app
 }
@@ -1415,6 +1420,39 @@ fn a_sketch_is_watched_again_after_going_back_from_a_bad_address() {
     assert!(lee(&app, "a.html"));
     assert_eq!(app.pagina().unwrap().vigilada(), antes);
     assert!(app.vigila_la_carpeta());
+}
+
+/// La página va a `url` y llega.
+pub(super) fn llega_a(app: &mut App, url: &str) {
+    web(app).va_a(url);
+    web(app).permiso().llega(url);
+    cuenta(app, Suceso::Navega { pedida: true });
+    cuenta(app, Suceso::Llega);
+}
+
+#[test]
+fn a_sketch_is_watched_again_after_going_back_from_a_good_address() {
+    let mut app = con_un_boceto();
+    let serie = app.tabs[0].serie;
+    let antes = app.pagina().unwrap().vigilada();
+    let bien = Destino::Web("https://y.dev/b".into());
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(bien.clone()))));
+    llega_a(&mut app, "https://y.dev/b");
+    assert_eq!(app.pagina().unwrap().vigilada(), None);
+    llega_a(&mut app, "file:///r/b/a.html");
+    assert_eq!(app.pagina().unwrap().vigilada(), antes, "con Atrás");
+    llega_a(&mut app, "https://y.dev/b");
+    assert_eq!(app.pagina().unwrap().destino, Some(bien), "y con Adelante");
+    // Un enlace caído del boceto empieza a ir a la web, y no llega: se sigue mirando el boceto.
+    llega_a(&mut app, "file:///r/b/a.html");
+    web(&app).va_a("http://localhost:9999/x");
+    cuenta(&mut app, Suceso::Navega { pedida: true });
+    web(&app).va_a("file:///r/b/a.html");
+    cuenta(
+        &mut app,
+        falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
+    );
+    assert_eq!(app.pagina().unwrap().vigilada(), antes);
 }
 
 #[test]
@@ -1462,8 +1500,50 @@ fn the_plan_card_never_reaches_the_page_nor_its_divider() {
     assert!(vistas > 20, "{vistas}");
 }
 
+#[test]
+fn the_bust_changes_each_time_it_shows() {
+    let mut app = con_una();
+    let _ = app.update(Message::Pagina(Aviso::Cerrar));
+    let mut bustos = Vec::new();
+    for _ in 0..TODOS.len() {
+        let _ = app.update(Message::Pagina(Aviso::Alternar));
+        let busto = app.paginas.busto.expect("ya salió");
+        // Mientras se ve, es el mismo.
+        let _ = app.update(Message::Frame(app.now));
+        assert_eq!(app.paginas.busto, Some(busto));
+        bustos.push(busto);
+        let _ = app.update(Message::Pagina(Aviso::Alternar));
+    }
+    // Da la vuelta a toda la colección sin repetir.
+    bustos.sort();
+    assert_eq!(bustos, Vec::from_iter(0..TODOS.len()));
+}
+
+#[test]
+fn the_engraving_grows_with_its_panel() {
+    let en = |w, h| {
+        let at = Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+        [Grabado::Estoico, Grabado::Casco].map(|g| arte_de_hoja(g, at))
+    };
+    // En un panel alto ocupa dos tercios; en uno angosto no pasa de su ancho; y en uno bajo, lo de siempre.
+    for s in en(1200.0, 1300.0) {
+        assert!((s.height - 858.0).abs() < 1.0, "{s:?}");
+    }
+    for s in en(400.0, 1300.0) {
+        assert!(s.width <= 321.0 && s.height > ARTE_H, "{s:?}");
+    }
+    for s in en(600.0, 400.0) {
+        assert_eq!(s.height, ARTE_H);
+    }
+}
+
 /// `TSUBA_PAGINA_PNG=p.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con el explorador, a 2x. Con
-/// `TSUBA_PAGINA_CASO=terminal`, `vacia` o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
+/// `TSUBA_PAGINA_CASO=terminal`, `vacia` (y `TSUBA_PAGINA_BUSTO=3`, ese) o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
 /// `TSUBA_PAGINA_FOTO`, esa imagen donde iría la página, que es de WebKit y aquí no sale.
 #[test]
 #[ignore = "escribe un PNG para verlo a ojo"]
@@ -1491,6 +1571,9 @@ fn paints_the_page() {
         Ok("vacia") => {
             app.paginas.todas.clear();
             let _ = app.update(Message::Pagina(Aviso::Alternar));
+            if let Ok(busto) = std::env::var("TSUBA_PAGINA_BUSTO") {
+                app.paginas.busto = busto.parse().ok();
+            }
         }
         Ok("fallo") => {
             abre(&mut app, "http://localhost:3000/caja");

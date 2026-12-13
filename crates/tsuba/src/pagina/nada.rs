@@ -1,10 +1,11 @@
 //! Fuera de la Mac no hay página: ahí ⌘+clic abre el navegador, y nada crea una `Web`.
 
+use std::cell::RefMut;
 use std::path::{Path, PathBuf};
 
 use iced::futures::channel::mpsc::UnboundedSender;
 
-use super::destino::{Destino, Edicion, Estado, Suceso};
+use super::destino::{Destino, Edicion, Enseña, Estado, Mira, Permiso, Suceso};
 use crate::layout::Rect;
 
 pub enum Web {}
@@ -38,6 +39,14 @@ impl Web {
     }
 
     pub fn estado(&self) -> Estado {
+        match *self {}
+    }
+
+    pub fn permiso(&self) -> RefMut<'_, Permiso> {
+        match *self {}
+    }
+
+    pub fn mira(&self, _: Mira) -> Enseña {
         match *self {}
     }
 
