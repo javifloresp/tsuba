@@ -449,6 +449,8 @@ enum Sigue {
     Vence,
     /// Tampoco el plugin.
     Cierra,
+    /// No hay nadie libre: se ofrece otra vez.
+    Renueva,
     Acaba(String),
 }
 
@@ -461,7 +463,7 @@ fn ofrece(id: &str, m: &Mando, yo: &str, e: Option<&Eleccion>, o: &Oferta, ahora
         return Sigue::Acaba("Esta oferta ya no vale: se retiró o hay otra más nueva.".into());
     }
     if let Some((r, e)) = respuesta(m, e) {
-        return Sigue::Acaba(dice(id, r, &e.a));
+        return dice(id, r, &e.a).map_or(Sigue::Renueva, Sigue::Acaba);
     }
     match o.vencio {
         None if paso_ya(o.desde, ESPERA, ahora) => Sigue::Vence,
@@ -493,8 +495,39 @@ impl Oferta {
                 // La elección se relee en el paso que sigue: alguien pudo elegir justo antes de cerrarla.
                 Ok(None)
             }
+            Sigue::Renueva => {
+                self.renovar(state_dir, id, ahora).map_err(no_pude)?;
+                Ok(None)
+            }
             Sigue::Acaba(dice) => Ok(Some(dice)),
         }
+    }
+
+    /// Ofrece el mando otra vez, con el mismo traspaso, si la oferta sigue siendo la del mando y nadie eligió después
+    /// del «Nadie». Si no, el paso que sigue lo lee y lo dice.
+    fn renovar(&mut self, state_dir: &Path, id: &str, ahora: u64) -> io::Result<()> {
+        let candado = candado(state_dir)?;
+        let Some(mut m) = leer(state_dir, id) else {
+            return Ok(());
+        };
+        let Some(r) = m.relevo.as_mut().filter(|r| r.desde == self.desde) else {
+            return Ok(());
+        };
+        if eleccion(state_dir, id).is_some_and(|e| e.desde == self.desde && e.a != A::Nadie) {
+            return Ok(());
+        }
+        r.desde = ahora;
+        r.vencido = false;
+        m.updated = ahora;
+        escribir(&state_dir.join(DIR), id, &m)?;
+        olvidar(state_dir, id);
+        drop(candado);
+        tocar(&state_dir.join(SOCK));
+        *self = Oferta {
+            desde: ahora,
+            vencio: None,
+        };
+        Ok(())
     }
 }
 
@@ -532,15 +565,17 @@ fn cerrar(state_dir: &Path, id: &str, desde: u64, ahora: u64) -> io::Result<()> 
     Ok(())
 }
 
-/// Lo que dice `--relevo` cuando se eligió `a`. El mensaje que hay que mandar va solo en la última línea, sin punto: es
-/// para copiarlo tal cual, y termina en una ruta.
-fn dice(id: &str, r: &Relevo, a: &A) -> String {
+/// Lo que dice `--relevo` cuando se eligió `a`; sin nadie, nada: despertaría a quien manda cada 10 minutos. El mensaje que
+/// hay que mandar va solo en la última línea, sin punto: es para copiarlo tal cual, y termina en una ruta.
+fn dice(id: &str, r: &Relevo, a: &A) -> Option<String> {
     let mensaje = format!(
         "Toma el mando {id} con el skill tsuba-taisho. Traspaso: {}",
         r.traspaso.display()
     );
-    match a {
-        A::Nuevo => "Eligió un agente nuevo. Tsuba le abrió la pestaña.".into(),
+    let dice = match a {
+        A::Nuevo => "Eligió un agente nuevo. Tsuba le abrió la pestaña con el comando escrito: falta que la persona dé \
+                     Enter. Díselo."
+            .into(),
         A::Agente { name, dir, .. } => match name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => format!("Pásale el mando a «{name}» con SendMessage:\n{mensaje}"),
             None => format!(
@@ -548,10 +583,9 @@ fn dice(id: &str, r: &Relevo, a: &A) -> String {
                 one_line(&dir.to_string_lossy(), MAX_TEXTO)
             ),
         },
-        A::Nadie => {
-            "No hay nadie libre. No empieces tareas nuevas y corre --relevo otra vez.".into()
-        }
-    }
+        A::Nadie => return None,
+    };
+    Some(dice)
 }
 
 /// Lo que dice `--vigila` a `yo`, si ya hay algo que decir: con `usado` de su contexto, de 0 a 1, y la elección `e`.
@@ -874,7 +908,7 @@ mod tests {
         casa.elige(oferta.desde, A::Nuevo, T0 + 2);
         assert_eq!(
             oferta.paso(&casa.0, ID, "ana", T0 + 2).unwrap().unwrap(),
-            "Eligió un agente nuevo. Tsuba le abrió la pestaña."
+            "Eligió un agente nuevo. Tsuba le abrió la pestaña con el comando escrito: falta que la persona dé Enter. Díselo."
         );
     }
 
@@ -908,10 +942,6 @@ mod tests {
                     "c".repeat(MAX_TEXTO - 7)
                 ),
             ),
-            (
-                A::Nadie,
-                "No hay nadie libre. No empieces tareas nuevas y corre --relevo otra vez.".into(),
-            ),
         ] {
             casa.elige(oferta.desde, a, T0 + 1);
             let dicho = oferta.paso(&casa.0, ID, "ana", T0 + 1).unwrap();
@@ -930,8 +960,6 @@ mod tests {
         assert_eq!(paso(T0 + 609), None);
         assert_eq!(eleccion(&casa.0, ID), None);
         assert_eq!(paso(T0 + 610), None);
-        let dice = paso(T0 + 611).unwrap();
-        assert!(dice.starts_with("No hay nadie libre."), "{dice}");
         assert_eq!(
             eleccion(&casa.0, ID),
             Some(Eleccion {
@@ -940,10 +968,68 @@ mod tests {
                 at: T0 + 610
             })
         );
-        // El tablero sigue ofreciendo: un clic después de «Nadie» cuenta.
-        assert!(vencido());
-        casa.elige(T0, A::Nuevo, T0 + 700);
-        assert_eq!(eleccion(&casa.0, ID).unwrap().a, A::Nuevo);
+    }
+
+    #[test]
+    fn with_nobody_free_it_offers_again_and_says_nothing() {
+        let casa = Casa::con_mando("otra-vuelta");
+        let mut oferta = casa.ofrece(T0);
+        let traspaso = casa.mando().relevo.unwrap().traspaso;
+        let mut paso = |ahora| oferta.paso(&casa.0, ID, "ana", ahora).unwrap();
+        // La primera la cierra el plugin; la segunda, el propio comando.
+        paso(T0 + 600);
+        casa.elige(T0, A::Nadie, T0 + 601);
+        let mut desde = T0 + 602;
+        for _ in 0..2 {
+            assert_eq!(paso(desde), None);
+            let nueva = Relevo {
+                traspaso: traspaso.clone(),
+                desde,
+                vencido: false,
+            };
+            assert_eq!(casa.mando().relevo, Some(nueva));
+            assert_eq!(eleccion(&casa.0, ID), None);
+            // Con sus 10 minutos y los 10 s del plugin, como la primera.
+            assert_eq!(paso(desde + 599), None);
+            assert!(!casa.mando().relevo.unwrap().vencido);
+            assert_eq!(paso(desde + 600), None);
+            assert!(casa.mando().relevo.unwrap().vencido);
+            assert_eq!(paso(desde + 609), None);
+            assert_eq!(eleccion(&casa.0, ID), None);
+            assert_eq!(paso(desde + 610), None);
+            assert_eq!(eleccion(&casa.0, ID).map(|e| e.a), Some(A::Nadie));
+            desde += 611;
+        }
+        // Un clic después de «Nadie» cuenta: no se vuelve a ofrecer.
+        let ultima = desde - 611;
+        casa.elige(ultima, A::Nuevo, desde);
+        assert!(paso(desde).unwrap().starts_with("Eligió un agente nuevo."));
+        assert_eq!(casa.mando().relevo.unwrap().desde, ultima);
+    }
+
+    #[test]
+    fn offering_again_respects_what_changed_meanwhile() {
+        // Lo que pasa entre que se lee el «Nadie» y que se vuelve a ofrecer.
+        let casa = Casa::con_mando("mientras");
+        let mut oferta = casa.ofrece(T0);
+        let mut renueva = |ahora| {
+            let antes = casa.mando();
+            oferta.renovar(&casa.0, ID, ahora).unwrap();
+            assert_eq!(casa.mando(), antes);
+            oferta.paso(&casa.0, ID, "ana", ahora).unwrap().unwrap()
+        };
+        // Alguien elige: cuenta.
+        casa.elige(T0, A::Nuevo, T0 + 610);
+        assert!(renueva(T0 + 611).starts_with("Eligió un agente nuevo."));
+        assert_eq!(eleccion(&casa.0, ID).map(|e| e.a), Some(A::Nuevo));
+        // Se ofrece otra, se retira o la toma otra sesión: la vieja termina sin tocar nada.
+        casa.elige(T0, A::Nadie, T0 + 612);
+        casa.ofrece(T0 + 620);
+        assert!(renueva(T0 + 621).contains("ya no vale"));
+        tomar(&casa.0, ID, "ana", false, T0 + 630).unwrap();
+        assert!(renueva(T0 + 631).contains("ya no vale"));
+        tomar(&casa.0, ID, "beto", true, T0 + 640).unwrap();
+        assert!(renueva(T0 + 641).contains("ya es de otra sesión"));
     }
 
     #[test]
