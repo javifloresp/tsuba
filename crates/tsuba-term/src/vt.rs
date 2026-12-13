@@ -354,6 +354,17 @@ impl Vt {
         };
         let text = k.text.as_deref().unwrap_or("");
         let option_as_alt = ffi::GHOSTTY_OPTION_AS_ALT_FALSE;
+        // Los que se gastaron en escribir el texto: sin decirlo, con el protocolo de Kitty «:» saldría como ⇧ y su tecla.
+        let escriben = if cfg!(target_os = "macos") {
+            Mods::SHIFT | Mods::ALT
+        } else {
+            Mods::SHIFT
+        };
+        let gastados = if text.is_empty() {
+            0
+        } else {
+            k.mods.0 & escriben
+        };
         unsafe {
             // Copia DECCKM, el teclado numérico, 1036, modifyOtherKeys y los flags de Kitty: es
             // una copia, no un enlace, así que va antes de cada tecla. Deja option-as-alt en
@@ -367,6 +378,7 @@ impl Vt {
             ffi::ghostty_key_event_set_action(self.key_event, action);
             ffi::ghostty_key_event_set_key(self.key_event, k.key as c_int);
             ffi::ghostty_key_event_set_mods(self.key_event, k.mods.0);
+            ffi::ghostty_key_event_set_consumed_mods(self.key_event, gastados);
             // El evento no copia el texto: `k` lo mantiene vivo hasta el encode, y al final se
             // quita para que no quede apuntando a nada.
             ffi::ghostty_key_event_set_utf8(self.key_event, text.as_ptr(), text.len());

@@ -418,6 +418,7 @@ unsafe extern "C" {
     pub fn ghostty_key_event_free(event: GhosttyKeyEvent);
     pub fn ghostty_key_event_set_action(event: GhosttyKeyEvent, action: c_int);
     pub fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: c_int);
+    pub fn ghostty_key_event_set_consumed_mods(event: GhosttyKeyEvent, consumed_mods: u16);
     pub fn ghostty_key_event_set_mods(event: GhosttyKeyEvent, mods: u16);
     /// No copia: `utf8` tiene que vivir hasta el `encode`.
     pub fn ghostty_key_event_set_utf8(event: GhosttyKeyEvent, utf8: *const u8, len: usize);
