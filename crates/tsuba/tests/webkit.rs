@@ -367,6 +367,41 @@ mod prueba {
             lista(&web, &format!("{sitio}/a"));
             assert!(!web.permiso().deja_ver(&format!("{sitio}/a")));
 
+            // Lo que abrió un agente y no cargó no le da el sitio al que llegue después la página. `localhost.` es otro
+            // sitio, que para la app no es de esta Mac (`es_de_aqui`).
+            let otro = format!("http://localhost.:{puerto}/a");
+            let caido = {
+                let cerrado = TcpListener::bind("0.0.0.0:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap();
+                format!("{}/a", fuera.replace(&puerto, &cerrado.port().to_string()))
+            };
+            let tras_la_falla = Web::en(madre.clone(), 26, rect, mtm);
+            tras_la_falla.abre(&Destino::Web(caido.clone()));
+            tras_la_falla.permiso().la_abre_un_agente(&caido);
+            espera("que no cargue", || !unsafe {
+                tras_la_falla.vista.isLoading()
+            });
+            gira(Duration::from_millis(200));
+            tras_la_falla.abre(&Destino::Web(otro.clone()));
+            lista(&tras_la_falla, &otro);
+            assert!(
+                !tras_la_falla.permiso().deja_ver(&otro),
+                "llegó a otro sitio tras una falla"
+            );
+            // Ni el sitio al que va la página por su cuenta mientras el agente espera la suya.
+            let por_su_cuenta = Web::en(madre.clone(), 27, rect, mtm);
+            por_su_cuenta.abre(&Destino::Web(format!("{sitio}/a")));
+            lista(&por_su_cuenta, &format!("{sitio}/a"));
+            por_su_cuenta.permiso().la_abre_un_agente(&caido);
+            js(&por_su_cuenta, &format!("location.href = '{otro}'; 1"));
+            lista(&por_su_cuenta, &otro);
+            assert!(
+                !por_su_cuenta.permiso().deja_ver(&otro),
+                "la página fue sola a otro sitio"
+            );
+
             // Un sitio que abrió la persona, sin escribir nada, y después algo de esta Mac: la página sigue siendo suya.
             let suya = Web::en(madre.clone(), 25, rect, mtm);
             suya.abre(&Destino::Web(format!("{fuera}/a")));

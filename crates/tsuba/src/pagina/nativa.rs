@@ -237,10 +237,16 @@ declare_class!(
         }
 
         #[method(webView:didCommitNavigation:)]
-        fn llega(&self, web: &WKWebView, _n: Option<&WKNavigation>) {
+        fn llega(&self, web: &WKWebView, n: Option<&WKNavigation>) {
             // SAFETY: solo se lee su dirección, que aquí es la de la página que llegó.
             let (url, _) = unsafe { direccion(web.URL().as_deref()) };
-            self.ivars().permiso.borrow_mut().llega(&url);
+            let mut permiso = self.ivars().permiso.borrow_mut();
+            // A donde lleva un enlace, o la página por su cuenta, no lo abrió el agente.
+            if !self.es_la_pedida(n) {
+                permiso.desarma();
+            }
+            permiso.llega(&url);
+            drop(permiso);
             cuenta(self.ivars().serie, Suceso::Llega);
         }
 
@@ -364,7 +370,8 @@ impl Delegado {
             .is_some_and(|(n, pedida)| std::ptr::eq(n, pedida))
     }
 
-    /// Lo cancelado (otra navegación ganó, o `decide` dijo que no) no es una falla.
+    /// Lo cancelado (otra navegación ganó, o `decide` dijo que no) no es una falla. Lo que sí, ya no lleva al agente a
+    /// ningún lado.
     fn fallo(&self, web: &WKWebView, e: &NSError, pedida: bool) {
         const CANCELADA: isize = -999;
         const INTERRUMPIDA: isize = 102;
@@ -392,6 +399,7 @@ impl Delegado {
     }
 
     fn no_cargo(&self, motivo: Motivo, url: Option<Retained<NSURL>>, pedida: bool) {
+        self.ivars().permiso.borrow_mut().desarma();
         // SAFETY: solo se leen propiedades de una dirección.
         let (url, archivo) = unsafe { direccion(url.as_deref()) };
         let falla = Falla {

@@ -243,9 +243,11 @@ pub fn es_de_aqui(url: &str) -> bool {
 pub struct Permiso {
     /// Los sitios que abrió un agente.
     sitios: Vec<String>,
-    /// Si falta saber a qué sitio lo llevó el último que abrió: x.dev puede mandar a otro.
+    /// Si falta saber a qué sitio lo llevó el último que abrió: x.dev puede mandar a otro. Solo vale para esa carga: se
+    /// desarma si no carga, si llega otra navegación, o si la persona teclea o abre algo.
     aterriza: bool,
-    /// Se vio un sitio que no abrió un agente, o la persona escribió en uno: es de ella, y ya no deja de serlo.
+    /// Se vio un sitio que no abrió un agente, la persona escribió en uno, o abrió uno desde la app: es de ella, y ya no deja
+    /// de serlo.
     de_la_persona: bool,
     /// Dónde está la página que se ve.
     url: String,
@@ -258,6 +260,17 @@ impl Permiso {
             self.sitios.push(sitio);
             self.aterriza = true;
         }
+    }
+
+    /// Lo que venía no es lo que abrió el agente: no cargó, o la página o la persona fueron a otro lado.
+    pub fn desarma(&mut self) {
+        self.aterriza = false;
+    }
+
+    /// La persona abre `destino` desde la app: si es de fuera de esta Mac, la página es suya.
+    pub fn la_abre_la_persona(&mut self, destino: &Destino) {
+        self.aterriza = false;
+        self.de_la_persona |= matches!(destino, Destino::Web(url) if !es_de_aqui(url));
     }
 
     /// La página llegó a `url`.
@@ -281,10 +294,12 @@ impl Permiso {
         }
     }
 
-    /// La persona escribió en la página, o en el marco suyo que está en `url`.
+    /// La persona escribió en la página, o en el marco suyo que está en `url`. Si el agente abría algo, a donde llegue ya
+    /// puede ser por lo que ella hizo.
     // Solo lo dice WebKit, en la Mac.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn escribio(&mut self, url: &str) {
+        self.aterriza = false;
         self.de_la_persona |= !es_de_aqui(url);
     }
 

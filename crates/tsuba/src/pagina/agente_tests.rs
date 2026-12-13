@@ -274,6 +274,85 @@ fn what_happens_while_the_page_answers_counts() {
     assert_eq!(rx.try_recv().unwrap(), no("agente-cambio"));
 }
 
+/// La persona escribe `url` en la dirección de la página que se ve, la abre, y llega.
+fn la_abre_la_persona(app: &mut App, url: &str) {
+    let _ = app.update(Message::Pagina(Aviso::Escribir));
+    let _ = app.update(Message::Pagina(Aviso::CampoPegado(url.into())));
+    let tarea = app.update(Message::Pagina(Aviso::Ir));
+    todo(app, tarea);
+    llega(app, 0, url);
+}
+
+#[test]
+fn what_the_person_opens_outside_this_mac_is_hers() {
+    // Lo que abrió el agente no cargó, y ella pega en la dirección una suya.
+    let mut app = sin_paginas();
+    let abrir = Que::Abrir {
+        que: "https://caido.dev/".into(),
+        desde: "/".into(),
+    };
+    let rx = pide(&mut app, 0, abrir);
+    let fallo = Suceso::Fallo {
+        falla: Falla {
+            motivo: Motivo::SinInternet,
+            url: "https://caido.dev/".into(),
+            archivo: None,
+        },
+        pedida: true,
+    };
+    let _ = app.update(Message::Pagina(Aviso::Suceso(app.tabs[0].serie, fallo)));
+    assert!(matches!(rx.try_recv(), Ok(Respuesta::No { .. })));
+    la_abre_la_persona(&mut app, "https://banco.dev/cuenta?token=magico");
+    no_ve_nada(&mut app, 0, "pegó la suya tras una que no cargó");
+
+    // El agente abrió ese sitio, y después algo de esta Mac; ella va a otra página del sitio.
+    let mut app = sin_paginas();
+    let _ = abre(&mut app, 0, "https://x.dev/a");
+    let _ = abre(&mut app, 0, "localhost:3000");
+    la_abre_la_persona(&mut app, "https://x.dev/login?magic=1");
+    no_ve_nada(&mut app, 0, "fue a un sitio del agente desde la dirección");
+
+    // Con ⌘+clic, igual.
+    let mut app = sin_paginas();
+    let _ = abre(&mut app, 0, "https://x.dev/a");
+    app.abrir_direccion("https://x.dev/login?magic=1".into());
+    llega(&app, 0, "https://x.dev/login?magic=1");
+    no_ve_nada(&mut app, 0, "⌘+clic");
+
+    // Lo de esta Mac que abre ella, no: es su boceto, y el agente lo puede ver.
+    let mut app = sin_paginas();
+    let _ = abre(&mut app, 0, "https://x.dev/a");
+    la_abre_la_persona(&mut app, "http://localhost:4000/");
+    assert_eq!(
+        mira(&mut app, 0, Que::Texto),
+        texto_de("http://localhost:4000/")
+    );
+}
+
+#[test]
+fn the_landing_site_is_only_for_the_load_the_agent_asked_for() {
+    // No cargó, o la página fue a otro lado por su cuenta: a donde llegue ya no es del agente.
+    let mut p = Permiso::default();
+    p.la_abre_un_agente("https://caido.dev/");
+    p.desarma();
+    p.llega("https://banco.dev/");
+    assert!(!p.deja_ver("https://banco.dev/"));
+    // La persona tecleó mientras cargaba, en lo que se veía.
+    let mut p = Permiso::default();
+    p.la_abre_un_agente("https://x.dev/");
+    p.escribio("http://localhost:3000/");
+    p.llega("https://otro.dev/");
+    assert!(p.es_de_la_persona());
+    // Lo que ella abre fuera de esta Mac es suyo; lo de aquí, no.
+    let mut p = Permiso::default();
+    p.la_abre_un_agente("https://x.dev/");
+    p.llega("https://x.dev/");
+    p.la_abre_la_persona(&Destino::Web("http://localhost:3000/".into()));
+    assert!(!p.es_de_la_persona());
+    p.la_abre_la_persona(&Destino::Web("https://x.dev/login".into()));
+    assert!(p.es_de_la_persona());
+}
+
 #[test]
 fn retrying_a_link_the_person_followed_does_not_make_it_the_agents() {
     let mut app = sin_paginas();

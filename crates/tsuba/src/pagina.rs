@@ -706,7 +706,7 @@ impl App {
         }))
     }
 
-    /// Abre `destino` en la página de la pestaña `serie`, que nace si no la tiene.
+    /// La persona abre `destino` en la página de la pestaña `serie`, que nace si no la tiene.
     fn abrir_en_pagina(&mut self, serie: u64, destino: Destino) {
         if !self.tabs.iter().any(|t| t.serie == serie) {
             return;
@@ -718,7 +718,10 @@ impl App {
         p.escrito = None;
         p.huella = None;
         self.sync();
-        self.cargar(serie, destino);
+        self.cargar(serie, destino.clone());
+        if let Some(web) = self.paginas.todas.get(&serie).and_then(|p| p.web.as_ref()) {
+            web.permiso().la_abre_la_persona(&destino);
+        }
         let espera = self.paginas.todas.get_mut(&serie);
         if espera.is_some_and(|p| std::mem::take(&mut p.espera_foco)) {
             self.darle_el_foco(serie);
