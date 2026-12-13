@@ -344,9 +344,18 @@ pub struct TaishoPlan {
     pub done: u32,
     /// Cuántas tiene. 0: de este plan no hay avisos.
     pub total: u32,
-    /// El número de la que corre.
+    /// La que corre.
     #[serde(default)]
-    pub current: Option<u32>,
+    pub current: Option<PlanTask>,
+    /// Qué le hacen a la que corre.
+    #[serde(default)]
+    pub stage: Option<Stage>,
+    /// El nombre de la primera que falta.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// La última que terminó.
+    #[serde(default)]
+    pub last: Option<PlanDone>,
     /// Cuándo cambió por última vez.
     pub updated: u64,
     /// El panel de su agente: ahí va el clic.
@@ -355,6 +364,15 @@ pub struct TaishoPlan {
     /// Por qué está parado.
     #[serde(default)]
     pub stuck: Option<Stuck>,
+}
+
+/// Qué le hacen a la tarea que corre de un plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Building,
+    Reviewing,
+    Fixing,
 }
 
 /// El mando, ofrecido. Que lo tome un agente nuevo siempre se puede, y no viene en la lista.
@@ -1448,7 +1466,18 @@ mod tests {
                 name: "Corte de caja".into(),
                 done: 3,
                 total: 8,
-                current: Some(4),
+                current: Some(PlanTask {
+                    n: 4,
+                    title: "Contar el efectivo".into(),
+                    started: Some(1_797_111_000),
+                }),
+                stage: Some(Stage::Building),
+                next: Some("El cierre del día".into()),
+                last: Some(PlanDone {
+                    title: "La pantalla".into(),
+                    secs: Some(624),
+                    failed: false,
+                }),
                 updated: 1_797_112_000,
                 agent: Some(pane()),
                 stuck: Some(Stuck::Waiting {
@@ -1486,8 +1515,8 @@ mod tests {
         assert_eq!((card.taken, card.ctx, card.stuck), (None, None, None));
         let plan = &card.plans[0];
         assert_eq!(
-            (plan.current, &plan.agent, &plan.stuck),
-            (None, &None, &None)
+            (&plan.current, &plan.agent, &plan.stuck),
+            (&None, &None, &None)
         );
         let relief = card.relief.unwrap();
         assert_eq!((relief.choices[0].busy, relief.chosen), (false, None));

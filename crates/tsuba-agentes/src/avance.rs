@@ -68,6 +68,19 @@ impl From<&Tarea> for PlanTask {
     }
 }
 
+impl From<&Tarea> for PlanDone {
+    fn from(t: &Tarea) -> PlanDone {
+        PlanDone {
+            title: t.title.clone(),
+            secs: t
+                .started
+                .zip(t.finished)
+                .and_then(|(de, a)| Some(a.duration_since(de).ok()?.as_secs())),
+            failed: t.state == Estado::Fixing,
+        }
+    }
+}
+
 /// Un plan de un archivo, con lo que el archivo dice de todos los suyos (`updated` y `session`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -399,14 +412,7 @@ impl Plan {
                 Estado::Fixing => actual.is_none_or(|a| !std::ptr::eq(a, *t)),
                 _ => false,
             })
-            .map(|t| PlanDone {
-                title: t.title.clone(),
-                secs: t
-                    .started
-                    .zip(t.finished)
-                    .and_then(|(de, a)| Some(a.duration_since(de).ok()?.as_secs())),
-                failed: t.state == Estado::Fixing,
-            })
+            .map(PlanDone::from)
             .collect();
         let pending = self
             .tasks
