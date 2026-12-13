@@ -47,6 +47,11 @@ proptest.workspace = true
 # La que ya trae iced: las pruebas leen qué haría una `Task` (abrir o enfocar una ventana, escribir el portapapeles).
 iced_runtime = "0.14"
 
+# Pide el hilo principal: lleva su propio `main`.
+[[test]]
+name = "menu"
+harness = false
+
 [features]
 # Medición de cuadros, solo para desarrollo: `TSUBA_MEDIR=40:4` (ver `medir.rs`).
 medir = ["tsuba-term/medir"]
