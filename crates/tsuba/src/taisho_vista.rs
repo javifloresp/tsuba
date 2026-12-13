@@ -1,7 +1,8 @@
 //! El tablero del taisho (将), quien dirige varios planes: en qué anda cada uno, el contexto que le queda y qué espera
-//! de ti (bocetos `tablero-taisho.html` y, lo que dice de cada plan, `taisho-descriptivo.html`). Lo manda un plugin para el panel de quien manda (`FromPlugin::TaishoCard`) y va
-//! en el lugar de la tarjeta del plan (`plan_vista.rs`), de la que toma la cabeza, el nombre y la raya. Mientras el
-//! taisho ofrece el mando, abajo va la lista de a quién pasárselo.
+//! de ti (bocetos `tablero-taisho.html` y, lo que dice de cada plan, `taisho-descriptivo.html`). Lo manda un plugin
+//! para el panel de quien manda (`FromPlugin::TaishoCard`) y va en el lugar de la tarjeta del plan (`plan_vista.rs`),
+//! de la que toma la cabeza, el nombre y la raya. Mientras el taisho ofrece el mando, abajo va la lista de a quién
+//! pasárselo.
 
 use std::time::UNIX_EPOCH;
 
@@ -1233,8 +1234,8 @@ pub(crate) mod tests {
         assert_eq!(ve(700.0), Some([true, true, true, false]));
         assert_eq!(ve(490.0), Some([false, true, true, false]));
         assert_eq!(ve(450.0), Some([false, true, true, false]));
-        // Donde no cabe nada de eso, como antes.
         assert_eq!(ve(420.0), Some([false, false, true, false]));
+        // Donde no cabe nada de eso, como antes.
         assert_eq!(ve(370.0), Some([false, false, false, true]));
         assert_eq!(ve(350.0), None);
         // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
