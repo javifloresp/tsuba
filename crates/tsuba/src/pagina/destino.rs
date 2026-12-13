@@ -263,6 +263,8 @@ impl Permiso {
     }
 
     /// Lo que venía no es lo que abrió el agente: no cargó, o la página o la persona fueron a otro lado.
+    // Solo lo dice WebKit, en la Mac.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn desarma(&mut self) {
         self.aterriza = false;
     }

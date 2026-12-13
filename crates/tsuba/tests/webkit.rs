@@ -563,7 +563,7 @@ mod prueba {
                     true,
                 )
             };
-            assert!(sale.is_some_and(|e| unsafe { app.currentEvent() } == Some(e)));
+            assert!(sale.is_some_and(|e| app.currentEvent() == Some(e)));
             win.makeFirstResponder(Some(&web.vista));
             gira(Duration::from_millis(100));
         };
