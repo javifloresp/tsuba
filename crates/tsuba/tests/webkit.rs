@@ -42,6 +42,7 @@ mod prueba {
     use std::net::TcpListener;
     use std::path::Path;
     use std::rc::Rc;
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use block2::RcBlock;
@@ -139,6 +140,9 @@ mod prueba {
         dio.take().unwrap()
     }
 
+    /// Cómo se presentó la última página que pidió algo.
+    static FIRMA: Mutex<String> = Mutex::new(String::new());
+
     /// Un servidor que contesta siempre una página con su ruta de título y un enlace de ventana nueva.
     fn servidor() -> String {
         let oye = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -149,6 +153,8 @@ mod prueba {
                 let n = c.read(&mut pide).unwrap_or(0);
                 let pide = String::from_utf8_lossy(&pide[..n]).into_owned();
                 let ruta = pide.split(' ').nth(1).unwrap_or("/");
+                let firma = pide.lines().find_map(|l| l.strip_prefix("User-Agent: "));
+                *FIRMA.lock().unwrap() = firma.unwrap_or_default().to_owned();
                 let cuerpo = format!(
                     "<title>{ruta}</title><a id=n target=_blank href=/nueva>n</a><p>{ruta}"
                 );
@@ -217,9 +223,23 @@ mod prueba {
         let web = Web::en(madre.clone(), 7, rect, mtm);
         let sitio = servidor();
 
-        // De la web no se llega a un archivo de la Mac, ni a otro programa.
         web.abre(&Destino::Web(format!("{sitio}/uno")));
         lista(&web, &format!("{sitio}/uno"));
+        // Se presenta como Safari: su motor, su versión y al final su nombre.
+        let firma = FIRMA.lock().unwrap().clone();
+        let (motor, safari) = firma
+            .split_once(" Version/")
+            .unwrap_or_else(|| panic!("{firma}"));
+        assert!(motor.ends_with("(KHTML, like Gecko)"), "{firma}");
+        let (version, nombre) = safari.split_once(' ').unwrap_or_else(|| panic!("{firma}"));
+        assert_eq!(nombre, "Safari/605.1.15");
+        assert!(
+            version.contains('.') && version.split('.').all(|n| n.parse::<u32>().is_ok()),
+            "{firma}"
+        );
+        assert_eq!(js(&web, "navigator.userAgent"), firma);
+
+        // De la web no se llega a un archivo de la Mac, ni a otro programa.
         for a in [
             file(&a),
             "mailto:ana@x.dev".into(),

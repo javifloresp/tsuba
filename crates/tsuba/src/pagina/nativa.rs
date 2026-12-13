@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 use block2::{Block, RcBlock};
 use iced::futures::channel::mpsc::UnboundedSender;
@@ -20,8 +20,8 @@ use objc2_app_kit::{
     NSEventType, NSResponder, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSData, NSError, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, NSURL, NSURLRequest, ns_string,
+    MainThreadMarker, NSBundle, NSData, NSError, NSObject, NSObjectProtocol, NSPoint,
+    NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest, ns_string,
 };
 use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -334,6 +334,7 @@ impl Web {
             let cfg = WKWebViewConfiguration::new();
             // Cookies, sesiones y caché solo en memoria.
             cfg.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore());
+            cfg.setApplicationNameForUserAgent(Some(&NSString::from_str(firma())));
             // Una ventana nueva, que se abre en la misma página, solo con un clic de la persona.
             cfg.preferences()
                 .setJavaScriptCanOpenWindowsAutomatically(false);
@@ -483,6 +484,29 @@ impl Drop for Web {
             self.vista.removeFromSuperview();
         }
     }
+}
+
+/// Cómo se presenta la página, al final de lo que ya dice WebKit: como Safari, que es el mismo motor. Sin eso, sitios como
+/// Google la toman por un navegador desconocido y le mandan su versión vieja. La versión es la de Safari en esta Mac o, si
+/// no está, la de macOS, que desde la 26 es la misma.
+fn firma() -> &'static str {
+    static FIRMA: OnceLock<String> = OnceLock::new();
+    FIRMA.get_or_init(|| {
+        // SAFETY: solo se leen el `Info.plist` de Safari y la versión del sistema.
+        let version = unsafe {
+            NSBundle::bundleWithPath(ns_string!("/Applications/Safari.app"))
+                .and_then(|safari| {
+                    safari.objectForInfoDictionaryKey(ns_string!("CFBundleShortVersionString"))
+                })
+                .filter(|v| msg_send![&**v, isKindOfClass: NSString::class()])
+                .map(|v| Retained::cast::<NSString>(v).to_string())
+        };
+        let version = version.unwrap_or_else(|| {
+            let v = NSProcessInfo::processInfo().operatingSystemVersion();
+            format!("{}.{}", v.majorVersion, v.minorVersion)
+        });
+        format!("Version/{version} Safari/605.1.15")
+    })
 }
 
 fn ns(r: Rect) -> NSRect {
