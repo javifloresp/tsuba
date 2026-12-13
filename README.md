@@ -89,9 +89,10 @@ To have an agent report where its plan stands, copy the skill:
 `mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. See [`docs/plugins.md`](docs/plugins.md),
 under «El avance de un plan» (in Spanish). To have one agent lead several plans and hand over to another when it runs low
 on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. And to have it show you a mockup in
-the browser and check it before telling you, `cp -R skills/tsuba-pagina ~/.claude/skills/`: it only sees what it opened,
-never a site you signed in to. If you already had `tsuba-agentes` in `~/.local/bin`, copy it again: the older one has no
-`taisho` or `pagina`.
+the browser and check it before telling you, `cp -R skills/tsuba-pagina ~/.claude/skills/`: it sees what it opened and
+what is on this Mac (files and `localhost`), and stops seeing a page once you type in a site from outside or go to
+another one. Signing in without typing (a QR code, a passkey) on a site it opened is not noticed. If you already had
+`tsuba-agentes` in `~/.local/bin`, copy it again: the older one has no `taisho` or `pagina`.
 
 ## // GitHub
 

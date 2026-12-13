@@ -4,7 +4,9 @@
 //! - **No le quita nada a la persona:** abre sin tomar el foco ni cambiar de pestaña, y si ella usa esa página, o lee en
 //!   ella un sitio suyo, no se la cambia (`App::ocupada`).
 //! - **No ve lo que es de ella** (`destino::Permiso`): solo lo que abrió un agente en esa pestaña, o lo de esta Mac, y solo
-//!   mientras en esa página la persona no haya entrado a nada. Lo de fuera lo abre en una página nueva, sin cookies.
+//!   mientras en esa página la persona no haya llegado a otro sitio, abierto uno de fuera, ni escrito en uno. Lo de fuera
+//!   lo abre en una página nueva, sin cookies. Entrar a una cuenta sin teclear (un código QR, una llave de acceso) no se
+//!   nota, y `localhost` siempre es de esta Mac.
 //!
 //! De qué panel viene lo dice el `TSUBA_PANE` del comando: evita errores, y no es un muro.
 

@@ -88,8 +88,10 @@ Para que un agente diga en qué va su plan, copia el skill:
 `mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica [`docs/plugins.md`](docs/plugins.md),
 en «El avance de un plan». Para que uno dirija varios planes y le pase el mando a otro cuando le quede poco contexto, copia
 también el taisho: `cp -R skills/tsuba-taisho ~/.claude/skills/`. Y para que te enseñe un boceto en el explorador y lo
-revise antes de avisarte, `cp -R skills/tsuba-pagina ~/.claude/skills/`: solo ve lo que él abrió, nunca un sitio donde tú
-entraste. Si ya tenías `tsuba-agentes` en `~/.local/bin`, cópialo otra vez: el de antes no trae `taisho` ni `pagina`.
+revise antes de avisarte, `cp -R skills/tsuba-pagina ~/.claude/skills/`: ve lo que él abrió y lo de esta Mac (archivos y
+`localhost`), y deja de ver una página en cuanto escribes en un sitio de fuera o vas a otro. Entrar sin teclear (un
+código QR, una llave de acceso) en un sitio que él abrió no se nota. Si ya tenías `tsuba-agentes` en `~/.local/bin`,
+cópialo otra vez: el de antes no trae `taisho` ni `pagina`.
 
 ## // GitHub
 

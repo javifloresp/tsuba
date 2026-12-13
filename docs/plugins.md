@@ -785,16 +785,28 @@ tsuba-agentes pagina consola
 - **Qué abre:** una página, un archivo `.html` o `.htm` (por lo que es de verdad, no por cómo se llama un enlace), desde la
   carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta Mac (`localhost:3000`) van sin
   esquema. Lo que la página cargue de su carpeta, sí. Ningún otro archivo, ni `javascript:`, `data:`, `file:` u otras apps.
-- **No interrumpe:** no toma el foco ni cambia de pestaña. Si la persona tiene el foco en esa página, escribe en su dirección
-  o lee en ella un sitio que abrió ella, contesta que está ocupada y no la cambia. Si la escondió con ⌘⇧B, solo algo distinto
-  la trae de vuelta.
-- **Qué puede ver:** lo que abrió un agente en esa pestaña (el mismo sitio, o aquel al que llevó la primera carga) y lo de
-  esta Mac (archivos y `localhost`). Deja de ver la página entera, también lo de esta Mac, en cuanto la persona llega en
-  ella a otro sitio o escribe, pega o suelta algo en uno, aunque sea en un marco. Para volver a ver algo, hay que abrirlo
-  otra vez: nace una página nueva.
+- **No interrumpe:** no cambia de pestaña, y la página no le quita las teclas a la terminal: ni al abrirse ni con
+  `autofocus` o `focus()`. Solo las toma con un clic de la persona en ella, o si Tsuba se las da. Si la persona tiene el
+  foco en esa página, escribe en su dirección o lee en ella un sitio que abrió ella, contesta que está ocupada y no abre
+  nada nuevo; tener el foco no impide `captura`, `texto` ni `consola`. Si la escondió con ⌘⇧B, solo algo distinto la trae
+  de vuelta.
+- **Qué puede ver:** lo que abrió un agente en esa pestaña (el mismo sitio, o aquel al que llevó esa carga, si fue ella la
+  que llegó) y lo de esta Mac: archivos y `localhost`, que siempre cuenta como de aquí, aunque la persona haya entrado ahí
+  a algo. Deja de ver la página entera, también lo de esta Mac, en cuanto la persona:
+  - llega en ella a un sitio que no abrió el agente, por un enlace o porque la página fue sola;
+  - abre desde la dirección o con ⌘+clic cualquier sitio de fuera de esta Mac, aunque sea uno que abrió el agente (un
+    archivo que elige, no);
+  - escribe, pega o suelta algo en un sitio de fuera, aunque sea en un marco; un marco `about:blank` cuenta como el sitio
+    que lo creó.
+
+  Un clic dentro del mismo sitio no cambia de dueño. Lo que no se nota: entrar a una cuenta sin teclear ni ir a otro sitio
+  (un código QR, una llave de acceso) en un sitio que abrió el agente. Para volver a ver algo, hay que abrirlo otra vez:
+  nace una página nueva.
 - **Sin cookies de nadie:** un sitio de fuera siempre se abre en una página nueva, con la memoria vacía.
 - **Las capturas** quedan en `<carpeta de estado>/paginas/`, solo para su dueño; se guardan las últimas 20. La copia de `--a`
   la hace el comando, con sus permisos.
-- **La consola** va desde la primera línea de la página y se vacía al navegar: hasta 1 000 líneas y 200 errores del marco
-  principal. Una página solo lo notaría leyendo `console.log.toString()`.
+- **La consola** va desde la primera línea de la página y se vacía al navegar, también al volver con Atrás a una página que
+  guardó la caché: hasta 1 000 líneas y 200 errores del marco principal, de hasta 2 000 caracteres cada una. Lo que escribe
+  se convierte sin llamar a su `toJSON` ni a sus getters, hasta 3 niveles y 50 llaves; pasado el tope de líneas, ya no se
+  mira. Una página solo lo notaría leyendo `console.log.toString()` o escribiendo un `Proxy`, que nota que se le mira.
 - **En Linux** no hay explorador: abre el navegador del sistema, y lo demás dice que ahí no se puede.

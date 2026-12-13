@@ -33,8 +33,13 @@ tsuba-agentes pagina consola                  # lo que escribió en su consola, 
   corren y puede salir a medias: repítela o dilo.
 - **«La persona está usando el explorador»:** no insistas ni lo vuelvas a intentar en bucle. Dale la ruta o la dirección
   para que la abra con ⌘+clic.
-- **«Esa página es de la persona»:** navegó a otro sitio o escribió en ella. No busques otra forma de verla. Para enseñar
-  lo tuyo, vuelve a abrirlo.
+- **«Esa página es de la persona»:** llegó en ella a otro sitio, abrió uno de fuera desde la dirección o con ⌘+clic, o
+  escribió en un sitio de fuera. No busques otra forma de verla. Para enseñar lo tuyo, vuelve a abrirlo.
+- **Lo que Tsuba no nota:** que la persona entre a una cuenta sin teclear (un código QR, una llave de acceso) en un sitio
+  que abriste tú, y lo que haga en `localhost`, que siempre cuenta como de esta Mac. No le pidas que entre a nada en lo que
+  abriste, y si ves algo suyo, no lo leas ni lo copies.
+- **Solo abre páginas:** archivos `.html` o `.htm`, o direcciones. Lo que use la página (CSS, imágenes, JS) va en su
+  carpeta.
 - **Si la persona escondió el explorador,** no lo vuelve a sacar que abras lo mismo. Déjalo así.
 - **Los sitios de fuera se abren sin la sesión de nadie:** si uno pide entrar con una cuenta, no lo vas a ver por dentro.
 - **En Linux** solo abre el navegador; `captura`, `texto` y `consola` dicen que ahí no se puede.
