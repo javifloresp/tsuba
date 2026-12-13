@@ -82,6 +82,13 @@ pub struct Eleccion {
     pub at: u64,
 }
 
+impl Eleccion {
+    /// Si en `ahora` se espera a que alguien tome el mando: se eligió a uno y todavía tiene tiempo.
+    pub fn vigente(&self, ahora: u64) -> bool {
+        self.a != A::Nadie && !paso_ya(self.at, ESPERA, ahora)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum A {
@@ -407,8 +414,7 @@ fn ofrecer(
     }
     let e = eleccion(state_dir, id);
     if let Some((r, e)) = respuesta(&m, e.as_ref())
-        && e.a != A::Nadie
-        && !paso_ya(e.at, ESPERA, ahora)
+        && e.vigente(ahora)
     {
         return Ok(Oferta {
             desde: r.desde,
@@ -438,7 +444,7 @@ pub fn respuesta<'a>(m: &'a Mando, e: Option<&'a Eleccion>) -> Option<(&'a Relev
 }
 
 /// Si en `ahora` ya pasó `plazo` desde `desde`.
-pub fn paso_ya(desde: u64, plazo: Duration, ahora: u64) -> bool {
+fn paso_ya(desde: u64, plazo: Duration, ahora: u64) -> bool {
     ahora.saturating_sub(desde) >= plazo.as_secs()
 }
 
