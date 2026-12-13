@@ -806,11 +806,14 @@ tsuba-agentes pagina consola
   - escribe, pega o suelta algo en un sitio de fuera, aunque sea en un marco. Lo nota la vista de la página, no solo los
     guiones de cada marco: cuenta también en un marco sin guiones (`sandbox` sin `allow-scripts`). Un marco `about:blank`
     cuenta como el sitio que lo creó, y en una página de esta Mac, un marco de otro origen sin guiones cuenta como de
-    fuera. Recorrerla (flechas, avance de página, inicio y fin, Tab, Esc) y los atajos con ⌘ no son escribir.
+    fuera. Recorrerla (flechas, avance de página, inicio y fin, Tab, Esc) y los atajos con ⌘ no son escribir; borrar,
+    también con ⌘, sí. Una tecla de función en un campo cuenta como escribir.
 
   Un clic dentro del mismo sitio no cambia de dueño. Lo que no se nota: entrar a una cuenta sin teclear ni ir a otro sitio
   (un código QR, una llave de acceso) en un sitio que abrió el agente; y, en una página de esta Mac, escribir en un marco
-  sin guiones que está dentro de un marco de otro sitio. Para volver a ver algo, hay que abrirlo otra vez:
+  sin guiones que está dentro de un marco de otro sitio, o en uno de otro sitio que se quedó sin guiones sin decirlo en su
+  atributo (porque se lo pide su servidor, o porque la página se lo quitó después de cargarlo). Las páginas de esta Mac
+  las hace el agente y no llevan cookies de nadie. Para volver a ver algo, hay que abrirlo otra vez:
   nace una página nueva.
 - **Sin cookies de nadie:** un sitio de fuera siempre se abre en una página nueva, con la memoria vacía.
 - **Las capturas** quedan en `<carpeta de estado>/paginas/`, solo para su dueño; se guardan las últimas 20. La copia de `--a`

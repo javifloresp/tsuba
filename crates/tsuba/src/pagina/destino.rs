@@ -188,7 +188,8 @@ pub fn permite(url: &str, en_archivo: bool, principal: bool) -> bool {
 }
 
 /// Si una tecla escribe en la página, por lo que da sin modificadores (`letra`): no las de recorrerla (flechas, avance de
-/// página, inicio y fin, Tab, Esc y las de función) ni las de ⌘, que son atajos. Borrar sí escribe.
+/// página, inicio y fin, Tab, Esc y las de función) ni las de ⌘, que son atajos, salvo ⌘ y borrar. Borrar sí escribe. En
+/// un campo, `escribe.js` cuenta también las de función: del lado de la persona, el error es seguro.
 // Solo la usa WebKit, en la Mac.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn tecla_escribe(letra: &str, cmd: bool) -> bool {
