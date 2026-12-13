@@ -22,8 +22,8 @@ De un traspaso o de otra sesión valen los límites («corta», «no toques pago
 lo preguntas a la persona.
 
 **Si toca esperar,** deja la rama lista y la pregunta en la tarea que cerraste, y sigue con lo que no depende de la
-respuesta. Con *corta*, la tarea que depende de esa espera. Un plan que necesita otro terminado parte de su rama, sin tocar
-la principal:
+respuesta. Con *corta*, también espera la tarea que dependa de esa. Un plan que necesita otro terminado parte de su rama,
+sin tocar la principal:
 
 ```sh
 tsuba-agentes avance --plan 2026-12-12-corte --n 8 --state blocked --note "¿Fusiono corte a main?"
@@ -70,20 +70,20 @@ En cuanto lo creas o lo tomas, lanza esto con `run_in_background`:
 tsuba-agentes taisho --mando 2026-12-12-kiosko --vigila
 ```
 
-**`--vigila` corre mientras mandas,** aunque no quede ninguna tarea en marcha: avisa que te queda poco contexto o que nadie
+**`--vigila` corre mientras mandas,** aunque no quede tarea en marcha: avisa que te queda poco contexto o que nadie
 tomó el mando. Mandas hasta que otra sesión lo toma, o hasta que todos los planes están fusionados y nada espera a la
 persona, ni una pregunta de fusión: entonces detén `--vigila`.
 
-Cuando `--vigila` o `--relevo` terminan (lanza `--vigila` solo si no corre ya):
+Cuando `--vigila` o `--relevo` terminan (lanza `--vigila` solo si no corre):
 
 | Dice | Haz |
 |---|---|
-| «Te queda … % de contexto» | El relevo, desde el paso 1 |
+| «Te queda…» | El relevo, desde el paso 1 |
 | «Pásale el mando…» | Manda su última línea, tal cual, con SendMessage, y lanza `--vigila` |
-| «No hay nadie libre» o «Nadie tomó el mando» | Corre `--relevo` otra vez, ya, sin empezar tareas |
+| «Nadie tomó el mando» | Corre `--relevo` otra vez, sin empezar tareas |
 | «Eligió un agente nuevo» o «Esta oferta ya no vale» | Lanza `--vigila` |
 | «… ya es de otra sesión» (también lo dice `avance`) | Detente: no toques nada más |
-| Nada, porque se cortó | Lánzalo otra vez, igual |
+| Nada, porque se cortó | Lánzalo otra vez. Al retomar la sesión, `--vigila` (y `--relevo`, si el mando estaba ofrecido) |
 
 ## El relevo
 

@@ -595,8 +595,8 @@ como en `plan_card`. La `card` lleva:
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
   orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
   espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
-  mando, vacío si es un agente nuevo, o `null` si no hay. Que lo tome un agente nuevo siempre se puede, y no viene en
-  `choices`.
+  mando, vacío si es un agente nuevo, o `null` si no hay o si ya pasaron 10 minutos sin que lo tome. Que lo tome un agente
+  nuevo siempre se puede, y no viene en `choices`.
 
 Se pueden omitir `taken`, `ctx`, `relief`, `current`, `agent`, `busy`, `chosen` y los dos `stuck`.
 
@@ -727,8 +727,9 @@ FIN
 - **Ruta:** `<carpeta de estado>/taisho/<id>.json`, con las reglas de `avance` para el id, los permisos y la escritura. El
   traspaso que escribe quien se va queda junto, en `<id>.md`.
 - **Forma:** las horas van en segundos desde la época. `root` es la carpeta del proyecto; `session`, la sesión que manda, y
-  `antes`, las que mandaron antes; `plans`, hasta 16 ids de `avance`, en su orden; `tomado`, cuándo lo tomó la que manda, o
-  `null` si lo creó ella; y `relevo`, solo mientras se ofrece: el `traspaso`, `desde` cuándo y si ya está `vencido`.
+  `antes`, las que mandaron antes; `plans`, hasta 16 ids de `avance`, en su orden y sin repetir; `tomado`, cuándo lo tomó
+  la que manda, o `null` si lo creó ella; y `relevo`, solo mientras se ofrece: el `traspaso`, `desde` cuándo y si ya está
+  `vencido`.
 
   ```json
   {"title":"Kiosko, la caja","root":"/Users/ana/Sites/kiosko-api","session":"00000000-0000-4000-8000-000000000001","antes":[],"plans":["2026-12-12-corte","2026-12-12-recibos"],"started":1797100000,"updated":1797112000,"tomado":null,"relevo":{"traspaso":"/Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md","desde":1797112000,"vencido":false}}
@@ -736,11 +737,15 @@ FIN
 
 - **A quién se eligió:** va aparte, en `taisho/eleccion/<id>.json`: `desde`, el del relevo que contesta (con otro no cuenta),
   `at`, cuándo se eligió, y `a`: `{"t":"nuevo"}`, `{"t":"agente","session":…,"name":…,"dir":…}` o `{"t":"nadie"}`. La guarda
-  el plugin con el primer clic del tablero que valga: los que siguen no cuentan, salvo después de `nadie`. Con `nuevo` abre
-  además una pestaña en `root` (`open_tab`) con el comando escrito.
+  el plugin con el primer clic del tablero que valga: los que siguen no cuentan, salvo después de `nadie` o si pasan 10
+  minutos sin que el elegido tome el mando. Con `nuevo` abre además una pestaña en `root` (`open_tab`) con el comando
+  escrito, que espera el Enter de la persona.
 - **Si nadie elige:** a los 10 minutos el relevo queda `vencido` y el plugin que tiene el panel de quien manda elige al
   agente libre con más contexto, si le queda al menos la mitad; si no hay, a `nadie`. Sin ese panel no elige, y a los 10
-  segundos `--relevo` contesta `nadie`. Después de `nadie`, el tablero sigue ofreciendo.
+  segundos `--relevo` contesta `nadie`. Después de `nadie`, `--relevo` no termina: ofrece el mando otra vez, con otro
+  `desde` y otros 10 minutos, y el tablero sigue ofreciendo.
+- **Si el elegido no lo toma:** a los 10 minutos el tablero vuelve a ofrecer. Por esa misma oferta el plugin no elige otra
+  vez: solo la persona, o un `--relevo` nuevo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
   Si una sesión lleva varios mandos, sale el que cambió después.
 - **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
@@ -751,7 +756,7 @@ FIN
   también los que terminaron hace más.
 - **A quién se ofrece:** a las sesiones de Claude Code abiertas en Tsuba que dicen su contexto y trabajan en el mismo
   repositorio que `root`, worktrees incluidos; si `root` no está en uno, en esa carpeta o adentro. Primero las libres, de la
-  que tiene más contexto a la que menos. Va como ocupada la que trabaja o espera algo; la que dirige otro mando, o un
-  plan sin terminar que cambió en las últimas 24 h y que no entregó; y la que se eligió para otro mando, hasta que pasan
-  10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo dirige. Su nombre sale de
-  `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
+  que tiene más contexto a la que menos. Va como ocupada la que trabaja o espera algo; la que dirige otro mando con algún
+  plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
+  que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
+  dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
