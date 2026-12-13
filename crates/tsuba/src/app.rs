@@ -45,6 +45,7 @@ use crate::input::{ctrl_v, por_ventana, shortcut};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
+#[cfg(target_os = "macos")]
 use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::Slide;
@@ -323,6 +324,7 @@ pub enum Message {
     #[cfg(target_os = "macos")]
     MenuQuit,
     /// Otro renglón del menú de la Mac (`menu.rs`).
+    #[cfg(target_os = "macos")]
     Menu(DelMenu),
     /// El mouse entró a la cara de un proyecto en el riel: su resumen se asoma junto a ella (`panel_proyecto.rs`).
     AsomarProyecto(ProyectoId),
@@ -1067,6 +1069,7 @@ impl App {
                 self.arrastre = None;
                 return self.action(Action::RenameTab);
             }
+            #[cfg(target_os = "macos")]
             Message::Menu(de) => return self.del_menu(de),
             Message::HoverTab(i) => self.hover = Some(i),
             Message::LeaveTab(i) => {

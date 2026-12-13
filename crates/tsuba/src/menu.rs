@@ -92,7 +92,6 @@ impl App {
 
 /// La tecla de un atajo como la escribe `input::shortcut` («Cmd+Shift+K»), para AppKit: su letra, y si lleva Control,
 /// Option y Shift. `None` para los de dos teclas («Alt+A Z») y los que no llevan ⌘ ni ⌥.
-#[cfg(any(target_os = "macos", test))]
 fn tecla(atajo: &str) -> Option<(&str, bool, bool, bool, bool)> {
     if atajo.contains(' ') {
         return None;
@@ -107,10 +106,8 @@ fn tecla(atajo: &str) -> Option<(&str, bool, bool, bool, bool)> {
     Some((letra, con("Cmd"), con("Ctrl"), con("Alt"), con("Shift")))
 }
 
-#[cfg(target_os = "macos")]
 pub use mac::poner;
 
-#[cfg(target_os = "macos")]
 mod mac {
     use std::cell::OnceCell;
     use std::ffi::c_void;
@@ -346,7 +343,6 @@ mod tests {
     }
 
     /// Solo corre en el hilo principal, donde vive AppKit: `cargo test -p tsuba menu -- --test-threads=1`.
-    #[cfg(target_os = "macos")]
     #[test]
     fn the_menu_shows_the_keys_without_taking_them() {
         use objc2::rc::Retained;
