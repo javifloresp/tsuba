@@ -258,8 +258,9 @@ declare_class!(
         }
 
         #[method(webView:didStartProvisionalNavigation:)]
-        fn empieza(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            cuenta(self.ivars().serie, Suceso::Navega);
+        fn empieza(&self, _web: &WKWebView, n: Option<&WKNavigation>) {
+            let pedida = self.es_la_pedida(n);
+            cuenta(self.ivars().serie, Suceso::Navega { pedida });
         }
 
         #[method(webView:didCommitNavigation:)]

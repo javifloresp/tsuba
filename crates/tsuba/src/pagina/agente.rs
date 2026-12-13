@@ -326,6 +326,8 @@ impl App {
             contesta.di(self.no("agente-ocupada"));
             return Task::none();
         }
+        // Lo que esperaba un pedido anterior ya no se va a ver: este lo cambia.
+        self.ya_no_carga(serie);
         let p = self.paginas.todas.entry(serie).or_default();
         // Si la escondió mientras el agente sigue con lo mismo, se queda escondida.
         let lo_mismo = p.destino.as_ref().is_some_and(|d| es_lo_mismo(d, &destino));
@@ -389,7 +391,7 @@ impl App {
         }
     }
 
-    /// La persona abrió otra cosa en la página de `serie`: lo que abrió un agente ya no se va a ver.
+    /// Se abrió o se fue a otra cosa en la página de `serie`: lo que esperaba un agente ya no se va a ver.
     pub(super) fn ya_no_carga(&mut self, serie: u64) {
         let Some(p) = self.paginas.todas.get_mut(&serie) else {
             return;

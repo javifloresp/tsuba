@@ -1184,7 +1184,7 @@ fn reloading_by_itself_keeps_what_was_being_typed() {
 fn a_broken_link_names_what_broke_and_retries_it() {
     let mut app = con_una();
     web(&app).va_a("http://localhost:3000/");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     // Un enlace a otro sitio, caído: la página de antes sigue debajo.
     cuenta(
         &mut app,
@@ -1201,7 +1201,7 @@ fn a_broken_link_names_what_broke_and_retries_it() {
 
     // Se cayó la página: es ella, y no lo último que abrió la app.
     web(&app).va_a("https://y.dev/b");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(&mut app, falla(Motivo::SeCerro, ""));
     assert!(lee(&app, "y.dev") && lee(&app, "la página se cerró sola"));
     let _ = app.update(Message::Pagina(Aviso::Recargar));
@@ -1217,7 +1217,7 @@ fn a_link_out_of_the_sketch_folder_blames_nobody() {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(&mut app, falla(Motivo::Fuera, ""));
     for que in [
         "otro archivo",
@@ -1266,7 +1266,7 @@ fn a_failure_goes_away_as_soon_as_the_page_goes_somewhere() {
     // Terminar, o cambiar su dirección, no la borra: no dice que haya ido a otro lado.
     cuenta(&mut app, Suceso::Cambio);
     assert!(lee(&app, "No contesta."));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(!lee(&app, "No contesta."));
     assert!(app.pagina_en_la_placa().unwrap().hueco, "se ve la página");
 }
@@ -1275,7 +1275,7 @@ fn a_failure_goes_away_as_soon_as_the_page_goes_somewhere() {
 fn back_from_a_failure_is_the_page_that_is_still_there() {
     let mut app = con_una();
     web(&app).va_a("https://x.dev/dos");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     cuenta(
         &mut app,
         falla(Motivo::NadieEscucha, "http://localhost:9999/x"),
@@ -1305,15 +1305,15 @@ fn only_a_file_wakes_the_app_every_second() {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(archivo))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(app.vigila_la_carpeta());
     // Al seguir un enlace a otro archivo, ese cuenta primero; al irse a la web, ya no se mira.
     web(&app).va_a("file:///r/b/c.html");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     let abierto = app.pagina().unwrap().vigilada().unwrap();
     assert_eq!(abierto, ("/r/b".into(), "/r/b/c.html".into()));
     web(&app).va_a("https://y.dev");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     assert!(!app.vigila_la_carpeta());
 }
 
@@ -1396,7 +1396,7 @@ fn con_un_boceto() -> App {
         carpeta: "/r/b".into(),
     };
     let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(boceto))));
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     let _ = app.update(Message::Pagina(Aviso::Huella(serie, 1)));
     app
 }
@@ -1426,7 +1426,7 @@ fn a_sketch_is_watched_again_after_going_back_from_a_bad_address() {
 pub(super) fn llega_a(app: &mut App, url: &str) {
     web(app).va_a(url);
     web(app).permiso().llega(url);
-    cuenta(app, Suceso::Navega);
+    cuenta(app, Suceso::Navega { pedida: true });
     cuenta(app, Suceso::Llega);
 }
 
@@ -1446,7 +1446,7 @@ fn a_sketch_is_watched_again_after_going_back_from_a_good_address() {
     // Un enlace caído del boceto empieza a ir a la web, y no llega: se sigue mirando el boceto.
     llega_a(&mut app, "file:///r/b/a.html");
     web(&app).va_a("http://localhost:9999/x");
-    cuenta(&mut app, Suceso::Navega);
+    cuenta(&mut app, Suceso::Navega { pedida: true });
     web(&app).va_a("file:///r/b/a.html");
     cuenta(
         &mut app,

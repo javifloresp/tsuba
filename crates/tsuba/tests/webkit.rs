@@ -779,7 +779,7 @@ mod prueba {
         assert_eq!(js(&web, "document.title"), "/dos");
         web.atras();
         espera("que se sepa que navega", || {
-            sucesos().iter().any(|s| matches!(s, Suceso::Navega))
+            sucesos().iter().any(|s| matches!(s, Suceso::Navega { .. }))
         });
         gira(Duration::from_millis(300));
         assert_ne!(web.estado().url, dos);

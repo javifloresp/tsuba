@@ -953,9 +953,13 @@ impl App {
                     return operate(SueltaLaDireccion);
                 }
             }
-            Suceso::Navega => {
+            Suceso::Navega { pedida } => {
                 p.fallo = None;
                 p.lee_el_estado();
+                // La persona, o la página por su cuenta, se fue a otro lado: lo que esperaba el agente ya no llega.
+                if !pedida {
+                    self.ya_no_carga(serie);
+                }
             }
             Suceso::Llega => {
                 p.fallo = None;

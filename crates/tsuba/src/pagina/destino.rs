@@ -64,8 +64,8 @@ impl Estado {
 pub enum Suceso {
     /// Ganó o perdió el foco de la ventana.
     Foco(bool),
-    /// Empezó a ir a otro lado: lo que haya fallado antes ya no cuenta. Puede que no llegue.
-    Navega,
+    /// Empezó a ir a otro lado: lo que haya fallado antes ya no cuenta. Puede que no llegue. `pedida`, como en `Termina`.
+    Navega { pedida: bool },
     /// Llegó: ya se ve.
     Llega,
     /// Cambió algo de su estado: terminó, o cambió su dirección sin navegar (`pushState`).

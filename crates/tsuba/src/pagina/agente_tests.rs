@@ -51,10 +51,14 @@ fn abre(app: &mut App, tab: usize, que: &str) -> Respuesta {
     let serie = app.tabs[tab].serie;
     let url = app.paginas.todas[&serie].web.as_ref().unwrap().estado().url;
     llega(app, tab, &url);
-    for s in [Suceso::Navega, Suceso::Llega, termina(true)] {
+    for s in [navega(true), Suceso::Llega, termina(true)] {
         let _ = app.update(Message::Pagina(Aviso::Suceso(serie, s)));
     }
     rx.try_recv().expect("contesta al cargar")
+}
+
+fn navega(pedida: bool) -> Suceso {
+    Suceso::Navega { pedida }
 }
 
 fn termina(pedida: bool) -> Suceso {
@@ -455,6 +459,20 @@ fn only_the_load_the_agent_asked_for_answers_it() {
     suceso(&mut app, Suceso::Llega);
     suceso(&mut app, termina(true));
     assert_eq!(rx.try_recv().unwrap(), listo("agente-abierta"));
+
+    // Otro pedido mientras espera: al primero se le dice que cambió, y la carga es del segundo.
+    let primero = pide(&mut app, 0, abrir());
+    let segundo = pide(&mut app, 0, abrir());
+    assert_eq!(primero.try_recv().unwrap(), no("agente-cambio"));
+    suceso(&mut app, Suceso::Llega);
+    suceso(&mut app, termina(true));
+    assert_eq!(segundo.try_recv().unwrap(), listo("agente-abierta"));
+
+    // La persona sigue un enlace mientras espera: se le dice enseguida, no a los 7 s.
+    let rx = pide(&mut app, 0, abrir());
+    suceso(&mut app, navega(false));
+    assert_eq!(rx.try_recv().unwrap(), no("agente-cambio"));
+    assert!(app.paginas.todas[&serie].esperan.is_empty());
 
     // Ya se le dijo que sigue cargando: no se queda en la lista.
     let rx = pide(&mut app, 0, abrir());
