@@ -1,6 +1,6 @@
 ---
 name: tsuba-avance
-description: Úsalo cuando corras un plan de varias tareas (con subagentes o en esta sesión) y quieras que la persona vea en Tsuba en qué va, sin preguntar. Dice cómo avisar cada cambio con `tsuba-agentes avance`. No lo uses si ya escribes el avance con raccoon-orchestrator, porque Tsuba lee ese archivo.
+description: Úsalo cuando corras un plan de varias tareas (con subagentes o en esta sesión) y quieras que la persona vea en Tsuba en qué va, sin preguntar. Dice cómo avisar cada cambio con `tsuba-agentes avance`. Si la persona te pidió dirigir varios planes, usa tsuba-taisho.
 ---
 
 # Avisar en qué va un plan
@@ -10,7 +10,8 @@ sesión que dirige el plan y en las que estén en su carpeta. Para eso, avisa ca
 
 - **Comprueba que el comando existe** con `command -v tsuba-agentes`. Si no está, trabaja sin avisar.
 - **Avisa quien dirige el plan, no sus subagentes.** La tarjeta sale en la pestaña de la sesión que corre el comando.
-- **Un plan se avisa por un solo lado.** Si también lo escribes con raccoon-orchestrator, la tarjeta cambia de uno a otro.
+- **Con varios planes,** si la persona te pidió dirigirlos, usa el skill `tsuba-taisho`: cada uno se avisa como aquí, con su
+  propio id.
 
 ## Al empezar
 

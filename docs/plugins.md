@@ -715,8 +715,8 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
 - **Cuánto se ve:** hasta 24 h después de su último cambio. En el tablero de un mando, mientras se vea el tablero.
 
 **El mando.** `tsuba-agentes taisho` guarda quién dirige unos planes y cómo le pasa el mando a otro agente, y el plugin lo
-vuelve el tablero de `taisho_card`. Corre en una sesión de Claude Code; con el contrato por el stdin, crea el mando o le
-cambia el título y los planes:
+vuelve el tablero de `taisho_card`. El skill `skills/tsuba-taisho` le dice a un agente cuándo usar cada
+forma. Corre en una sesión de Claude Code; con el contrato por el stdin, crea el mando o le cambia el título y los planes:
 
 ```sh
 tsuba-agentes taisho --mando 2026-12-12-kiosko <<'FIN'
@@ -747,6 +747,7 @@ FIN
   también los que terminaron hace más.
 - **A quién se ofrece:** a las sesiones de Claude Code abiertas en Tsuba que dicen su contexto y trabajan en el mismo
   repositorio que `root`, worktrees incluidos; si `root` no está en uno, en esa carpeta o adentro. Primero las libres, de la
-  que tiene más contexto a la que menos. La que se eligió para otro mando va como ocupada hasta que lo toma, se retira esa
-  oferta o pasan 10 minutos. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su
-  carpeta.
+  que tiene más contexto a la que menos. Va como ocupada la que trabaja o espera algo; la que dirige otro mando, o un
+  plan sin terminar que cambió en las últimas 24 h y que no entregó; y la que se eligió para otro mando, hasta que pasan
+  10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo dirige. Su nombre sale de
+  `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
