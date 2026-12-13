@@ -1463,6 +1463,25 @@ fn the_plan_card_never_reaches_the_page_nor_its_divider() {
 }
 
 #[test]
+fn the_bust_changes_each_time_it_shows() {
+    let mut app = con_una();
+    let _ = app.update(Message::Pagina(Aviso::Cerrar));
+    let mut bustos = Vec::new();
+    for _ in 0..TODOS.len() {
+        let _ = app.update(Message::Pagina(Aviso::Alternar));
+        let busto = app.paginas.busto.expect("ya salió");
+        // Mientras se ve, es el mismo.
+        let _ = app.update(Message::Frame(app.now));
+        assert_eq!(app.paginas.busto, Some(busto));
+        bustos.push(busto);
+        let _ = app.update(Message::Pagina(Aviso::Alternar));
+    }
+    // Da la vuelta a toda la colección sin repetir.
+    bustos.sort();
+    assert_eq!(bustos, Vec::from_iter(0..TODOS.len()));
+}
+
+#[test]
 fn the_engraving_grows_with_its_panel() {
     let en = |w, h| {
         let at = Rect {
@@ -1486,7 +1505,7 @@ fn the_engraving_grows_with_its_panel() {
 }
 
 /// `TSUBA_PAGINA_PNG=p.png cargo test -p tsuba paints_the_page -- --ignored`: la ventana con el explorador, a 2x. Con
-/// `TSUBA_PAGINA_CASO=terminal`, `vacia` o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
+/// `TSUBA_PAGINA_CASO=terminal`, `vacia` (y `TSUBA_PAGINA_BUSTO=3`, ese) o `fallo`, los otros estados del boceto; con `TSUBA_TEMA`, otro tema; y con
 /// `TSUBA_PAGINA_FOTO`, esa imagen donde iría la página, que es de WebKit y aquí no sale.
 #[test]
 #[ignore = "escribe un PNG para verlo a ojo"]
@@ -1514,6 +1533,9 @@ fn paints_the_page() {
         Ok("vacia") => {
             app.paginas.todas.clear();
             let _ = app.update(Message::Pagina(Aviso::Alternar));
+            if let Ok(busto) = std::env::var("TSUBA_PAGINA_BUSTO") {
+                app.paginas.busto = busto.parse().ok();
+            }
         }
         Ok("fallo") => {
             abre(&mut app, "http://localhost:3000/caja");

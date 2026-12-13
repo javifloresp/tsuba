@@ -21,7 +21,7 @@ mod nativa;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use iced::advanced::widget::operation::{Focusable, Operation};
 use iced::advanced::widget::{Id, operate};
@@ -44,7 +44,7 @@ use crate::dossier::{
     VALOR, VALOR_H, con_halo_fuerte, cortados, enmascarado, fila, lamina_de, linea, raya, rotulo,
 };
 use crate::frame::{Lado, TERMINAL_RADIUS, contains, paneles};
-use crate::grabados::Grabado;
+use crate::grabados::{Grabado, TODOS};
 use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
@@ -200,6 +200,9 @@ pub struct Paginas {
     con_panel: bool,
     /// La pestaña cuya página se veía.
     vista: Option<u64>,
+    /// El busto de la hoja sin nada abierto, por su lugar en `grabados::TODOS`: otro cada vez que sale. `None` hasta la
+    /// primera, que empieza en uno cualquiera.
+    busto: Option<usize>,
     /// Cuánto se ve que las teclas van a la página, de 0 a 1 (`App::pagina_encendida`).
     luz: Animation<f32>,
 }
@@ -216,6 +219,7 @@ impl Default for Paginas {
             pedian: false,
             con_panel: false,
             vista: None,
+            busto: None,
             luz: luz(0.0),
         }
     }
@@ -969,6 +973,14 @@ impl App {
         let vista = activa.filter(|_| rect.is_some());
         let antes = std::mem::replace(&mut self.paginas.vista, vista);
         let otra = antes != vista;
+        if otra && vista.is_some() && self.pagina().is_some_and(|p| p.web.is_none()) {
+            let hora = self.hora.duration_since(UNIX_EPOCH).unwrap_or_default();
+            let busto = self
+                .paginas
+                .busto
+                .map_or(hora.as_secs() as usize, |n| n + 1);
+            self.paginas.busto = Some(busto % TODOS.len());
+        }
         let mut suelta = Task::none();
         // La dirección que se escribía era de la página que se veía, y no de la de ahora.
         if self.paginas.campo && (vista.is_none() || (otra && antes.is_some())) {
@@ -1268,12 +1280,12 @@ impl App {
         row![letra(nombre, tinta), letra(ruta, look::apagado())].into()
     }
 
-    /// Sin nada abierto: el filósofo, y las maneras de abrir algo.
+    /// Sin nada abierto: un busto de la colección, y las maneras de abrir algo.
     fn nada_abierto(&self, at: Rect) -> Element<'_, Message> {
         let t = |clave| t(self.lang, clave);
         self.hoja(
             at,
-            Grabado::Estoico,
+            TODOS[self.paginas.busto.unwrap_or_default()],
             t("pagina-nada"),
             [
                 (t("pagina-desde"), t("pagina-clic").to_owned()),
