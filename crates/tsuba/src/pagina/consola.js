@@ -4,9 +4,10 @@
   manda('d', location.href);
   // Una página que escribe sin parar no ahoga a la app. Los errores llevan su propia cuenta: son lo que se busca.
   let quedan = { linea: 1000, error: 200 };
-  // Atrás o Adelante desde la caché no vuelve a correr este guion: la consola empieza otra vez, con lo de esta página.
+  // Atrás o Adelante desde la caché no vuelve a correr este guion: la consola empieza otra vez, con lo de esta página. Un
+  // `pageshow` que arme la página no.
   addEventListener('pageshow', (e) => {
-    if (!e.persisted) return;
+    if (!e.isTrusted || !e.persisted) return;
     quedan = { linea: 1000, error: 200 };
     manda('d', location.href);
   }, true);

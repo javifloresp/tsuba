@@ -4,14 +4,19 @@
 (() => {
   const Evento = CustomEvent, manda = document.dispatchEvent.bind(document);
   const aplica = Reflect.apply, define = Object.defineProperty, describe = Object.getOwnPropertyDescriptor;
-  const llaves = Reflect.ownKeys, esArreglo = Array.isArray, Texto = String;
+  const llaves = Reflect.ownKeys, esArreglo = Array.isArray, Texto = String, tiene = Object.hasOwn;
+  // El valor de una propiedad propia, sin buscar en la cadena de prototipos ni correr getters.
+  const propio = (v, llave) => {
+    const d = describe(v, llave);
+    return d && tiene(d, 'value') ? d.value : undefined;
+  };
   const esPrototipo = Object.prototype.isPrototypeOf, deError = Error.prototype;
   const corta = String.prototype.slice, codigo = String.prototype.charCodeAt;
   // Los topes de `consola.js`: líneas, y lo que mide cada una, más uno para que sepa que había más. Y hasta dónde se mira.
   const LINEAS = 1000, LARGO = 2001, HONDO = 3, CUANTAS = 50;
   let quedan = LINEAS;
-  // Volvió de la caché: la app empieza su consola otra vez.
-  addEventListener('pageshow', (e) => { if (e.persisted) quedan = LINEAS; }, true);
+  // Volvió de la caché: la app empieza su consola otra vez. Uno que arme la página no cuenta (`isTrusted` no se finge).
+  addEventListener('pageshow', (e) => { if (e.isTrusted && e.persisted) quedan = LINEAS; }, true);
 
   const comillas = (s) => {
     let dice = '"';
@@ -29,7 +34,7 @@
     switch (typeof v) {
       case 'string': return suelto ? aplica(corta, v, [0, cabe]) : comillas(aplica(corta, v, [0, cabe]));
       case 'function': {
-        const nombre = describe(v, 'name')?.value;
+        const nombre = propio(v, 'name');
         return `ƒ ${typeof nombre === 'string' ? nombre : ''}`;
       }
       case 'object': break;
@@ -37,7 +42,7 @@
     }
     if (v === null) return 'null';
     if (aplica(esPrototipo, deError, [v])) {
-      const mensaje = describe(v, 'message')?.value;
+      const mensaje = propio(v, 'message');
       return `Error: ${typeof mensaje === 'string' ? aplica(corta, mensaje, [0, cabe]) : ''}`;
     }
     const arreglo = esArreglo(v);
@@ -53,7 +58,7 @@
       }
       const d = describe(v, llave);
       if (!d?.enumerable) continue;
-      const valor = 'value' in d ? dice(d.value, cabe - linea.length, hondo + 1, false) : '(getter)';
+      const valor = tiene(d, 'value') ? dice(d.value, cabe - linea.length, hondo + 1, false) : '(getter)';
       linea += (n === 0 ? '' : ',') + (arreglo ? '' : comillas(llave) + ':') + valor;
       n += 1;
     }

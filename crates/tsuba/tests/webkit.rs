@@ -342,6 +342,14 @@ mod prueba {
         let (_, consola) = texto(&web, Mira::Consola);
         let linea = consola.lines().last().unwrap();
         assert!(linea.starts_with("log: {\"a\":1,\"b\":\"dos\""), "{linea}");
+        // Ni un getter que la página ponga en `Object.prototype`.
+        js(
+            &web,
+            "Object.defineProperty(Object.prototype, 'value', {get() { notado++; }, configurable: true}); \
+             console.log({get g() { return 1; }}, function f() {}, new Error('e')); delete Object.prototype.value; 1",
+        );
+        gira(Duration::from_millis(200));
+        assert_eq!(notado(&web), "0", "corrió un getter de Object.prototype");
         // Pasado el tope de líneas, ya no se lee nada de lo que escribe.
         js(
             &web,
@@ -351,6 +359,15 @@ mod prueba {
         );
         gira(Duration::from_millis(300));
         assert_eq!(notado(&web), "0", "convirtió lo que ya no cabía");
+        // Un `pageshow` de la página no es volver de la caché: ni borra la consola ni le quita los topes.
+        js(
+            &web,
+            "dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})); console.log(p); 1",
+        );
+        gira(Duration::from_millis(300));
+        assert_eq!(notado(&web), "0", "un pageshow falso le quitó el tope");
+        let (_, consola) = texto(&web, Mira::Consola);
+        assert!(consola.contains("linea 0"), "un pageshow falso borró la consola");
 
         // Al volver con Atrás desde la caché, la consola no es la de la página de la que se salió.
         js(&web, "window.marca = 1; 1");
