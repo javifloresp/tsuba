@@ -193,12 +193,17 @@ declare_class!(
     }
 );
 
-/// Si lo que AppKit está repartiendo es un clic de la persona sobre `vista`.
+/// Lo más que puede tener un clic para contar como el que AppKit reparte ahora: el último que salió de la cola lo sigue
+/// siendo mientras la persona no suelte ni mueva el mouse.
+const CLIC_RECIENTE: f64 = 1.0;
+
+/// Si lo que AppKit está repartiendo es un clic de la persona que cae en `vista`: reciente, y donde nada de Iced la tapa
+/// (`Tapa`), como dice el `hitTest` de la ventana.
 fn un_clic_en(vista: &Vista) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    // SAFETY: en el hilo principal; solo se leen el evento y dónde está la vista.
+    // SAFETY: en el hilo principal; solo se leen el evento, la hora y qué vista está en ese punto.
     unsafe {
         let Some(evento) = NSApplication::sharedApplication(mtm).currentEvent() else {
             return false;
@@ -207,10 +212,17 @@ fn un_clic_en(vista: &Vista) -> bool {
             evento.r#type(),
             NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
         );
-        let ventana = evento.window(mtm);
-        let suya = ventana.is_some() && ventana == vista.window();
-        let donde = vista.convertPoint_fromView(evento.locationInWindow(), None);
-        clic && suya && vista.mouse_inRect(donde, vista.bounds())
+        let reciente =
+            NSProcessInfo::processInfo().systemUptime() - evento.timestamp() < CLIC_RECIENTE;
+        let ventana = evento
+            .window(mtm)
+            .filter(|v| Some(v) == vista.window().as_ref());
+        // La vista de arriba de la ventana mide como ella: el punto va tal cual.
+        let toca = ventana
+            .and_then(|v| v.contentView())
+            .and_then(|c| c.superview().or(Some(c)))
+            .and_then(|raiz| raiz.hitTest(evento.locationInWindow()));
+        clic && reciente && toca.is_some_and(|t| t.isDescendantOf(vista))
     }
 }
 

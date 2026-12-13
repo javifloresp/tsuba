@@ -54,8 +54,8 @@ mod prueba {
         NSEventModifierFlags, NSEventType, NSResponder, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{
-        MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSError, NSObject, NSPoint, NSRect,
-        NSRunLoop, NSSize, NSString, NSURL, NSURLRequest,
+        MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSError, NSObject, NSPoint, NSProcessInfo,
+        NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest,
     };
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 
@@ -595,10 +595,12 @@ mod prueba {
         assert!(!web.enfocada());
         // Un clic de la persona: AppKit lo saca de la cola y, mientras lo reparte, le da el foco a la vista donde cayó. Con
         // la ventana sin mostrarse no lo reparte, así que la prueba hace eso último.
-        let clic = |x: f64, y: f64| {
+        // `hace`: cuántos segundos hace que se dio.
+        let clic = |x: f64, y: f64, hace: f64| {
+            let cuando = unsafe { NSProcessInfo::processInfo().systemUptime() } - hace;
             let sale = unsafe {
                 let evento = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                    NSEventType::LeftMouseDown, NSPoint::new(x, y), NSEventModifierFlags::empty(), 0.0, win.windowNumber(),
+                    NSEventType::LeftMouseDown, NSPoint::new(x, y), NSEventModifierFlags::empty(), cuando, win.windowNumber(),
                     None, 0, 1, 1.0,
                 )
                 .unwrap();
@@ -616,9 +618,26 @@ mod prueba {
         };
         // La ventana mide desde abajo.
         let alto = win.contentView().unwrap().frame().size.height;
-        clic(300.0, alto - 300.0);
+        let (x, y) = (f64::from(rect.x) + 50.0, alto - f64::from(rect.y) - 50.0);
+        clic(300.0, alto - 300.0, 0.0);
         assert!(!web.enfocada(), "un clic en la terminal");
-        clic(f64::from(rect.x) + 50.0, alto - f64::from(rect.y) - 50.0);
+        // Algo de Iced tapa la página justo ahí.
+        tapa(Tapa {
+            todo: false,
+            rects: vec![Rect {
+                x: rect.x + 30.0,
+                y: rect.y + 30.0,
+                w: 40.0,
+                h: 40.0,
+            }],
+        });
+        clic(x, y, 0.0);
+        assert!(!web.enfocada(), "un clic en lo que tapa la página");
+        tapa(Tapa::default());
+        // Un clic de hace rato que sigue siendo el último evento.
+        clic(x, y, 30.0);
+        assert!(!web.enfocada(), "un clic viejo");
+        clic(x, y, 0.0);
         assert!(web.enfocada(), "un clic en la página");
         web.enfoca(false);
     }
