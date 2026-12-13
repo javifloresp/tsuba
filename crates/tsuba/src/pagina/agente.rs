@@ -22,7 +22,7 @@ use tsuba_plugin::socket::{bind, read_line};
 
 use super::destino::{Destino, Mira, Visto, de_archivo, es_de_aqui};
 use super::nativa::{Web, una_forma};
-use super::{Aviso, Pagina};
+use super::{Aviso, Pagina, es_html};
 use crate::app::{App, Message};
 use crate::bindings::Os;
 use crate::idioma::t;
@@ -150,8 +150,9 @@ fn tirar_lo_que_falta(conexion: &mut UnixStream) {
     }
 }
 
-/// Lo que pide abrir un agente: una dirección con su esquema, un servidor de esta Mac, o un archivo, de `desde` si es
-/// relativo. El error es la clave de por qué no. Lee el disco: se llama fuera del hilo de la interfaz.
+/// Lo que pide abrir un agente: una dirección con su esquema, un servidor de esta Mac, o una página (`.html` o `.htm`), de
+/// `desde` si es relativa; lo que ella cargue de su carpeta, sí. El error es la clave de por qué no. Lee el disco: se llama
+/// fuera del hilo de la interfaz.
 fn que_abrir(que: &str, desde: &Path, home: Option<&Path>) -> Result<Destino, &'static str> {
     let que = que.trim();
     if web_url(que) {
@@ -160,6 +161,10 @@ fn que_abrir(que: &str, desde: &Path, home: Option<&Path>) -> Result<Destino, &'
     let ruta = desde.join(que);
     if ruta.is_dir() {
         return Err("agente-carpeta");
+    }
+    // Solo páginas, y por lo que de verdad son: un enlace llamado `x.html` puede llevar a cualquier archivo.
+    if ruta.is_file() && !ruta.canonicalize().is_ok_and(|real| es_html(&real)) {
+        return Err("agente-solo-paginas");
     }
     if let Some(destino) = de_archivo(&ruta, home) {
         return Ok(destino);

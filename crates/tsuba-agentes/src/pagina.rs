@@ -35,7 +35,7 @@ const ES: Textos = Textos {
      tsuba-agentes pagina texto
      tsuba-agentes pagina consola
   abre algo en el explorador de tu pestaña, sin quitarle las teclas a la persona, y enseña cómo quedó
-  <archivo>: una ruta, desde donde corres el comando; si se llama como una de esas palabras, ./captura
+  <archivo>: una página .html o .htm, desde donde corres el comando; si se llama como una de esas palabras, ./captura
   <dirección>: con https:// o http://, o un servidor de esta Mac, como localhost:3000
   captura: imprime la ruta de un PNG con lo que se ve; con --a, lo copia ahí
   texto y consola: imprimen lo que se lee en la página y lo que escribió en su consola",
@@ -55,7 +55,7 @@ const EN: Textos = Textos {
        tsuba-agentes pagina texto
        tsuba-agentes pagina consola
   opens something in your tab's browser, without taking the person's keyboard, and shows how it looks
-  <file>: a path, from where you run the command; if it is named like one of those words, ./captura
+  <file>: an .html or .htm page, from where you run the command; if it is named like one of those words, ./captura
   <address>: with https:// or http://, or a server on this Mac, like localhost:3000
   captura: prints the path of a PNG of what is in view; with --a, copies it there
   texto and consola: print what the page reads and what it wrote to its console",

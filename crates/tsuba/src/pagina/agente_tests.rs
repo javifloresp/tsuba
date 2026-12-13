@@ -349,6 +349,14 @@ fn an_agent_can_only_open_files_and_addresses() {
     assert_eq!(abre("localhost:3000/x"), web("http://localhost:3000/x"));
     assert!(matches!(abre("a.html"), Ok(Destino::Archivo { .. })));
     assert_eq!(abre("b"), Err("agente-carpeta"));
+    // Solo páginas: con `texto`, cualquier otro archivo se podría leer con los permisos de la app.
+    std::fs::write(dir.join(".git-credentials"), "https://ana:token@x.dev").unwrap();
+    std::fs::write(dir.join("C.HTM"), "x").unwrap();
+    std::os::unix::fs::symlink(dir.join(".git-credentials"), dir.join("llave.html")).unwrap();
+    assert!(matches!(abre("C.HTM"), Ok(Destino::Archivo { .. })));
+    for mal in [".git-credentials", "llave.html"] {
+        assert_eq!(abre(mal), Err("agente-solo-paginas"), "{mal}");
+    }
     assert_eq!(
         abre("no.html"),
         Err("agente-no-existe"),

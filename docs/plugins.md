@@ -782,8 +782,9 @@ tsuba-agentes pagina consola
   (`tsuba_plugin::pagina`). Siempre contesta, a lo más en 10 s.
 - **En qué pestaña:** la del panel que dice `TSUBA_PANE`. Es una variable: evita errores, no es un muro. Lo que cuida a la
   persona es lo que sigue, que no depende de ella.
-- **Qué abre:** un archivo, desde la carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta
-  Mac (`localhost:3000`) van sin esquema. Nada de `javascript:`, `data:`, `file:` ni otras apps.
+- **Qué abre:** una página, un archivo `.html` o `.htm` (por lo que es de verdad, no por cómo se llama un enlace), desde la
+  carpeta donde corre el comando, o una dirección entera, `http` o `https`; las de esta Mac (`localhost:3000`) van sin
+  esquema. Lo que la página cargue de su carpeta, sí. Ningún otro archivo, ni `javascript:`, `data:`, `file:` u otras apps.
 - **No interrumpe:** no toma el foco ni cambia de pestaña. Si la persona tiene el foco en esa página, escribe en su dirección
   o lee en ella un sitio que abrió ella, contesta que está ocupada y no la cambia. Si la escondió con ⌘⇧B, solo algo distinto
   la trae de vuelta.

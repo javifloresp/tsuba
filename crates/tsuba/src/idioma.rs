@@ -247,6 +247,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "That is a folder. Say which file to open.",
     ),
     (
+        "agente-solo-paginas",
+        "Solo abro páginas, archivos .html o .htm. Lo demás que uses (CSS, imágenes, JS), ponlo en su carpeta.",
+        "Only pages can be opened: .html or .htm files. Put whatever else it uses (CSS, images, JS) in its folder.",
+    ),
+    (
         "agente-esquema",
         "Solo se abren archivos y direcciones http o https. Si es un archivo, da su ruta.",
         "Only files and http or https addresses can be opened. If it is a file, give its path.",
