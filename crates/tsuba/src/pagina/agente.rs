@@ -54,6 +54,10 @@ impl Contesta {
         (Contesta(Arc::new(Mutex::new(Some(tx)))), rx)
     }
 
+    fn es(&self, otra: &Contesta) -> bool {
+        Arc::ptr_eq(&self.0, &otra.0)
+    }
+
     fn di(&self, respuesta: Respuesta) {
         let tx = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(tx) = tx {
@@ -352,8 +356,11 @@ impl App {
         })
     }
 
-    /// Ya se esperó bastante lo que abrió un agente: se le dice, y la página sigue cargando.
-    pub(super) fn agente_vence(&self, serie: u64, contesta: &Contesta) {
+    /// Ya se esperó bastante lo que abrió un agente: se le dice, y la página sigue cargando sin que él espere.
+    pub(super) fn agente_vence(&mut self, serie: u64, contesta: &Contesta) {
+        if let Some(p) = self.paginas.todas.get_mut(&serie) {
+            p.esperan.retain(|c| !c.es(contesta));
+        }
         contesta.di(match self.paginas.todas.get(&serie) {
             None => self.no("agente-cambio"),
             Some(p) if p.escondida => self.listo("agente-escondida"),
@@ -377,6 +384,17 @@ impl App {
         };
         for contesta in esperan {
             contesta.di(dice.clone());
+        }
+    }
+
+    /// La persona abrió otra cosa en la página de `serie`: lo que abrió un agente ya no se va a ver.
+    pub(super) fn ya_no_carga(&mut self, serie: u64) {
+        let Some(p) = self.paginas.todas.get_mut(&serie) else {
+            return;
+        };
+        let esperan = std::mem::take(&mut p.esperan);
+        for contesta in esperan {
+            contesta.di(self.no("agente-cambio"));
         }
     }
 

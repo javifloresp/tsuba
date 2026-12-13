@@ -52,11 +52,15 @@ const CMD: Modifiers = Modifiers::LOGO;
 const CMD_SHIFT: Modifiers = CMD.union(Modifiers::SHIFT);
 
 fn falla(motivo: Motivo, url: &str) -> Suceso {
-    Suceso::Fallo(Falla {
+    let falla = Falla {
         motivo,
         url: url.into(),
         archivo: url.strip_prefix("file://").map(Into::into),
-    })
+    };
+    Suceso::Fallo {
+        falla,
+        pedida: true,
+    }
 }
 
 /// Lo que cuenta la página de la pestaña activa.

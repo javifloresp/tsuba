@@ -585,7 +585,7 @@ mod prueba {
             let dio = RefCell::new(None);
             espera("una falla", || {
                 for s in sucesos() {
-                    if let Suceso::Fallo(f) = s {
+                    if let Suceso::Fallo { falla: f, .. } = s {
                         *dio.borrow_mut() = Some(f);
                     }
                 }
@@ -650,6 +650,20 @@ mod prueba {
             lista(&web, &dos);
             assert!(!web.estado().es_de(&destino));
         }
+
+        // Se sabe si lo que terminó es lo que abrió la app, o una navegación de la página.
+        let termina = |pedida: bool| {
+            espera("que termine", || {
+                sucesos()
+                    .iter()
+                    .any(|s| matches!(s, Suceso::Termina { pedida: p } if *p == pedida))
+            });
+        };
+        sucesos();
+        web.abre(&Destino::Web(dos.clone()));
+        termina(true);
+        js(&web, &format!("location.href = '{sitio}/tres'; 1"));
+        termina(false);
 
         // Cambiar la dirección sin navegar también se sabe.
         web.abre(&Destino::Web(dos.clone()));

@@ -166,6 +166,8 @@ pub struct Delega {
     serie: u64,
     /// El archivo que la app acaba de pedir: el único `file:` al que se puede llegar desde la web.
     pedido: RefCell<Option<String>>,
+    /// Lo último que abrió la app, para saber cuándo termina eso y no otra cosa.
+    pedida: RefCell<Option<Retained<WKNavigation>>>,
     /// Lo que escribió la página en su consola desde que llegó.
     consola: RefCell<Consola>,
     permiso: RefCell<Permiso>,
@@ -243,23 +245,25 @@ declare_class!(
         }
 
         #[method(webView:didFinishNavigation:)]
-        fn termina(&self, _web: &WKWebView, _n: Option<&WKNavigation>) {
-            cuenta(self.ivars().serie, Suceso::Termina);
+        fn termina(&self, _web: &WKWebView, n: Option<&WKNavigation>) {
+            let pedida = self.es_la_pedida(n);
+            cuenta(self.ivars().serie, Suceso::Termina { pedida });
         }
 
         #[method(webView:didFailNavigation:withError:)]
-        fn falla(&self, web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
-            self.fallo(web, e);
+        fn falla(&self, web: &WKWebView, n: Option<&WKNavigation>, e: &NSError) {
+            self.fallo(web, e, self.es_la_pedida(n));
         }
 
         #[method(webView:didFailProvisionalNavigation:withError:)]
-        fn no_llega(&self, web: &WKWebView, _n: Option<&WKNavigation>, e: &NSError) {
-            self.fallo(web, e);
+        fn no_llega(&self, web: &WKWebView, n: Option<&WKNavigation>, e: &NSError) {
+            self.fallo(web, e, self.es_la_pedida(n));
         }
 
+        // Lo que cargaba, fuera de quien fuera, ya no va a cargar.
         #[method(webViewWebContentProcessDidTerminate:)]
         fn muere(&self, web: &WKWebView) {
-            self.no_cargo(Motivo::SeCerro, unsafe { web.URL() });
+            self.no_cargo(Motivo::SeCerro, unsafe { web.URL() }, true);
         }
     }
 
@@ -353,8 +357,15 @@ impl Delegado {
         cuenta(self.ivars().serie, Suceso::Cambio);
     }
 
+    /// Si `n` es lo último que abrió la app (`Web::abre`).
+    fn es_la_pedida(&self, n: Option<&WKNavigation>) -> bool {
+        let pedida = self.ivars().pedida.borrow();
+        n.zip(pedida.as_deref())
+            .is_some_and(|(n, pedida)| std::ptr::eq(n, pedida))
+    }
+
     /// Lo cancelado (otra navegación ganó, o `decide` dijo que no) no es una falla.
-    fn fallo(&self, web: &WKWebView, e: &NSError) {
+    fn fallo(&self, web: &WKWebView, e: &NSError, pedida: bool) {
         const CANCELADA: isize = -999;
         const INTERRUMPIDA: isize = 102;
         if matches!(e.code(), CANCELADA | INTERRUMPIDA) {
@@ -377,10 +388,10 @@ impl Delegado {
         } else {
             Motivo::Otro
         };
-        self.no_cargo(motivo, url);
+        self.no_cargo(motivo, url, pedida);
     }
 
-    fn no_cargo(&self, motivo: Motivo, url: Option<Retained<NSURL>>) {
+    fn no_cargo(&self, motivo: Motivo, url: Option<Retained<NSURL>>, pedida: bool) {
         // SAFETY: solo se leen propiedades de una dirección.
         let (url, archivo) = unsafe { direccion(url.as_deref()) };
         let falla = Falla {
@@ -388,7 +399,7 @@ impl Delegado {
             url,
             archivo,
         };
-        cuenta(self.ivars().serie, Suceso::Fallo(falla));
+        cuenta(self.ivars().serie, Suceso::Fallo { falla, pedida });
     }
 
     /// Si la página puede ir a donde pide `accion` (`pagina::permite`).
@@ -498,6 +509,7 @@ impl Web {
             let this = mtm.alloc::<Delegado>().set_ivars(Delega {
                 serie,
                 pedido: RefCell::default(),
+                pedida: RefCell::default(),
                 consola: RefCell::default(),
                 permiso: RefCell::default(),
             });
@@ -533,13 +545,10 @@ impl Web {
 
     pub fn abre(&self, destino: &Destino) {
         // SAFETY: en el hilo principal, donde vive la vista.
-        unsafe {
+        let pedida = unsafe {
             match destino {
-                Destino::Web(url) => {
-                    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
-                        self.vista.loadRequest(&NSURLRequest::requestWithURL(&url));
-                    }
-                }
+                Destino::Web(url) => NSURL::URLWithString(&NSString::from_str(url))
+                    .and_then(|url| self.vista.loadRequest(&NSURLRequest::requestWithURL(&url))),
                 Destino::Archivo { archivo, carpeta } => {
                     let url = |p: &PathBuf| {
                         NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))
@@ -548,20 +557,20 @@ impl Web {
                     *self.delegado.ivars().pedido.borrow_mut() =
                         a.absoluteString().map(|s| s.to_string());
                     self.vista
-                        .loadFileURL_allowingReadAccessToURL(&a, &url(carpeta));
+                        .loadFileURL_allowingReadAccessToURL(&a, &url(carpeta))
                 }
-                Destino::Suelto { dice, .. } => {
-                    if let Some(nada) = NSURL::URLWithString(ns_string!("about:blank")) {
+                Destino::Suelto { dice, .. } => NSURL::URLWithString(ns_string!("about:blank"))
+                    .and_then(|nada| {
                         self.vista.loadData_MIMEType_characterEncodingName_baseURL(
                             &NSData::with_bytes(dice),
                             ns_string!("text/html"),
                             ns_string!("utf-8"),
                             &nada,
-                        );
-                    }
-                }
+                        )
+                    }),
             }
-        }
+        };
+        *self.delegado.ivars().pedida.borrow_mut() = pedida;
     }
 
     pub fn estado(&self) -> Estado {

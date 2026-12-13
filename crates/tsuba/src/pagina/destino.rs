@@ -70,9 +70,10 @@ pub enum Suceso {
     Llega,
     /// Cambió algo de su estado: terminó, o cambió su dirección sin navegar (`pushState`).
     Cambio,
-    /// Terminó de cargar.
-    Termina,
-    Fallo(Falla),
+    /// Terminó de cargar. `pedida`: es lo último que abrió la app, y no una navegación de la página o de la persona.
+    Termina { pedida: bool },
+    /// No cargó; `pedida`, como en `Termina`.
+    Fallo { falla: Falla, pedida: bool },
 }
 
 /// Lo que un agente pide ver de una página.

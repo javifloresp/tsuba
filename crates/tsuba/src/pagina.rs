@@ -711,6 +711,7 @@ impl App {
         if !self.tabs.iter().any(|t| t.serie == serie) {
             return;
         }
+        self.ya_no_carga(serie);
         let p = self.paginas.todas.entry(serie).or_default();
         p.escondida = false;
         p.de_un_agente = false;
@@ -959,11 +960,13 @@ impl App {
                 p.reconoce_donde_esta();
             }
             Suceso::Cambio => p.lee_el_estado(),
-            Suceso::Termina => {
+            Suceso::Termina { pedida } => {
                 p.lee_el_estado();
-                self.contestar_carga(serie);
+                if pedida {
+                    self.contestar_carga(serie);
+                }
             }
-            Suceso::Fallo(mut falla) => {
+            Suceso::Fallo { mut falla, pedida } => {
                 // Se cerró sola: es la que se veía.
                 if falla.url.is_empty() && falla.motivo == Motivo::SeCerro {
                     falla.url.clone_from(&p.estado.url);
@@ -971,7 +974,9 @@ impl App {
                 }
                 p.fallo = Some(falla);
                 p.lee_el_estado();
-                self.contestar_carga(serie);
+                if pedida {
+                    self.contestar_carga(serie);
+                }
             }
         }
         Task::none()

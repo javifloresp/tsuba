@@ -51,10 +51,14 @@ fn abre(app: &mut App, tab: usize, que: &str) -> Respuesta {
     let serie = app.tabs[tab].serie;
     let url = app.paginas.todas[&serie].web.as_ref().unwrap().estado().url;
     llega(app, tab, &url);
-    for s in [Suceso::Navega, Suceso::Llega, Suceso::Termina] {
+    for s in [Suceso::Navega, Suceso::Llega, termina(true)] {
         let _ = app.update(Message::Pagina(Aviso::Suceso(serie, s)));
     }
     rx.try_recv().expect("contesta al cargar")
+}
+
+fn termina(pedida: bool) -> Suceso {
+    Suceso::Termina { pedida }
 }
 
 /// La página de la pestaña `tab` llega a `url`.
@@ -280,7 +284,11 @@ fn retrying_a_link_the_person_followed_does_not_make_it_the_agents() {
         url: "https://banco.dev/".into(),
         archivo: None,
     };
-    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, Suceso::Fallo(falla))));
+    let fallo = Suceso::Fallo {
+        falla,
+        pedida: false,
+    };
+    let _ = app.update(Message::Pagina(Aviso::Suceso(serie, fallo)));
     assert!(matches!(
         mira(&mut app, 0, Que::Texto),
         Respuesta::No { .. }
@@ -318,11 +326,14 @@ fn what_does_not_load_says_why_and_what_is_slow_is_said_in_time() {
     let rx = pide(&mut app, 0, abrir());
     assert!(rx.try_recv().is_err(), "espera a que cargue");
     let serie = app.tabs[0].serie;
-    let falla = Suceso::Fallo(Falla {
-        motivo: Motivo::NadieEscucha,
-        url: "http://localhost:9999/".into(),
-        archivo: None,
-    });
+    let falla = Suceso::Fallo {
+        falla: Falla {
+            motivo: Motivo::NadieEscucha,
+            url: "http://localhost:9999/".into(),
+            archivo: None,
+        },
+        pedida: true,
+    };
     let _ = app.update(Message::Pagina(Aviso::Suceso(serie, falla)));
     let Ok(Respuesta::No { por }) = rx.try_recv() else {
         panic!("no cargó");
@@ -335,6 +346,50 @@ fn what_does_not_load_says_why_and_what_is_slow_is_said_in_time() {
     let serie = app.tabs[0].serie;
     let _ = app.update(Message::Pagina(Aviso::AgenteVence(serie, contesta)));
     assert_eq!(rx.try_recv().unwrap(), listo("agente-sigue-cargando"));
+}
+
+/// Solo la carga que pidió el agente le contesta: no la de un enlace o la de la persona mientras tanto. Lo que ya se le
+/// contestó por tardar no se queda esperando.
+#[test]
+fn only_the_load_the_agent_asked_for_answers_it() {
+    let abrir = || Que::Abrir {
+        que: "localhost:9999".into(),
+        desde: "/".into(),
+    };
+    let mut app = sin_paginas();
+    let serie = app.tabs[0].serie;
+    let suceso = |app: &mut App, s| {
+        let _ = app.update(Message::Pagina(Aviso::Suceso(serie, s)));
+    };
+    let rx = pide(&mut app, 0, abrir());
+    suceso(&mut app, termina(false));
+    let fallo = Suceso::Fallo {
+        falla: Falla {
+            motivo: Motivo::NadieEscucha,
+            url: "https://y.dev/".into(),
+            archivo: None,
+        },
+        pedida: false,
+    };
+    suceso(&mut app, fallo);
+    assert!(rx.try_recv().is_err(), "no era la suya");
+    suceso(&mut app, Suceso::Llega);
+    suceso(&mut app, termina(true));
+    assert_eq!(rx.try_recv().unwrap(), listo("agente-abierta"));
+
+    // Ya se le dijo que sigue cargando: no se queda en la lista.
+    let rx = pide(&mut app, 0, abrir());
+    let contesta = app.paginas.todas[&serie].esperan[0].clone();
+    let _ = app.update(Message::Pagina(Aviso::AgenteVence(serie, contesta)));
+    assert_eq!(rx.try_recv().unwrap(), listo("agente-sigue-cargando"));
+    assert!(app.paginas.todas[&serie].esperan.is_empty());
+
+    // La persona abre otra cosa mientras el agente espera: se le dice que cambió.
+    let rx = pide(&mut app, 0, abrir());
+    let otra = Destino::Web("http://localhost:4000/".into());
+    let _ = app.update(Message::Pagina(Aviso::Abrir(serie, Some(otra))));
+    assert_eq!(rx.try_recv().unwrap(), no("agente-cambio"));
+    assert!(app.paginas.todas[&serie].esperan.is_empty());
 }
 
 #[test]
