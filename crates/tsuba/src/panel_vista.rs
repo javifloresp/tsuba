@@ -2607,6 +2607,8 @@ mod tests {
             (Grabado::Ronin, 118.0),
             (Grabado::Kabuto, 425.0),
             (Grabado::Taisho, 465.0),
+            (Grabado::Cuernos, 410.0),
+            (Grabado::Katana, 255.0),
         ];
         assert_eq!(ojos.len() + 1, TODOS.len());
         // Caen en el tercio de en medio del encabezado.
