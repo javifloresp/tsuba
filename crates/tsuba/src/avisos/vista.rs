@@ -224,9 +224,14 @@ fn ancho_en_lista(g: Grabado) -> f32 {
     lugar_del_grabado(g).x - PAD
 }
 
-/// `texto` de una opción en lista de `ancho`, cortado con «…» si no cabe. `advance` es el de Space Mono a `UI_SIZE`.
-fn texto_en_lista(texto: &str, ancho: f32, advance: f32) -> String {
-    cortar(texto, advance * BOTON / UI_SIZE, ancho - 2.0 * BOTON_X)
+/// Lo que dice cada opción en lista del aviso de `d`, como la dibuja `cuerpo`: de `ancho_en_lista`, cortada con «…» si
+/// no cabe.
+fn textos_en_lista(d: &Datos<'_>) -> Vec<String> {
+    let (a, ancho) = (d.advance * BOTON / UI_SIZE, ancho_en_lista(d.grabado));
+    d.botones
+        .iter()
+        .map(|b| cortar(&b.texto, a, ancho - 2.0 * BOTON_X))
+        .collect()
 }
 
 /// Lo que miden `n` renglones de botones, uno sobre otro.
@@ -656,21 +661,27 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
             }
             c = c.push(renglones);
         }
-        // Tenue, en cursiva: acompaña al grabado.
+        // Tenue, en cursiva: acompaña al grabado. Las largas pasan sobre su franja marcada: el halo fuerte.
         if lleva_frase(aviso, d.celda) {
             let texto = frase(d).unwrap_or_default().to_owned();
             c = c.push(
-                container(dato(texto, FRASE_FONT, NOTA, NOTA_H, look::apagado()))
-                    .padding(Padding::from([0.0, PAD]).top(NOTA_TOP))
-                    .height(NOTA_TOP + NOTA_H),
+                container(con_halo_fuerte(
+                    texto,
+                    FRASE_FONT,
+                    NOTA,
+                    NOTA_H,
+                    look::apagado(),
+                    look::alzado(),
+                ))
+                .padding(Padding::from([0.0, PAD]).top(NOTA_TOP))
+                .height(NOTA_TOP + NOTA_H),
             );
         }
     } else if d.lista {
         // Uno por renglón, hasta donde empieza el grabado, cortados con «…»; «Ir ›» abajo a la derecha, como siempre.
         let ancho = ancho_en_lista(d.grabado);
         let mut opciones: Column<'a, Message> = Column::new().spacing(BOTON_GAP);
-        for b in d.botones {
-            let texto = texto_en_lista(&b.texto, ancho, d.advance);
+        for (b, texto) in d.botones.iter().zip(textos_en_lista(d)) {
             opciones = opciones.push(boton_del_plugin(&aviso.id, b, texto, ancho.into()));
         }
         let alto = alto_de_botones(d.botones.len());
@@ -1190,10 +1201,7 @@ mod tests {
             }
             // Y su texto cabe en ella: el que no, con «…».
             let ancho = ancho_en_lista(g);
-            let textos: Vec<String> = botones
-                .iter()
-                .map(|b| texto_en_lista(&b.texto, ancho, advance))
-                .collect();
+            let textos = textos_en_lista(&d);
             assert!(textos[0].ends_with('…'), "{g:?}: {textos:?}");
             for t in &textos {
                 assert!(
