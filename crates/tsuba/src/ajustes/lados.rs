@@ -115,6 +115,9 @@ pub struct Fila {
     /// Lo que en la carpeta del lado es un archivo de verdad en vez de un enlace (`lados::preparar`), con la herramienta
     /// de cuya carpeta es: los de Claude y, solo si `MOSTRAR_CODEX`, también los de Codex.
     pub rotos: Vec<(Herramienta, String)>,
+    /// Los proyectos que apuntan a un lado que ya no está en la lista: abren en el de por omisión, que los cuenta en
+    /// `proyectos` y lo dice. Cero en los demás.
+    pub huerfanos: usize,
 }
 
 /// La sección: lo de la última lectura y lo que se está haciendo en ella.
@@ -148,7 +151,7 @@ impl Seccion {
     /// El nombre del lado por omisión como se ve: el de la primera fila o, sin él, el del catálogo.
     fn nombre_omision(&self, lang: &'static str) -> String {
         match self.filas.first().filter(|f| f.id.is_none()) {
-            Some(f) if !f.nombre.is_empty() => f.nombre.clone(),
+            Some(f) if !f.nombre.trim().is_empty() => f.nombre.trim().to_owned(),
             _ => t(lang, "lado-omision").to_owned(),
         }
     }
@@ -158,6 +161,15 @@ impl Seccion {
         self.nuevo = None;
         self.quitar = None;
     }
+}
+
+/// Con qué se edita el `CLAUDE.md` de un lado, de `$EDITOR` (`editor`): sin los espacios de las orillas, para que un
+/// salto de línea al final no mande el comando sin el archivo; vacío o sin la variable, `nvim`.
+pub fn editor(editor: Option<String>) -> String {
+    editor
+        .map(|e| e.trim().to_owned())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "nvim".to_owned())
 }
 
 /// Lo que se escribe en la terminal para entrar con `h`.
@@ -339,6 +351,11 @@ pub fn leer(
         .iter()
         .filter(|p| p.lado.as_ref().and_then(|l| lados.buscar(l)).is_none())
         .count();
+    let huerfanos = proyectos
+        .todos
+        .iter()
+        .filter(|p| p.lado.as_ref().is_some_and(|l| lados.buscar(l).is_none()))
+        .count();
     let mut filas = vec![Fila {
         id: None,
         nombre: lados.omision.nombre.clone(),
@@ -348,6 +365,7 @@ pub fn leer(
         claude: cuenta_omision.and_then(cuenta_claude),
         codex: cuenta_codex_si_se_ve(codex),
         rotos: Vec::new(),
+        huerfanos,
     }];
     for lado in &lados.otros {
         let rotos = match preparar(base, &lado.id, claude, codex) {
@@ -377,6 +395,7 @@ pub fn leer(
             claude: cuenta_claude(&dir.join("claude")),
             codex: cuenta_codex_si_se_ve(&dir.join("codex")),
             rotos,
+            huerfanos: 0,
         });
     }
     filas
@@ -408,11 +427,25 @@ impl App {
         })
     }
 
-    /// Volvió una lectura: se ve solo si es la del último pedido.
-    pub(crate) fn lados_leidos(&mut self, pedido: u64, filas: Vec<Fila>) {
-        if pedido == self.ajustes.lados.pedido {
-            self.ajustes.lados.filas = filas;
+    /// Volvió una lectura: se ve solo si es la del último pedido. El nombre del lado por omisión es el de la app, no
+    /// el que se leyó: pudo escribirse otro mientras se leía. Si lo que se ve en su campo es ese mismo con espacios
+    /// (`renombrar_omision` guarda sin ellos), se queda como se escribió.
+    pub(crate) fn lados_leidos(&mut self, pedido: u64, mut filas: Vec<Fila>) {
+        if pedido != self.ajustes.lados.pedido {
+            return;
         }
+        let actual = &self.lados.omision.nombre;
+        let escrito = self
+            .ajustes
+            .lados
+            .filas
+            .first()
+            .filter(|f| f.id.is_none() && f.nombre.trim() == actual)
+            .map(|f| f.nombre.clone());
+        if let Some(f) = filas.first_mut().filter(|f| f.id.is_none()) {
+            f.nombre = escrito.unwrap_or_else(|| actual.clone());
+        }
+        self.ajustes.lados.filas = filas;
     }
 
     /// Si ya llegaron las listas que se leyeron al conectarse (`App::connected`): las dos llegan juntas, y solo si hay
@@ -590,8 +623,9 @@ impl App {
         })
     }
 
-    /// Lo escrito en el nombre del lado por omisión: se ve ya y se guarda en otro hilo, sin volver a leer. Antes de leer
-    /// las listas, nada: la que llega lo pisaría.
+    /// Lo escrito en el nombre del lado por omisión: se ve ya, tal cual, y se guarda en otro hilo sin los espacios de
+    /// las orillas (solo espacios es vacío: el del catálogo), sin volver a leer. Antes de leer las listas, nada: la que
+    /// llega lo pisaría.
     pub(crate) fn renombrar_omision(&mut self, nombre: String) -> Task<Message> {
         if !self.listas_leidas() {
             return Task::none();
@@ -605,7 +639,7 @@ impl App {
         {
             f.nombre.clone_from(&nombre);
         }
-        self.lados.omision.nombre = nombre;
+        self.lados.omision.nombre = nombre.trim().to_owned();
         let lista = self.lados.clone();
         self.escribir_lados(Some(lista), false, || Ok(()))
     }
@@ -727,10 +761,10 @@ fn lado<'a>(
     lang: &'static str,
 ) -> Element<'a, Message> {
     let omision = t(lang, "lado-omision");
-    let nombre = if f.nombre.is_empty() {
+    let nombre = if f.nombre.trim().is_empty() {
         omision.to_owned()
     } else {
-        f.nombre.clone()
+        f.nombre.trim().to_owned()
     };
     let kanji = linea(
         f.kanji.to_string(),
@@ -808,6 +842,16 @@ fn lado<'a>(
     if MOSTRAR_CODEX {
         todo = todo.push(renglon("Codex", sesion(&f.codex), al, avance));
     }
+    if f.huerfanos > 0 {
+        let clave = if f.huerfanos == 1 {
+            "lado-huerfano"
+        } else {
+            "lado-huerfanos"
+        };
+        let dice = t(lang, clave).replace("{n}", &f.huerfanos.to_string());
+        let dice = cortar(&dice, avance * ROTO[0] / UI_SIZE, IZQ);
+        todo = todo.push(linea(dice, UI_FONT, ROTO[0], ROTO[1], look::oxido(), al));
+    }
     let boton =
         |texto: String, principal, clic| boton(texto, principal, al, avance, responde, clic);
     for (h, roto) in &f.rotos {
@@ -821,7 +865,12 @@ fn lado<'a>(
     }
     todo = todo.push(space().height(ACTS_ARRIBA));
     if let Some(id) = f.id.as_ref().filter(|id| s.quitar.as_ref() == Some(id)) {
-        let pregunta = t(lang, "lado-quitar-pregunta")
+        let clave = if f.proyectos == 1 {
+            "lado-quitar-pregunta-uno"
+        } else {
+            "lado-quitar-pregunta"
+        };
+        let pregunta = t(lang, clave)
             .replace("{viejo}", &nombre)
             .replace("{n}", &f.proyectos.to_string())
             .replace("{nuevo}", &s.nombre_omision(lang));
@@ -1301,6 +1350,7 @@ mod tests {
             claude: Some("Ana · Max".into()),
             codex: Some("ChatGPT · Plus".into()),
             rotos: Vec::new(),
+            huerfanos: 0,
         };
         let mut app = app();
         en_lados(&mut app, vec![fila]);
@@ -1443,7 +1493,7 @@ mod tests {
         assert!(
             hay(
                 &textos(&app),
-                "¿Quitar Personal? 1 proyectos pasan a Trabajo. Su carpeta se queda."
+                "¿Quitar Personal? 1 proyecto pasa a Trabajo. Su carpeta se queda."
             ),
             "{:?}",
             de_la_hoja(&app)
@@ -1634,5 +1684,150 @@ mod tests {
         assert_eq!(app.ajustes.lados.filas.len(), 2);
         let _ = app.update(vieja);
         assert_eq!(app.ajustes.lados.filas.len(), 2);
+    }
+
+    #[test]
+    fn projects_on_a_missing_side_are_told() {
+        let c = casa("huerfanos");
+        let mut proyectos = Proyectos::default();
+        for (nombre, lado) in [
+            ("a", Some(personal())),
+            ("b", None),
+            ("c", Some(LadoId("quitado".into()))),
+            ("d", Some(LadoId("otro-quitado".into()))),
+        ] {
+            proyectos.cambiar(&repo(nombre), None, None, None, None, lado);
+        }
+        let filas = leer_en(&c, &dos_lados(), &proyectos);
+        // Abren en el de por omisión, y ahí se cuentan y se dice.
+        assert_eq!((filas[0].proyectos, filas[0].huerfanos), (3, 2));
+        assert_eq!(filas[1].huerfanos, 0);
+        let mut app = app();
+        en_lados(&mut app, filas.clone());
+        assert!(
+            hay(
+                &textos(&app),
+                "2 proyectos apuntan a un lado que ya no está"
+            ),
+            "{:?}",
+            de_la_hoja(&app)
+        );
+        app.lang = "en";
+        en_lados(&mut app, filas.clone());
+        assert!(
+            hay(&textos(&app), "2 projects point to a side that's gone"),
+            "{:?}",
+            de_la_hoja(&app)
+        );
+        // Con uno, en singular; sin ninguno, nada.
+        let mut uno = filas.clone();
+        uno[0].huerfanos = 1;
+        app.lang = "es";
+        en_lados(&mut app, uno);
+        assert!(hay(
+            &textos(&app),
+            "1 proyecto apunta a un lado que ya no está"
+        ));
+        app.lang = "en";
+        let mut uno = filas.clone();
+        uno[0].huerfanos = 1;
+        en_lados(&mut app, uno);
+        assert!(hay(&textos(&app), "1 project points to a side that's gone"));
+        let mut ninguno = filas;
+        ninguno[0].huerfanos = 0;
+        app.lang = "es";
+        en_lados(&mut app, ninguno);
+        assert!(!de_la_hoja(&app).iter().any(|t| t.contains("ya no está")));
+    }
+
+    #[test]
+    fn the_removal_question_is_singular_with_one_project() {
+        let fila = |proyectos| Fila {
+            id: Some(personal()),
+            nombre: "Personal".into(),
+            kanji: '私',
+            carpeta: "~/.local/share/tsuba/lados/personal".into(),
+            proyectos,
+            claude: None,
+            codex: None,
+            rotos: Vec::new(),
+            huerfanos: 0,
+        };
+        let mut app = app();
+        for (lang, n, dice) in [
+            (
+                "es",
+                1,
+                "¿Quitar Personal? 1 proyecto pasa a Trabajo. Su carpeta se queda.",
+            ),
+            (
+                "es",
+                2,
+                "¿Quitar Personal? 2 proyectos pasan a Trabajo. Su carpeta se queda.",
+            ),
+            (
+                "en",
+                1,
+                "Remove Personal? 1 project moves to Work. Its folder stays.",
+            ),
+            (
+                "en",
+                2,
+                "Remove Personal? 2 projects move to Work. Its folder stays.",
+            ),
+        ] {
+            app.lang = lang;
+            en_lados(&mut app, vec![fila(n)]);
+            app.ajustes.lados.quitar = Some(personal());
+            assert!(hay(&textos(&app), dice), "{:?}", de_la_hoja(&app));
+        }
+    }
+
+    #[test]
+    fn a_read_in_flight_keeps_what_was_typed() {
+        let c = casa("lectura-y-nombre");
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        let _ = abierta(&mut app);
+        // La lectura salió con el nombre de antes; mientras vuelve, se escribe otro.
+        let lectura = app.update(Message::AjustesElegir(lugar(ID)));
+        let leido = primer_mensaje(lectura).expect("lo leído");
+        let _ = app.update(Message::LadoOmision("Oficina".into()));
+        let _ = app.update(leido);
+        assert_eq!(app.ajustes.lados.filas[0].nombre, "Oficina");
+        app.ajustes.cambio = None;
+        assert_eq!(campos(&app), ["Oficina"]);
+        // A media palabra: el espacio que se acaba de escribir no se pierde, aunque se guarde sin él.
+        let _ = app.update(Message::LadoOmision("Mi ".into()));
+        let lectura = app.update(Message::LadosReleer);
+        let leido = primer_mensaje(lectura).expect("lo leído");
+        let _ = app.update(leido);
+        assert_eq!(app.ajustes.lados.filas[0].nombre, "Mi ");
+    }
+
+    #[test]
+    fn the_default_sides_name_is_trimmed_when_saved() {
+        let c = casa("recorte");
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        let filas = leer_en(&c, &Lados::default(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        let task = app.update(Message::LadoOmision("  Oficina ".into()));
+        assert_eq!(app.lados.omision.nombre, "Oficina");
+        let _ = primer_mensaje(task);
+        let estado = c.home.join("estado");
+        assert_eq!(lados::leer(&estado).omision.nombre, "Oficina");
+        // Solo espacios es como vacío: se llama como dice el catálogo.
+        let task = app.update(Message::LadoOmision("   ".into()));
+        assert_eq!(app.lados.omision.nombre, "");
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&estado).omision.nombre, "");
+        assert_eq!(app.ajustes.lados.nombre_omision("es"), "Trabajo");
+    }
+
+    #[test]
+    fn the_editor_is_trimmed() {
+        assert_eq!(editor(Some("vi\n".into())), "vi");
+        assert_eq!(editor(Some("  code -w ".into())), "code -w");
+        assert_eq!(editor(Some(" \n".into())), "nvim");
+        assert_eq!(editor(None), "nvim");
     }
 }

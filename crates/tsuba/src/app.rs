@@ -898,10 +898,7 @@ impl App {
                 std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             ),
-            editor: std::env::var("EDITOR")
-                .ok()
-                .filter(|e| !e.trim().is_empty())
-                .unwrap_or_else(|| "nvim".to_owned()),
+            editor: crate::ajustes::lados::editor(std::env::var("EDITOR").ok()),
             proyectos_changed: false,
             // Como `proyectos_dir`: las pruebas no arrancan un hilo por cada app; la que lo necesita pone el suyo.
             tramador: (!cfg!(test)).then(Tramador::nuevo),
