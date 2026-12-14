@@ -861,15 +861,21 @@ fn sheet_at(
     lang: &str,
     now: SystemTime,
 ) -> Sheet {
-    let ledger = ledger(sessions, range, project, names, lang, now);
-    let only = ledger.selected.map(|i| ledger.projects[i].name.clone());
+    // Las del rango, una sola vez para la tabla y el registro: `[inicio, now)`. Así el pie, la columna «$» y los
+    // totales cuadran aunque un reloj desfasado diga que una sesión empieza después de `now`.
     let from = range.start(now);
     let mut chosen: Vec<&Session> = sessions
         .iter()
         .copied()
-        .filter(|s| s.started >= from && only.as_ref().is_none_or(|p| s.project == *p))
+        .filter(|s| s.started >= from && s.started < now)
         .collect();
     chosen.sort_by_key(|s| std::cmp::Reverse(s.started));
+    let ledger = ledger(sessions, &chosen, range, project, names, lang, now);
+    if let Some(i) = ledger.selected {
+        let only = &ledger.projects[i].name;
+        chosen.retain(|s| s.project == *only);
+    }
+    let only = ledger.selected.map(|i| ledger.projects[i].name.as_str());
     let mut rows = Vec::new();
     if chosen.is_empty() {
         rows.push(Row::Note {
@@ -895,7 +901,7 @@ fn sheet_at(
             .collect(),
     });
     rows.extend(chosen.iter().take(SHOW_ROWS).map(|s| cells(s)));
-    rows.push(foot(&chosen, only.as_deref(), lang));
+    rows.push(foot(&chosen, only, lang));
     if chosen.len() > SHOW_ROWS {
         rows.push(Row::Note {
             text: t(lang, "consumo-no-se-muestran")
@@ -967,10 +973,11 @@ fn foot(chosen: &[&Session], only: Option<&str>, lang: &str) -> Row {
     }
 }
 
-/// El registro de `range` en `now`: lo que empezó en `[inicio, now)`, como `totals` y `buckets`. Los proyectos son los
-/// `TOP` primeros con gasto; `project` es el elegido, si está entre ellos.
+/// El registro de `range` en `now`, de `chosen` (lo que empezó en `[inicio, now)`); `sessions`, todas, para el periodo
+/// anterior. Los proyectos son los `TOP` primeros con gasto; `project` es el elegido, si está entre ellos.
 fn ledger(
     sessions: &[&Session],
+    chosen: &[&Session],
     range: Range,
     project: Option<&str>,
     names: &[(Option<String>, String)],
@@ -978,23 +985,18 @@ fn ledger(
     now: SystemTime,
 ) -> Ledger {
     let from = range.start(now);
-    let chosen: Vec<&Session> = sessions
-        .iter()
-        .copied()
-        .filter(|s| s.started >= from && s.started < now)
-        .collect();
-    let total = totals(&chosen, from, now);
+    let total = totals(chosen, from, now);
     let (since, until) = previous(range, now);
     let before = totals(sessions, since, until);
     // Sin ninguna sesión con costo el gasto no se sabe: «$ —», como en la tabla, y ni cambio ni promedio.
     let unknown = total.sessions > 0 && total.unpriced == total.sessions;
-    let projects: Vec<(String, f64, usize)> = by_project(&chosen)
+    let projects: Vec<(String, f64, usize)> = by_project(chosen)
         .into_iter()
         .filter(|p| p.1 > 0.0)
         .collect();
     let top = &projects[..projects.len().min(TOP)];
     let groups: Vec<String> = top.iter().map(|p| p.0.clone()).collect();
-    let columns = buckets(&chosen, range, now, &groups);
+    let columns = buckets(chosen, range, now, &groups);
     let first = top.first().map_or(0.0, |p| p.1);
     let shares: Vec<Share> = top
         .iter()
@@ -1115,7 +1117,7 @@ fn ledger(
         projects: shares,
         rest,
         sides_label: format!("側 · {}", t(lang, "consumo-por-lado")),
-        sides: sides_of(&chosen, names, lang),
+        sides: sides_of(chosen, names, lang),
         rows_label: format!("録 · {}", t(lang, "consumo-sesiones-rotulo")),
         selected,
         art: Some("taisho".into()),
@@ -2140,9 +2142,10 @@ mod tests {
                 branch: Some(long.clone()),
                 title: long.clone(),
                 model: long.clone(),
+                // Desde un segundo antes: lo que empieza en `now` aún no cuenta.
                 ..session(
                     Agent::Claude,
-                    now - Duration::from_secs(i),
+                    now - Duration::from_secs(i + 1),
                     u64::MAX,
                     Some(f64::MAX),
                 )
@@ -2183,7 +2186,8 @@ mod tests {
         assert_eq!((id.as_str(), anchor), (LAYER, Anchor::Center));
         assert_eq!(notes(&sheet), [t("es", "consumo-leyendo")]);
         assert_eq!(u.refresh(), None, "una hoja igual no se vuelve a mandar");
-        let now = SystemTime::now();
+        // Un segundo antes: la hoja cuenta lo que empezó antes de su `now`.
+        let now = SystemTime::now() - Duration::from_secs(1);
         u.loaded(vec![
             session(Agent::Claude, now, 1_000, None),
             session(Agent::Claude, now - 3 * DAY, 1_000, None),
@@ -2995,6 +2999,37 @@ mod tests {
                     "{range:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_table_and_the_ledger_count_the_same_sessions() {
+        // Un reloj desfasado: una sesión dice empezar a las 15:00 cuando son las 12:00. No entra en nada.
+        let now = noon();
+        let all = [
+            spent("kandy", now - HOUR, Some(1.25)),
+            spent("notas", now - 2 * HOUR, Some(0.50)),
+            Session {
+                project: "notas".into(),
+                ..session(Agent::Codex, now - 3 * HOUR, 2_000, None)
+            },
+            spent("kandy", now + 3 * HOUR, Some(9.0)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        for range in [Range::Today, Range::Week, Range::Month] {
+            let s = es(&refs, range, now);
+            let l = ledger_of(&s);
+            assert_eq!(l.totals[3].value, "3", "{range:?}");
+            assert_eq!(cells(&s).len() - 1, 3, "{range:?}");
+            assert_eq!(notes(&s), ["3 sesiones · 1 sin costo"], "{range:?}");
+            assert_eq!(l.totals[0].value, money(dollars(&s)), "{range:?}");
+            // Filtrada, también: el pie cuenta lo mismo que la tabla.
+            let s = sheet_at(&refs, range, Some("kandy"), &[], "es", now);
+            assert_eq!(cells(&s).len() - 1, 1, "{range:?}");
+            let Some(Row::Item { text, .. }) = s.rows.last() else {
+                panic!("sin pie: {s:?}");
+            };
+            assert_eq!(text, "1 sesión de kandy", "{range:?}");
         }
     }
 }
