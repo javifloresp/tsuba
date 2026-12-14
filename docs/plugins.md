@@ -61,7 +61,8 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide`, `avance`, `taisho` y `pagina` la usan si es una ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `pregunta`, `contestada`, `dentro`, `avance`, `taisho` y `pagina` la usan si es una
+  ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
@@ -616,7 +617,7 @@ Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`,
 de un agente, todo menos `id`, `role`, `started` y `last` (`kind` es `subagent`), y de un mensaje, `way` (`to_agent`).
 
 ```json
-{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380},"agents":[{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"construye","task":8,"doing":"corre cargo test --workspace","stalled":"espera cargo test","started":1797001200,"last":1797001350,"finished":null,"tokens":150000,"pane":null,"brief":"plan: 7 · tarea: 8\nLa ventana de ajustes…","report":""}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797001200,"way":"to_agent","who":"construye","text":"plan: 7 · tarea: 8\nLa ventana de ajustes…"}]}}
+{"t":"plan_card","pane":"4127-3","card":{"id":"tsuba:2026-12-11-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380},"agents":[{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"construye","task":8,"doing":"corre cargo test --workspace","stalled":"espera cargo test","started":1797001200,"last":1797001350,"finished":null,"tokens":150000,"pane":null,"brief":"plan: 2026-12-11-github · tarea: 8\nLa ventana de ajustes…","report":""}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797001200,"way":"to_agent","who":"construye","text":"plan: 2026-12-11-github · tarea: 8\nLa ventana de ajustes…"}]}}
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
@@ -646,7 +647,7 @@ Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `
 y, de un plan, `id`, `agents` y `thread`, como en `plan_card`.
 
 ```json
-{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"id":"tsuba:2026-12-12-corte/Corte de caja","name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100},"agents":[{"id":"00000000-0000-4000-8000-000000000003","kind":"session","role":"sesión","task":4,"doing":"escribe src/caja/corte.rs","stalled":"","started":1797111000,"last":1797112000,"finished":null,"tokens":210000,"pane":"4127-5","brief":"","report":""},{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"revisa","task":3,"doing":"terminó: aprobado","stalled":"","started":1797110000,"last":1797110900,"finished":1797110900,"tokens":90000,"pane":null,"brief":"plan: corte · tarea: 3\nRevisa la pantalla…","report":"Aprobado: sin hallazgos."}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797110000,"way":"to_agent","who":"revisa","text":"plan: corte · tarea: 3\nRevisa la pantalla…"},{"id":"00000000-0000-4000-8000-000000000001:2","at":1797110900,"way":"from_agent","who":"revisa","text":"Aprobado: sin hallazgos."}]},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"id":"tsuba:2026-12-12-corte/Corte de caja","name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100},"agents":[{"id":"00000000-0000-4000-8000-000000000003","kind":"session","role":"sesión","task":4,"doing":"escribe src/caja/corte.rs","stalled":"","started":1797111000,"last":1797112000,"finished":null,"tokens":210000,"pane":"4127-5","brief":"","report":""},{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"revisa","task":3,"doing":"terminó: aprobado","stalled":"","started":1797110000,"last":1797110900,"finished":1797110900,"tokens":90000,"pane":null,"brief":"plan: 2026-12-12-corte · tarea: 3\nRevisa la pantalla…","report":"Aprobado: sin hallazgos."}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797110000,"way":"to_agent","who":"revisa","text":"plan: 2026-12-12-corte · tarea: 3\nRevisa la pantalla…"},{"id":"00000000-0000-4000-8000-000000000001:2","at":1797110900,"way":"from_agent","who":"revisa","text":"Aprobado: sin hallazgos."}]},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 
@@ -861,21 +862,28 @@ if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else 
   uno tras otro, y cada uno escribe el archivo entero o nada (un temporal y `rename`).
 - **Qué guarda:** de la sesión, su panel, su carpeta, su transcript y cuánto medía al verla (los tokens se cuentan desde
   ahí), cuándo empezó y su última actividad. De ella y de cada subagente, lo que hace ahora: un verbo (`corre`, `lee`,
-  `escribe`, `busca`, `encarga`, `manda`, `entrega` o `usa`) y su argumento en una línea de hasta 120 caracteres: el
-  primer renglón de un comando, una ruta (relativa a su carpeta si está dentro), un patrón, el host de una dirección. De
-  cada subagente, además, su tipo, su nombre y su descripción, de hasta 120 bytes; su etiqueta; sus horas; su
-  transcript; y su encargo y su informe, de hasta 1 KB cada uno. Y el hilo: los encargos (`Agent.prompt`), los
-  mensajes (`SendMessage.message`) y los informes (`SubagentHandback.message`, el `last_assistant_message` del
-  `SubagentStop` o el resultado de `Agent`), cada uno de hasta `MAX_MSG` (4096) bytes, con quién lo manda y a quién
-  (hasta 120 bytes). Los topes incluyen el «…» del corte.
+  `escribe`, `busca`, `encarga`, `manda`, `entrega` o `usa`), el `tool_use_id` de esa herramienta y su argumento en una
+  línea de hasta 120 caracteres. El argumento es, según la herramienta: de `Bash`, el primer renglón del comando, tal
+  como viene; una ruta (relativa a su carpeta si está dentro); el patrón de `Grep` o `Glob`; la consulta de `WebSearch`;
+  de `WebFetch`, solo el host; la descripción de `Agent`; el destino de `SendMessage`; el nombre del skill; y de las
+  demás, el nombre de la herramienta (de una MCP, sin su servidor). De cada subagente, además, su tipo, su nombre y su
+  descripción, de hasta 120 bytes; su etiqueta; su carpeta; sus horas; su transcript; el `tool_use_id` de su `Agent` y
+  si corre en segundo plano; y su encargo y su informe, de hasta 1 KB cada uno. Aparte del hilo, los `encargos`: de
+  cada `Agent` que lanza la sesión, su `tool_use_id`, su tipo, su nombre y su descripción (hasta 120 bytes) y su
+  `prompt` (hasta `MAX_MSG`). El hilo: los encargos (`Agent.prompt`), los mensajes (`SendMessage.message`) y los
+  informes (`SubagentHandback.message`, el `last_assistant_message` del `SubagentStop` o el resultado de `Agent`), cada
+  uno de hasta `MAX_MSG` (4096) bytes, con quién lo manda y a quién (hasta 120 bytes). Y los `tool_use_id` de las
+  herramientas que ya terminaron. Los topes incluyen el «…» del corte.
 - **Qué no guarda:** nada más de las herramientas. Ni lo que se escribe (`content`, `new_string`, `old_string`…), ni sus
-  respuestas (salvo la de `Agent`, que es el informe), ni el resto de un comando, ni el usuario, la contraseña, el
-  puerto o la ruta de una dirección. Tampoco caracteres de control, salvo los saltos de línea y los tabuladores.
+  respuestas (de la de `Agent`, solo el informe, el subagente y si quedó en segundo plano), ni los renglones de un
+  comando después del primero, ni el usuario, la contraseña, el puerto, la ruta o la consulta de una dirección, ni los
+  argumentos de un skill o de una herramienta MCP. Tampoco caracteres de control, salvo los saltos de línea y los
+  tabuladores.
 - **Topes:** hasta 40 mensajes en el hilo, los últimos; 48 subagentes, y al pasar se van primero los terminados más
-  viejos; 16 encargos. Una sesión que pasaría de 1 MiB no se escribe: se queda la de antes. Del stdin se leen hasta
-  16 MiB, y un evento más grande se descarta.
-- **Al instante:** después de guardar, el hook se conecta a `agentes/avance.sock`, como `avance`, y el plugin relee. Si
-  nadie contesta en 200 ms, sigue.
+  viejos; 16 encargos; 128 `tool_use_id` de herramientas que terminaron. Una sesión que pasaría de 1 MiB no se escribe:
+  se queda la de antes. Del stdin se leen hasta 16 MiB, y un evento más grande se descarta.
+- **Al instante:** después de intentar guardar, el hook se conecta a `agentes/avance.sock`, como `avance`, y el plugin
+  relee. Si nadie contesta en 200 ms, sigue.
 - **Cuánto se ve:** el plugin lee las sesiones que cambiaron en las últimas 24 h. Al empezar a leer borra las que llevan
   más de 7 días sin cambios, también los temporales que dejó un hook que murió a media escritura.
 - **A qué plan va cada agente:** una sesión, a los planes que dirige (su `session` en `avance`). Un subagente, al plan
