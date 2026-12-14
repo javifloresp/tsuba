@@ -3,6 +3,14 @@
 mod acomodo;
 mod agente_dibujo;
 mod agente_vista;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
+    )
+)]
+mod agentes_vista;
 mod ajustes;
 mod app;
 mod atlas;

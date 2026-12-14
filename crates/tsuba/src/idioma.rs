@@ -471,6 +471,18 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("n-libre", "{n} % libre", "{n}% free"),
     ("trabajando", "trabajando", "working"),
     ("pasar-el-mando", "Pasar el mando", "Hand over command"),
+    // Los agentes de un plan y su hilo (`agentes_vista.rs`). `{t}` es cuánto, como «6 min»; `{n}`, tokens como «210 k».
+    ("el-hilo", "El hilo", "The thread"),
+    ("n-mensajes", "{n} mensajes", "{n} messages"),
+    ("n-tok", "{n} tok", "{n} tok"),
+    ("t-quieto", "{t} quieto", "{t} idle"),
+    ("encargo", "Encargo", "Brief"),
+    ("informe", "Informe", "Report"),
+    (
+        "sin-informe",
+        "Todavía no entrega su informe.",
+        "No report yet.",
+    ),
     (
         "tomo-el-mando-hace",
         "Tomó el mando hace {t}.",

@@ -409,6 +409,33 @@ pub enum Message {
     VistaDePlan(String, Vista),
     /// Un clic en «Faltan» de la tarjeta de ese plan: abre o cierra la lista.
     FaltanDePlan(String),
+    /// Un clic en «N mensajes» del hilo de ese plan: abre o cierra los de antes (`agentes_vista.rs`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
+        )
+    )]
+    AbrirHilo(String),
+    /// Un clic en un mensaje del hilo, por su id: lo muestra entero o lo vuelve a cerrar.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
+        )
+    )]
+    AbrirMensaje(String),
+    /// Un clic en un subagente de ese plan, por su id: abre o cierra su detalle.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
+        )
+    )]
+    VerSubagente(String, String),
     /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
     RelevoElegir(String, String),
     /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
@@ -755,6 +782,12 @@ pub struct App {
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
     /// Los planes con la lista de lo que falta abierta, por su id, mientras la app siga abierta.
     pub(crate) faltan_abiertas: HashSet<String>,
+    /// Los planes con el hilo abierto entero, por su id (`agentes_vista.rs`).
+    pub(crate) hilos_abiertos: HashSet<String>,
+    /// Los mensajes del hilo que se leen enteros, por su id.
+    pub(crate) mensajes_abiertos: HashSet<String>,
+    /// El subagente con su detalle abierto, con el id de su plan: uno a la vez.
+    pub(crate) sub_abierto: Option<(String, String)>,
     /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
@@ -982,6 +1015,9 @@ impl App {
             kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
+            hilos_abiertos: HashSet::new(),
+            mensajes_abiertos: HashSet::new(),
+            sub_abierto: None,
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
@@ -1378,6 +1414,9 @@ impl App {
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
             Message::FaltanDePlan(id) => self.alternar_faltan(id),
+            Message::AbrirHilo(plan) => self.abrir_hilo(plan),
+            Message::AbrirMensaje(id) => self.abrir_mensaje(id),
+            Message::VerSubagente(plan, agente) => self.ver_subagente(plan, agente),
             Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
             Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),
