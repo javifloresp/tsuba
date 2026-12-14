@@ -252,7 +252,8 @@ fn alto_del_aviso(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
 }
 
 /// Lo que se le pone arriba y abajo al texto de un Terminó que crece hasta `TERMINO_MIN`: lo que lo deja centrado, con
-/// lo mismo del rótulo al borde de arriba que de su último renglón al de abajo. Entre los dos suman lo que crece.
+/// lo mismo del rótulo al borde de arriba que de su último renglón al de abajo. Entre los dos suman lo que crece. Lo
+/// de arriba lo baja también el control, que va en el renglón del rótulo.
 fn relleno_del_termino(aviso: &Aviso, celda: f32) -> (f32, f32) {
     let sobra = alto_del_aviso(aviso, celda, 1) - alto_justo(aviso, celda, 1);
     let arriba = ((PIE + sobra - CABEZA_TOP) / 2.0).clamp(0.0, sobra.max(0.0));
@@ -511,9 +512,10 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
         space().width(dentro.width).height(dentro.height),
         lamina_de(grabado(d.grabado, look::tinta()), lugar, ARTE_ALPHA),
         c.width(dentro.width),
+        // Baja con el rótulo lo que se centra el texto de un Terminó que crece.
         pin(ctl).position(Point::new(
             dentro.width - PAD + CTL_FUERA_X - CTL,
-            CABEZA_TOP - CTL_FUERA_Y,
+            relleno_del_termino(aviso, d.celda).0 + CABEZA_TOP - CTL_FUERA_Y,
         )),
     ];
     if let Some(queda) = d.queda {
@@ -1363,6 +1365,54 @@ mod tests {
                 "{}: {arriba} arriba y {abajo} abajo",
                 aviso.id
             );
+        }
+    }
+
+    #[test]
+    fn the_close_of_a_grown_finished_goes_down_with_its_label() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, pregunta, termino] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..termino.clone()
+        };
+        let celda = 7.5;
+        for aviso in [&sin_nota, &termino, &pregunta] {
+            let d = Datos {
+                aviso,
+                botones: &aviso.botones,
+                queda: (aviso.clase == Clase::Termino).then_some(0.6),
+                lista: false,
+                donde: "kiosko-api · ahora".into(),
+                grabado: Grabado::Kabuto,
+                letra: UI_FONT,
+                celda,
+                advance: app.ui_advance,
+                lang: "es",
+            };
+            let mut e = aviso_vista(&d);
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            // La placa y, dentro de su borde, las capas: el cuerpo es la tercera y el control la cuarta.
+            let capas = &nodo.children()[0];
+            let cuerpo = &capas.children()[2];
+            let control = &capas.children()[3];
+            let boton = control.children()[0].bounds();
+            // El botón, que es donde se hace clic, va centrado en el renglón del rótulo.
+            let y = control.bounds().y + boton.y;
+            let del_control = y + boton.height / 2.0;
+            let rotulo =
+                cuerpo.bounds().y + cuerpo.children()[0].bounds().y + CABEZA_TOP + CABEZA_H / 2.0;
+            assert!(
+                (del_control - rotulo).abs() <= 0.5,
+                "{}: la × en {del_control}, el rótulo en {rotulo}",
+                aviso.id
+            );
+            assert_eq!(boton.height, CTL, "{}", aviso.id);
         }
     }
 
