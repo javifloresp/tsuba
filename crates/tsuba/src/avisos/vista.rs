@@ -1185,6 +1185,7 @@ mod tests {
                 celda,
                 advance,
                 lang: "es",
+                soltado: false,
             };
             // Lo que se dibuja mide lo que pide la fila: la pila no se encima.
             let mut e: Element<'_, Message> = cuerpo(&d).into();
@@ -1425,6 +1426,7 @@ mod tests {
                 celda,
                 advance: app.ui_advance,
                 lang: "es",
+                soltado: false,
             };
             let mut e: Element<'_, Message> = cuerpo(&d).into();
             let renderer = crate::header::tests::headless();
@@ -1467,6 +1469,7 @@ mod tests {
             celda,
             advance: app.ui_advance,
             lang,
+            soltado: false,
         };
         for g in ROTAN {
             let claves = frases(g);
@@ -1541,6 +1544,7 @@ mod tests {
                 celda,
                 advance: app.ui_advance,
                 lang: "es",
+                soltado: false,
             };
             let mut e = aviso_vista(&d);
             let renderer = crate::header::tests::headless();
