@@ -208,12 +208,33 @@ pub(crate) fn alto(fila: &Fila, celda: f32) -> f32 {
 
 /// Lo de arriba de todo aviso, con el borde: la cabeza, «donde» y el título.
 const ARRIBA: f32 = 2.0 * BORDE + CABEZA_TOP + CABEZA_H + DONDE_TOP + DATO + TITULO_TOP + TITULO_H;
-/// Lo menos que mide un Terminó: lo que una pregunta sin detalle, para que su grabado se vea como en ella. Lo que
-/// sobra queda abajo.
+/// Lo menos que mide un Terminó: lo que una pregunta sin detalle, para que su grabado se vea como en ella. Su texto
+/// va centrado en lo que mide (`arriba_del_termino`).
 const TERMINO_MIN: f32 = ARRIBA + BOTONES_TOP + BOTON_H + PIE;
 
 /// Lo que mide `aviso`: sus botones no cambian su alto, porque «Ir ›» siempre va.
 fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
+    let h = alto_justo(aviso, celda);
+    if aviso.clase == Clase::Termino {
+        h.max(TERMINO_MIN)
+    } else {
+        h
+    }
+}
+
+/// Lo que se le baja al texto de un Terminó que crece hasta `TERMINO_MIN`: lo que lo deja centrado, con lo mismo del
+/// rótulo al borde de arriba que de su último renglón al de abajo.
+fn arriba_del_termino(aviso: &Aviso, celda: f32) -> f32 {
+    let sobra = alto_del_aviso(aviso, celda) - alto_justo(aviso, celda);
+    if sobra > 0.0 {
+        (PIE + sobra - CABEZA_TOP) / 2.0
+    } else {
+        0.0
+    }
+}
+
+/// Lo que mide lo que lleva `aviso`, sin el mínimo de un Terminó.
+fn alto_justo(aviso: &Aviso, celda: f32) -> f32 {
     let mut h = ARRIBA;
     let detalle = renglones(aviso, celda).len().min(RENGLONES);
     if detalle > 0 {
@@ -224,7 +245,7 @@ fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
         if nota > 0 {
             h += NOTA_TOP + nota as f32 * NOTA_H;
         }
-        return (h + PIE).max(TERMINO_MIN);
+        return h + PIE;
     }
     h + BOTONES_TOP + BOTON_H + PIE
 }
@@ -475,8 +496,8 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
         .into()
 }
 
-/// Los textos y los botones de un aviso, de arriba abajo: miden `alto_del_aviso` sin el borde, con lo que sobra de un
-/// Terminó abajo.
+/// Los textos y los botones de un aviso, de arriba abajo: miden `alto_del_aviso` sin el borde. Los de un Terminó que
+/// crece van centrados.
 fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
     let aviso = d.aviso;
     let (kanji, clave, color) = rotulo(aviso.clase);
@@ -560,6 +581,7 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
         );
     }
     c.push(space().height(PIE))
+        .padding(Padding::ZERO.top(arriba_del_termino(aviso, d.celda)))
         .height(alto_del_aviso(aviso, d.celda) - 2.0 * BORDE)
 }
 
@@ -1074,6 +1096,47 @@ mod tests {
         let pila = app.vista_de_avisos();
         let pide = super::super::ventana::alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos());
         assert_eq!(medido(pila).height, pide);
+    }
+
+    #[test]
+    fn a_grown_finished_centers_its_text() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, _, termino] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..termino.clone()
+        };
+        let celda = 7.5;
+        for aviso in [&sin_nota, &termino] {
+            let d = Datos {
+                aviso,
+                botones: &[],
+                queda: Some(0.6),
+                donde: "kiosko-api · ahora".into(),
+                grabado: Grabado::Kabuto,
+                letra: UI_FONT,
+                celda,
+                advance: app.ui_advance,
+                lang: "es",
+            };
+            let mut e: Element<'_, Message> = cuerpo(&d).into();
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            let hijos: Vec<Rectangle> = nodo.children().iter().map(|n| n.bounds()).collect();
+            // El rótulo empieza `CABEZA_TOP` dentro de la cabeza; el texto acaba con el penúltimo, antes de `PIE`.
+            let arriba = hijos[0].y + CABEZA_TOP;
+            let ultimo = hijos[hijos.len() - 2];
+            let abajo = nodo.size().height - (ultimo.y + ultimo.height);
+            assert!(
+                (arriba - abajo).abs() <= 1.0,
+                "{}: {arriba} arriba y {abajo} abajo",
+                aviso.id
+            );
+        }
     }
 
     #[test]
