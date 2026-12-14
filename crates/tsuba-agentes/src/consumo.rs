@@ -2890,6 +2890,22 @@ mod tests {
         assert_eq!(l.average, "avg. $0.09 a day");
     }
 
+    #[test]
+    fn a_week_across_two_months_says_both() {
+        // El sábado 6 de diciembre de 2025 a mediodía: la semana empieza el domingo 30 de noviembre.
+        let mut tm = local(noon()).unwrap();
+        (tm.tm_year, tm.tm_mon, tm.tm_mday) = (125, 11, 6);
+        (tm.tm_hour, tm.tm_min, tm.tm_sec) = (12, 0, 0);
+        let now = from_local(tm).unwrap();
+        let dates = |lang| {
+            ledger_of(&sheet_at(&[], Range::Week, None, &[], lang, now))
+                .dates
+                .clone()
+        };
+        assert_eq!(dates("es"), "dom 30 nov – sáb 6 dic");
+        assert_eq!(dates("en"), "Sun Nov 30 – Sat Dec 6");
+    }
+
     /// Para los clics: en el mes, kandy es el segundo y dojo-web el tercero; hoy solo gastaron tsuba y kandy.
     fn month_and_today(now: SystemTime) -> Vec<Session> {
         vec![
