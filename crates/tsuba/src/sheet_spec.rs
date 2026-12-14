@@ -199,7 +199,7 @@ pub fn sheet_rect(
         (Anchor::Center, _) => {
             let p = palette_rect(body, 0);
             // Con registro, casi todo el alto: `CENTER_MARGIN` arriba y abajo, como a los lados.
-            let (top, h, content) = match s.ledger {
+            let (top, h, content) = match registro_vista::registro_de(s) {
                 Some(_) => (
                     body.y + CENTER_MARGIN,
                     body.h - 2.0 * CENTER_MARGIN,
@@ -340,7 +340,7 @@ fn cuerpo(at: Rect, arriba: f32) -> f32 {
 /// al pie si cabe (`fijos`).
 pub(crate) fn lista(s: &Sheet, at: Rect) -> Lista {
     let w = (at.w - 2.0).max(0.0);
-    if let (None, Some(ledger)) = (&s.card, s.ledger.as_deref()) {
+    if let Some(ledger) = registro_vista::registro_de(s) {
         let cabeza = usize::from(matches!(s.rows.first(), Some(Row::Cells { .. })));
         let fijo = cabeza_h(&s.rows[..cabeza]);
         return Lista {
@@ -644,11 +644,11 @@ fn bar<'a>(
 /// (`agente_vista`); con registro, la alta del consumo (`registro_vista`); si no, el encabezado y, debajo, los renglones
 /// en un `scrollable`, solo los que se ven más un margen.
 pub fn sheet_view<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: Placed) -> Element<'a, Message> {
+    if let Some(ledger) = registro_vista::registro_de(s) {
+        return registro_vista::vista(name, id, s, ledger, p);
+    }
     if let Some(card) = s.card.as_deref() {
         return agente_vista::vista(name, id, s, card, p);
-    }
-    if let Some(ledger) = s.ledger.as_deref() {
-        return registro_vista::vista(name, id, s, ledger, p);
     }
     let l = lista(s, p.at);
     let content = column![
@@ -1590,7 +1590,8 @@ impl App {
                 stick: *anchor == Anchor::Footer,
                 open: self.layers.top() == Some(&layer),
                 top_only: *anchor == Anchor::Footer,
-                momento: (s.card.is_none() && s.ledger.is_some())
+                momento: registro_vista::registro_de(s)
+                    .is_some()
                     .then(|| self.registro_momento(&(name.to_owned(), id.to_owned()))),
             },
         )
@@ -2231,6 +2232,36 @@ pub(crate) mod tests {
         let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, ROW_H);
         assert!(any_in(&pixels, size.width, head, inked), "sin encabezado");
         assert!(any_in(&pixels, size.width, first, inked), "sin renglón");
+    }
+
+    #[test]
+    fn a_sheet_with_card_and_ledger_is_the_agent_one() {
+        // Un solo predicado dice «hoja con registro»: con ficha manda la ficha, en el rect, en la lista y en la vista.
+        crate::palette::tests::space_mono();
+        let chrome = Chrome::new(WINDOW, Os::Mac);
+        let a = ui_advance();
+        let ambas = Sheet {
+            card: Some(Box::new(tsuba_plugin::Card {
+                title: "claude".into(),
+                ..tsuba_plugin::Card::default()
+            })),
+            ..ledger_sheet(3)
+        };
+        let ficha = Sheet {
+            ledger: None,
+            ..ambas.clone()
+        };
+        for anchor in [Anchor::Center, Anchor::Footer] {
+            let place = |s: &Sheet| sheet_rect(&anchor, s, chrome.body, chrome.footer, None, a);
+            let at = place(&ambas);
+            assert_eq!(at, place(&ficha), "{anchor:?}");
+            assert_eq!(lista(&ambas, at), lista(&ficha, at), "{anchor:?}");
+        }
+        // Y se dibuja igual que la ficha sola: nada del registro.
+        let textos = |s: Sheet| crate::panel_proyecto::tests::textos(&opened(s, Anchor::Center));
+        let (con, sin) = (textos(ambas), textos(ficha));
+        assert!(!crate::panel_proyecto::tests::hay(&con, "15 nov – 14 dic"));
+        assert_eq!(con, sin);
     }
 
     #[test]

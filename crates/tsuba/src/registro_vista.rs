@@ -1128,8 +1128,9 @@ fn oprimido(s: &Sheet) -> Option<&str> {
     s.chips.iter().find(|c| c.pressed).map(|c| c.text.as_str())
 }
 
-/// El registro de `s`, si se dibuja como registro (`sheet_spec::sheet_view`).
-fn registro_de(s: &Sheet) -> Option<&Ledger> {
+/// El registro de `s`, si se dibuja como registro: lo trae y no trae ficha (con ficha, manda la del agente). La única
+/// cuenta de «hoja con registro», para el rect, la lista, la vista y lo que se mueve.
+pub(crate) fn registro_de(s: &Sheet) -> Option<&Ledger> {
     s.ledger.as_deref().filter(|_| s.card.is_none())
 }
 
