@@ -1857,6 +1857,56 @@ mod tests {
     }
 
     #[test]
+    fn the_peak_mark_rises_with_its_column() {
+        let l = registro();
+        let n = l.columns.len();
+        let (mut app, at) = abierta(hoja(l));
+        let quieta = dibujada(&app, mouse::Cursor::Unavailable);
+        // Otro rango, con la capa ya entrada: las columnas suben otra vez. A media subida del pico.
+        llega(&mut app, hoja_en(semana(), "Semana"));
+        let t0 = app.now;
+        let pasado = registro_dias::retraso(PICO) + ms(25);
+        cuadro(&mut app, t0 + pasado);
+        let (escala, se_ve) = registro_dias::asienta(registro_dias::retraso(PICO), Some(pasado));
+        assert!(escala < 0.95 && se_ve < 0.6, "{escala} {se_ve}");
+        let subiendo = dibujada(&app, mouse::Cursor::Unavailable);
+        // Lo rojizo cerca del pico: la marca y, debajo, su columna.
+        let (dias, base) = dias_en(at);
+        let pico_x = at.x + 1.0 + columna_x(PICO, n, at.w - 2.0);
+        let rojo = |p: [u8; 3]| i32::from(p[0]) - i32::from(p[2]);
+        let fila = |pixels: &[u8], y: usize| {
+            ((pico_x - 120.0) as usize..(pico_x + 120.0) as usize)
+                .map(|x| rojo(px(pixels, ALTA.width, x as f32, y as f32)))
+                .max()
+                .unwrap_or(0)
+        };
+        let tope = |pixels: &[u8]| {
+            (dias as usize..base as usize)
+                .find(|&y| fila(pixels, y) > 20)
+                .expect("la marca")
+        };
+        let (arriba, abajo) = (tope(&quieta), tope(&subiendo));
+        // Baja lo que le falta a su columna, con la misma escala.
+        let falta = registro_dias::columna_h(1.0, DIAS) * (1.0 - escala);
+        assert!(
+            ((abajo - arriba) as f32 - falta).abs() <= 2.0,
+            "{arriba} → {abajo}, faltan {falta}"
+        );
+        // Y se ve lo que su columna.
+        let mas_rojo = |pixels: &[u8], desde: usize| {
+            (desde..desde + 11)
+                .map(|y| fila(pixels, y))
+                .max()
+                .unwrap_or(0)
+        };
+        let (entera, media) = (mas_rojo(&quieta, arriba), mas_rojo(&subiendo, abajo));
+        assert!(
+            (media as f32) < entera as f32 * (se_ve + 0.15),
+            "{media} contra {entera}"
+        );
+    }
+
+    #[test]
     fn a_day_tells_its_value_under_the_pointer() {
         let l = registro();
         let n = l.columns.len();

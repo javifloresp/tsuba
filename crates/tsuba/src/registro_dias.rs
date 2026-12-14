@@ -291,14 +291,16 @@ impl canvas::Program<Message> for Dias<'_> {
                 );
             }
         }
-        // Lo de encima de las columnas va después, sobre las columnas vecinas.
+        // Lo de encima de las columnas va después, sobre las columnas vecinas. Sobre su columna mientras sube, con su
+        // escala y su tinta: la marca del pico no se adelanta a ella.
         for (i, c) in self.columnas.iter().enumerate() {
             if c.future {
                 continue;
             }
-            let tope = base - columna_h(c.height, h) - HUECO - LETRA;
+            let (escala, se_ve) = asienta(retraso(i), self.subida);
+            let tope = base - columna_h(c.height, h) * escala - HUECO - LETRA;
             if !c.mark.is_empty() {
-                self.marca(&mut frame, i, n, w, tope, &c.mark);
+                self.marca(&mut frame, i, n, w, tope, &c.mark, self.alpha * se_ve);
             } else if encima == Some(i) {
                 let va = pase.va(encima, self.reducir);
                 self.valor(&mut frame, i, n, w, tope + VALOR_BAJA * (1.0 - va), c, va);
@@ -324,8 +326,19 @@ impl Dias<'_> {
         x.clamp(0.0, (w - ancho).max(0.0))
     }
 
-    /// La marca del pico (`.marca`): el punto y el texto en óxido; cerca del borde derecho, el punto a la derecha.
-    fn marca(&self, frame: &mut Frame, i: usize, n: usize, w: f32, tope: f32, mark: &str) {
+    /// La marca del pico (`.marca`): el punto y el texto en óxido, con `alpha` de tinta; cerca del borde derecho, el
+    /// punto a la derecha.
+    #[allow(clippy::too_many_arguments)]
+    fn marca(
+        &self,
+        frame: &mut Frame,
+        i: usize,
+        n: usize,
+        w: f32,
+        tope: f32,
+        mark: &str,
+        alpha: f32,
+    ) {
         let room = (w - PUNTO - PUNTO_GAP).max(0.0);
         let texto = cortar(&cut(mark, MAX_CHARS), self.adv(), room);
         let tw = self.ancho(&texto);
@@ -340,9 +353,9 @@ impl Dias<'_> {
         let centro = Point::new(punto_x + PUNTO / 2.0, tope + LETRA / 2.0);
         frame.fill(
             &Path::circle(centro, PUNTO / 2.0),
-            fade(look::oxido(), self.alpha),
+            fade(look::oxido(), alpha),
         );
-        self.texto(frame, &texto, texto_x, tope, look::oxido());
+        self.letras(frame, &texto, texto_x, tope, look::oxido(), alpha);
     }
 
     /// Lo que dice la columna bajo el puntero (`.col .val`): su `when` en `apagado` y su `value` en tinta, con `va` de
