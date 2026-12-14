@@ -13,6 +13,7 @@ use tsuba_plugin::{
 
 use crate::Avances;
 use crate::avance::{Estado, MAX_FILE, MAX_TEXTO, Plan, archivos, corre, epoca};
+use crate::cuadrilla::{Dentro, TOPE_TARJETA, recortar_tablero};
 use crate::estado::{Agent, Panes};
 use crate::lineas::{Relaunches, read_upto};
 use crate::mando::{self, A, Eleccion, Mando};
@@ -132,6 +133,7 @@ pub fn candidatos(
         mandos,
         elegidos,
         nombres,
+        ..
     } = avances;
     let Some(relevo) = &m.relevo else {
         return Vec::new();
@@ -196,13 +198,15 @@ fn de_carpeta(dir: &Path) -> String {
     one_line(&nombre.to_string_lossy(), MAX_TEXTO)
 }
 
-/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después.
+/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después. Cada plan lleva quién
+/// trabaja en él por dentro (`dentro`), y el tablero se recorta a TOPE_TARJETA.
 pub fn tarjetas(
     avances: &Avances,
     panes: &Panes,
     relanzar: &Relaunches,
     sitios: &mut Sitios,
     ahora: u64,
+    dentro: &Dentro,
 ) -> BTreeMap<PaneRef, TaishoCard> {
     let mandos = &avances.mandos;
     // Lo que se leyó para una oferta se va con ella.
@@ -242,7 +246,7 @@ pub fn tarjetas(
                         A::Nadie => None,
                     }),
             });
-            let card = TaishoCard {
+            let mut card = TaishoCard {
                 id: id.clone(),
                 title: m.title.clone(),
                 started: m.started,
@@ -255,26 +259,30 @@ pub fn tarjetas(
                     }),
                     _ => None,
                 },
-                plans: renglones(m, &avances.planes, pane, panes, relanzar),
+                plans: renglones(m, &avances.planes, pane, panes, relanzar, dentro),
                 relief,
             };
+            recortar_tablero(&mut card, TOPE_TARJETA);
             (pane.clone(), card)
         })
         .collect()
 }
 
-/// Los planes de `m`, que manda desde el panel `pane`, en su orden. De un archivo con varios van todos, y uno sin
-/// archivo lleva su id y nada más.
+/// Los planes de `m`, que manda desde el panel `pane`, en su orden, con sus agentes menos quien manda. De un archivo
+/// con varios van todos, y uno sin archivo lleva su id del mando y nada más.
 fn renglones(
     m: &Mando,
     planes: &[Plan],
     pane: &PaneRef,
     panes: &Panes,
     relanzar: &Relaunches,
+    dentro: &Dentro,
 ) -> Vec<TaishoPlan> {
     let renglon = |p: &Plan| {
         let agente = p.agente(panes, relanzar);
+        let (agents, thread) = dentro.de(p, Some(&m.session), panes, relanzar);
         TaishoPlan {
+            id: p.id.clone(),
             name: p.name.clone(),
             done: p
                 .tasks
@@ -313,7 +321,8 @@ fn renglones(
             agent: agente.cloned(),
             // Lo que espera quien manda va una vez, en la tarjeta: en sus planes solo queda la nota.
             stuck: p.stuck(agente.filter(|a| *a != pane), panes),
-            ..Default::default()
+            agents,
+            thread,
         }
     };
     let mut renglones = Vec::new();
@@ -322,6 +331,7 @@ fn renglones(
         renglones.extend(planes.iter().filter(|p| p.es_de(id)).map(renglon));
         if renglones.len() == antes {
             renglones.push(TaishoPlan {
+                id: id.clone(),
                 name: id.clone(),
                 done: 0,
                 total: 0,
@@ -332,7 +342,8 @@ fn renglones(
                 updated: 0,
                 agent: None,
                 stuck: None,
-                ..Default::default()
+                agents: Vec::new(),
+                thread: Vec::new(),
             });
         }
     }
@@ -584,7 +595,8 @@ mod tests {
             let elegidos = mandos.iter().zip(elegido).map(|((id, _), a)| elige(id, a));
             let avances = self.lee(mandos, planes, elegidos);
             let (panes, relanzar) = (&self.panes, &self.relanzar);
-            tarjetas(&avances, panes, relanzar, &mut self.sitios, 950)
+            let dentro = vacio(&avances);
+            tarjetas(&avances, panes, relanzar, &mut self.sitios, 950, &dentro)
         }
 
         /// A quién se le ofrece el mando `m`, el único que hay.
@@ -624,6 +636,7 @@ mod tests {
                 mandos: mandos.to_vec(),
                 elegidos: elegidos.into_iter().collect(),
                 nombres: self.nombres.clone(),
+                ..Avances::default()
             }
         }
 
@@ -659,6 +672,12 @@ mod tests {
 
     fn a_los(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// Lo de dentro que se leyó con `avances`: sin sesiones, nadie.
+    fn vacio(avances: &Avances) -> Dentro<'_> {
+        let a = avances;
+        Dentro::new(&a.sesiones, &a.planes, &a.tokens, &a.nombres, "es", 950)
     }
 
     /// El de la sesión `s-ana`, que se ofrece desde el segundo 900.
@@ -744,6 +763,7 @@ mod tests {
             ctx: Some(0.82),
             stuck: None,
             plans: vec![TaishoPlan {
+                id: "tsuba:uno/Uno".into(),
                 name: "Uno".into(),
                 done: 3,
                 total: 8,
@@ -896,6 +916,7 @@ mod tests {
         assert_eq!(
             t["1-1"].plans,
             [TaishoPlan {
+                id: "2026-12-12-recibos".into(),
                 name: "2026-12-12-recibos".into(),
                 done: 0,
                 total: 0,
@@ -909,6 +930,87 @@ mod tests {
                 ..Default::default()
             }]
         );
+    }
+
+    #[test]
+    fn renglones_carry_the_plan_id() {
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        let planes = [
+            plan("dos", "Dos A", "s-ana", 1),
+            plan("dos", "Dos B", "s-ana", 2),
+            plan("uno", "Uno", "s-ana", 1),
+        ];
+        let m = mando(obra, &["uno", "dos", "tres"]);
+        let t = mesa.tableros(&[de("kiosko", m)], &planes);
+        let ids: Vec<_> = t["1-1"].plans.iter().map(|p| p.id.as_str()).collect();
+        // El que no tiene archivo lleva el suyo del mando.
+        assert_eq!(
+            ids,
+            [
+                "tsuba:uno/Uno",
+                "tsuba:dos/Dos A",
+                "tsuba:dos/Dos B",
+                "tres"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_board_is_trimmed_to_one_line() {
+        use crate::cuadrilla::HILO_TARJETA;
+        use crate::dentro::{Mensaje, Sesion};
+
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        // Ocho planes, cada uno con su sesión en su panel, que se dice HILO_TARJETA mensajes de 4 KB de comillas.
+        let mut planes = Vec::new();
+        let mut sesiones = BTreeMap::new();
+        for i in 0..8 {
+            let session = format!("s-{i}");
+            mesa.claude(&format!("2-{i}"), &session, obra, None);
+            planes.push(plan(&format!("p{i}"), "Plan", &session, 1));
+            let hilo = (1..=HILO_TARJETA as u64)
+                .map(|seq| Mensaje {
+                    seq,
+                    at: 900 + seq,
+                    texto: "\"".repeat(tsuba_plugin::MAX_MSG),
+                    ..Mensaje::default()
+                })
+                .collect();
+            let s = Sesion {
+                hilo,
+                ..Sesion::nueva(&session, 900)
+            };
+            sesiones.insert(session, s);
+        }
+        let ids: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut m = mando(obra, &ids);
+        m.relevo = None;
+        let avances = Avances {
+            sesiones,
+            ..mesa.lee(&[de("kiosko", m)], &planes, [])
+        };
+        let dentro = vacio(&avances);
+        let (panes, relanzar) = (&mesa.panes, &mesa.relanzar);
+        let t = tarjetas(&avances, panes, relanzar, &mut mesa.sitios, 950, &dentro);
+        let card = t["1-1"].clone();
+        assert_eq!(card.plans.len(), 8);
+        assert!(
+            card.plans
+                .iter()
+                .all(|p| p.agents.len() == 1 && !p.thread.is_empty())
+        );
+        // Sin recortar no cabría: ocho hilos de 12 mensajes de 8 KB en JSON.
+        assert!(card.plans.iter().any(|p| p.thread.len() < HILO_TARJETA));
+        let linea = tsuba_plugin::encode(&FromPlugin::TaishoCard {
+            pane: "1-1".into(),
+            card: Some(Box::new(card)),
+        });
+        assert!(linea.len() <= TOPE_TARJETA, "{}", linea.len());
     }
 
     #[test]
@@ -1373,8 +1475,9 @@ mod tests {
             let avances = mesa.lee_uno(&m, Some(a));
             let (panes, relanzar) = (&mesa.panes, &mesa.relanzar);
             let sitios = &mut mesa.sitios;
+            let dentro = vacio(&avances);
             let mut en = |ahora| {
-                let t = tarjetas(&avances, panes, relanzar, sitios, ahora);
+                let t = tarjetas(&avances, panes, relanzar, sitios, ahora, &dentro);
                 let boton = "relevo:kiosko:s-beto";
                 let hace = clic(boton, &avances, panes, relanzar, sitios, ahora);
                 let solo = vencido("kiosko", &m, &avances, panes, relanzar, sitios, ahora);

@@ -719,10 +719,6 @@ fn tokens_of<'a>(l: &'a ClaudeLine, seen: &mut HashSet<String>) -> Option<(u64, 
 
 /// Los tokens de una línea de transcript de Claude Code con la regla del consumo (input + output + cache_creation; un
 /// `message.id` una vez; `<synthetic>` no cuenta). 0 si no es del asistente.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "la cuadrilla los cuenta desde la Task 7")
-)]
 pub(crate) fn tokens_de_linea(bytes: &[u8], vistos: &mut HashSet<String>) -> u64 {
     serde_json::from_slice::<ClaudeLine>(bytes)
         .ok()

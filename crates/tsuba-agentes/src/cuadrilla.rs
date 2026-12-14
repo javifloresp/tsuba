@@ -51,10 +51,6 @@ pub const MAX_AGENTES: usize = 6;
 /// Los mensajes de un plan que se mandan, los últimos.
 pub const HILO_TARJETA: usize = 12;
 /// Lo más que mide la línea de una tarjeta (`recortar_tablero`, `recortar_plan`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el tablero lo usa desde la Task 8")
-)]
 pub const TOPE_TARJETA: usize = 256 << 10;
 /// A lo que se cortan el encargo y el informe si la tarjeta no cabe.
 const CORTO: usize = 256;
@@ -62,10 +58,6 @@ const CORTO: usize = 256;
 const SOBRE: usize = 256;
 
 /// Lo leído de cada transcript: hasta dónde, los ids vistos y la cuenta.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin los cuenta desde la Task 8")
-)]
 pub struct Fichas {
     fichas: BTreeMap<PathBuf, Ficha>,
     /// Lo más que se lee de un archivo en una vuelta.
@@ -84,10 +76,6 @@ struct Ficha {
     tokens: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin los cuenta desde la Task 8")
-)]
 impl Fichas {
     pub fn new() -> Fichas {
         Fichas {
@@ -163,11 +151,13 @@ impl Fichas {
     }
 
     /// Los de cada sesión (desde su `inicio`) y de cada subagente atados a alguno de `planes`, sin leer más de
-    /// `MAX_VUELTA` entre todos; olvida los que ya no están. Uno que no alcanzó a leerse se queda con su cuenta.
+    /// `MAX_VUELTA` entre todos; olvida los que ya no están. Uno que no alcanzó a leerse se queda con su cuenta. Un
+    /// subagente que terminó hace más de LISTO_VIDA (al segundo `ahora`) ya no se ve: no se lee.
     pub fn al_dia(
         &mut self,
         sesiones: &BTreeMap<String, Sesion>,
         planes: &[Plan],
+        ahora: u64,
     ) -> BTreeMap<PathBuf, u64> {
         let mut leer = BTreeMap::new();
         for atado in atar(sesiones, planes).values().flatten() {
@@ -184,6 +174,7 @@ impl Fichas {
                     .subagentes
                     .iter()
                     .find(|x| x.id == *aid)
+                    .filter(|x| x.finished.is_none_or(|f| f + LISTO_VIDA >= ahora))
                     .and_then(|x| transcript_de(x, s))
                     .map(|t| (t, 0)),
             };
@@ -300,10 +291,6 @@ pub fn papel(tipo: &str, description: &str, lang: &str) -> String {
 }
 
 /// Lo que se sabe por dentro en una vuelta: las sesiones, a qué plan va cada una y sus tokens.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin la arma desde la Task 8")
-)]
 pub struct Dentro<'a> {
     pub sesiones: &'a BTreeMap<String, Sesion>,
     pub atados: BTreeMap<String, Vec<Atado>>,
@@ -317,10 +304,6 @@ pub struct Dentro<'a> {
     metas: BTreeMap<(String, String), bool>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin la arma desde la Task 8")
-)]
 impl<'a> Dentro<'a> {
     pub fn new(
         sesiones: &'a BTreeMap<String, Sesion>,
@@ -584,10 +567,6 @@ impl<'a> Dentro<'a> {
 
 /// Quita los mensajes más viejos (nunca el último de un plan) y, si no basta, corta `brief` y `report` a CORTO bytes,
 /// hasta que la línea codificada mida `tope` o menos. Si aun así no cabe, queda lo más corto que dan los dos pasos.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el tablero lo usa desde la Task 8")
-)]
 pub fn recortar_tablero(card: &mut TaishoCard, tope: usize) {
     let largo = medida(card);
     let planes = card
@@ -599,10 +578,6 @@ pub fn recortar_tablero(card: &mut TaishoCard, tope: usize) {
 }
 
 /// Como `recortar_tablero`, la tarjeta de un plan.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "la tarjeta lo usa desde la Task 8")
-)]
 pub fn recortar_plan(card: &mut PlanCard, tope: usize) {
     let largo = medida(card);
     recortar(largo, vec![(&mut card.agents, &mut card.thread)], tope);
@@ -812,7 +787,7 @@ mod tests {
         };
         let sesiones = BTreeMap::from([("s-1".to_string(), sesion)]);
         let mut fichas = Fichas::new();
-        let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")]);
+        let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], AHORA);
         assert_eq!(cuentas.get(&t), Some(&30), "solo la tercera");
         assert_eq!(
             cuentas.get(&sub),
@@ -835,9 +810,14 @@ mod tests {
         let cuentas = fichas.al_dia(
             &BTreeMap::from([("s-1".to_string(), sesion)]),
             &[corte("s-1")],
+            AHORA,
         );
         assert_eq!(cuentas.get(&t), Some(&1120));
-        assert!(fichas.al_dia(&BTreeMap::new(), &[corte("s-1")]).is_empty());
+        assert!(
+            fichas
+                .al_dia(&BTreeMap::new(), &[corte("s-1")], AHORA)
+                .is_empty()
+        );
         assert!(fichas.fichas.is_empty());
     }
 
@@ -1574,12 +1554,26 @@ mod tests {
                 ..Sesion::nueva(id, 0)
             });
         }
+        // De s-1: uno que terminó hace media hora justa, que todavía se ve, y otro hace más, que ya no.
+        for (id, fin) in [("a1", AHORA - LISTO_VIDA), ("a2", AHORA - LISTO_VIDA - 1)] {
+            agregar(
+                &dir.join(format!("s-1/subagents/agent-{id}.jsonl")),
+                &renglones(&[L1]),
+            );
+            sesiones[0].subagentes.push(Subagente {
+                finished: Some(fin),
+                ..agente(id, None)
+            });
+        }
         let mut fichas = Fichas::new();
-        let cuentas = fichas.al_dia(&mapa(sesiones), &[corte("s-1")]);
+        let cuentas = fichas.al_dia(&mapa(sesiones), &[corte("s-1")], AHORA);
         assert_eq!(
             cuentas.keys().collect::<Vec<_>>(),
-            [&dir.join("s-1.jsonl")],
-            "s-2 no corre ningún plan"
+            [
+                &dir.join("s-1/subagents/agent-a1.jsonl"),
+                &dir.join("s-1.jsonl")
+            ],
+            "s-2 no corre ningún plan, y a2 ya no se ve"
         );
     }
 
@@ -1612,7 +1606,7 @@ mod tests {
         let mut antes = 0;
         let mut vueltas = 0;
         let cuentas = loop {
-            let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")]);
+            let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], AHORA);
             let ahora = leido(&fichas);
             assert!(ahora - antes <= 1024, "una vuelta leyó {}", ahora - antes);
             if ahora == antes {
@@ -1652,7 +1646,7 @@ mod tests {
         let sesiones = mapa(vec![s1]);
         let (listo, espera) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let cuentas = Fichas::new().al_dia(&sesiones, &[corte("s-1")]);
+            let cuentas = Fichas::new().al_dia(&sesiones, &[corte("s-1")], AHORA);
             let mesa = Mesa::con(&[("4127-1", "s-1")]);
             let agentes = de(&sesiones, &[corte("s-1")], 0, Some("s-1"), &mesa).0;
             let _ = listo.send((cuentas, agentes.len()));

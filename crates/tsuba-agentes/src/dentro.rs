@@ -33,7 +33,7 @@
 //! uno tras otro, y cada uno escribe el archivo entero o nada.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -51,10 +51,6 @@ pub const DIR: &str = "agentes/dentro";
 /// Lo más que lee el hook de su stdin; uno más grande se descarta.
 pub const MAX_STDIN: u64 = 16 << 20;
 /// Lo que dura el archivo de una sesión que ya no cambia.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
 pub const LIMPIA: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Lo más que lleva un mensaje del hilo, en bytes, con el «…» del corte incluido.
@@ -898,30 +894,18 @@ pub fn registrar(
 }
 
 /// Lee las sesiones que guarda el hook. Un archivo se abre solo si cambió su fecha o su tamaño.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
 pub struct Lector {
     carpeta: PathBuf,
     leidas: BTreeMap<PathBuf, Leida>,
 }
 
 /// Lo último que se leyó de un archivo.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
 struct Leida {
     /// Su fecha y su tamaño.
     sello: (SystemTime, u64),
     sesion: Option<Sesion>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
 impl Lector {
     pub fn new(state_dir: &Path) -> Lector {
         Lector {
@@ -965,42 +949,36 @@ impl Lector {
 }
 
 /// La sesión de `bytes`, si es la que dice el nombre de su archivo.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
 fn sesion_de(bytes: &[u8], path: &Path) -> Option<Sesion> {
     let s: Sesion = serde_json::from_slice(bytes).ok()?;
     (path.file_stem()?.to_str()? == s.session).then_some(s)
 }
 
-/// Borra los de más de LIMPIA, también los `.tmp` que dejó un hook que murió a media escritura. Cuántos.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
-)]
-pub fn limpiar(state_dir: &Path, ahora: SystemTime) -> usize {
+/// Borra los de más de LIMPIA, también los `.tmp` que dejó un hook que murió a media escritura. Cuántos; `None` si un
+/// hook tiene la carpeta: no se le espera, se intenta otra vez después.
+pub fn limpiar(state_dir: &Path, ahora: SystemTime) -> Option<usize> {
     let dir = state_dir.join(DIR);
     // Con la carpeta bloqueada: un hook no reescribe una sesión justo antes de que se borre.
     let Ok(candado) = File::open(&dir) else {
-        return 0;
+        return Some(0);
     };
-    if candado.lock().is_err() {
-        return 0;
+    match candado.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return None,
+        Err(TryLockError::Error(_)) => return Some(0),
     }
     let Ok(dentro) = fs::read_dir(&dir) else {
-        return 0;
+        return Some(0);
     };
-    dentro
+    let viejos = dentro
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|path| path.extension().is_some_and(|x| x == "json" || x == "tmp"))
         .filter(|path| {
             let m = fs::metadata(path).ok().filter(|m| m.is_file());
             let at = m.and_then(|m| m.modified().ok());
             at.is_some_and(|at| ahora.duration_since(at).is_ok_and(|hace| hace > LIMPIA))
-        })
-        .filter(|path| fs::remove_file(path).is_ok())
-        .count()
+        });
+    Some(viejos.filter(|path| fs::remove_file(path).is_ok()).count())
 }
 
 #[cfg(test)]
@@ -2208,13 +2186,13 @@ pub(crate) mod tests {
         atras(&vieja, 2 * DIA);
         let vivas = Lector::new(&estado).vivas(SystemTime::now());
         assert_eq!(vivas.keys().collect::<Vec<_>>(), ["s-2"]);
-        assert_eq!(limpiar(&estado, SystemTime::now()), 0);
+        assert_eq!(limpiar(&estado, SystemTime::now()), Some(0));
         atras(&vieja, 8 * DIA);
-        assert_eq!(limpiar(&estado, SystemTime::now()), 1);
+        assert_eq!(limpiar(&estado, SystemTime::now()), Some(1));
         assert!(!vieja.exists());
         assert!(estado.join(DIR).join("s-2.json").exists());
         // Sin carpeta, nada.
-        assert_eq!(limpiar(&estado.join("no-hay"), SystemTime::now()), 0);
+        assert_eq!(limpiar(&estado.join("no-hay"), SystemTime::now()), Some(0));
     }
 
     #[test]
@@ -2265,8 +2243,32 @@ pub(crate) mod tests {
         fs::write(&viejo, b"{a medias").unwrap();
         fs::write(&nuevo, b"{a medias").unwrap();
         atras(&viejo, 8 * DIA);
-        assert_eq!(limpiar(&estado, SystemTime::now()), 1);
+        assert_eq!(limpiar(&estado, SystemTime::now()), Some(1));
         assert!(!viejo.exists());
         assert!(nuevo.exists() && dir.join("s-1.json").exists());
+    }
+
+    #[test]
+    fn cleaning_does_not_wait_for_a_hook() {
+        let estado = scratch("limpia-ocupada");
+        registrar(
+            &bash("s-1", None, "u1"),
+            Some("4127-3"),
+            &estado,
+            SystemTime::now(),
+        )
+        .unwrap();
+        let vieja = estado.join(DIR).join("s-1.json");
+        atras(&vieja, 8 * DIA);
+        // Un hook la tiene: no se espera, y no se borra nada.
+        let hook = File::open(estado.join(DIR)).unwrap();
+        hook.lock().unwrap();
+        let t = Instant::now();
+        assert_eq!(limpiar(&estado, SystemTime::now()), None);
+        assert!(t.elapsed() < Duration::from_secs(1) && vieja.exists());
+        // La soltó: la siguiente vez, sí.
+        drop(hook);
+        assert_eq!(limpiar(&estado, SystemTime::now()), Some(1));
+        assert!(!vieja.exists());
     }
 }
