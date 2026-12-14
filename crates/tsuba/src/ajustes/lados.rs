@@ -92,6 +92,10 @@ const PIE: Padding = Padding {
 /// Lo que la lista deja libre abajo para que el pie no la tape: el pie y su aire, menos el de la hoja.
 const PIE_LIBRE: f32 = PIE.bottom + BOTON_H + ACTS_GAP - HOJA.bottom;
 const RADIO: f32 = 6.0;
+/// El grabado, como `vista::ARTE`, pero dentro de la ventana: el hoplita lleva la cara y el hombro a la derecha, y lo
+/// que pasara del borde los cortaría. Más chico, para que quepa a la derecha de la lista.
+pub(super) const ARTE: [f32; 3] = [0.66, -26.0, 0.0];
+pub(super) const ARTE_ALPHA: f32 = 0.62;
 
 /// Los kanji para elegir al crear un lado.
 pub const KANJI_NUEVO: [char; 5] = ['私', '家', '学', '友', '外'];
@@ -1874,5 +1878,50 @@ mod tests {
         assert_eq!(editor(Some("  code -w ".into())), "code -w");
         assert_eq!(editor(Some(" \n".into())), "nvim");
         assert_eq!(editor(None), "nvim");
+    }
+
+    #[test]
+    fn the_hoplite_stays_whole() {
+        // El grabado no llega al borde derecho de la ventana: ahí se cortaba la figura.
+        use crate::header::tests::{is, px, render};
+        let c = casa("hoplita-entero");
+        let mut app = app();
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let tamano = super::super::TAMANO;
+        let pixels = render(super::super::tests::vista_de(&app), tamano);
+        // Debajo de la palabra fantasma y sobre el borde de abajo.
+        for x in 880..tamano.width as u32 - 1 {
+            for y in 160..tamano.height as u32 - 1 {
+                let p = px(&pixels, tamano.width, x as f32, y as f32);
+                assert!(is(p, look::ALZADO), "({x}, {y}): {p:?}");
+            }
+        }
+    }
+
+    /// `TSUBA_TEMA=aztlan TSUBA_LADOS_PNG=lados.png cargo test -p tsuba paints_the_sides -- --ignored`: la sección con
+    /// dos lados y ese tema.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_sides() {
+        let _hueso = crate::look::tests::Hueso;
+        let out = std::env::var("TSUBA_LADOS_PNG").expect("falta TSUBA_LADOS_PNG");
+        let c = casa("pinta");
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        let mut app = app();
+        en_lados(&mut app, filas);
+        if let Ok(nombre) = std::env::var("TSUBA_TEMA") {
+            let todos = crate::tema::tests::los_14();
+            let (_, tema) = todos.iter().find(|t| t.0 == nombre).expect("hay tal tema");
+            app.cambiar_tema(*tema);
+        }
+        let tamano = super::super::TAMANO;
+        ::image::save_buffer(
+            out,
+            &crate::header::tests::render(super::super::tests::vista_de(&app), tamano),
+            tamano.width as u32,
+            tamano.height as u32,
+            ::image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
     }
 }
