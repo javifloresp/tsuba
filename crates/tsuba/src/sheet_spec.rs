@@ -220,7 +220,7 @@ pub fn sheet_rect(
                     registro_h(s, l).min(body.h - 2.0 * CENTER_MARGIN),
                     Some(
                         (2.0 + 2.0 * registro_vista::PAD_X
-                            + registro_vista::mesa_w(&s.rows, advance))
+                            + registro_vista::mesa_w(&s.rows, l, advance))
                         .max(registro_vista::ANCHO),
                     ),
                 ),
@@ -320,6 +320,9 @@ pub struct Placed {
     pub top_only: bool,
     /// Con registro, lo que se mueve de él (`registro_vista::Momento`); sin registro, nada.
     pub(crate) momento: Option<registro_vista::Momento>,
+    /// El alto con que se ve la hoja mientras va hacia `at.h` (la del registro, `registro_vista::Asiento::marco_en`): lo
+    /// de adentro ya se acomoda en `at.h` y la hoja lo recorta. Sin eso, `at.h`.
+    pub(crate) visto: Option<f32>,
 }
 
 /// Dónde va la lista de renglones de una capa y cómo se acomodan en ella.
@@ -839,33 +842,56 @@ pub(crate) fn plate<'a>(
     let at = p.at;
     let fill = fade(look::capa(), p.alpha);
     let edge = fade(look::linea_fuerte(), p.alpha);
-    let inner = container(content).padding(1).width(Fill).height(Fill);
     let top_only = p.top_only;
-    let sheet = container(inner)
-        .width(at.w)
-        .height(at.h)
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            border: Border {
-                color: edge,
-                width: if top_only { 0.0 } else { 1.0 },
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        });
+    let borde = move |fondo: Option<Background>| container::Style {
+        background: fondo,
+        border: Border {
+            color: edge,
+            width: if top_only { 0.0 } else { 1.0 },
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    };
+    let sheet: Element<'a, Message> = match p.visto {
+        // Va hacia `at.h`: lo de adentro ya mide eso, la hoja se ve de `h` y su borde va encima de lo recortado.
+        Some(h) => {
+            let inner = container(content).padding(1).width(Fill).height(at.h);
+            iced::widget::stack![
+                container(inner)
+                    .width(at.w)
+                    .height(h)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: Some(fill.into()),
+                        ..container::Style::default()
+                    }),
+                container(space())
+                    .width(at.w)
+                    .height(h)
+                    .style(move |_| borde(None)),
+            ]
+            .into()
+        }
+        None => container(container(content).padding(1).width(Fill).height(Fill))
+            .width(at.w)
+            .height(at.h)
+            .style(move |_| borde(Some(fill.into())))
+            .into(),
+    };
+    let alto = p.visto.unwrap_or(at.h);
     let sheet: Element<'a, Message> = if p.top_only {
         iced::widget::stack![sheet, bar(Fill, 1.0, edge)].into()
     } else {
-        sheet.into()
+        sheet
     };
     let rise = if p.rise.is_finite() {
-        p.rise.clamp(0.0, at.h)
+        p.rise.clamp(0.0, alto)
     } else {
         0.0
     };
     let moved = container(column![space().height(rise), sheet])
         .width(at.w)
-        .height(at.h)
+        .height(alto)
         .clip(true);
     let moved: Element<'a, Message> = if p.open { opaque(moved) } else { moved.into() };
     pin(moved).position(Point::new(at.x, at.y)).into()
@@ -1443,6 +1469,7 @@ pub(crate) fn section_row<'a>(
         stick: false,
         open: false,
         top_only: false,
+        visto: None,
         momento: None,
     };
     let l = Lista {
@@ -1562,6 +1589,17 @@ impl App {
         if s.split.is_some() {
             return Some((n, i, anchor, s, self.partida_rect()));
         }
+        let meta = self.sheet_meta(anchor, s);
+        // Con registro, va hacia su lugar cuando cambia lo que lleva (`registro_vista::Asiento::marco_en`).
+        let at = match self.registros.get(&(n.clone(), i.clone())) {
+            Some(a) => a.marco_en(meta, self.now),
+            None => meta,
+        };
+        Some((n, i, anchor, s, at))
+    }
+
+    /// Dónde va la hoja `s` con su ancla, sin lo que se mueve (`sheet_rect`).
+    pub(crate) fn sheet_meta(&self, anchor: &Anchor, s: &Sheet) -> Rect {
         let pane = match anchor {
             Anchor::Pane(pane) => self.pane_of(pane).and_then(|pid| {
                 self.visible()
@@ -1571,19 +1609,26 @@ impl App {
             }),
             _ => None,
         };
-        let mut at = sheet_rect(
+        sheet_rect(
             anchor,
             s,
             self.body(),
             self.chrome.footer,
             pane,
             self.ui_advance,
-        );
-        // Con registro, su alto va hacia el de ahora cuando cambia lo que lleva; arriba no se mueve.
-        if let Some(a) = self.registros.get(&(n.clone(), i.clone())) {
-            at.h = a.alto_en(at.h, self.now);
+        )
+    }
+
+    /// Dónde se acomoda lo de adentro de la hoja `s` que se ve en `at`, y con qué alto se ve (`Placed::visto`): con
+    /// registro, en el alto adonde va la hoja, para que lo de arriba no se recorte mientras crece; sin él, en `at`.
+    pub(crate) fn sheet_lugar(&self, anchor: &Anchor, s: &Sheet, at: Rect) -> (Rect, Option<f32>) {
+        match registro_vista::registro_de(s) {
+            Some(_) => {
+                let meta = self.sheet_meta(anchor, s);
+                (Rect { h: meta.h, ..at }, Some(at.h))
+            }
+            None => (at, None),
         }
-        Some((n, i, anchor, s, at))
     }
 
     /// Dónde está la capa `id` del plugin `name`, en px lógicos de la ventana: un clic fuera la cierra.
@@ -1606,6 +1651,7 @@ impl App {
             return self.partida_view(name, id, split, at);
         }
         let layer = Layer::Plugin(name.to_owned(), id.to_owned());
+        let (at, visto) = self.sheet_lugar(anchor, s, at);
         let offset = self
             .sheet_scroll
             .get(&(name.to_owned(), id.to_owned()))
@@ -1629,6 +1675,7 @@ impl App {
                 momento: registro_vista::registro_de(s)
                     .is_some()
                     .then(|| self.registro_momento(&(name.to_owned(), id.to_owned()))),
+                visto,
             },
         )
     }

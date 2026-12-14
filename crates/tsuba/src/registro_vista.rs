@@ -219,11 +219,18 @@ pub(crate) fn cabeza_h(rows: &[Row]) -> f32 {
     rows.iter().map(fila_h).sum::<f32>() + 1.0
 }
 
-/// Cómo va la tabla en un renglón de `room` px: lo ancho de cada columna y si va a la derecha.
+/// Cómo va la tabla en un renglón de `room` px: lo ancho de cada columna, si va a la derecha, y cuántas se dibujan (las
+/// primeras `cuantas`; las demás no caben).
 pub(crate) struct Mesa {
     anchos: Vec<f32>,
     derecha: Vec<bool>,
+    cuantas: usize,
 }
+
+/// Lo menos que se ve del título antes de cortar otra columna, en letras (con su «…»).
+const TITULO_MIN: usize = 12;
+/// Lo menos que se ve de una columna de texto cortada, en letras (con su «…»).
+const TEXTO_MIN: usize = 4;
 
 /// Lo que mide cada columna de la tabla de `rows`: su texto más largo, entero.
 fn medidas(rows: &[Row], advance: f32) -> Vec<f32> {
@@ -241,29 +248,81 @@ fn medidas(rows: &[Row], advance: f32) -> Vec<f32> {
     most
 }
 
-/// Lo que pide de ancho la tabla de `rows` con cada columna entera y sus huecos.
-pub(crate) fn mesa_w(rows: &[Row], advance: f32) -> f32 {
-    let m = medidas(rows, advance);
+/// Cómo va la columna `i` según `l.table`.
+fn fit_de(l: &Ledger, i: usize) -> Fit {
+    l.table.get(i).copied().unwrap_or_default()
+}
+
+/// La columna que toma lo que sobra: la primera `Fit::Wide`.
+fn ancha_de(l: &Ledger, n: usize) -> Option<usize> {
+    (0..n).find(|&i| fit_de(l, i) == Fit::Wide)
+}
+
+/// Lo que pide de ancho la tabla de `rows` con cada columna entera y sus huecos. La que toma lo que sobra se cuenta con
+/// lo más que dibuja la app en una celda (`MAX_CELL`), sea cual sea su texto: así el ancho de la hoja no cambia con el
+/// rango.
+pub(crate) fn mesa_w(rows: &[Row], l: &Ledger, advance: f32) -> f32 {
+    let mut m = medidas(rows, advance);
+    if let Some(i) = ancha_de(l, m.len()) {
+        m[i] = adv(advance, LETRA) * MAX_CELL as f32;
+    }
     m.iter().sum::<f32>() + MESA_GAP * m.len().saturating_sub(1) as f32
 }
 
-/// La tabla de `rows` en `room`, como diga `l.table`: cada columna a lo que mida; la primera `Fit::Wide`, en lo que
-/// sobra (o nada, si no sobra); las `Fit::Number`, a la derecha.
+/// La tabla de `rows` en `room`, como diga `l.table`: cada columna a lo que mida, las `Fit::Number` a la derecha, y la
+/// primera `Fit::Wide` en lo que sobra. Si no cabe: primero se encoge el título hasta `TITULO_MIN` letras; luego las
+/// columnas de texto, de la más ancha a la más angosta, hasta `TEXTO_MIN`, cortadas con «…»; y si aún no cabe, se
+/// sueltan columnas enteras por la derecha. Una cifra nunca se corta.
 pub(crate) fn mesa(rows: &[Row], l: &Ledger, advance: f32, room: f32) -> Mesa {
     let mut anchos = medidas(rows, advance);
-    let fit = |i: usize| l.table.get(i).copied().unwrap_or_default();
-    if let Some(ancha) = (0..anchos.len()).find(|&i| fit(i) == Fit::Wide) {
-        let resto: f32 = anchos
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != ancha)
-            .map(|(_, w)| w)
-            .sum::<f32>()
-            + MESA_GAP * anchos.len().saturating_sub(1) as f32;
-        anchos[ancha] = (room - resto).max(0.0);
+    let n = anchos.len();
+    let a = adv(advance, LETRA);
+    let derecha: Vec<bool> = (0..n).map(|i| fit_de(l, i) == Fit::Number).collect();
+    let total = |anchos: &[f32], k: usize| {
+        anchos[..k].iter().sum::<f32>() + MESA_GAP * k.saturating_sub(1) as f32
+    };
+    let ancha = ancha_de(l, n);
+    if let Some(i) = ancha {
+        let sin = total(&anchos, n) - anchos[i];
+        let minimo = anchos[i].min(a * TITULO_MIN as f32);
+        anchos[i] = (room - sin).max(minimo);
     }
-    let derecha = (0..anchos.len()).map(|i| fit(i) == Fit::Number).collect();
-    Mesa { anchos, derecha }
+    // Las de texto, de la más ancha a la más angosta, cada una hasta lo que mide la que le sigue.
+    let texto: Vec<usize> = (0..n)
+        .filter(|&i| Some(i) != ancha && !derecha[i])
+        .collect();
+    let piso = a * TEXTO_MIN as f32;
+    loop {
+        let sobra = total(&anchos, n) - room;
+        if sobra <= 0.0 {
+            break;
+        }
+        let mut orden: Vec<usize> = texto
+            .iter()
+            .copied()
+            .filter(|&i| anchos[i] > piso)
+            .collect();
+        orden.sort_by(|&x, &y| anchos[y].total_cmp(&anchos[x]));
+        let Some(&mayor) = orden.first() else {
+            break;
+        };
+        let siguiente = orden.get(1).map_or(piso, |&i| anchos[i].max(piso));
+        let hasta = if anchos[mayor] - siguiente > 0.0 {
+            siguiente
+        } else {
+            piso
+        };
+        anchos[mayor] = (anchos[mayor] - sobra).max(hasta);
+    }
+    let mut cuantas = n;
+    while cuantas > 1 && total(&anchos, cuantas) > room {
+        cuantas -= 1;
+    }
+    Mesa {
+        anchos,
+        derecha,
+        cuantas,
+    }
 }
 
 /// Un renglón de la tabla en `mesa`, de `FILA_H`, entre los márgenes de `pad`: cada celda en su tono, cortada con «…»
@@ -279,7 +338,7 @@ pub(crate) fn celdas<'a>(
     let a = adv(p.advance, LETRA);
     let fila = row(cells
         .iter()
-        .take(MAX_CELLS)
+        .take(mesa.cuantas.min(MAX_CELLS))
         .zip(mesa.anchos.iter().zip(&mesa.derecha))
         .map(|((t, c), (&w, &derecha))| {
             let t = cortar(&cut(t, MAX_CELL), a, w);
@@ -1233,8 +1292,8 @@ pub(crate) struct Asiento {
     filas: Option<Instant>,
     /// Desde cuándo entran fundiéndose los totales, los proyectos y los lados.
     fundido: Option<Instant>,
-    /// El alto que tenía la hoja cuando cambió lo que lleva, y desde cuándo va hacia el nuevo.
-    alto: Option<(f32, Instant)>,
+    /// Dónde estaba la hoja cuando cambió lo que lleva, adónde va y desde cuándo.
+    marco: Option<Marco>,
     /// Cuándo queda quieto lo último que se mueve, sin la pastilla.
     hasta: Option<Instant>,
 }
@@ -1245,19 +1304,26 @@ impl Asiento {
         self.pastilla.as_ref().map(|p| p.at(now))
     }
 
-    /// El alto de la hoja en `now`, si el que le toca es `meta`: desde el que tenía, en `LENTO` con `sale`.
-    pub(crate) fn alto_en(&self, meta: f32, now: Instant) -> f32 {
-        match self.alto {
-            Some((de, desde)) => {
+    /// Dónde va la hoja en `now`, si le toca `meta`: desde donde estaba, en `LENTO` con `sale`. Si `meta` ya no es
+    /// adonde iba (cambió la ventana), de golpe en `meta`.
+    pub(crate) fn marco_en(&self, meta: Rect, now: Instant) -> Rect {
+        match self.marco {
+            Some(m) if m.a == meta => {
                 let va = paso_con(
-                    now.saturating_duration_since(desde),
+                    now.saturating_duration_since(m.desde),
                     Duration::ZERO,
                     LENTO,
                     sale,
                 );
-                de + (meta - de) * va
+                let entre = |de: f32, a: f32| de + (a - de) * va;
+                Rect {
+                    x: entre(m.de.x, m.a.x),
+                    y: entre(m.de.y, m.a.y),
+                    w: entre(m.de.w, m.a.w),
+                    h: entre(m.de.h, m.a.h),
+                }
             }
-            None => meta,
+            _ => meta,
         }
     }
 
@@ -1277,6 +1343,14 @@ impl Asiento {
             reducir,
         }
     }
+}
+
+/// La hoja del registro yendo de `de` a `a` desde `desde`, cuando cambia lo que lleva: otro rango, otras sesiones.
+#[derive(Clone, Copy, Debug)]
+struct Marco {
+    de: Rect,
+    a: Rect,
+    desde: Instant,
 }
 
 /// Lo que se mueve de un registro en el instante del último cuadro, como lo lee la vista (`Placed::momento`): sin nada,
@@ -1345,11 +1419,19 @@ impl App {
                 .sheets
                 .get(key)
                 .is_some_and(|(_, s)| registro_de(s).is_some());
-        let alto = era
+        // Adónde va con lo que llega y dónde se ve ahora (`App::sheet_at`).
+        let meta = self
+            .sheets
+            .get(key)
+            .filter(|_| era && !reducir)
+            .map(|(anchor, _)| self.sheet_meta(anchor, ahora));
+        let visto = era
             .then(|| self.plugin_sheet_rect(&key.0, &key.1))
-            .flatten()
-            .filter(|_| !reducir)
-            .map(|r| (r.h, now));
+            .flatten();
+        let marco = match (visto, meta) {
+            (Some(de), Some(a)) if de != a => Some(Marco { de, a, desde: now }),
+            _ => None,
+        };
         let Some(antes) = antes else {
             let desde = (!reducir).then_some(now);
             self.registros.insert(
@@ -1360,12 +1442,12 @@ impl App {
                     columnas: desde,
                     filas: desde,
                     fundido: desde,
-                    alto,
+                    marco,
                     hasta: desde.map(|t| {
                         t + subida(l)
                             .max(FUNDIDO)
                             .max(entrada(ahora))
-                            .max(if alto.is_some() {
+                            .max(if marco.is_some() {
                                 LENTO
                             } else {
                                 Duration::ZERO
@@ -1388,7 +1470,7 @@ impl App {
                 columnas: None,
                 filas: None,
                 fundido: None,
-                alto: None,
+                marco: None,
                 hasta: None,
             });
         a.pastilla = match (a.pastilla.take(), destino) {
@@ -1399,13 +1481,16 @@ impl App {
             (_, d) => d.map(|(x, w)| Slide::en(x, w, PASTILLA, sale)),
         };
         if reducir {
-            a.alto = None;
+            a.marco = None;
             return;
         }
         let mut hasta = a.hasta.unwrap_or(now);
-        if alto.is_some() {
-            a.alto = alto;
-            hasta = hasta.max(now + LENTO);
+        // Si va al mismo lugar, sigue su camino; si no, sale desde donde se ve.
+        if a.marco.is_none_or(|m| Some(m.a) != meta) {
+            a.marco = marco;
+            if marco.is_some() {
+                hasta = hasta.max(now + LENTO);
+            }
         }
         if cambia_rango {
             let cifras = l
@@ -2628,7 +2713,12 @@ mod tests {
     #[test]
     fn the_sessions_sheet_paints() {
         let (app, at) = abierta(hoja_de_sesiones(registro()));
-        assert!(hay(&textos(&app), "proyecto"));
+        // Cada celda, entera y entintada.
+        let t = textos(&app);
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        for c in SESIONES.iter().flatten().filter(|c| **c != "—") {
+            assert!(entintado(&pixels, ALTA.width, donde(&t, c)), "{c}");
+        }
         if let Ok(out) = std::env::var("TSUBA_CONSUMO_PNG") {
             guardar(&app, at, &out);
         }
@@ -2695,6 +2785,12 @@ mod tests {
             medio.h
         );
         assert_eq!(medio.y, antes.y, "arriba no se mueve");
+        // La misma hoja otra vez, a medio camino: va al mismo lugar, así que sigue sin volver a empezar.
+        let desde = |app: &crate::app::App| app.registros[&clave()].marco.map(|m| m.desde);
+        let empezo = desde(&app);
+        assert!(empezo.is_some());
+        llega(&mut app, menos.clone());
+        assert_eq!(desde(&app), empezo);
         cuadro(&mut app, t0 + LENTO);
         assert_eq!(rect(&app).h, antes.h - falta);
         // Con «reducir movimiento», de golpe.
@@ -2702,6 +2798,163 @@ mod tests {
         app.reducir = true;
         llega(&mut app, menos);
         assert_eq!(rect(&app).h, antes.h - falta);
+    }
+
+    /// La hoja de las sesiones con `filas` en vez de las `SESIONES`.
+    fn hoja_con(l: Ledger, filas: &[[&str; 8]]) -> Sheet {
+        let mut s = hoja_de_sesiones(l);
+        let pie = s.rows.pop().expect("el pie");
+        s.rows.truncate(1);
+        s.rows.extend(filas.iter().map(|f| Row::Cells {
+            cells: f.iter().map(|t| ((*t).into(), Tone::Ink)).collect(),
+        }));
+        s.rows.push(pie);
+        s
+    }
+
+    #[test]
+    fn the_sheet_keeps_its_width_when_only_the_titles_change() {
+        let (mut app, antes) = abierta(hoja_de_sesiones(registro()));
+        // La semana: las mismas columnas, títulos más cortos. El título se mide con su tope: la hoja no cambia.
+        let cortos: Vec<[&str; 8]> = SESIONES
+            .iter()
+            .map(|f| {
+                let mut f = *f;
+                f[2] = "Corto";
+                f
+            })
+            .collect();
+        let mut sem = hoja_con(semana(), &cortos);
+        for c in &mut sem.chips {
+            c.pressed = c.text == "Semana";
+        }
+        llega(&mut app, sem);
+        let rect = |app: &crate::app::App| app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        assert_eq!((rect(&app).x, rect(&app).w), (antes.x, antes.w));
+        despues(&mut app, ASENTADA);
+        assert_eq!((rect(&app).x, rect(&app).w), (antes.x, antes.w));
+        // Con columnas más anchas sí cambia, pero se desliza: en `LENTO` con `sale`, centrada siempre.
+        let mut anchas = cortos.clone();
+        anchas[0][1] = "una-rama-mucho-mas-larga";
+        let mut mes = hoja_con(registro(), &anchas);
+        for c in &mut mes.chips {
+            c.pressed = c.text == "Mes";
+        }
+        let (x0, w0) = (rect(&app).x, rect(&app).w);
+        llega(&mut app, mes);
+        let t0 = app.now;
+        assert_eq!((rect(&app).x, rect(&app).w), (x0, w0));
+        cuadro(&mut app, t0 + LENTO);
+        let (x1, w1) = (rect(&app).x, rect(&app).w);
+        assert!(w1 > w0 && x1 < x0, "{w0} → {w1}, {x0} → {x1}");
+        // A la mitad, donde dice `sale`, y el centro no se mueve.
+        let (mut app, _) = abierta(hoja_con(semana(), &cortos));
+        llega(&mut app, hoja_con(registro(), &anchas));
+        let t0 = app.now;
+        cuadro(&mut app, t0 + LENTO / 2);
+        let r = rect(&app);
+        assert!(
+            (r.w - (w0 + (w1 - w0) * look::sale(0.5))).abs() < 0.5,
+            "{r:?}"
+        );
+        assert!(((r.x + r.w / 2.0) - (x0 + w0 / 2.0)).abs() < 1.0, "{r:?}");
+    }
+
+    #[test]
+    fn a_narrow_window_never_splits_a_number() {
+        // Celdas al tope del plugin, en una ventana de 800: el título se encoge y no desaparece, las de texto se cortan
+        // con «…», y una cifra se ve entera o no se ve.
+        let tope = [
+            "proyecto-larguis",
+            "rama-muy-larga-de-prueba",
+            "Un título de sesión que llega al tope de lo que manda el plugin.",
+            "claude-opus-4-5x",
+            "12 h 30 min",
+            "123.4 M",
+            "$124.10",
+            "+12345 −6789",
+        ];
+        let (app, at) = abierta_en(hoja_con(registro(), &[tope; 3]), Size::new(800.0, 1200.0));
+        let t = textos(&app);
+        let dentro = at.x + at.w - PAD_X + 0.5;
+        let titulo = t
+            .iter()
+            .find(|(s, _)| s.starts_with("Un título"))
+            .expect("el título se ve");
+        assert!(
+            titulo.0.ends_with('…') && titulo.0.chars().count() >= 8,
+            "{titulo:?}"
+        );
+        for cifra in &tope[4..] {
+            let partida = t
+                .iter()
+                .any(|(s, _)| s.ends_with('…') && cifra.starts_with(s.trim_end_matches('…')));
+            assert!(
+                !partida,
+                "«{cifra}» partida: {:?}",
+                t.iter().map(|(s, _)| s).collect::<Vec<_>>()
+            );
+        }
+        if let Ok(out) = std::env::var("TSUBA_CONSUMO_ANGOSTA_PNG") {
+            guardar(&app, at, &out);
+        }
+        let primera = donde(&t, "título").y;
+        for (s, r) in t
+            .iter()
+            .filter(|(_, r)| r.y >= primera && r.y < at.y + at.h)
+        {
+            assert!(fin(*r) <= dentro, "«{s}» se sale: {r:?} en {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_from_an_old_plugin_stays_inside() {
+        // Un plugin de antes no dice cómo van las columnas: todas a la izquierda, a lo que midan, dentro de la hoja.
+        let (app, at) = abierta(hoja_de_sesiones(Ledger {
+            table: Vec::new(),
+            ..registro()
+        }));
+        let t = textos(&app);
+        for c in SESIONES.iter().flatten().filter(|c| **c != "—") {
+            let r = donde(&t, c);
+            assert!(fin(r) <= at.x + at.w - PAD_X + 0.5, "{c}: {r:?} en {at:?}");
+        }
+    }
+
+    #[test]
+    fn growing_from_reading_does_not_cut_the_top() {
+        // «Leyendo…» es más baja; al llegar las sesiones, la hoja crece desde su alto, y lo de adentro se acomoda en el
+        // alto adonde va: lo de arriba no se recorta mientras crece.
+        let mut app = sin_abrir();
+        let mut leyendo = hoja(Ledger {
+            totals: Vec::new(),
+            columns: Vec::new(),
+            projects: Vec::new(),
+            rest: None,
+            sides: Vec::new(),
+            ..registro()
+        });
+        leyendo.rows = vec![Row::Note {
+            text: "Leyendo…".into(),
+            tone: Tone::Dim,
+        }];
+        llega(&mut app, leyendo);
+        despues(&mut app, ASENTADA);
+        llega(&mut app, hoja_de_sesiones(registro()));
+        let t0 = app.now;
+        cuadro(&mut app, t0 + ms(1));
+        let (anchor, s) = &app.sheets[&clave()];
+        let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        let (lugar, visto) = app.sheet_lugar(anchor, s, at);
+        assert_eq!(visto, Some(at.h));
+        assert!(at.h < lugar.h, "{at:?} {lugar:?}");
+        let l = registro_de(s).expect("con registro");
+        let fijo = cabeza_h(&s.rows[..1]);
+        assert!(
+            lista(s, at).arriba - fijo < arriba(l),
+            "con el alto de ahora se recortaría"
+        );
+        assert_eq!(lista(s, lugar).arriba - fijo, arriba(l));
     }
 
     /// Dónde acaba a lo alto lo que dibuja `r`.
