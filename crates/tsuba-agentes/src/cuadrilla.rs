@@ -2,8 +2,8 @@
 //! los planes del avance, con sus tokens.
 //!
 //! **A qué plan va cada uno** (`atar`). Un subagente va al plan de su etiqueta (`plan: <id> · tarea: <n>` en su
-//! encargo); sin etiqueta, al del worktree donde trabaja o al único plan vivo que dirige su sesión, y si dirige varios,
-//! a ninguno: no se adivina. Una sesión va a los planes que dirige.
+//! encargo); sin etiqueta, al único plan vivo que dirige su sesión, y si dirige varios, a ninguno: no se adivina. Una
+//! sesión va a los planes que dirige.
 //!
 //! **Los tokens**, leídos de su transcript: la sesión desde que Tsuba la vio (`Sesion::inicio`) y cada subagente desde el
 //! principio del suyo. Cada línea se cuenta con la regla del consumo (`consumo::tokens_de_linea`: sin lo leído del
@@ -239,9 +239,8 @@ pub enum Atado {
     Sub(String, String, Option<u32>),
 }
 
-/// Por id de plan. Un subagente va al plan de su etiqueta; si no la trae, al del worktree donde trabaja
-/// (`en_su_worktree`); si no, al único plan vivo (le falta algo y cambió en las últimas 24 h) que dirige su sesión; si
-/// no, a ninguno. Uno con una etiqueta que no da con un plan no va a ninguno.
+/// Por id de plan. Un subagente va al plan de su etiqueta; si no la trae, al único plan vivo (le falta algo y cambió en
+/// las últimas 24 h) que dirige su sesión; si no, a ninguno. Uno con una etiqueta que no da con un plan no va a ninguno.
 /// Una sesión va a cada plan cuyo `session` es ella.
 pub fn atar(sesiones: &BTreeMap<String, Sesion>, planes: &[Plan]) -> BTreeMap<String, Vec<Atado>> {
     let mut atados: BTreeMap<String, Vec<Atado>> = BTreeMap::new();
@@ -262,7 +261,7 @@ pub fn atar(sesiones: &BTreeMap<String, Sesion>, planes: &[Plan]) -> BTreeMap<St
         for sub in &s.subagentes {
             let (plan, tarea) = match &sub.etiqueta {
                 Some((id, n)) => (de_la_etiqueta(planes, id, *n), Some(*n)),
-                None => (en_su_worktree(planes, sub.cwd.as_deref()).or(unico), None),
+                None => (unico, None),
             };
             if let Some(p) = plan {
                 let atado = Atado::Sub(s.session.clone(), sub.id.clone(), tarea);
@@ -271,22 +270,6 @@ pub fn atar(sesiones: &BTreeMap<String, Sesion>, planes: &[Plan]) -> BTreeMap<St
         }
     }
     atados
-}
-
-/// El plan en cuyo `worktree` está `cwd`: el más hondo, si es uno solo. Los hooks dan al subagente el `cwd` de su
-/// sesión, así que esto dice en qué worktree trabaja la sesión.
-fn en_su_worktree<'a>(planes: &'a [Plan], cwd: Option<&Path>) -> Option<&'a Plan> {
-    let cwd = cwd?;
-    let hondo = |p: &Plan| {
-        let w = p.worktree.as_deref().filter(|w| cwd.starts_with(w))?;
-        Some(w.components().count())
-    };
-    let max = planes.iter().filter_map(hondo).max()?;
-    let mut los_mas_hondos = planes.iter().filter(|p| hondo(p) == Some(max));
-    match (los_mas_hondos.next(), los_mas_hondos.next()) {
-        (Some(p), None) => Some(p),
-        _ => None,
-    }
 }
 
 /// El plan de la etiqueta `plan: <id> · tarea: <n>`: el del archivo `id` o, si el archivo lleva varios, el único de
@@ -1113,40 +1096,6 @@ mod tests {
         let atados = atar(&sesiones, &[corte("s-1"), terminado(recibos("s-1"))]);
         assert_eq!(atados[CORTE], solo);
         assert_eq!(atados[RECIBOS], [s1]);
-    }
-
-    #[test]
-    fn an_agent_working_in_a_worktree_is_that_plan() {
-        let mut uno = agente("a1", None);
-        uno.cwd = Some("/Users/ana/kiosko-recibos/src".into());
-        // La etiqueta gana a la carpeta.
-        let mut dos = agente("a2", Some(("2026-12-12-corte", 4)));
-        dos.cwd.clone_from(&uno.cwd);
-        // Fuera de los dos worktrees, y con dos planes en su sesión: ninguno.
-        let mut tres = agente("a3", None);
-        tres.cwd = Some("/Users/ana/kiosko-api".into());
-        let sesiones = mapa(vec![sesion("s-1", vec![uno, dos, tres])]);
-        let mut planes = [corte("s-1"), recibos("s-1")];
-        planes[0].worktree = Some("/Users/ana/kiosko-corte".into());
-        planes[1].worktree = Some("/Users/ana/kiosko-recibos".into());
-        let atados = atar(&sesiones, &planes);
-        assert_eq!(atados[RECIBOS][1..], [sub_de("s-1", "a1", None)]);
-        assert_eq!(atados[CORTE][1..], [sub_de("s-1", "a2", Some(4))]);
-        // Un worktree dentro de otro: el más hondo.
-        planes[0].worktree = Some("/Users/ana".into());
-        assert_eq!(
-            atar(&sesiones, &planes)[RECIBOS][1..],
-            [sub_de("s-1", "a1", None)]
-        );
-        // Dos planes en el mismo worktree: la carpeta no decide.
-        planes[0].worktree = Some("/Users/ana/kiosko-recibos".into());
-        let atados = atar(&sesiones, &planes);
-        let sin_etiqueta = |a: &&Atado| matches!(a, Atado::Sub(_, id, _) if id != "a2");
-        assert_eq!(
-            atados.values().flatten().filter(sin_etiqueta).count(),
-            0,
-            "{atados:?}"
-        );
     }
 
     #[test]
