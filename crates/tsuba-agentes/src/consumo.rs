@@ -991,22 +991,32 @@ fn frame(range: Range, lang: &str, rows: Vec<Row>, ledger: Option<Ledger>) -> Sh
     }
 }
 
-/// El pie de la tabla: «152 sesiones · 19 sin costo»; con filtro, «64 sesiones de kandy» y el botón que lo quita.
+/// El pie de la tabla: «152 sesiones · $246.70 · 19 sin costo»; con filtro, «64 sesiones de kandy · $118.40» y el
+/// botón que lo quita. El gasto va también aquí: una app de antes no dibuja el registro y solo ve la tabla.
 fn foot(chosen: &[&Session], only: Option<&str>, lang: &str) -> Row {
     let n = chosen.len();
     let count = |one, many| {
         if n == 1 { t(lang, one) } else { t(lang, many) }.replace("{n}", &n.to_string())
     };
+    // Sumado en el orden de `chosen`, como `totals` y `by_project`: el mismo dinero que el asiento, al centavo.
+    let priced: Vec<f64> = chosen.iter().filter_map(|s| s.cost_usd).collect();
+    let spent = if priced.is_empty() {
+        format!("$ {NONE}")
+    } else {
+        money(priced.iter().sum())
+    };
     if let Some(p) = only {
         return Row::Item {
             icon: String::new(),
-            text: count("consumo-sesion-de", "consumo-sesiones-de").replace("{p}", p),
+            text: count("consumo-sesion-de", "consumo-sesiones-de").replace("{p}", p)
+                + " · "
+                + &spent,
             note: t(lang, "consumo-quitar-filtro").into(),
             tone: Tone::Dim,
             button: Some(CLEAR.into()),
         };
     }
-    let mut text = count("consumo-sesion", "consumo-sesiones");
+    let mut text = count("consumo-sesion", "consumo-sesiones") + " · " + &spent;
     let unpriced = chosen.iter().filter(|s| s.cost_usd.is_none()).count();
     if unpriced > 0 {
         text += " · ";
@@ -2190,15 +2200,15 @@ mod tests {
         let (n, values, foot) = shown(Range::Today);
         assert_eq!(n, 1);
         assert_eq!(values, ["$1.00", "1.0 k", "10 min", "1"]);
-        assert_eq!(foot, "1 sesión");
+        assert_eq!(foot, "1 sesión · $1.00");
         let (n, values, foot) = shown(Range::Week);
         assert_eq!(n, 2);
         assert_eq!(values, ["$3.00", "3.0 k", "20 min", "2"]);
-        assert_eq!(foot, "2 sesiones");
+        assert_eq!(foot, "2 sesiones · $3.00");
         let (n, values, foot) = shown(Range::Month);
         assert_eq!(n, 3);
         assert_eq!(values, ["$3.00", "7.0 k", "30 min", "3"]);
-        assert_eq!(foot, "3 sesiones · 1 sin costo");
+        assert_eq!(foot, "3 sesiones · $3.00 · 1 sin costo");
         // Los chips dicen cuál está puesto.
         let s = es(&refs, Range::Week, now);
         let pressed: Vec<&str> = s
@@ -2244,7 +2254,7 @@ mod tests {
         let spent = &ledger_of(&s).totals[0];
         assert_eq!((spent.value.as_str(), spent.change.as_str()), ("$ —", ""));
         assert_eq!(ledger_of(&s).average, "");
-        assert_eq!(notes(&s), ["1 sesión · 1 sin costo"]);
+        assert_eq!(notes(&s), ["1 sesión · $ — · 1 sin costo"]);
     }
 
     #[test]
@@ -2746,7 +2756,7 @@ mod tests {
         );
         // La tabla, igual que antes, con su nota al pie.
         assert_eq!(cells(&s).len(), 8);
-        assert_eq!(notes(&s), ["7 sesiones"]);
+        assert_eq!(notes(&s), ["7 sesiones · $183.50"]);
     }
 
     /// El lunes 14 de diciembre de 2026 a mediodía, hora local: el día del boceto.
@@ -2903,7 +2913,7 @@ mod tests {
             after.rows.last(),
             Some(&Row::Item {
                 icon: String::new(),
-                text: "3 sesiones de kandy".into(),
+                text: "3 sesiones de kandy · $7.50".into(),
                 note: "quitar filtro ×".into(),
                 tone: Tone::Dim,
                 button: Some(CLEAR.into()),
@@ -2921,6 +2931,40 @@ mod tests {
     }
 
     #[test]
+    fn the_foot_says_the_money_of_the_seat() {
+        // Una app de antes no dibuja el registro: el pie le dice el gasto, el mismo que el asiento.
+        let now = noon();
+        for (lang, all, kandy) in [
+            (
+                "es",
+                "10 sesiones · $27.00 · 1 sin costo",
+                "3 sesiones de kandy · $7.50",
+            ),
+            (
+                "en",
+                "10 sessions · $27.00 · 1 unpriced",
+                "3 sessions in kandy · $7.50",
+            ),
+        ] {
+            let mut u = opened(lang, now);
+            let s = sent(&mut u, now);
+            assert_eq!(notes(&s), [all], "{lang}");
+            assert!(all.contains(&ledger_of(&s).totals[0].value), "{lang}");
+            let _ = u.apply(&click("proyecto:kandy"));
+            let s = sent(&mut u, now);
+            let l = ledger_of(&s);
+            let Some(Row::Item { text, .. }) = s.rows.last() else {
+                panic!("sin pie: {s:?}");
+            };
+            assert_eq!(text, kandy, "{lang}");
+            assert!(
+                text.contains(&l.projects[l.selected.unwrap()].value),
+                "{lang}"
+            );
+        }
+    }
+
+    #[test]
     fn a_filter_that_leaves_the_top_four_is_dropped() {
         let now = noon();
         let mut u = opened("es", now);
@@ -2933,7 +2977,7 @@ mod tests {
         let today = sent(&mut u, now);
         assert_eq!(ledger_of(&today).selected, None);
         assert_eq!(cells(&today).len(), 3);
-        assert_eq!(notes(&today), ["2 sesiones"]);
+        assert_eq!(notes(&today), ["2 sesiones · $5.80"]);
         // Y no vuelve al regresar al mes.
         let _ = u.apply(&click("rango:mes"));
         let month = sent(&mut u, now);
@@ -3042,7 +3086,7 @@ mod tests {
             cells(&s)[0][..6],
             ["project", "branch", "title", "model", "duration", "tokens"]
         );
-        assert_eq!(notes(&s), ["10 sessions · 1 unpriced"]);
+        assert_eq!(notes(&s), ["10 sessions · $27.00 · 1 unpriced"]);
         let _ = u.apply(&click("proyecto:kandy"));
         let filtered = sent(&mut u, now);
         let Some(Row::Item { text, note, .. }) = filtered.rows.last() else {
@@ -3050,7 +3094,7 @@ mod tests {
         };
         assert_eq!(
             (text.as_str(), note.as_str()),
-            ("3 sessions in kandy", "clear filter ×")
+            ("3 sessions in kandy · $7.50", "clear filter ×")
         );
         // Ninguna clave cruda: una que faltara saldría tal cual, con su prefijo.
         for sheet in [s, filtered] {
@@ -3137,7 +3181,7 @@ mod tests {
             let l = ledger_of(&s);
             assert_eq!(l.totals[3].value, "3", "{range:?}");
             assert_eq!(cells(&s).len() - 1, 3, "{range:?}");
-            assert_eq!(notes(&s), ["3 sesiones · 1 sin costo"], "{range:?}");
+            assert_eq!(notes(&s), ["3 sesiones · $1.75 · 1 sin costo"], "{range:?}");
             assert_eq!(l.totals[0].value, money(dollars(&s)), "{range:?}");
             // Filtrada, también: el pie cuenta lo mismo que la tabla.
             let s = sheet_at(&refs, range, Some("kandy"), &[], "es", now);
@@ -3145,7 +3189,7 @@ mod tests {
             let Some(Row::Item { text, .. }) = s.rows.last() else {
                 panic!("sin pie: {s:?}");
             };
-            assert_eq!(text, "1 sesión de kandy", "{range:?}");
+            assert_eq!(text, "1 sesión de kandy · $1.25", "{range:?}");
         }
     }
 }
