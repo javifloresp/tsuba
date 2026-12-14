@@ -43,7 +43,7 @@ const ITEM_GAP: f32 = 18.0;
 const GAP: f32 = 7.0;
 /// Lado de los íconos y del anillo.
 const ICON: f32 = 14.0;
-/// Lo más que mide el nombre de la carpeta o el de la rama.
+/// Lo más que mide el nombre de la carpeta, el de la rama o el del lado.
 const NOMBRE_MAX: f32 = 180.0;
 /// Lo más largo que se lee de un texto de un campo o de un nombre, y de la hora de un evento, en letras.
 const FIELD_MAX: usize = 120;
@@ -196,6 +196,9 @@ pub struct Pie<'a> {
     pub hora: SystemTime,
     /// El estado con el que volvió el agente, si sigue en él.
     pub al_volver: Option<&'a AlVolver>,
+    /// El kanji y el nombre del lado del panel; sin kanji, lo que dice la de uno que ya no está en la lista («sin
+    /// lado»). `None` en el lado por omisión, que no se anuncia.
+    pub lado: Option<(Option<char>, &'a str)>,
     pub lang: &'static str,
     /// El avance de la fuente de la interfaz.
     pub advance: f32,
@@ -337,6 +340,8 @@ enum Pieza<'a> {
     Aviso(String, NoticeKind),
     Evento(Evento<'a>),
     Pastilla(Pastilla),
+    /// El kanji del lado, si tiene, y su nombre ya cortado: «私 Personal».
+    Lado(Option<char>, String),
     Reloj(&'a str),
 }
 
@@ -352,6 +357,7 @@ impl<'a> Pieza<'a> {
                 let letras = text_width(cells(&p.dice), advance * PLAN_LETRA / UI_SIZE);
                 2.0 * PILL_PAD + p.lado + PLAN_KANJI + 2.0 * PLAN_GAP + letras
             }
+            Pieza::Lado(kanji, s) => 2.0 * PILL_PAD + con_kanji(*kanji) + width(s),
             Pieza::Reloj(s) => width(s),
         }
     }
@@ -373,6 +379,22 @@ impl<'a> Pieza<'a> {
             Pieza::Aviso(s, kind) => label(s, kind.color(), advance),
             Pieza::Evento(e) => e.vista(advance),
             Pieza::Pastilla(p) => p.vista(w),
+            Pieza::Lado(kanji, s) => {
+                let kanji = kanji.map(|k| {
+                    text(k.to_string())
+                        .font(GHOST_FONT)
+                        .size(PLAN_KANJI)
+                        .line_height(1.0)
+                        .width(PLAN_KANJI)
+                        .color(look::tinta())
+                });
+                let dentro = row![]
+                    .push(kanji)
+                    .push(label(s, look::tinta(), advance))
+                    .spacing(PLAN_GAP)
+                    .align_y(Center);
+                pastilla(dentro.into())
+            }
             Pieza::Reloj(s) => label(s, look::apagado(), advance),
         }
     }
@@ -444,9 +466,11 @@ fn ancho_de(field: &Field, advance: f32) -> f32 {
 /// izquierda, y el aviso, llevan `ITEM_GAP` detrás.
 ///
 /// Primero el agente, que nunca se corta (solo si él solo no cabe), o el reloj. Luego el aviso, cortado a lo que
-/// quede; luego la pastilla, entera y pegada al agente o al reloj; luego, sin agente, los eventos de los demás plugins,
-/// también cortados. De lo de la izquierda, la rama es lo último que se va, y antes se corta; lo demás se queda por
-/// su `keep`, el mayor primero y, si son iguales, el que va antes, hasta el primero que no cabe.
+/// quede; luego la ficha del lado, pegada al agente o al reloj, con su nombre cortado si hace falta y su kanji siempre
+/// (cede solo si no cabe ni el kanji con «…»); luego la pastilla, entera y pegada a la ficha, o al agente o al reloj;
+/// luego, sin agente, los eventos de los demás plugins, también cortados. De lo de la izquierda, la rama es lo último
+/// que se va, y antes se corta; lo demás se queda por su `keep`, el mayor primero y, si son iguales, el que va antes,
+/// hasta el primero que no cabe.
 fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pieza<'a>>; 2] {
     let a = pie.advance;
     let mut derecha = Vec::new();
@@ -470,6 +494,19 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     {
         derecha.push(Pieza::Aviso(s, kind));
         libre -= derecha[0].ancho(a) + ITEM_GAP;
+    }
+    let lado = pie.lado.and_then(|(kanji, nombre)| {
+        let nombre = field_text(nombre);
+        let cabe = (libre - ITEM_GAP - 2.0 * PILL_PAD - con_kanji(kanji)).min(NOMBRE_MAX);
+        // Con kanji, la ficha se queda mientras quepa con «…»; sin él, como el aviso.
+        let nombre = match kanji {
+            Some(_) => (cabe >= width("…", a)).then(|| cortar(&nombre, a, cabe)),
+            None => en(&nombre, cabe, a),
+        }?;
+        Some(Pieza::Lado(kanji, nombre))
+    });
+    if let Some(l) = &lado {
+        libre -= l.ancho(a) + ITEM_GAP;
     }
     // Nunca las dos: con un tablero en la pestaña no hay plan (`plan_a_la_vista`).
     let tablero = pie
@@ -497,6 +534,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
         }
     }
     derecha.extend(pastilla);
+    derecha.extend(lado);
     derecha.push(ultimo);
 
     let nombre = |s: &str, room: f32| en(&field_text(s), (room - ICON - GAP).min(NOMBRE_MAX), a);
@@ -527,6 +565,11 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     quedan.sort_unstable();
     let izquierda = quedan.into_iter().map(|i| piezas[i].0.clone()).collect();
     [izquierda, derecha]
+}
+
+/// Lo que el kanji de la ficha del lado, si tiene, le suma a su nombre.
+fn con_kanji(kanji: Option<char>) -> f32 {
+    kanji.map_or(0.0, |_| PLAN_KANJI + PLAN_GAP)
 }
 
 /// Si el pie cabe: en una ventana más baja que el encabezado y el pie juntos se le encimaría al encabezado, y no se
@@ -1008,6 +1051,7 @@ mod tests {
             clock: "21:40",
             hora: a_las(HORA),
             al_volver: None,
+            lado: None,
             lang: "es",
             advance: ui_advance(),
         }
@@ -1663,6 +1707,125 @@ mod tests {
             },
         );
         assert_eq!(dicen(&textos), ["main", aviso, "21:40"]);
+    }
+
+    /// `fields` en el lado «私 Personal».
+    fn en_personal(fields: &[Field]) -> Pie<'_> {
+        Pie {
+            lado: Some((Some('私'), "Personal")),
+            ..pie(fields)
+        }
+    }
+
+    #[test]
+    fn a_side_shows_in_the_footer() {
+        space_mono();
+        let fields = [ci(), github()];
+        let textos = en_barra(1200.0, en_personal(&fields));
+        let n = textos.len();
+        assert_eq!(dicen(&textos)[n - 3..], ["私", "Personal", "21:40"]);
+        // Con agente, junto a él.
+        let fields = claude(pide());
+        let textos = en_barra(1200.0, en_personal(&fields));
+        let n = textos.len();
+        assert_eq!(
+            dicen(&textos)[n - 4..],
+            ["私", "Personal", "Pide permiso", "hace 2 min"]
+        );
+        // Un lado que se quitó: la ficha lo dice, sin kanji.
+        let fields = [ci(), github()];
+        let quitado = Pie {
+            lado: Some((None, "sin lado")),
+            ..pie(&fields)
+        };
+        let textos = en_barra(1200.0, quitado);
+        let n = textos.len();
+        assert_eq!(dicen(&textos)[n - 2..], ["sin lado", "21:40"]);
+    }
+
+    #[test]
+    fn the_default_side_shows_nothing() {
+        space_mono();
+        let fields = [ci(), github()];
+        let con = en_barra(1200.0, en_personal(&fields));
+        let sin = en_barra(1200.0, pie(&fields));
+        assert!(!sin.iter().any(|(s, _)| s.contains("Personal")), "{sin:?}");
+        assert_eq!(sin.len() + 2, con.len());
+        // Lo que dibuja es una pastilla: lleva fondo.
+        let fondo = fondo_de("私", en_personal(&fields), en_personal(&fields));
+        let barra = fondo_de("21:40", pie(&fields), pie(&fields));
+        assert_ne!(fondo, barra);
+    }
+
+    #[test]
+    fn the_side_gives_way_before_the_clock() {
+        space_mono();
+        let fields = [ci(), github()];
+        let mut vistas = [0; 2];
+        // Desde el ancho en que cabe el reloj.
+        for barra in 70..1300 {
+            let textos = en_barra(barra as f32, en_personal(&fields));
+            let (ultimo, r) = &textos[textos.len() - 1];
+            assert_eq!(ultimo, "21:40", "{barra}: {textos:?}");
+            let sobra = RAIL + barra as f32 - PAD - (r.x + r.width);
+            assert!((0.0..1.0).contains(&sobra), "{barra}: {textos:?}");
+            for par in textos.windows(2) {
+                let (a, b) = (par[0].1, par[1].1);
+                assert!(a.x + a.width < b.x, "{barra}: {textos:?}");
+            }
+            assert!(textos[0].1.x >= RAIL + PAD, "{barra}: {textos:?}");
+            let cabe = |s: &str| hay(&textos, s);
+            // El kanji siempre con su nombre, entero o cortado.
+            let lado = cabe("私");
+            vistas[usize::from(lado)] += 1;
+            if lado {
+                let i = textos.iter().position(|(s, _)| s == "私").unwrap();
+                let nombre = &textos[i + 1].0;
+                assert!(
+                    nombre == "Personal" || nombre.ends_with('…'),
+                    "{barra}: {textos:?}"
+                );
+            }
+            // Lo demás cede antes que ella: solo la rama, cortada, cabe donde ya no cupo.
+            let evento = textos.iter().any(|(s, _)| s.starts_with("PR #"));
+            let otros = cabe("tsuba") || cabe("CI pasa") || evento;
+            assert!(lado || !otros, "{barra}: {textos:?}");
+        }
+        assert!(vistas[0] > 10 && vistas[1] > 500, "{vistas:?}");
+    }
+
+    #[test]
+    fn a_long_side_name_is_shortened_not_dropped() {
+        space_mono();
+        let fields = [ci(), github()];
+        let largo = "Personal".repeat(8)[..60].to_owned();
+        let con_largo = |barra: f32| {
+            en_barra(
+                barra,
+                Pie {
+                    lado: Some((Some('私'), &largo)),
+                    ..pie(&fields)
+                },
+            )
+        };
+        let textos = con_largo(1200.0);
+        let n = textos.len();
+        assert_eq!(dicen(&textos)[n - 3], "私", "{textos:?}");
+        let nombre = &textos[n - 2].0;
+        assert!(nombre.ends_with('…'), "{textos:?}");
+        assert!(
+            largo.starts_with(nombre.trim_end_matches('…')),
+            "{textos:?}"
+        );
+        assert_eq!(dicen(&textos)[n - 1], "21:40");
+        // En la barra más angosta que todavía deja el kanji con «…», la ficha sigue; en una que no, cede.
+        let solo = |textos: &[(String, Rectangle)]| {
+            let i = textos.iter().position(|(s, _)| s == "私")?;
+            Some(textos[i + 1].0.clone())
+        };
+        let angostas: Vec<Option<String>> = (70..400).map(|b| solo(&con_largo(b as f32))).collect();
+        assert!(angostas.contains(&Some("…".into())), "{angostas:?}");
+        assert!(angostas.contains(&None), "{angostas:?}");
     }
 
     #[test]

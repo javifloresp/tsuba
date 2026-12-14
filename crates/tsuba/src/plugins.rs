@@ -2183,8 +2183,14 @@ done
             program: "/bin/sh".into(),
             args: vec!["-c".into(), format!("set -m; {script}")],
         };
-        app.spawn(101, app.grid_size(app.body()), Some(dir.clone()), Some(job))
-            .expect("el panel");
+        app.spawn(
+            101,
+            app.grid_size(app.body()),
+            Some(dir.clone()),
+            Some(job),
+            None,
+        )
+        .expect("el panel");
         app.panes.get_mut(&101).expect("el panel").pwd = Some(dir);
         app
     }

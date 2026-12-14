@@ -21,6 +21,7 @@ use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
 use crate::header::{Growth, Layout, Leaving, ficha_width};
+use crate::lados::LadoId;
 use crate::layers::Layer;
 use crate::layout::Toward;
 use crate::motion::{Desvio, Grow, Slide};
@@ -258,9 +259,10 @@ impl App {
     }
 
     /// Una pestaña de `proyecto` con las divisiones y proporciones de `arbol` y un panel en la carpeta de cada hoja (sin
-    /// carpeta, en la casa), con foco en el primero, y la elige como `open_tab`; con `name` puesto, y el proyecto se
-    /// toca en la lista con `origin`. Devuelve su lugar en `tabs`, o `None` mientras la app se conecta. Si un panel no se
-    /// puede abrir, se cierran los que ya se abrieron y no queda pestaña.
+    /// carpeta, en la casa) y en el lado del proyecto (`App::lado_de`), con foco en el primero, y la elige como
+    /// `open_tab`; con `name` puesto, y el proyecto se toca en la lista con `origin`. Devuelve su lugar en `tabs`, o
+    /// `None` mientras la app se conecta. Si un panel no se puede abrir, se cierran los que ya se abrieron y no queda
+    /// pestaña.
     pub(crate) fn abrir_arbol(
         &mut self,
         arbol: &NodoGuardado<Option<PathBuf>>,
@@ -268,6 +270,20 @@ impl App {
         rama: Option<String>,
         name: Option<String>,
         origin: Option<String>,
+    ) -> Result<Option<usize>, String> {
+        let lado = self.lado_de(&proyecto);
+        self.abrir_arbol_en(arbol, proyecto, rama, name, origin, lado)
+    }
+
+    /// `abrir_arbol` con los paneles en `lado`, sea o no el del proyecto.
+    fn abrir_arbol_en(
+        &mut self,
+        arbol: &NodoGuardado<Option<PathBuf>>,
+        proyecto: ProyectoId,
+        rama: Option<String>,
+        name: Option<String>,
+        origin: Option<String>,
+        lado: Option<LadoId>,
     ) -> Result<Option<usize>, String> {
         if !self.terminals_known() {
             return Ok(None);
@@ -288,7 +304,7 @@ impl App {
                 .find(|(l, _)| l == id)
                 .map_or(body, |(_, r)| *r);
             let size = self.grid_size(snap(r, scale));
-            if let Err(err) = self.spawn(*id, size, cwd.clone(), None) {
+            if let Err(err) = self.spawn(*id, size, cwd.clone(), None, lado.clone()) {
                 for (abierto, _) in &hojas[..k] {
                     self.close(*abierto);
                 }
@@ -315,6 +331,30 @@ impl App {
         Ok(Some(t))
     }
 
+    /// Una pestaña de «Sueltas» llamada `name`, en `cwd` (sin carpeta, en la casa) y en `lado` aunque «Sueltas» no
+    /// tenga, con `texto` escrito sin Enter (P8): la que abre Ajustes → Lados para entrar a una cuenta o editar un
+    /// `CLAUDE.md`. Con los ajustes al frente no se vería: la principal pasa al frente, como con la de un plugin.
+    pub(crate) fn abrir_en_lado(
+        &mut self,
+        cwd: Option<PathBuf>,
+        name: String,
+        lado: Option<LadoId>,
+        texto: &str,
+    ) -> Task<Message> {
+        let arbol = NodoGuardado::Leaf(cwd);
+        match self.abrir_arbol_en(&arbol, ProyectoId::Sueltas, None, Some(name), None, lado) {
+            Ok(Some(t)) => {
+                self.escribir_sin_enter(self.tabs[t].focus, texto);
+                match self.window_id.filter(|_| self.ajustes.enfocada) {
+                    Some(principal) => iced::window::gain_focus(principal),
+                    None => Task::none(),
+                }
+            }
+            Ok(None) => Task::none(),
+            Err(err) => self.no_se_abrio(&err),
+        }
+    }
+
     /// No se pudo abrir la shell de una pestaña nueva: el aviso en el pie o, si no hay ninguna pestaña, salir.
     pub(crate) fn no_se_abrio(&mut self, err: &str) -> Task<Message> {
         eprintln!("tsuba: no se pudo abrir la shell: {err}");
@@ -337,7 +377,7 @@ impl App {
                 args: Vec::new(),
             });
             let id = self.take_id();
-            if let Err(err) = self.spawn(id, size, None, command) {
+            if let Err(err) = self.spawn(id, size, None, command, None) {
                 eprintln!("tsuba: la medición abrió {i} de {tabs} pestañas: {err}");
                 break;
             }
@@ -1246,7 +1286,8 @@ pub(crate) mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), script],
         };
-        app.spawn(id, size, Some(a.clone()), Some(command)).unwrap();
+        app.spawn(id, size, Some(a.clone()), Some(command), None)
+            .unwrap();
         app.tabs.push(Tab::new(id, ProyectoId::Repo(a.clone())));
         app.activar(app.tabs.len() - 1);
         let en_a = ProyectoId::Repo(a);
@@ -1280,7 +1321,7 @@ pub(crate) mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), script],
         };
-        app.spawn(id, size, None, Some(command)).unwrap();
+        app.spawn(id, size, None, Some(command), None).unwrap();
         app.tabs.push(Tab::new(id, ProyectoId::Sueltas));
         app.activar(app.tabs.len() - 1);
         assert!(eventually(|| {

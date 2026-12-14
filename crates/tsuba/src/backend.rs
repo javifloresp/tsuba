@@ -21,6 +21,7 @@ use tsuba_term::{Cmd, Event, Foreground, Frame, Pane, Waker};
 use crate::acomodo::{self, Acomodo, Saver};
 use crate::app::{App, Message, Slot};
 use crate::grid::PaneId;
+use crate::lados::{self, Lados};
 use crate::layers::Layer;
 use crate::plugins::for_plugins;
 use crate::proyecto::Ubicacion;
@@ -155,18 +156,19 @@ type Connection = Result<(Session, Welcome), ConnectError>;
 /// Dónde está cada panel que vuelve y que el acomodo no ubica, con el `origin` de su proyecto (`acomodo::ubicar_paneles`).
 type Ubicados = HashMap<PaneId, (Ubicacion, Option<String>)>;
 /// La conexión, el acomodo guardado (que solo se lee si hubo sesión) con la ubicación de los paneles que vuelven, los
-/// `tsuba-sesion` de otras versiones y la lista de proyectos (que se lee con sesión o sin ella; `None` si la app no
-/// tiene dónde guardarla, como en las pruebas).
+/// `tsuba-sesion` de otras versiones y las listas de proyectos y de lados (que se leen con sesión o sin ella; `None` si
+/// la app no tiene dónde guardarlas, como en las pruebas).
 type WithLayout = (
     Connection,
     Option<Acomodo>,
     Ubicados,
     Vec<OtraVersion>,
     Option<Proyectos>,
+    Option<Lados>,
 );
 
 /// El resultado de `Session::connect`, con el acomodo guardado si hubo sesión, los `tsuba-sesion` de otras versiones y
-/// la lista de proyectos, que llega una sola vez: `Message` se clona y `Session` no.
+/// las listas de proyectos y de lados, que llega una sola vez: `Message` se clona y `Session` no.
 #[derive(Clone)]
 pub struct Connected(Arc<Mutex<Option<WithLayout>>>);
 
@@ -175,20 +177,21 @@ impl Connected {
     #[cfg(test)]
     pub fn new(result: Connection, acomodo: Option<Acomodo>) -> Connected {
         let ubicados = ubicar(&result, acomodo.as_ref());
-        Connected::found(result, acomodo, ubicados, Vec::new(), None)
+        Connected::found(result, acomodo, ubicados, Vec::new(), None, None)
     }
 
     /// Con la ubicación de los paneles que vuelven, los `tsuba-sesion` de otras versiones que se encontraron
-    /// (`otras_versiones`) y la lista de proyectos.
+    /// (`otras_versiones`) y las listas de proyectos y de lados.
     pub fn found(
         result: Connection,
         acomodo: Option<Acomodo>,
         ubicados: Ubicados,
         otras: Vec<OtraVersion>,
         proyectos: Option<Proyectos>,
+        lados: Option<Lados>,
     ) -> Connected {
         Connected(Arc::new(Mutex::new(Some((
-            result, acomodo, ubicados, otras, proyectos,
+            result, acomodo, ubicados, otras, proyectos, lados,
         )))))
     }
 
@@ -206,7 +209,8 @@ impl fmt::Debug for Connected {
 impl App {
     /// Se conecta a `tsuba-sesion` en un hilo de tokio para lo que bloquea: buscar el binario, lanzarlo y esperar el
     /// socket (hasta `tsuba_sesion::client::CONNECT_WITHIN`) no son del hilo de la interfaz. Si hay sesión, en el mismo
-    /// hilo se lee el acomodo guardado; la lista de proyectos, con sesión o sin ella. Después, también ahí, se buscan
+    /// hilo se lee el acomodo guardado; las listas de proyectos y de lados, con sesión o sin ella, y con la de lados se
+    /// preparan sus carpetas (`lados::leer_y_preparar`). Después, también ahí, se buscan
     /// los `tsuba-sesion` de otras versiones (`otras_versiones`, hasta 1 s por cada uno), que no cambian a cuál se
     /// conecta. El resultado vuelve como `Message::Connected`.
     ///
@@ -220,6 +224,8 @@ impl App {
         let state = crate::config::state_dir();
         let layout = self.layout_file.clone();
         let proyectos_dir = self.proyectos_dir.clone();
+        let lados_base = self.lados_base.clone();
+        let (origen_claude, origen_codex) = self.origenes.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -231,24 +237,28 @@ impl App {
                         .flatten();
                     let ubicados = ubicar(&result, acomodo.as_ref());
                     let proyectos = proyectos_dir.as_deref().map(proyectos::leer);
+                    let lados = proyectos_dir.as_deref().map(|dir| {
+                        lados::leer_y_preparar(dir, &lados_base, &origen_claude, &origen_codex)
+                    });
                     (
                         result,
                         acomodo,
                         ubicados,
                         otras_versiones(&state),
                         proyectos,
+                        lados,
                     )
                 })
                 .await
                 .unwrap_or_else(|e| {
                     // Sin la lista leída no hay `Guardador`: no se pisa la del disco con una vacía.
                     let error = ConnectError::Io(std::io::Error::other(e));
-                    (Err(error), None, HashMap::new(), Vec::new(), None)
+                    (Err(error), None, HashMap::new(), Vec::new(), None, None)
                 })
             },
-            |(result, acomodo, ubicados, otras, proyectos)| {
+            |(result, acomodo, ubicados, otras, proyectos, lados)| {
                 Message::Connected(Connected::found(
-                    result, acomodo, ubicados, otras, proyectos,
+                    result, acomodo, ubicados, otras, proyectos, lados,
                 ))
             },
         )
@@ -257,17 +267,21 @@ impl App {
     /// Llegó el resultado de conectarse. Con sesión, los paneles que ya tenía vuelven en su acomodo y desde ahora se
     /// guarda; sin ella, el pie lo dice. Después se abre la primera pestaña, si hace falta. Si un `tsuba-sesion` de otra
     /// versión tiene terminales, lo dice la hoja de `salir::hoja_otra` (el más viejo, si hay varios). La lista de
-    /// proyectos, si se leyó, queda en la app y se guarda desde ahora, con sesión o sin ella.
+    /// proyectos, si se leyó, queda en la app y se guarda desde ahora, con sesión o sin ella; la de lados, si se leyó,
+    /// queda en la app antes de abrir ningún panel.
     ///
     /// Con sesión, lo primero que se le manda es la paleta del tema (`mandar_paleta`). Además, un despertar: el que
     /// llegó mientras se conectaba se descartó (`wake` no tenía paneles), y lo que `tsuba-sesion` guardó para los paneles
     /// que vuelven esperaría a su siguiente salida.
     pub(crate) fn connected(&mut self, connected: &Connected) -> Task<Message> {
-        let Some((result, acomodo, ubicados, otras, proyectos)) = connected.take() else {
+        let Some((result, acomodo, ubicados, otras, proyectos, lados)) = connected.take() else {
             return Task::none();
         };
         if let Some(lista) = proyectos {
             self.proyectos_leidos(lista);
+        }
+        if let Some(lados) = lados {
+            self.lados = lados;
         }
         if let Some(otra) = otras.into_iter().find(|o| o.terminales > 0) {
             self.layers.open(Layer::Otra(otra), self.now);
@@ -368,8 +382,21 @@ impl App {
             // Como en `wake`: un estado de programa pudo cambiar el primer plano.
             self.tell_where(id);
         }
-        let (tabs, active, _) =
-            acomodo::rehacer(&acomodo.unwrap_or_else(Acomodo::vacio), &vivos, ubicados);
+        let acomodo = acomodo.unwrap_or_else(Acomodo::vacio);
+        let (tabs, active, _) = acomodo::rehacer(&acomodo, &vivos, ubicados);
+        // `tsuba-sesion` no devuelve el entorno de sus paneles: cada uno sigue en el lado con que nació, que guardó el
+        // acomodo, aunque su proyecto haya cambiado de lado o ese lado ya no esté (sus cuentas son las de esa carpeta,
+        // y la barra lo dice). Uno del acomodo sin lado guardado nació en el de por omisión y ahí sigue; solo los que
+        // el acomodo no tenía toman el que su proyecto tiene ahora.
+        let guardados = acomodo::lados_guardados(&acomodo);
+        for tab in &tabs {
+            let lado = self.lado_de(&tab.proyecto);
+            for id in tab.root.leaves() {
+                if let Some(slot) = self.panes.get_mut(&id) {
+                    slot.lado = guardados.get(&id).cloned().unwrap_or_else(|| lado.clone());
+                }
+            }
+        }
         // Rehacer la sesión no es usar sus proyectos (Ruling R18): se conocen, con su `origin`, sin tocarlos.
         for (ubicacion, origin) in ubicados.values() {
             if tabs.iter().any(|t| t.proyecto == ubicacion.proyecto) {
@@ -438,9 +465,13 @@ pub(crate) mod tests {
     use tsuba_term::{CommandSpec, GridSize, HUESO, Palette, Rgb};
 
     use super::*;
+    use crate::acomodo::NodoGuardado;
     use crate::acomodo::tests::vivo;
     use crate::app::tests::app;
+    use crate::lados::{Lado, LadoId};
+    use crate::layout::Dir;
     use crate::look;
+    use crate::proyecto::ProyectoId;
     use crate::screen::Screen;
     use crate::tema::tests::tema;
 
@@ -977,7 +1008,7 @@ pub(crate) mod tests {
                 format!(r#"printf %s "$TSUBA_PANE" > '{}'; exec cat"#, out.display()),
             ],
         };
-        first.spawn(900, size, None, Some(script)).unwrap();
+        first.spawn(900, size, None, Some(script), None).unwrap();
         let pane = first.pane_ref(900);
         assert!(
             eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == pane)),
@@ -1025,12 +1056,235 @@ pub(crate) mod tests {
             let mut app = connected(result);
             let out = t.dir.join(name);
             let size = app.grid_size(app.body());
-            app.spawn(900, size, None, Some(script(&out))).unwrap();
+            app.spawn(900, size, None, Some(script(&out)), None)
+                .unwrap();
             assert!(
                 eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
                 "{name}"
             );
         }
+    }
+
+    /// El proyecto de las pruebas de los lados.
+    fn proyecto_a() -> ProyectoId {
+        ProyectoId::Repo(PathBuf::from("/x/a"))
+    }
+
+    fn lado(id: &str) -> LadoId {
+        LadoId(id.into())
+    }
+
+    /// Una app con `result` que conoce el lado «personal», con sus carpetas en `base`, y el proyecto «a» en `en`.
+    fn con_lados(result: Connection, base: &Path, en: Option<&str>) -> App {
+        let mut app = connected(result);
+        app.lados_base = base.to_path_buf();
+        app.lados.otros.push(Lado {
+            id: lado("personal"),
+            nombre: "Personal".into(),
+            kanji: '私',
+        });
+        app.proyectos
+            .cambiar(&proyecto_a(), None, None, None, None, en.map(lado));
+        app
+    }
+
+    /// Un panel que escribe en `out` las dos variables de las cuentas, o «unset» por la que no tiene.
+    fn cuentas(out: &Path) -> CommandSpec {
+        CommandSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    r#"printf '%s %s' "${{CLAUDE_CONFIG_DIR-unset}}" "${{CODEX_HOME-unset}}" > '{}'"#,
+                    out.display()
+                ),
+            ],
+        }
+    }
+
+    /// Lo que escribe `cuentas` en un panel que no recibió nada: lo mismo que tiene este proceso, que el panel hereda.
+    fn sin_variables() -> String {
+        let de = |var: &str| {
+            std::env::var_os(var)
+                .map_or_else(|| "unset".to_owned(), |v| v.to_string_lossy().into_owned())
+        };
+        format!("{} {}", de("CLAUDE_CONFIG_DIR"), de("CODEX_HOME"))
+    }
+
+    fn en_el_lado(base: &Path, id: &str) -> String {
+        format!(
+            "{} {}",
+            base.join(id).join("claude").display(),
+            base.join(id).join("codex").display()
+        )
+    }
+
+    #[test]
+    fn a_side_reaches_the_shell() {
+        let t = Fixture::new();
+        for (name, result) in [
+            ("local", Err(ConnectError::NoBinary)),
+            ("remoto", Ok(t.session())),
+        ] {
+            let base = t.dir.join(format!("lados-{name}"));
+            std::fs::create_dir_all(base.join("personal")).unwrap();
+            let mut app = con_lados(result, &base, Some("personal"));
+            let en = app.lado_de(&proyecto_a());
+            assert_eq!(en, Some(lado("personal")), "{name}");
+            let out = t.dir.join(name);
+            let size = app.grid_size(app.body());
+            app.spawn(900, size, None, Some(cuentas(&out)), en).unwrap();
+            assert_eq!(app.panes[&900].lado, Some(lado("personal")), "{name}");
+            let want = en_el_lado(&base, "personal");
+            assert!(
+                eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                "{name}: {:?}",
+                std::fs::read_to_string(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_side_adds_nothing() {
+        // El panel hereda el entorno de la app, como hoy: si este proceso trae las variables, el panel trae las
+        // mismas; si no, ninguna.
+        let t = Fixture::new();
+        for (name, result) in [
+            ("local", Err(ConnectError::NoBinary)),
+            ("remoto", Ok(t.session())),
+        ] {
+            let base = t.dir.join(format!("lados-{name}"));
+            let mut app = con_lados(result, &base, None);
+            let en = app.lado_de(&proyecto_a());
+            assert_eq!(en, None, "{name}");
+            let out = t.dir.join(name);
+            let size = app.grid_size(app.body());
+            app.spawn(900, size, None, Some(cuentas(&out)), en).unwrap();
+            assert_eq!(app.panes[&900].lado, None, "{name}");
+            let want = sin_variables();
+            assert!(
+                eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                "{name}: {:?}",
+                std::fs::read_to_string(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn the_footer_names_the_focused_panes_side() {
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        std::fs::create_dir_all(base.join("personal")).unwrap();
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        let size = app.grid_size(app.body());
+        let out = t.dir.join("pie");
+        app.spawn(900, size, None, Some(cuentas(&out)), Some(lado("personal")))
+            .unwrap();
+        app.spawn(901, size, None, Some(cuentas(&out)), None)
+            .unwrap();
+        app.focused = Some(900);
+        assert_eq!(app.pie().lado, Some((Some('私'), "Personal")));
+        app.focused = Some(901);
+        assert_eq!(app.pie().lado, None);
+        app.focused = None;
+        assert_eq!(app.pie().lado, None);
+    }
+
+    #[test]
+    fn an_unknown_side_falls_back() {
+        // Un lado que ya no está en `lados.json` (o un valor escrito a mano) es el de por omisión.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        for id in ["borrado", "", "../x"] {
+            let app = con_lados(Err(ConnectError::NoBinary), &base, Some(id));
+            assert_eq!(app.lado_de(&proyecto_a()), None, "{id:?}");
+        }
+        // Y si llega a `spawn`, tampoco suma nada.
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, Some("borrado"));
+        let out = t.dir.join("borrado");
+        let size = app.grid_size(app.body());
+        app.spawn(900, size, None, Some(cuentas(&out)), Some(lado("borrado")))
+            .unwrap();
+        assert_eq!(app.panes[&900].lado, None);
+        let want = sin_variables();
+        assert!(
+            eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+            "{:?}",
+            std::fs::read_to_string(&out)
+        );
+    }
+
+    #[test]
+    fn a_missing_folder_still_isolates() {
+        // La carpeta del lado no existe: el panel recibe sus variables igual, y abrirlo no la crea (no se toca el disco
+        // en el hilo de la interfaz).
+        let t = Fixture::new();
+        for (name, result) in [
+            ("local", Err(ConnectError::NoBinary)),
+            ("remoto", Ok(t.session())),
+        ] {
+            let base = t.dir.join(format!("no-existe-{name}"));
+            let mut app = con_lados(result, &base, Some("personal"));
+            let out = t.dir.join(name);
+            let size = app.grid_size(app.body());
+            let en = app.lado_de(&proyecto_a());
+            app.spawn(900, size, None, Some(cuentas(&out)), en).unwrap();
+            let want = en_el_lado(&base, "personal");
+            assert!(
+                eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                "{name}: {:?}",
+                std::fs::read_to_string(&out)
+            );
+            assert!(std::fs::symlink_metadata(&base).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_split_opens_in_the_projects_side() {
+        // Una división es una terminal nueva: abre en el lado que el proyecto tiene ahora, no en el de su panel.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, Some("personal"));
+        let tab = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), proyecto_a(), None, None, None)
+            .unwrap()
+            .unwrap();
+        let primero = app.tabs[tab].focus;
+        assert_eq!(app.panes[&primero].lado, Some(lado("personal")));
+        app.split(Dir::Right);
+        let nuevo = app.tabs[tab].focus;
+        assert_ne!(nuevo, primero);
+        assert_eq!(app.panes[&nuevo].lado, Some(lado("personal")));
+        // Un panel sin lado anotado (uno que volvió con la sesión, por ejemplo) de un proyecto en «personal»: la
+        // división abre igual en «personal».
+        app.panes.get_mut(&nuevo).unwrap().lado = None;
+        app.split(Dir::Down);
+        let tercero = app.tabs[tab].focus;
+        assert_ne!(tercero, nuevo);
+        assert_eq!(app.panes[&tercero].lado, Some(lado("personal")));
+    }
+
+    #[test]
+    fn a_split_of_a_sign_in_tab_keeps_its_side() {
+        // La pestaña de «Entrar» es de «Sueltas», que no tiene lado: su división abre en el del panel con foco.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        let _ = app.abrir_en_lado(None, "entrar".into(), Some(lado("personal")), "");
+        let tab = app.tabs.len() - 1;
+        assert_eq!(app.tabs[tab].proyecto, ProyectoId::Sueltas);
+        let primero = app.tabs[tab].focus;
+        assert_eq!(app.panes[&primero].lado, Some(lado("personal")));
+        app.split(Dir::Right);
+        let nuevo = app.tabs[tab].focus;
+        assert_ne!(nuevo, primero);
+        assert_eq!(app.panes[&nuevo].lado, Some(lado("personal")));
+        // Una de «Sueltas» en el de por omisión sigue ahí.
+        app.panes.get_mut(&nuevo).unwrap().lado = None;
+        app.split(Dir::Down);
+        let tercero = app.tabs[tab].focus;
+        assert_ne!(tercero, nuevo);
+        assert_eq!(app.panes[&tercero].lado, None);
     }
 
     /// Una «P» en el rojo de la paleta y una «D» en un RGB directo.
@@ -1055,7 +1309,7 @@ pub(crate) mod tests {
             // En el lugar de la shell de la primera pestaña, que es la que se ve.
             let id = app.tabs[0].focus;
             app.panes.remove(&id).unwrap().pane.close();
-            app.spawn(id, size, None, Some(script)).unwrap();
+            app.spawn(id, size, None, Some(script), None).unwrap();
             app.sync();
             assert!(
                 eventually(|| tinta_de(&mut app, id, "P") == Some(HUESO.ansi[1])),
@@ -1172,6 +1426,7 @@ pub(crate) mod tests {
             None,
             HashMap::new(),
             otras,
+            None,
             None,
         )));
         assert!(matches!(app.terminals, Terminals::Remote(_)));

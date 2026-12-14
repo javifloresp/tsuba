@@ -8,7 +8,7 @@ use cosmic_text::{
 };
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::{
-    Alignment, Hit, LineHeight, Paragraph as _, Shaping as TextShaping, Text, Wrapping,
+    Alignment, Hit, LineHeight, Paragraph as _, Shaping as TextShaping, Span, Text, Wrapping,
 };
 use iced::alignment::Vertical;
 use iced::{Font, Pixels, Point, Size};
@@ -141,6 +141,29 @@ pub fn ancho(texto: &str, font: Font, px: f32) -> f32 {
 pub fn alto(texto: &str, font: Font, px: f32, renglon: f32, room: f32) -> f32 {
     Paragraph::with_text(Text {
         content: texto,
+        bounds: Size::new(room, f32::INFINITY),
+        size: Pixels(px),
+        line_height: LineHeight::Absolute(renglon.into()),
+        font,
+        align_x: Alignment::Default,
+        align_y: Vertical::Top,
+        shaping: TextShaping::default(),
+        wrapping: Wrapping::WordOrGlyph,
+    })
+    .min_height()
+}
+
+/// Lo que mide a lo alto un `rich_text` de `tramos`, como `alto`: en `font` lo que no diga otra, a `px`, con renglones
+/// de `renglon`, partido para caber en `room` px.
+pub fn alto_tramos<Link>(
+    tramos: &[Span<'_, Link, Font>],
+    font: Font,
+    px: f32,
+    renglon: f32,
+    room: f32,
+) -> f32 {
+    Paragraph::with_spans(Text {
+        content: tramos,
         bounds: Size::new(room, f32::INFINITY),
         size: Pixels(px),
         line_height: LineHeight::Absolute(renglon.into()),
