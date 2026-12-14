@@ -442,7 +442,12 @@ impl Sesion {
             }
             ("SendMessage", _) => {
                 let to = sin_ref(input.to.as_deref().unwrap_or(""));
-                let para = self.quien(to).map_or(to, |s| s.id.as_str()).to_string();
+                // «main» es como un subagente llama a la sesión que lo lanzó.
+                let para = if to == "main" {
+                    String::new()
+                } else {
+                    self.quien(to).map_or(to, |s| s.id.as_str()).to_string()
+                };
                 if let Some(texto) = input.message.as_deref().filter(|m| !m.trim().is_empty()) {
                     self.mensaje(agente.unwrap_or(""), &para, texto, ahora);
                 }
@@ -1435,7 +1440,7 @@ mod tests {
             None,
             T0 + 3,
         );
-        assert_eq!(par(s.hilo.last().unwrap()), ("a1", "main", "duda"));
+        assert_eq!(par(s.hilo.last().unwrap()), ("a1", "", "duda"));
         // Con la ref al final y por su id crudo, el mismo.
         s.aplicar(
             &manda(
