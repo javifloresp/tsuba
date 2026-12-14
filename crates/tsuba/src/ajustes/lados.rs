@@ -517,25 +517,45 @@ impl App {
         ])
     }
 
-    /// «Crear»: el lado entra a la lista y, en otro hilo, se preparan sus carpetas y se guarda. Sin nombre, o antes de
-    /// leer las listas (`listas_leidas`), nada.
+    /// «Crear»: en otro hilo se elige su id, que mira el disco para no reusar la carpeta de un lado quitado
+    /// (`nuevo_id`), y se preparan sus carpetas; luego `lado_creado` lo pone en la lista. Sin nombre, o antes de leer
+    /// las listas (`listas_leidas`), nada.
     pub(crate) fn lado_crear(&mut self, nombre: &str, kanji: char) -> Task<Message> {
-        let nombre = nombre.trim();
+        let nombre = nombre.trim().to_owned();
         if nombre.is_empty() || !self.listas_leidas() {
             return Task::none();
         }
-        let id = nuevo_id(nombre, &self.lados);
-        self.lados.otros.push(Lado {
-            id: id.clone(),
-            nombre: nombre.to_owned(),
-            kanji,
-        });
         self.ajustes.lados.nuevo = None;
+        let lista = self.lados.clone();
         let base = self.lados_base.clone();
         let (claude, codex) = self.origenes.clone();
+        let crea = move || {
+            let id = nuevo_id(&nombre, &lista, &base);
+            let hecho = preparar(&base, &id, &claude, &codex)
+                .map(drop)
+                .map_err(|err| err.to_string());
+            (Lado { id, nombre, kanji }, hecho)
+        };
+        Task::future(async move { tokio::task::spawn_blocking(crea).await }).then(|creado| {
+            creado.map_or_else(
+                |_| Task::none(),
+                |(lado, hecho)| Task::done(Message::LadoCreado(lado, hecho.err())),
+            )
+        })
+    }
+
+    /// Volvió el lado que se creó (`lado_crear`): entra a la lista, que se guarda en otro hilo. Si mientras tanto entró
+    /// otro con el mismo id, se vuelve a elegir con la lista de ahora. Si no se pudo preparar su carpeta, lo dice el
+    /// pie, como cuando no se puede guardar.
+    pub(crate) fn lado_creado(&mut self, lado: Lado, err: Option<String>) -> Task<Message> {
+        if self.lados.buscar(&lado.id).is_some() {
+            return self.lado_crear(&lado.nombre, lado.kanji);
+        }
+        self.lados.otros.push(lado);
         let lista = self.lados.clone();
-        self.escribir_lados(Some(lista), true, move || {
-            preparar(&base, &id, &claude, &codex).map(drop)
+        self.escribir_lados(Some(lista), true, move || match err {
+            None => Ok(()),
+            Some(err) => Err(io::Error::other(err)),
         })
     }
 
@@ -1472,6 +1492,31 @@ mod tests {
             .map(|l| l.id.0)
             .collect();
         assert_eq!(ids, ["personal", "personal-2"]);
+    }
+
+    #[test]
+    fn creating_skips_the_folder_of_a_removed_side() {
+        let c = casa("crear-sobre-quitado");
+        // «Personal» se quitó antes; su carpeta se quedó con su CLAUDE.md.
+        let vieja = carpeta(&c.base, &personal()).join("claude");
+        fs::create_dir_all(&vieja).unwrap();
+        fs::write(vieja.join("CLAUDE.md"), "viejo").unwrap();
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        en_lados(&mut app, Vec::new());
+        let task = app.update(Message::LadoCrear("Personal".into(), '私'));
+        // Elegir el id mira el disco: va en la `Task`.
+        assert!(app.lados.otros.is_empty());
+        hasta_leer(&mut app, task);
+        let ids: Vec<_> = app.lados.otros.iter().map(|l| l.id.0.clone()).collect();
+        assert_eq!(ids, ["personal-2"]);
+        assert_eq!(lados::leer(&c.home.join("estado")), app.lados);
+        assert_eq!(
+            fs::read_to_string(vieja.join("CLAUDE.md")).unwrap(),
+            "viejo"
+        );
+        let nueva = carpeta(&c.base, &LadoId("personal-2".into())).join("claude");
+        assert!(nueva.is_dir());
+        assert!(!nueva.join("CLAUDE.md").exists());
     }
 
     #[test]

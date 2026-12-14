@@ -104,9 +104,9 @@ impl Lados {
     }
 }
 
-/// La lista de `<state>/lados.json`. Sin archivo, uno roto o de otra versión: `Lados::default()`. Un lado cuyo id no es
-/// `[a-z0-9-]+` (escrito a mano, como `../x`) se quita: su carpeta saldría de `base`. Lee el disco: nunca en el hilo
-/// de la interfaz.
+/// La lista de `<state>/lados.json`. Sin archivo, uno roto o de otra versión: `Lados::default()`, y el que había se
+/// guarda aparte (`apartar`), porque la siguiente escritura lo pisa. Un lado cuyo id no es `[a-z0-9-]+` (escrito a
+/// mano, como `../x`) se quita: su carpeta saldría de `base`. Lee el disco: nunca en el hilo de la interfaz.
 pub fn leer(state: &Path) -> Lados {
     let path = state.join(FILE);
     let text = match std::fs::read(&path) {
@@ -138,6 +138,7 @@ pub fn leer(state: &Path) -> Lados {
                 path.display(),
                 lados.version
             );
+            apartar(&path, &text);
             Lados::default()
         }
         Err(err) => {
@@ -145,8 +146,57 @@ pub fn leer(state: &Path) -> Lados {
                 "tsuba: {} no se entiende ({err}): se ignora",
                 path.display()
             );
+            apartar(&path, &text);
             Lados::default()
         }
+    }
+}
+
+/// Copia `text`, lo que había en `path` y no se pudo usar, a `<path>.roto-<segundos unix>` en la misma carpeta, 0600.
+/// Una vez: si ya hay un respaldo con lo mismo, no hace otro. Si no se puede, lo dice en la consola.
+fn apartar(path: &Path, text: &[u8]) {
+    let (Some(dir), Some(nombre)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefijo = format!("{}.roto-", nombre.to_string_lossy());
+    let ya_esta = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name().to_string_lossy().starts_with(&prefijo)
+                && std::fs::read(e.path()).is_ok_and(|viejo| viejo == text)
+        });
+    if ya_esta {
+        return;
+    }
+    let segundos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // Con `-2`, `-3`… si en ese segundo ya se guardó otro.
+    let mut n = 1;
+    let (respaldo, copia) = loop {
+        let respaldo = match n {
+            1 => dir.join(format!("{prefijo}{segundos}")),
+            n => dir.join(format!("{prefijo}{segundos}-{n}")),
+        };
+        let abierto = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&respaldo);
+        match abierto {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            abierto => break (respaldo, abierto.and_then(|mut file| file.write_all(text))),
+        }
+    };
+    match copia {
+        Ok(()) => eprintln!("tsuba: lo que había quedó en {}", respaldo.display()),
+        Err(err) => eprintln!(
+            "tsuba: no se pudo guardar aparte {} en {}: {err}",
+            path.display(),
+            respaldo.display()
+        ),
     }
 }
 
@@ -204,8 +254,10 @@ pub fn entorno(base: &Path, lado: Option<&Lado>) -> Vec<(String, String)> {
 }
 
 /// El id de un lado nuevo que se llama `nombre`: sus letras y números ASCII en minúsculas, y un guion por cada tramo
-/// de lo demás. Un nombre sin nada de eso (como «私») da «lado». Si ya hay uno con ese id: `-2`, `-3`…
-pub fn nuevo_id(nombre: &str, lados: &Lados) -> LadoId {
+/// de lo demás. Un nombre sin nada de eso (como «私») da «lado». Si ya hay uno con ese id, o su carpeta ya está en
+/// `base` (la de un lado que se quitó, con su sesión y su `CLAUDE.md`): `-2`, `-3`… Lee el disco: nunca en el hilo de
+/// la interfaz.
+pub fn nuevo_id(nombre: &str, lados: &Lados, base: &Path) -> LadoId {
     let palabras: Vec<String> = nombre
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|p| !p.is_empty())
@@ -216,7 +268,10 @@ pub fn nuevo_id(nombre: &str, lados: &Lados) -> LadoId {
     } else {
         palabras.join("-")
     };
-    let libre = |id: &str| lados.otros.iter().all(|l| l.id.0 != id);
+    let libre = |id: &str| {
+        lados.otros.iter().all(|l| l.id.0 != id)
+            && std::fs::symlink_metadata(base.join(id)).is_err()
+    };
     if libre(&raiz) {
         return LadoId(raiz);
     }
@@ -423,6 +478,11 @@ mod tests {
         dir
     }
 
+    /// Una base de lados que no existe: ningún id choca con una carpeta.
+    fn nada() -> PathBuf {
+        std::env::temp_dir().join(format!("tsuba-lados-{}-no-existe", std::process::id()))
+    }
+
     fn personal() -> Lado {
         Lado {
             id: LadoId("personal".into()),
@@ -474,6 +534,59 @@ mod tests {
         let dir = scratch("roto");
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert_eq!(leer(&dir), Lados::default());
+    }
+
+    /// Los respaldos de `lados.json` en `dir`, con lo que guardan y su modo.
+    fn respaldos(dir: &Path) -> Vec<(String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut todos: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("lados.json.roto-")
+            })
+            .map(|e| {
+                let modo = e.metadata().unwrap().permissions().mode() & 0o777;
+                (std::fs::read_to_string(e.path()).unwrap(), modo)
+            })
+            .collect();
+        todos.sort();
+        todos
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_aside_once() {
+        let dir = scratch("roto-respaldo");
+        std::fs::write(dir.join(FILE), "{").unwrap();
+        assert_eq!(leer(&dir), Lados::default());
+        assert_eq!(respaldos(&dir), [("{".to_owned(), 0o600)]);
+        // Leerlo otra vez no hace otro respaldo.
+        assert_eq!(leer(&dir), Lados::default());
+        assert_eq!(respaldos(&dir).len(), 1);
+        // La siguiente escritura pisa `lados.json`, no el respaldo.
+        guardar(&dir, &Lados::default()).unwrap();
+        assert_eq!(respaldos(&dir), [("{".to_owned(), 0o600)]);
+        // Uno de otra versión también se guarda aparte.
+        let otra = serde_json::to_string(&Lados {
+            version: VERSION + 1,
+            ..Lados::default()
+        })
+        .unwrap();
+        std::fs::write(dir.join(FILE), &otra).unwrap();
+        assert_eq!(leer(&dir), Lados::default());
+        assert_eq!(respaldos(&dir).len(), 2);
+        assert!(respaldos(&dir).contains(&(otra, 0o600)));
+    }
+
+    #[test]
+    fn a_good_or_missing_file_is_not_kept_aside() {
+        let dir = scratch("sin-respaldo");
+        let _ = leer(&dir);
+        guardar(&dir, &Lados::default()).unwrap();
+        let _ = leer(&dir);
+        assert!(respaldos(&dir).is_empty());
     }
 
     #[test]
@@ -544,26 +657,55 @@ mod tests {
             otros: vec![personal()],
             ..Lados::default()
         };
-        assert_eq!(nuevo_id("Personal", &lados), LadoId("personal-2".into()));
+        assert_eq!(
+            nuevo_id("Personal", &lados, &nada()),
+            LadoId("personal-2".into())
+        );
         lados.otros.push(Lado {
             id: LadoId("personal-2".into()),
             nombre: "Personal".into(),
             kanji: '私',
         });
-        assert_eq!(nuevo_id("Personal", &lados), LadoId("personal-3".into()));
-        assert_eq!(nuevo_id("Mi Casa!", &lados), LadoId("mi-casa".into()));
+        assert_eq!(
+            nuevo_id("Personal", &lados, &nada()),
+            LadoId("personal-3".into())
+        );
+        assert_eq!(
+            nuevo_id("Mi Casa!", &lados, &nada()),
+            LadoId("mi-casa".into())
+        );
+    }
+
+    #[test]
+    fn a_new_id_skips_a_folder_left_by_a_removed_side() {
+        // «personal» se quitó, pero su carpeta (con su sesión y su CLAUDE.md) se quedó: el nuevo no la reusa.
+        let base = scratch("carpeta-vieja");
+        std::fs::create_dir_all(carpeta(&base, &personal().id).join("claude")).unwrap();
+        assert_eq!(
+            nuevo_id("Personal", &Lados::default(), &base),
+            LadoId("personal-2".into())
+        );
+        std::fs::create_dir_all(base.join("personal-2")).unwrap();
+        assert_eq!(
+            nuevo_id("Personal", &Lados::default(), &base),
+            LadoId("personal-3".into())
+        );
+        assert_eq!(
+            nuevo_id("Casa", &Lados::default(), &base),
+            LadoId("casa".into())
+        );
     }
 
     #[test]
     fn a_name_without_ascii_gets_a_plain_id() {
         let mut lados = Lados::default();
-        assert_eq!(nuevo_id("私", &lados), LadoId("lado".into()));
+        assert_eq!(nuevo_id("私", &lados, &nada()), LadoId("lado".into()));
         lados.otros.push(Lado {
             id: LadoId("lado".into()),
             nombre: "私".into(),
             kanji: '私',
         });
-        assert_eq!(nuevo_id("!!", &lados), LadoId("lado-2".into()));
+        assert_eq!(nuevo_id("!!", &lados, &nada()), LadoId("lado-2".into()));
     }
 
     #[test]

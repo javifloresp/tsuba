@@ -43,7 +43,7 @@ use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
 use crate::input::{ctrl_v, por_ventana, shortcut};
-use crate::lados::{self, Herramienta, LadoId, Lados};
+use crate::lados::{self, Herramienta, Lado, LadoId, Lados};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
@@ -159,6 +159,9 @@ pub enum Message {
     LadoKanji(char),
     /// «Crear»: el lado con este nombre y este kanji.
     LadoCrear(String, char),
+    /// El lado que se creó, con su id y sus carpetas ya preparadas fuera del hilo de la interfaz, y el error si no se
+    /// pudieron preparar.
+    LadoCreado(Lado, Option<String>),
     /// «Cancelar»: cierra el lado nuevo o la pregunta de quitar uno.
     LadoCancelar,
     /// «Quitar lado»: pregunta en la sección.
@@ -1112,6 +1115,7 @@ impl App {
                 }
             }
             Message::LadoCrear(nombre, kanji) => return self.lado_crear(&nombre, kanji),
+            Message::LadoCreado(lado, err) => return self.lado_creado(lado, err),
             Message::LadoCancelar => self.ajustes.lados.olvidar(),
             Message::LadoQuitar(id) => {
                 self.ajustes.lados.nuevo = None;
