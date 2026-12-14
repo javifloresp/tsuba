@@ -161,6 +161,7 @@ pub fn sheet(t: &[Turn], filter: Filter, marked: Option<usize>, tail: Vec<Row>) 
         max_h: MAX_H,
         split: None,
         card: None,
+        ledger: None,
     }
 }
 

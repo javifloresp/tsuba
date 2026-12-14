@@ -912,6 +912,7 @@ fn frame(range: Range, rows: Vec<Row>) -> Sheet {
         max_h: MAX_H,
         split: None,
         card: None,
+        ledger: None,
     }
 }
 

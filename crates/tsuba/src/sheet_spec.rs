@@ -3019,6 +3019,7 @@ pub(crate) mod tests {
             max_h: f32::NAN,
             split: None,
             card: None,
+            ledger: None,
         };
         let pane = with_tabs(&["uno"], 0).pane_ref(100);
         for anchor in [Anchor::Footer, Anchor::Center, Anchor::Pane(pane)] {

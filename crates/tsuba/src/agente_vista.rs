@@ -607,6 +607,7 @@ mod tests {
             max_h: 390.0,
             split: None,
             card: Some(Box::new(card)),
+            ledger: None,
         }
     }
 
