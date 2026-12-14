@@ -705,6 +705,8 @@ pub struct App {
     pub(crate) sheet_scroll: HashMap<(String, LayerId), f32>,
     /// Lo que se recuerda de cada capa partida que se ve, entre una capa y la siguiente (`capa_partida.rs`).
     pub(crate) partidas: HashMap<(String, LayerId), Partida>,
+    /// Lo que se mueve del registro de cada capa que lo trae (`registro_vista::Asiento`).
+    pub(crate) registros: crate::registro_vista::Registros,
     /// Lo último que se les dijo a los plugins de cada panel: su carpeta y su programa en primer plano.
     pub(crate) told: HashMap<PaneId, (Option<PathBuf>, Option<String>)>,
     /// Las secciones del panel del proyecto, por raíz y en el orden en que llegaron; `(plugin, id)` reemplaza.
@@ -950,6 +952,7 @@ impl App {
             sheets: HashMap::new(),
             sheet_scroll: HashMap::new(),
             partidas: HashMap::new(),
+            registros: HashMap::new(),
             told: HashMap::new(),
             secciones: HashMap::new(),
             insignias: HashMap::new(),

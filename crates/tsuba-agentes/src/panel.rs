@@ -161,6 +161,7 @@ pub fn sheet(t: &[Turn], filter: Filter, marked: Option<usize>, tail: Vec<Row>) 
         max_h: MAX_H,
         split: None,
         card: None,
+        ledger: None,
     }
 }
 
@@ -1054,6 +1055,7 @@ mod tests {
             seven_day: None,
             transcript: Some(transcript.to_path_buf()),
             cwd: Some("/r/notas".into()),
+            config: None,
             at,
         }
     }

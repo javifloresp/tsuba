@@ -970,6 +970,7 @@ impl App {
                 }
                 // Una capa partida se compara con la que se veía: otra pestaña es un cambio de hoja.
                 self.llega_partida(&key, &mut sheet, visible.contains(&layer));
+                self.registro_llega(&key, &sheet);
                 self.sheets.insert(key.clone(), (anchor, sheet));
                 self.soltar_partidas();
                 self.layers.open(layer, self.now);

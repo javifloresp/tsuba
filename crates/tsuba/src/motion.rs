@@ -1,8 +1,9 @@
 //! Lo que se mueve en el marco, sin dibujar nada: la pastilla de la ficha activa (`Slide`) y el ancho de la ficha
 //! que nace o se va (`Grow`). Todo dura `MOVE` con `ease_out`, y todo se pregunta con un instante: la app guarda el
-//! del último cuadro y pide cuadros solo mientras algo se mueve. La rejilla nunca se anima.
+//! del último cuadro y pide cuadros solo mientras algo se mueve. La rejilla nunca se anima. Lo del registro del consumo
+//! lleva sus propias duraciones (`Slide::en`, `paso`, `Tramo`).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::Animation;
 use iced::animation::Easing;
@@ -21,6 +22,14 @@ impl Slide {
         Slide {
             x: animation(x),
             w: animation(w),
+        }
+    }
+
+    /// Quieto en `(x, w)`, y cuando se mueva, en `dura` en vez de `MOVE` (la pastilla del rango del registro, 200 ms).
+    pub fn en(x: f32, w: f32, dura: Duration) -> Slide {
+        Slide {
+            x: animation_en(x, dura),
+            w: animation_en(w, dura),
         }
     }
 
@@ -105,9 +114,82 @@ impl Desvio {
 
 /// Un valor que se mueve en `MOVE` con `ease_out`.
 fn animation(v: f32) -> Animation<f32> {
+    animation_en(v, MOVE)
+}
+
+/// Un valor que se mueve en `dura` con `ease_out`.
+fn animation_en(v: f32, dura: Duration) -> Animation<f32> {
     Animation::new(v)
-        .duration(MOVE)
+        .duration(dura)
         .easing(Easing::Custom(ease_out))
+}
+
+/// Lo que lleva, de 0 a 1 con `ease_out`, algo que empieza `retraso` después de su arranque y dura `dura`, cuando han
+/// pasado `pasado` desde el arranque: lo que entra escalonado (columnas, filas, cifras), cada uno con su retraso.
+pub fn paso(pasado: Duration, retraso: Duration, dura: Duration) -> f32 {
+    let corre = pasado.saturating_sub(retraso);
+    if corre >= dura {
+        return 1.0;
+    }
+    ease_out(corre.as_secs_f32() / dura.as_secs_f32())
+}
+
+/// Un valor que va hacia su destino con `ease_out`, en lo que diga cada cambio: un botón tarda 120 ms en hundirse y
+/// 200 en volver. Al cambiar de destino a medio camino sigue desde donde iba.
+#[derive(Clone, Copy, Debug)]
+pub struct Tramo {
+    de: f32,
+    a: f32,
+    desde: Option<Instant>,
+    dura: Duration,
+}
+
+impl Tramo {
+    /// Quieto en `v`.
+    pub fn new(v: f32) -> Tramo {
+        Tramo {
+            de: v,
+            a: v,
+            desde: None,
+            dura: Duration::ZERO,
+        }
+    }
+
+    /// Va hacia `a` en `dura` desde donde esté en `now`. Pedir el destino que ya tiene no reinicia el reloj.
+    pub fn ir(&mut self, a: f32, dura: Duration, now: Instant) {
+        if a == self.a {
+            return;
+        }
+        *self = Tramo {
+            de: self.at(now),
+            a,
+            desde: Some(now),
+            dura,
+        };
+    }
+
+    pub fn destino(&self) -> f32 {
+        self.a
+    }
+
+    pub fn at(&self, now: Instant) -> f32 {
+        match self.desde {
+            Some(desde) => {
+                let t = paso(
+                    now.saturating_duration_since(desde),
+                    Duration::ZERO,
+                    self.dura,
+                );
+                self.de + (self.a - self.de) * t
+            }
+            None => self.a,
+        }
+    }
+
+    pub fn moving(&self, now: Instant) -> bool {
+        self.desde
+            .is_some_and(|desde| now.saturating_duration_since(desde) < self.dura)
+    }
 }
 
 /// Dónde va `a` en `now`. Al cambiar de destino a medio camino, iced (lilt 0.8.2, `Animation::transition`) toma
@@ -207,6 +289,56 @@ mod tests {
         slide.go(300.0, 100.0, t0 + ms(80));
         assert!(!slide.moving(t0 + MOVE));
         assert_eq!(slide.at(t0 + MOVE), (300.0, 100.0));
+    }
+
+    #[test]
+    fn slide_with_its_own_duration() {
+        let t0 = Instant::now();
+        let mut slide = Slide::en(0.0, 50.0, ms(200));
+        assert!(!slide.moving(t0));
+        slide.go(100.0, 80.0, t0);
+        // Dura lo suyo, no `MOVE`.
+        assert!(slide.moving(t0 + MOVE));
+        assert_eq!(slide.at(t0 + ms(200)), (100.0, 80.0));
+        assert!(!slide.moving(t0 + ms(200)));
+    }
+
+    #[test]
+    fn step_waits_its_delay_then_eases() {
+        assert_eq!(paso(ms(10), ms(20), ms(100)), 0.0);
+        assert_eq!(paso(ms(20), ms(20), ms(100)), 0.0);
+        assert!((paso(ms(70), ms(20), ms(100)) - ease_out(0.5)).abs() < 1e-4);
+        assert_eq!(paso(ms(120), ms(20), ms(100)), 1.0);
+        assert_eq!(paso(ms(500), ms(20), ms(100)), 1.0);
+        // Sin duración, ya llegó.
+        assert_eq!(paso(Duration::ZERO, Duration::ZERO, Duration::ZERO), 1.0);
+    }
+
+    #[test]
+    fn a_stretch_turns_from_where_it_is() {
+        let t0 = Instant::now();
+        let mut t = Tramo::new(0.0);
+        assert_eq!(t.at(t0), 0.0);
+        assert!(!t.moving(t0));
+        t.ir(1.0, ms(200), t0);
+        assert_eq!(t.destino(), 1.0);
+        assert!(t.moving(t0 + ms(100)));
+        let medio = t.at(t0 + ms(100));
+        assert!(medio > 0.5 && medio < 1.0, "{medio}");
+        // De regreso a medio camino: desde donde iba, con su propia duración.
+        t.ir(0.0, ms(120), t0 + ms(100));
+        assert!((t.at(t0 + ms(100)) - medio).abs() < EPS);
+        assert!(t.moving(t0 + ms(219)));
+        assert_eq!(t.at(t0 + ms(220)), 0.0);
+        assert!(!t.moving(t0 + ms(220)));
+        // Pedir el destino que ya tiene no reinicia el reloj.
+        t.ir(1.0, ms(200), t0 + ms(300));
+        t.ir(1.0, ms(200), t0 + ms(400));
+        assert_eq!(t.at(t0 + ms(500)), 1.0);
+        // Sin duración llega de golpe.
+        t.ir(0.0, Duration::ZERO, t0 + ms(600));
+        assert_eq!(t.at(t0 + ms(600)), 0.0);
+        assert!(!t.moving(t0 + ms(600)));
     }
 
     #[test]

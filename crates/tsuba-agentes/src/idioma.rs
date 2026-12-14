@@ -1,10 +1,11 @@
 //! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
-//! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. Los demás textos del plugin
-//! todavía van solo en español.
+//! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
+//! (⌘⇧U). Los demás textos del plugin todavía van solo en español.
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
-/// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres.
+/// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
+/// `{usd}`, dinero; `{p}`, un proyecto.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -293,6 +294,105 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("octubre", "octubre", "October"),
     ("noviembre", "noviembre", "November"),
     ("diciembre", "diciembre", "December"),
+    // La hoja del consumo. Los kanji de los rótulos («日 · Por día») los pone consumo.rs.
+    ("consumo-rotulo", "CONSUMO", "USAGE"),
+    ("consumo-hoy", "Hoy", "Today"),
+    ("consumo-semana", "Semana", "Week"),
+    ("consumo-mes", "Mes", "Month"),
+    ("consumo-titulo-hoy", "hoy", "today"),
+    (
+        "consumo-titulo-semana",
+        "los últimos 7 días",
+        "the last 7 days",
+    ),
+    (
+        "consumo-titulo-mes",
+        "los últimos 30 días",
+        "the last 30 days",
+    ),
+    ("consumo-gasto", "Gasto", "Spent"),
+    ("consumo-tokens", "Tokens", "Tokens"),
+    ("consumo-con-agente", "Con agente", "With agent"),
+    ("consumo-sesiones-rotulo", "Sesiones", "Sessions"),
+    ("consumo-vs-ayer", "vs. ayer", "vs. yesterday"),
+    (
+        "consumo-vs-semana",
+        "vs. semana previa",
+        "vs. previous week",
+    ),
+    ("consumo-vs-mes", "vs. mes previo", "vs. previous month"),
+    ("consumo-por-hora", "Por hora", "By hour"),
+    ("consumo-por-dia", "Por día", "By day"),
+    (
+        "consumo-prom-hora",
+        "prom. {usd} por hora",
+        "avg. {usd} an hour",
+    ),
+    ("consumo-prom-dia", "prom. {usd} al día", "avg. {usd} a day"),
+    ("consumo-sin-uso", "sin uso", "no use"),
+    ("consumo-pico", "pico · {t} · {usd}", "peak · {t} · {usd}"),
+    ("consumo-hora", "{n} h", "{n} h"),
+    // Las fechas: «jue 3 dic» / «Thu Dec 3», «mar 8» / «Tue 8» y «15 nov» / «Nov 15».
+    ("consumo-fecha", "{dia} {n} {mes}", "{dia} {mes} {n}"),
+    ("consumo-dia-n", "{dia} {n}", "{dia} {n}"),
+    ("consumo-n-mes", "{n} {mes}", "{mes} {n}"),
+    ("consumo-por-proyecto", "Por proyecto", "By project"),
+    ("consumo-mas", "+{n} más", "+{n} more"),
+    ("consumo-por-lado", "Por lado", "By side"),
+    // El lado por omisión sin nombre propio, como `lado-omision` de la app: un mismo lado no se llama distinto.
+    ("consumo-lado-omision", "Trabajo", "Work"),
+    // La tabla y su pie.
+    ("consumo-col-proyecto", "proyecto", "project"),
+    ("consumo-col-rama", "rama", "branch"),
+    ("consumo-col-titulo", "título", "title"),
+    ("consumo-col-modelo", "modelo", "model"),
+    ("consumo-col-duracion", "duración", "duration"),
+    ("consumo-col-tokens", "tokens", "tokens"),
+    ("consumo-sesion", "1 sesión", "1 session"),
+    ("consumo-sesiones", "{n} sesiones", "{n} sessions"),
+    ("consumo-sin-costo", "{n} sin costo", "{n} unpriced"),
+    ("consumo-sesion-de", "1 sesión de {p}", "1 session in {p}"),
+    (
+        "consumo-sesiones-de",
+        "{n} sesiones de {p}",
+        "{n} sessions in {p}",
+    ),
+    ("consumo-quitar-filtro", "quitar filtro ×", "clear filter ×"),
+    (
+        "consumo-no-se-muestran",
+        "{n} sesiones más no se muestran; el total las cuenta.",
+        "{n} more sessions aren't shown; the total counts them.",
+    ),
+    (
+        "consumo-ninguna",
+        "Ninguna sesión en este rango.",
+        "No sessions in this range.",
+    ),
+    (
+        "consumo-leyendo",
+        "Leyendo las sesiones…",
+        "Reading the sessions…",
+    ),
+    // Días y meses cortos («mar» es martes y marzo: de ahí el `d-` y el `m-`).
+    ("consumo-d-dom", "dom", "Sun"),
+    ("consumo-d-lun", "lun", "Mon"),
+    ("consumo-d-mar", "mar", "Tue"),
+    ("consumo-d-mie", "mié", "Wed"),
+    ("consumo-d-jue", "jue", "Thu"),
+    ("consumo-d-vie", "vie", "Fri"),
+    ("consumo-d-sab", "sáb", "Sat"),
+    ("consumo-m-ene", "ene", "Jan"),
+    ("consumo-m-feb", "feb", "Feb"),
+    ("consumo-m-mar", "mar", "Mar"),
+    ("consumo-m-abr", "abr", "Apr"),
+    ("consumo-m-may", "may", "May"),
+    ("consumo-m-jun", "jun", "Jun"),
+    ("consumo-m-jul", "jul", "Jul"),
+    ("consumo-m-ago", "ago", "Aug"),
+    ("consumo-m-sep", "sep", "Sep"),
+    ("consumo-m-oct", "oct", "Oct"),
+    ("consumo-m-nov", "nov", "Nov"),
+    ("consumo-m-dic", "dic", "Dec"),
 ];
 
 /// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.
@@ -318,6 +418,31 @@ pub const MESES: [&str; 12] = [
     "octubre",
     "noviembre",
     "diciembre",
+];
+
+/// Los mismos, cortos: los de la hoja del consumo.
+pub const DIAS_CORTOS: [&str; 7] = [
+    "consumo-d-dom",
+    "consumo-d-lun",
+    "consumo-d-mar",
+    "consumo-d-mie",
+    "consumo-d-jue",
+    "consumo-d-vie",
+    "consumo-d-sab",
+];
+pub const MESES_CORTOS: [&str; 12] = [
+    "consumo-m-ene",
+    "consumo-m-feb",
+    "consumo-m-mar",
+    "consumo-m-abr",
+    "consumo-m-may",
+    "consumo-m-jun",
+    "consumo-m-jul",
+    "consumo-m-ago",
+    "consumo-m-sep",
+    "consumo-m-oct",
+    "consumo-m-nov",
+    "consumo-m-dic",
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,
@@ -359,7 +484,12 @@ mod tests {
             // Lo que va entre llaves va en los dos.
             assert_eq!(llaves(es), llaves(en), "«{clave}»");
         }
-        for clave in DIAS.iter().chain(&MESES) {
+        for clave in DIAS
+            .iter()
+            .chain(&MESES)
+            .chain(&DIAS_CORTOS)
+            .chain(&MESES_CORTOS)
+        {
             assert!(vistas.contains(clave), "«{clave}» no está");
         }
     }

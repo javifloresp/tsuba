@@ -592,6 +592,10 @@ pub struct Sheet {
     /// En una caja: así no agranda cada `FromPlugin`.
     #[serde(default)]
     pub card: Option<Box<Card>>,
+    /// El registro: con él la app dibuja la hoja alta, con totales y gráficas arriba, y `rows` se desplaza debajo con su
+    /// primera fila (`Row::Cells`) fija. En una caja, como `card`.
+    #[serde(default)]
+    pub ledger: Option<Box<Ledger>>,
 }
 
 /// Una capa partida: el encabezado del proyecto con sus pestañas, la lista a la izquierda y el detalle a la derecha.
@@ -811,6 +815,94 @@ pub struct Big {
     pub label: String,
     pub value: String,
     pub note: String,
+}
+
+/// El registro del consumo (boceto «Registro»): totales, columnas por día, proyectos y lados sobre la tabla. Como la
+/// ficha, cada campo se puede omitir y va vacío: un registro incompleto no tira la capa.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ledger {
+    /// Va antes de `Sheet.label` en la cabeza: «費».
+    pub kanji: Option<char>,
+    /// El atajo: «⌘⇧U».
+    pub hint: String,
+    /// «15 nov – 14 dic».
+    pub dates: String,
+    /// El primero va grande; la app dibuja hasta 4.
+    pub totals: Vec<Total>,
+    /// «日 · Por día».
+    pub axis: String,
+    /// «prom. $8.22 al día».
+    pub average: String,
+    pub columns: Vec<Column>,
+    /// «陣 · Por proyecto».
+    pub projects_label: String,
+    /// Hasta 4, con botón.
+    pub projects: Vec<Share>,
+    /// Los proyectos que no caben en `projects`, juntos.
+    pub rest: Option<Rest>,
+    /// «側 · Por lado».
+    pub sides_label: String,
+    /// La app los dibuja solo si son 2 o más: con uno, la barra no dice nada.
+    pub sides: Vec<Share>,
+    /// «録 · Sesiones».
+    pub rows_label: String,
+    /// El proyecto elegido, por su lugar en `projects`.
+    pub selected: Option<usize>,
+    /// Un grabado de la app, en minúsculas: «taisho». Uno que no existe no dibuja nada.
+    pub art: Option<String>,
+}
+
+/// Un total de arriba: «Mes», «$246.70», «+21 %» y «vs. mes previo».
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Total {
+    pub label: String,
+    pub value: String,
+    pub change: String,
+    pub note: String,
+}
+
+/// Una columna de «Por día» (o por hora, en Hoy).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Column {
+    /// Bajo el eje; vacío, nada.
+    pub label: String,
+    /// Al pasar: «jue 3 dic».
+    pub when: String,
+    /// Al pasar: «$19.80» o «sin uso».
+    pub value: String,
+    /// De 0 a 1, contra la más alta: el plugin ya hizo la cuenta.
+    pub height: f32,
+    /// Fracciones de la columna, una por proyecto de `projects` y al final el resto.
+    pub parts: Vec<f32>,
+    /// Solo el pico: «pico · jue 3 dic · $19.80».
+    pub mark: String,
+    /// Aún no llega: una raya de 1 px, sin valor.
+    pub future: bool,
+}
+
+/// Una parte de una barra contada: un proyecto o un lado, con su dinero y su porcentaje.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub name: String,
+    pub value: String,
+    pub pct: String,
+    /// De 0 a 1: lo que le toca de la barra.
+    pub ratio: f32,
+    pub button: Option<ButtonId>,
+}
+
+/// Lo que no cabe en `projects`: «+2 más», «notas, cartas», su dinero y su porcentaje.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rest {
+    pub text: String,
+    pub names: String,
+    pub value: String,
+    pub pct: String,
 }
 
 /// Una marca de la línea de tiempo del encabezado.
@@ -1328,6 +1420,7 @@ mod tests {
             max_h: 390.0,
             split: None,
             card: None,
+            ledger: None,
         };
         let all = vec![
             FromPlugin::Hello {
@@ -1919,6 +2012,117 @@ mod tests {
         assert_eq!((card.since.as_str(), card.rows.len()), ("", 0));
     }
 
+    /// El registro del boceto «Registro»: dos proyectos, el resto y dos lados.
+    fn ledger() -> Ledger {
+        let share = |name: &str, value: &str, pct: &str, ratio: f32| Share {
+            name: name.into(),
+            value: value.into(),
+            pct: pct.into(),
+            ratio,
+            button: Some(format!("p:{name}")),
+        };
+        Ledger {
+            kanji: Some('費'),
+            hint: "⌘⇧U".into(),
+            dates: "15 nov – 14 dic".into(),
+            totals: vec![Total {
+                label: "Mes".into(),
+                value: "$246.70".into(),
+                change: "+21 %".into(),
+                note: "vs. mes previo".into(),
+            }],
+            axis: "日 · Por día".into(),
+            average: "prom. $8.22 al día".into(),
+            columns: vec![
+                Column {
+                    label: "3".into(),
+                    when: "jue 3 dic".into(),
+                    value: "$19.80".into(),
+                    height: 1.0,
+                    parts: vec![0.6, 0.3, 0.1],
+                    mark: "pico · jue 3 dic · $19.80".into(),
+                    future: false,
+                },
+                Column {
+                    when: "vie 4 dic".into(),
+                    value: "sin uso".into(),
+                    ..Column::default()
+                },
+                Column {
+                    when: "sáb 5 dic".into(),
+                    future: true,
+                    ..Column::default()
+                },
+            ],
+            projects_label: "陣 · Por proyecto".into(),
+            projects: vec![
+                share("kandy", "$120.40", "49 %", 0.49),
+                share("kiosko-api", "$80.10", "32 %", 0.32),
+            ],
+            rest: Some(Rest {
+                text: "+2 más".into(),
+                names: "notas, cartas".into(),
+                value: "$46.20".into(),
+                pct: "19 %".into(),
+            }),
+            sides_label: "側 · Por lado".into(),
+            sides: vec![
+                Share {
+                    button: None,
+                    ..share("casa", "$150.00", "61 %", 0.61)
+                },
+                Share {
+                    button: None,
+                    ..share("trabajo", "$96.70", "39 %", 0.39)
+                },
+            ],
+            rows_label: "録 · Sesiones".into(),
+            selected: Some(1),
+            art: Some("taisho".into()),
+        }
+    }
+
+    #[test]
+    fn ledger_round_trips() {
+        let m = FromPlugin::Layer {
+            id: "consumo".into(),
+            anchor: Anchor::Center,
+            sheet: Sheet {
+                label: "CONSUMO".into(),
+                title: "Mes".into(),
+                max_h: 560.0,
+                ledger: Some(Box::new(ledger())),
+                ..Sheet::default()
+            },
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&m)), Ok(m));
+    }
+
+    #[test]
+    fn an_incomplete_ledger_still_reads() {
+        // Como la ficha: un registro al que le falta algo no tira la capa; lo que falta va vacío.
+        let line = r#"{"t":"layer","id":"consumo","anchor":"center","sheet":{"label":"CONSUMO","title":"","max_h":560,"ledger":{"axis":"日"}}}"#;
+        let Ok(FromPlugin::Layer { sheet, .. }) = decode::<FromPlugin>(line) else {
+            panic!("no se leyó: {line}");
+        };
+        assert_eq!(
+            *sheet.ledger.expect("con registro"),
+            Ledger {
+                axis: "日".into(),
+                ..Ledger::default()
+            }
+        );
+        // Y un total, una columna, un proyecto o el resto incompletos, también.
+        let ledger: Ledger = decode(
+            r#"{"totals":[{"value":"$1"}],"columns":[{"height":0.5}],"projects":[{"name":"kandy"}],"rest":{"text":"+2 más"}}"#,
+        )
+        .expect("se lee");
+        assert_eq!(ledger.totals[0].label, "");
+        assert_eq!(ledger.columns[0].parts, Vec::<f32>::new());
+        assert_eq!(ledger.projects[0].button, None);
+        assert_eq!(ledger.rest.expect("con resto").value, "");
+    }
+
     #[test]
     fn an_old_sheet_still_reads() {
         // La hoja de un plugin del plan 4, sin `split` ni `card`: se lee igual, sin capa partida ni ficha.
@@ -1927,6 +2131,7 @@ mod tests {
             panic!("no se leyó: {line}");
         };
         assert_eq!((&sheet.split, &sheet.card), (&None, &None));
+        assert_eq!(sheet.ledger, None);
         assert_eq!(
             (sheet.ticks.len(), sheet.chips.len(), sheet.rows.len()),
             (1, 1, 1)
@@ -2125,11 +2330,14 @@ mod tests {
         let mut to = BTreeSet::new();
         let mut from = BTreeSet::new();
         let mut card = false;
+        let mut ledger = false;
         for line in DOCS.lines().filter(|l| l.starts_with("{\"t\":")) {
             match (decode::<ToPlugin>(line), decode::<FromPlugin>(line)) {
                 (Ok(m), _) => _ = to.insert(tag(&m)),
                 (_, Ok(m)) => {
                     card |= matches!(&m, FromPlugin::Layer { sheet, .. } if sheet.card.is_some());
+                    ledger |=
+                        matches!(&m, FromPlugin::Layer { sheet, .. } if sheet.ledger.is_some());
                     from.insert(tag(&m));
                 }
                 (Err(a), Err(b)) => {
@@ -2152,6 +2360,7 @@ mod tests {
             );
         }
         assert!(card, "la doc no muestra una capa con `card`");
+        assert!(ledger, "la doc no muestra una capa con `ledger`");
         // Los campos del pie, los renglones y los bloques del detalle van dentro de `status` y `layer`.
         for t in fields()
             .iter()

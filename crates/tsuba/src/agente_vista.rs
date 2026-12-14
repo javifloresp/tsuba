@@ -607,6 +607,7 @@ mod tests {
             max_h: 390.0,
             split: None,
             card: Some(Box::new(card)),
+            ledger: None,
         }
     }
 
@@ -632,6 +633,7 @@ mod tests {
             stick: false,
             open: false,
             top_only: true,
+            momento: None,
         }
     }
 
@@ -683,6 +685,7 @@ mod tests {
             agente: true,
             fijos: 0,
             abajo: 0.0,
+            cabeza: 0,
         }
     }
 
