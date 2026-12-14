@@ -1037,8 +1037,11 @@ pub(crate) fn quitar<'a>(
 }
 
 /// Lo que lleva de asentarse la fila `n` de las que se ven, de 0 a 1, cuando han pasado `pasado` desde que cambió el
-/// elegido.
+/// elegido. Las de `FILAS_MAX` en adelante, enteras: los cuadros se piden solo hasta que se asienta la anterior.
 pub(crate) fn asienta_fila(n: usize, pasado: Duration) -> f32 {
+    if n >= FILAS_MAX {
+        return 1.0;
+    }
     paso(
         pasado,
         FILA_PASO * u32::try_from(n).unwrap_or(u32::MAX),
@@ -2474,6 +2477,32 @@ mod tests {
         assert!(app.registro_moving(), "las columnas sí suben");
         let fila = donde(&textos(&app), "Reloj con segundos");
         assert_eq!(fila.y, quieta.y);
+    }
+
+    #[test]
+    fn a_far_row_is_whole_when_frames_stop() {
+        // Una ventana muy alta ve más de `FILAS_MAX` filas; los cuadros se piden hasta que se asienta la última de
+        // ellas, y las de más abajo quedan enteras, no a medias ni invisibles.
+        let mut s = hoja(registro());
+        let fila = s.rows[1].clone();
+        let pie = s.rows.pop().expect("el pie");
+        s.rows.extend(std::iter::repeat_n(fila, 70));
+        s.rows.push(pie);
+        let (mut app, _) = abierta(s.clone());
+        let elegida = Sheet {
+            ledger: Some(Box::new(Ledger {
+                selected: Some(1),
+                ..registro()
+            })),
+            ..s
+        };
+        llega(&mut app, elegida);
+        let t0 = app.now;
+        cuadro(&mut app, t0 + FILA_PASO * (FILAS_MAX as u32 - 1) + FILAS);
+        assert!(!app.registro_moving());
+        let pasado = app.registro_momento(&clave()).filas.expect("se asentaron");
+        assert_eq!(asienta_fila(FILAS_MAX - 1, pasado), 1.0);
+        assert_eq!(asienta_fila(60, pasado), 1.0);
     }
 
     #[test]
