@@ -1,11 +1,11 @@
 //! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
 //! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
-//! (⌘⇧U). Los demás textos del plugin todavía van solo en español.
+//! (⌘⇧U) y lo que hacen los agentes de un plan. Los demás textos del plugin todavía van solo en español.
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
-/// `{usd}`, dinero; `{p}`, un proyecto.
+/// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo).
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -393,6 +393,20 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("consumo-m-oct", "oct", "Oct"),
     ("consumo-m-nov", "nov", "Nov"),
     ("consumo-m-dic", "dic", "Dec"),
+    // Los agentes de un plan, por dentro: qué hace cada uno y su papel.
+    ("verbo-corre", "corre {arg}", "runs {arg}"),
+    ("verbo-lee", "lee {arg}", "reads {arg}"),
+    ("verbo-escribe", "escribe {arg}", "writes {arg}"),
+    ("verbo-busca", "busca {arg}", "searches {arg}"),
+    ("verbo-encarga", "encarga {arg}", "briefs {arg}"),
+    ("verbo-manda", "le escribe a {arg}", "messages {arg}"),
+    ("verbo-entrega", "entrega su informe", "hands in its report"),
+    ("verbo-usa", "usa {arg}", "uses {arg}"),
+    ("espera-algo", "espera {arg}", "waiting on {arg}"),
+    ("termino-con", "terminó: {arg}", "done: {arg}"),
+    ("termino-solo", "terminó", "done"),
+    ("sesion", "sesión", "session"),
+    ("agente", "agente", "agent"),
 ];
 
 /// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.

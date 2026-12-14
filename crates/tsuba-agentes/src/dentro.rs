@@ -19,6 +19,9 @@
 //! - Un subagente termina con su `SubagentStop`, y otro Start con el mismo id (una reanudación) lo reabre. En segundo
 //!   plano, el modo por omisión, el resultado de `Agent` llega al lanzarlo (`LANZADO`) y no lo cierra; en primer plano
 //!   llega al terminar y sí lo cierra.
+//! - El `finished` del `meta.json` es `true` al terminar y vuelve a `null` al reanudarse. Un Stop que llega cuando ya
+//!   dice `null` es de la vuelta anterior y no cierra al agente. Sin Stop (un agente cortado), lo cierran de respaldo
+//!   ese `true` (lo lee la cuadrilla) o que falte en `background_tasks` de un Stop posterior, si corría en segundo plano.
 //!
 //! Se guarda: el verbo y su argumento, de hasta `MAX_ARG` caracteres; el tipo, el nombre y la descripción de un encargo,
 //! y el destino de un mensaje, de hasta `MAX_ARG` bytes; el encargo y el informe, de hasta `MAX_DETALLE` bytes; cada
@@ -59,7 +62,7 @@ pub const MAX_MENSAJE: usize = tsuba_plugin::MAX_MSG;
 /// Lo más que lleva el encargo o el informe de un subagente en su detalle, en bytes.
 pub const MAX_DETALLE: usize = 1024;
 /// Lo más que lleva el argumento de un verbo, en caracteres.
-const MAX_ARG: usize = 120;
+pub const MAX_ARG: usize = 120;
 
 /// Qué hace un agente, por la herramienta que corre.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +239,9 @@ const MAX_META: u64 = 64 << 10;
 /// Los `status` de un `Agent` que se lanzó en segundo plano: llegan al lanzarlo (con `isAsync`), y al terminar no
 /// llega otro `PostToolUse`. En primer plano llega `"completed"` al terminar.
 const LANZADO: &[&str] = &["async_launched"];
+/// Un subagente en segundo plano que falta en `background_tasks` se cierra solo si lleva esto sin actividad: uno que
+/// nació justo después de que se armó la lista tampoco sale en ella.
+const FUERA_DE_LA_LISTA: u64 = 60;
 
 /// Lo que se lee de `tool_response`, solo el de `Agent`.
 #[derive(Debug, Default, Deserialize)]
@@ -267,6 +273,22 @@ pub struct Evento {
     pub tool_response: Respuesta,
     pub agent_transcript_path: Option<PathBuf>,
     pub last_assistant_message: Option<String>,
+    /// Los ids de las tareas en segundo plano que corren, en un `SubagentStop`; `None` si no vino la lista.
+    #[serde(deserialize_with = "en_fondo")]
+    pub background_tasks: Option<Vec<String>>,
+}
+
+/// Los `id` de una lista de tareas; cualquier otra cosa, `None`.
+fn en_fondo<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(tareas) => Some(
+            tareas
+                .iter()
+                .filter_map(|t| Some(t.get("id")?.as_str()?.to_string()))
+                .collect(),
+        ),
+        _ => None,
+    })
 }
 
 /// `None` si no es JSON o el `session_id` no sirve de nombre de archivo.
@@ -321,6 +343,8 @@ pub struct Subagente {
     /// El `tool_use_id` de su `Agent`, sabido de cierto: de su `meta.json` o del resultado de `Agent`. Mientras sea
     /// `None`, su encargo (si tiene) salió de la cola por tipo, y el `meta.json` se vuelve a buscar en cada evento suyo.
     pub enlace: Option<String>,
+    /// Corre en segundo plano: su `Agent` volvió al lanzarlo (`LANZADO`).
+    pub fondo: bool,
 }
 
 /// Un `Agent` que lanzó la sesión.
@@ -518,6 +542,7 @@ impl Sesion {
         self.subagente(a, "", ahora).enlace = Some(id.to_string());
         self.atar(id, a, ahora);
         if LANZADO.contains(&r.status.as_deref().unwrap_or("")) {
+            self.subagente(a, "", ahora).fondo = true;
             return;
         }
         let s = self.subagente(a, "", ahora);
@@ -552,18 +577,44 @@ impl Sesion {
     }
 
     fn stop(&mut self, a: &str, ev: &Evento, ahora: u64) {
+        if let Some(corren) = &ev.background_tasks {
+            self.fuera_de_la_lista(a, corren, ahora);
+        }
+        let meta = self.transcript.as_deref().and_then(|t| meta(t, a));
         let s = self.subagente(a, "", ahora);
-        s.finished.get_or_insert(ahora);
         if ev.agent_transcript_path.is_some() {
             s.transcript.clone_from(&ev.agent_transcript_path);
         }
+        let ultimas = ev.last_assistant_message.as_deref().unwrap_or("");
+        if meta.and_then(|m| m.finished) == Some(false) {
+            // Ya se reanudó (su Start llegó antes que este Stop): lo que dijo va al hilo, y su informe será el de la
+            // vuelta que corre.
+            if !ultimas.trim().is_empty() {
+                self.mensaje(a, "", ultimas, ahora);
+            }
+            return;
+        }
+        s.finished.get_or_insert(ahora);
         if let Some(h) = &mut s.hace {
             h.abierta = false;
         }
-        let ultimas = ev.last_assistant_message.as_deref().unwrap_or("");
         if s.informe.is_empty() && !ultimas.trim().is_empty() {
             s.informe = cortar(ultimas, MAX_DETALLE);
             self.mensaje(a, "", ultimas, ahora);
+        }
+    }
+
+    /// Cierra a los que corrían en segundo plano y faltan en `corren` (sin contar a `a`, que para), si llevan
+    /// `FUERA_DE_LA_LISTA` sin actividad: terminaron, aunque su Stop no llegó. Terminaron con su última actividad.
+    fn fuera_de_la_lista(&mut self, a: &str, corren: &[String], ahora: u64) {
+        for s in &mut self.subagentes {
+            let fuera = s.fondo && s.id != a && !corren.contains(&s.id);
+            if fuera && s.finished.is_none() && s.last + FUERA_DE_LA_LISTA <= ahora {
+                s.finished = Some(s.last);
+                if let Some(h) = &mut s.hace {
+                    h.abierta = false;
+                }
+            }
         }
     }
 
@@ -576,7 +627,7 @@ impl Sesion {
         let Some(id) = self
             .transcript
             .as_deref()
-            .and_then(|t| meta_tool_use_id(t, a))
+            .and_then(|t| meta(t, a)?.tool_use_id)
         else {
             return;
         };
@@ -745,13 +796,29 @@ fn linea(campo: &Option<String>) -> String {
     cortar(campo.as_deref().unwrap_or(""), MAX_ARG)
 }
 
-/// El `toolUseId` de `<transcript sin .jsonl>/subagents/agent-<agente>.meta.json`: el `Agent` que lanzó a `agente`.
-fn meta_tool_use_id(transcript: &Path, agente: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Meta {
-        #[serde(rename = "toolUseId", default, deserialize_with = "texto")]
-        tool_use_id: Option<String>,
-    }
+/// Lo que se lee de `<transcript sin .jsonl>/subagents/agent-<agente>.meta.json`, que escribe Claude Code.
+#[derive(Debug, Default, Deserialize)]
+pub struct Meta {
+    /// El `Agent` que lanzó al subagente.
+    #[serde(rename = "toolUseId", default, deserialize_with = "texto")]
+    pub tool_use_id: Option<String>,
+    /// `Some(true)` si terminó; `Some(false)` si sigue (`null`, también después de reanudarse); `None` si no lo dice.
+    #[serde(default, deserialize_with = "terminado")]
+    pub finished: Option<bool>,
+}
+
+/// `true` o `false` tal cual; `null`, que sigue; otra cosa, que no se sabe.
+fn terminado<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Bool(b) => Some(b),
+        Value::Null => Some(false),
+        _ => None,
+    })
+}
+
+/// El `meta.json` de `agente`, junto al `transcript` de su sesión. Solo un archivo regular: abrir un FIFO congelaría a
+/// quien lee.
+pub fn meta(transcript: &Path, agente: &str) -> Option<Meta> {
     let agente = file_name(agente)?;
     if transcript.extension()? != "jsonl" {
         return None;
@@ -760,8 +827,14 @@ fn meta_tool_use_id(transcript: &Path, agente: &str) -> Option<String> {
         .with_extension("")
         .join("subagents")
         .join(format!("agent-{agente}.meta.json"));
+    if !ruta.is_file() {
+        return None;
+    }
     let meta: Meta = serde_json::from_slice(&read_upto(&ruta, MAX_META)?).ok()?;
-    meta.tool_use_id.filter(|id| !id.is_empty())
+    Some(Meta {
+        tool_use_id: meta.tool_use_id.filter(|id| !id.is_empty()),
+        ..meta
+    })
 }
 
 /// El texto de `content`: una cadena, o los `text` de sus bloques, uno por renglón.
@@ -1235,7 +1308,7 @@ pub(crate) mod tests {
         Carpeta(dir)
     }
 
-    fn meta(dir: &Path, agente: &str, tool_use_id: &str) {
+    fn meta_json(dir: &Path, agente: &str, tool_use_id: &str) {
         let ruta = dir.join(format!("s-1/subagents/agent-{agente}.meta.json"));
         let meta =
             json!({"agentType": "general-purpose", "toolUseId": tool_use_id, "finished": null});
@@ -1396,6 +1469,117 @@ pub(crate) mod tests {
         assert_eq!(s.hilo.len(), 2);
     }
 
+    /// El `meta.json` de `agente`, sin enlace y con este `finished`.
+    fn meta_fin(dir: &Path, agente: &str, finished: Value) {
+        let ruta = dir.join(format!("s-1/subagents/agent-{agente}.meta.json"));
+        let meta = json!({"agentType": "general-purpose", "finished": finished});
+        std::fs::write(ruta, meta.to_string()).unwrap();
+    }
+
+    #[test]
+    fn the_meta_file_says_if_it_finished() {
+        let dir = scratch("meta-fin");
+        let t = dir.join("s-1.jsonl");
+        for (fin, dice) in [
+            (json!(true), Some(true)),
+            (json!(null), Some(false)),
+            (json!("raro"), None),
+        ] {
+            meta_fin(&dir, "a1", fin);
+            assert_eq!(meta(&t, "a1").unwrap().finished, dice);
+        }
+        std::fs::write(dir.join("s-1/subagents/agent-a1.meta.json"), "{}").unwrap();
+        assert_eq!(meta(&t, "a1").unwrap().finished, None, "sin la clave");
+        assert!(meta(&t, "a9").is_none(), "sin archivo");
+    }
+
+    #[test]
+    fn a_stop_that_comes_after_the_resume_does_not_close_it() {
+        let dir = scratch("reanuda-al-reves");
+        let transcript = dir.join("s-1.jsonl");
+        let para = |palabras: &str| {
+            ev(
+                json!({"hook_event_name": "SubagentStop", "session_id": "s-1", "agent_id": "a1",
+                "last_assistant_message": palabras, "transcript_path": transcript}),
+            )
+        };
+        let mut s = Sesion::nueva("s-1", T0);
+        nace(&mut s, "a1", T0 + 1);
+        // Start(2) llegó antes que Stop(1): cuando corre el hook de Stop(1), el meta.json ya dice `null`.
+        nace(&mut s, "a1", T0 + 3);
+        meta_fin(&dir, "a1", json!(null));
+        s.aplicar(&para("uno"), None, T0 + 4);
+        let a = sub(&s, "a1");
+        assert_eq!((a.finished, a.informe.as_str()), (None, ""));
+        assert_eq!(
+            par(&s.hilo[0]),
+            ("a1", "", "uno"),
+            "lo que dijo sí va al hilo"
+        );
+        meta_fin(&dir, "a1", json!(true));
+        s.aplicar(&para("dos"), None, T0 + 9);
+        let a = sub(&s, "a1");
+        assert_eq!((a.finished, a.informe.as_str()), (Some(T0 + 9), "dos"));
+    }
+
+    #[test]
+    fn a_background_agent_missing_from_a_later_stop_is_done() {
+        let mut s = Sesion::nueva("s-1", T0);
+        let lanzado = |s: &mut Sesion, id: &str, agente: &str, ahora: u64| {
+            lanza(
+                s,
+                id,
+                json!({"description": agente, "prompt": "Haz"}),
+                ahora,
+            );
+            s.aplicar(
+                &ev(
+                    json!({"hook_event_name": "PostToolUse", "session_id": "s-1",
+                    "tool_name": "Agent", "tool_use_id": id, "tool_input": {"prompt": "Haz"},
+                    "tool_response": {"status": LANZADO[0], "agentId": agente}}),
+                ),
+                None,
+                ahora,
+            );
+        };
+        lanzado(&mut s, "t1", "a1", T0);
+        lanzado(&mut s, "t2", "a2", T0);
+        lanzado(&mut s, "t4", "a4", T0 + 150);
+        // a3, en primer plano: nunca sale en la lista.
+        lanza(
+            &mut s,
+            "t3",
+            json!({"description": "a3", "prompt": "Haz"}),
+            T0,
+        );
+        nace(&mut s, "a3", T0);
+        assert!(sub(&s, "a1").fondo && !sub(&s, "a3").fondo);
+        s.aplicar(
+            &ev(
+                json!({"hook_event_name": "SubagentStop", "session_id": "s-1", "agent_id": "a2",
+                "background_tasks": [{"id": "a2", "type": "subagent", "status": "running"}]}),
+            ),
+            None,
+            T0 + 200,
+        );
+        // a1 falta y lleva 200 s quieto: terminó con su última actividad.
+        assert_eq!(sub(&s, "a1").finished, Some(T0));
+        assert_eq!(sub(&s, "a2").finished, Some(T0 + 200));
+        assert_eq!(sub(&s, "a3").finished, None, "el de primer plano sigue");
+        assert_eq!(
+            sub(&s, "a4").finished,
+            None,
+            "uno reciente pudo nacer después de la lista"
+        );
+        // Un Stop sin la lista no cierra a nadie más.
+        s.aplicar(
+            &ev(json!({"hook_event_name": "SubagentStop", "session_id": "s-1", "agent_id": "a3"})),
+            None,
+            T0 + 900,
+        );
+        assert_eq!(sub(&s, "a4").finished, None);
+    }
+
     #[test]
     fn an_agent_without_stop_is_closed_by_the_agent_result() {
         let mut s = Sesion::nueva("s-1", T0);
@@ -1505,7 +1689,7 @@ pub(crate) mod tests {
     #[test]
     fn the_meta_file_links_exactly() {
         let dir = scratch("exacto");
-        meta(&dir, "a2", "t2");
+        meta_json(&dir, "a2", "t2");
         let transcript = dir.join("s-1.jsonl");
         let mut s = Sesion::nueva("s-1", T0);
         lanza(
@@ -1561,7 +1745,7 @@ pub(crate) mod tests {
             T0 + 2,
         );
         assert_eq!(sub(&s, "a1").description, "uno");
-        meta(&dir, "a1", "t2");
+        meta_json(&dir, "a1", "t2");
         s.aplicar(
             &ev(
                 json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "agent_id": "a1",
@@ -1582,7 +1766,7 @@ pub(crate) mod tests {
     #[test]
     fn a_start_before_its_launch_waits_for_it() {
         let dir = scratch("antes");
-        meta(&dir, "a1", "t1");
+        meta_json(&dir, "a1", "t1");
         let mut s = Sesion::nueva("s-1", T0);
         // Un lanzamiento viejo que nadie tomó: la cola se lo daría.
         lanza(
