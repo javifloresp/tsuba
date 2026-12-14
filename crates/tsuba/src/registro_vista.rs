@@ -1144,7 +1144,8 @@ impl App {
             .sheets
             .get(key)
             .map(|(_, s)| s)
-            .filter(|s| abierta && registro_de(s).is_some());
+            // Un registro sin columnas es el de «Leyendo…»: lo que llega después se abre y sube.
+            .filter(|s| abierta && registro_de(s).is_some_and(|l| !l.columns.is_empty()));
         let (now, reducir) = (self.now, self.reducir);
         let destino = pastilla_de(&ahora.chips, self.ui_advance);
         let Some(antes) = antes else {
@@ -2396,6 +2397,29 @@ mod tests {
         let subian = app.registros[&clave()].columnas;
         llega(&mut app, hoja_en(semana(), "Semana"));
         assert_eq!(app.registros[&clave()].columnas, subian);
+    }
+
+    #[test]
+    fn columns_rise_when_the_sessions_arrive_after_reading() {
+        // «Leyendo…» llega con el registro sin datos: las columnas suben cuando llegan, no antes.
+        let mut app = sin_abrir();
+        let leyendo = Ledger {
+            totals: Vec::new(),
+            columns: Vec::new(),
+            projects: Vec::new(),
+            rest: None,
+            sides: Vec::new(),
+            ..registro()
+        };
+        llega(&mut app, hoja(leyendo));
+        despues(&mut app, ASENTADA);
+        assert!(!app.registro_moving());
+        llega(&mut app, hoja(registro()));
+        assert_eq!(
+            app.registro_momento(&clave()).columnas,
+            Some(Duration::ZERO)
+        );
+        assert!(app.registro_moving());
     }
 
     #[test]
