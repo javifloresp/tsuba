@@ -8,10 +8,10 @@
 //!   - de cada línea, `type`, `timestamp`, `cwd` (la primera que dijo; el proyecto es su última parte, y hoy.rs la
 //!     agrupa por las carpetas de cada proyecto) y `gitBranch` (la última que dijo);
 //!   - del asistente, `message.{id, model, usage}`. Los tokens son `input_tokens + output_tokens +
-//!     cache_creation_input_tokens`: lo leído del caché (`cache_read_input_tokens`) no se suma, como en Raccoon, porque
-//!     se repite en cada llamada y taparía lo demás. Claude Code escribe una respuesta en varias líneas con el mismo
-//!     `message.id` y el mismo `usage` (idea de Raccoon, RaccoonCore/Usage.swift): cuenta una vez. `<synthetic>` no es
-//!     un modelo. El modelo de la sesión es el de más tokens, con «+N» si hubo otros;
+//!     cache_creation_input_tokens`: lo leído del caché (`cache_read_input_tokens`) no se suma porque se repite en cada
+//!     llamada y taparía lo demás. Claude Code escribe una respuesta en varias líneas con el mismo `message.id` y el
+//!     mismo `usage`: cuenta una vez, o la respuesta pesaría el doble o el triple. `<synthetic>` no es un modelo. El
+//!     modelo de la sesión es el de más tokens, con «+N» si hubo otros;
 //!   - el título: `custom-title` (el que le diste), si no `agent-name`, si no `ai-title`. La clave de adentro solo
 //!     está verificada para `ai-title` (`aiTitle`); `customTitle` y `agentName` siguen ese patrón **[H]**: si no
 //!     fueran esas, queda el `aiTitle`;
@@ -33,8 +33,9 @@
 //! guardarse entera. El índice (`<estado>/agentes/consumo.json`) guarda, por sesión, el tamaño y la hora del archivo
 //! (con sus subagentes: la suma de los tamaños y la más nueva de las horas) y lo que se sacó de él: solo se relee lo
 //! que cambió. Se escribe de una vez (temporal y `rename`, 0600); uno roto o de otro formato se rehace sin decir nada.
-//! Los archivos escritos por última vez hace más de `WINDOW` no se leen: no empezaron dentro de ningún rango. Lo lee el
-//! plugin en su propio hilo (main.rs), nunca la app.
+//! Los archivos escritos por última vez hace más de `WINDOW` (61 días: el Mes y su periodo anterior, más uno por la
+//! hora local) no se leen: no empezaron dentro de ningún rango ni del periodo con que se compara. Lo lee el plugin en
+//! su propio hilo (main.rs), nunca la app.
 //!
 //! **Rangos**, por la hora local en que empezó la sesión: Hoy desde las 0:00; Semana, los últimos 7 días contando hoy
 //! (desde las 0:00 de hace 6 días); Mes, los últimos 30 contando hoy. Días de calendario, no semanas ni meses: así el
@@ -71,8 +72,9 @@ pub const SHOW_ROWS: usize = 200;
 const MAX_H: f32 = 520.0;
 /// Un hueco más largo entre dos líneas de una transcripción no cuenta como tiempo de la sesión.
 const IDLE: Duration = Duration::from_secs(15 * 60);
-/// Un archivo escrito por última vez hace más no se lee: el rango más largo es de 30 días (uno más por la hora local).
-const WINDOW: Duration = Duration::from_secs(31 * 86_400);
+/// Un archivo escrito por última vez hace más no se lee: el Mes y los 30 días de antes, con los que se compara (uno
+/// más por la hora local).
+const WINDOW: Duration = Duration::from_secs(61 * 86_400);
 /// Hasta qué profundidad se buscan los subagentes y los rollouts.
 const DEPTH: usize = 4;
 /// El formato del índice: otro se rehace. La 2 guarda la carpeta de cada sesión (`cwd`).
@@ -129,9 +131,14 @@ impl Range {
             .unwrap_or(Range::ALL[0])
     }
 
+    /// Cuántos días cuenta, con hoy.
+    pub(crate) fn days(self) -> i32 {
+        self.row().4
+    }
+
     /// Las 0:00 locales del primer día del rango, visto en `now`.
     pub(crate) fn start(self, now: SystemTime) -> SystemTime {
-        let days = self.row().4;
+        let days = self.days();
         midnight(now, days - 1)
             .unwrap_or_else(|| now - Duration::from_secs(u64::from(days.unsigned_abs()) * 86_400))
     }
@@ -144,6 +151,22 @@ fn midnight(now: SystemTime, back: i32) -> Option<SystemTime> {
     tm.tm_min = 0;
     tm.tm_sec = 0;
     tm.tm_mday -= back;
+    from_local(tm)
+}
+
+/// La misma hora local `n` días antes: con un cambio de horario en medio no son `n` veces 24 h.
+#[allow(dead_code)]
+fn days_before(now: SystemTime, n: i32) -> SystemTime {
+    local(now)
+        .and_then(|mut tm| {
+            tm.tm_mday -= n;
+            from_local(tm)
+        })
+        .unwrap_or_else(|| now - Duration::from_secs(u64::from(n.unsigned_abs()) * 86_400))
+}
+
+/// El instante de una hora local; `mktime` decide si había horario de verano.
+fn from_local(mut tm: libc::tm) -> Option<SystemTime> {
     tm.tm_isdst = -1;
     // SAFETY: `mktime` solo lee y normaliza `tm`, que vive durante la llamada.
     let secs = unsafe { libc::mktime(&mut tm) };
@@ -154,6 +177,14 @@ fn midnight(now: SystemTime, back: i32) -> Option<SystemTime> {
         Ok(after) => UNIX_EPOCH.checked_add(Duration::from_secs(after)),
         Err(_) => UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs())),
     }
+}
+
+/// Lo que se compara: el rango visto en `days_before(now, days)`, de su inicio a ese instante. Hoy a las 9:00 se
+/// compara con ayer hasta las 9:00, no con el día entero: si no, la mañana siempre parecería un ahorro.
+#[allow(dead_code)]
+fn previous(range: Range, now: SystemTime) -> (SystemTime, SystemTime) {
+    let then = days_before(now, range.days());
+    (range.start(then), then)
 }
 
 /// Lo que se leyó de cada sesión, por la ruta de su archivo, con el tamaño y la hora que tenía.
@@ -846,6 +877,41 @@ fn total(chosen: &[&Session]) -> String {
     )
 }
 
+/// Lo que suman las sesiones de un periodo. `usd` solo de las que tienen costo; `unpriced` cuenta las demás.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Totals {
+    pub usd: f64,
+    pub unpriced: usize,
+    pub tokens: u64,
+    pub active: Duration,
+    pub sessions: usize,
+}
+
+/// Lo de las sesiones que empezaron en `[from, to)`.
+#[allow(dead_code)]
+fn totals(sessions: &[&Session], from: SystemTime, to: SystemTime) -> Totals {
+    sessions
+        .iter()
+        .filter(|s| s.started >= from && s.started < to)
+        .fold(Totals::default(), |mut t, s| {
+            match s.cost_usd {
+                Some(usd) => t.usd += usd,
+                None => t.unpriced += 1,
+            }
+            t.tokens = t.tokens.saturating_add(s.tokens);
+            t.active = t.active.saturating_add(s.duration);
+            t.sessions += 1;
+            t
+        })
+}
+
+/// El cambio en por ciento, redondeado; `None` si antes fue 0 (no se dice «+∞»).
+#[allow(dead_code)]
+fn change(now: f64, before: f64) -> Option<i64> {
+    (before != 0.0).then(|| ((now - before) / before * 100.0).round() as i64)
+}
+
 /// Las líneas `+/−` se saben si hubo `cost-state` (Claude Code); Codex no las da.
 fn has_lines(s: &Session) -> bool {
     s.cost_usd.is_some() || s.added > 0 || s.removed > 0
@@ -996,6 +1062,12 @@ mod tests {
     use crate::transcripcion::tests::scratch;
 
     const DAY: Duration = Duration::from_secs(86_400);
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    /// Hoy a mediodía local: las pruebas no dependen de la hora a la que corren.
+    fn noon() -> SystemTime {
+        midnight(SystemTime::now(), 0).unwrap() + 12 * HOUR
+    }
 
     /// Las claves imitan las de un transcript real (investigacion-mercado.md, «Tablero de consumo por sesión» y §0.2;
     /// investigacion-fuentes.md §2). El texto de los mensajes dice SECRETO: nunca debe llegar al índice ni a la hoja.
@@ -1341,7 +1413,7 @@ mod tests {
     #[test]
     fn the_sheet_stays_small() {
         // Más sesiones que las que se muestran, con todos sus textos al tope en caracteres de 4 bytes.
-        let now = SystemTime::now();
+        let now = noon();
         let long = "𝔸".repeat(400);
         let all: Vec<Session> = (0..SHOW_ROWS as u64 + 50)
             .map(|i| Session {
@@ -1437,7 +1509,7 @@ mod tests {
 
     #[test]
     fn files_older_than_the_window_are_not_read() {
-        // Escrito por última vez hace más de 31 días: no empezó dentro de ningún rango.
+        // Escrito por última vez antes de `WINDOW`: no empezó dentro de ningún rango ni de su periodo anterior.
         let dir = scratch("consumo-viejo");
         let (claude, codex) = both(&dir, true);
         let old = SystemTime::now() - WINDOW - DAY;
@@ -1451,5 +1523,81 @@ mod tests {
         let mut index = Index::default();
         assert_eq!(index.refresh(&claude, &codex), 1);
         assert!(index.sessions().iter().all(|s| s.agent == Agent::Claude));
+    }
+
+    #[test]
+    fn the_previous_period_stops_at_the_same_hour() {
+        let now = noon() - 3 * HOUR;
+        let yesterday = days_before(now - HOUR, 1);
+        let all = [
+            session(Agent::Claude, now - HOUR, 1_000, Some(2.0)),
+            session(Agent::Claude, yesterday, 1_000, Some(1.0)),
+            // Ayer a las 20:00, después de la hora de hoy: no se compara.
+            session(Agent::Claude, yesterday + 12 * HOUR, 1_000, Some(5.0)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let (from, to) = previous(Range::Today, now);
+        assert_eq!(from, midnight(now, 1).unwrap());
+        assert_eq!(totals(&refs, from, to).usd, 1.0);
+        let today = totals(&refs, Range::Today.start(now), now).usd;
+        assert_eq!(today, 2.0);
+        assert_eq!(change(today, 1.0), Some(100));
+        for r in [Range::Week, Range::Month] {
+            let then = days_before(now, r.days());
+            assert_eq!(previous(r, now), (r.start(then), then), "{r:?}");
+        }
+        assert_eq!(
+            [Range::Today, Range::Week, Range::Month].map(Range::days),
+            [1, 7, 30]
+        );
+    }
+
+    #[test]
+    fn a_month_reads_sixty_days_back() {
+        assert!(WINDOW >= Duration::from_secs(60 * 86_400));
+        // Lo más viejo que se compara cabe en lo que se lee.
+        let now = noon();
+        let (from, _) = previous(Range::Month, now);
+        assert!(from >= now - WINDOW);
+    }
+
+    #[test]
+    fn change_rounds_and_refuses_zero() {
+        assert_eq!(change(121.0, 100.0), Some(21));
+        assert_eq!(change(94.0, 100.0), Some(-6));
+        assert_eq!(change(5.0, 0.0), None);
+        assert_eq!(change(0.0, 0.0), None);
+    }
+
+    #[test]
+    fn totals_count_what_has_no_cost() {
+        let now = noon();
+        let all = [
+            Session {
+                cwd: PathBuf::from("/Users/ana/kiosko-api"),
+                project: "kiosko-api".into(),
+                ..session(Agent::Claude, now - HOUR, 1_000, Some(1.5))
+            },
+            Session {
+                duration: Duration::from_secs(300),
+                ..session(Agent::Codex, now - 2 * HOUR, 4_000, None)
+            },
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        assert_eq!(
+            totals(&refs, Range::Today.start(now), now),
+            Totals {
+                usd: 1.5,
+                unpriced: 1,
+                tokens: 5_000,
+                active: Duration::from_secs(900),
+                sessions: 2,
+            }
+        );
+        // Lo de `to` en adelante no cuenta: el periodo es [from, to).
+        assert_eq!(
+            totals(&refs, Range::Today.start(now), now - HOUR).sessions,
+            1
+        );
     }
 }
