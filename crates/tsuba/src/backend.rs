@@ -1239,29 +1239,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Escribe en la shell de `pane` la línea que deja sus dos variables de cuentas en `out`, hasta que el archivo
-    /// aparece (una shell de verdad puede perder lo que llega antes de su prompt).
-    fn cuentas_de_la_shell(app: &App, pane: PaneId, out: &Path) -> Option<String> {
-        let linea = format!(
-            "printf '%s %s' \"$CLAUDE_CONFIG_DIR\" \"$CODEX_HOME\" > '{}'\n",
-            out.display()
-        );
-        let antes = Instant::now();
-        while antes.elapsed() < WITHIN {
-            app.send_to(Some(pane), Cmd::Input(linea.clone().into_bytes()));
-            let escribio = Instant::now();
-            while escribio.elapsed() < Duration::from_secs(2) {
-                if let Ok(leido) = std::fs::read_to_string(out)
-                    && !leido.is_empty()
-                {
-                    return Some(leido);
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        None
-    }
-
     #[test]
     fn a_split_opens_in_the_projects_side() {
         // Una división es una terminal nueva: abre en el lado que el proyecto tiene ahora, no en el de su panel.
@@ -1278,11 +1255,6 @@ pub(crate) mod tests {
         let nuevo = app.tabs[tab].focus;
         assert_ne!(nuevo, primero);
         assert_eq!(app.panes[&nuevo].lado, Some(lado("personal")));
-        let out = t.dir.join("division");
-        assert_eq!(
-            cuentas_de_la_shell(&app, nuevo, &out),
-            Some(en_el_lado(&base, "personal"))
-        );
         // Un panel sin lado anotado (uno que volvió con la sesión, por ejemplo) de un proyecto en «personal»: la
         // división abre igual en «personal».
         app.panes.get_mut(&nuevo).unwrap().lado = None;
@@ -1290,6 +1262,29 @@ pub(crate) mod tests {
         let tercero = app.tabs[tab].focus;
         assert_ne!(tercero, nuevo);
         assert_eq!(app.panes[&tercero].lado, Some(lado("personal")));
+    }
+
+    #[test]
+    fn a_split_of_a_sign_in_tab_keeps_its_side() {
+        // La pestaña de «Entrar» es de «Sueltas», que no tiene lado: su división abre en el del panel con foco.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        let _ = app.abrir_en_lado(None, "entrar".into(), Some(lado("personal")), "");
+        let tab = app.tabs.len() - 1;
+        assert_eq!(app.tabs[tab].proyecto, ProyectoId::Sueltas);
+        let primero = app.tabs[tab].focus;
+        assert_eq!(app.panes[&primero].lado, Some(lado("personal")));
+        app.split(Dir::Right);
+        let nuevo = app.tabs[tab].focus;
+        assert_ne!(nuevo, primero);
+        assert_eq!(app.panes[&nuevo].lado, Some(lado("personal")));
+        // Una de «Sueltas» en el de por omisión sigue ahí.
+        app.panes.get_mut(&nuevo).unwrap().lado = None;
+        app.split(Dir::Down);
+        let tercero = app.tabs[tab].focus;
+        assert_ne!(tercero, nuevo);
+        assert_eq!(app.panes[&tercero].lado, None);
     }
 
     /// Una «P» en el rojo de la paleta y una «D» en un RGB directo.

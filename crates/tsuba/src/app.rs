@@ -1680,8 +1680,12 @@ impl App {
                 self.grid_size(snap(r, self.metrics.scale))
             });
         let cwd = self.cwd_of(focus);
-        // Una terminal nueva: el lado que el proyecto tiene ahora, aunque el panel dividido abriera en otro.
-        let lado = self.lado_de(&self.tabs[self.active].proyecto);
+        // Una terminal nueva: el lado que el proyecto tiene ahora, aunque el panel dividido abriera en otro. «Sueltas»
+        // no tiene lado: la división de una pestaña suya (la de «Entrar», por ejemplo) abre en el del panel con foco.
+        let lado = match &self.tabs[self.active].proyecto {
+            ProyectoId::Sueltas => self.panes.get(&focus).and_then(|s| s.lado.clone()),
+            proyecto => self.lado_de(proyecto),
+        };
         match self.spawn(id, size, cwd, None, lado) {
             Ok(()) => {
                 let tab = &mut self.tabs[self.active];
