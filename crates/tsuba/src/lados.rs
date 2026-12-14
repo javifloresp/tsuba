@@ -81,6 +81,10 @@ pub struct Lados {
     pub version: u32,
     pub omision: Omision,
     pub otros: Vec<Lado>,
+    /// El lado donde nacen los proyectos nuevos (Ajustes → Lados); `None` es el de por omisión. Un archivo de antes no
+    /// lo trae. Uno que ya no está en `otros` también es el de por omisión (`nacen_en`).
+    #[serde(default)]
+    pub nacen: Option<LadoId>,
 }
 
 /// De esta versión, con el lado por omisión sin nombre propio y ningún otro: lo que se guarde de ella se vuelve a
@@ -94,6 +98,7 @@ impl Default for Lados {
                 kanji: '公',
             },
             otros: Vec::new(),
+            nacen: None,
         }
     }
 }
@@ -101,6 +106,14 @@ impl Default for Lados {
 impl Lados {
     pub fn buscar(&self, id: &LadoId) -> Option<&Lado> {
         self.otros.iter().find(|l| &l.id == id)
+    }
+
+    /// Donde nacen los proyectos nuevos: el lado elegido si sigue en la lista; si no, el de por omisión (`None`).
+    pub fn nacen_en(&self) -> Option<LadoId> {
+        self.nacen
+            .as_ref()
+            .filter(|id| self.buscar(id).is_some())
+            .cloned()
     }
 }
 
@@ -578,6 +591,37 @@ mod tests {
         assert_eq!(leer(&dir), Lados::default());
         assert_eq!(respaldos(&dir).len(), 2);
         assert!(respaldos(&dir).contains(&(otra, 0o600)));
+    }
+
+    #[test]
+    fn a_file_from_before_nacen_still_loads() {
+        // Un `lados.json` escrito antes de «Los proyectos nuevos nacen en»: se lee entero y nacen en el de por omisión.
+        let dir = scratch("sin-nacen");
+        std::fs::write(
+            dir.join(FILE),
+            r#"{"version":1,"omision":{"nombre":"","kanji":"公"},"otros":[{"id":"personal","nombre":"Personal","kanji":"私"}]}"#,
+        )
+        .unwrap();
+        let lados = leer(&dir);
+        assert_eq!(lados.otros, [personal()]);
+        assert_eq!(lados.nacen, None);
+        assert_eq!(lados.nacen_en(), None);
+        assert!(respaldos(&dir).is_empty());
+    }
+
+    #[test]
+    fn new_projects_are_born_only_in_a_side_that_exists() {
+        let mut lados = Lados {
+            otros: vec![personal()],
+            nacen: Some(personal().id),
+            ..Lados::default()
+        };
+        assert_eq!(lados.nacen_en(), Some(personal().id));
+        // Uno que ya no está (o escrito a mano) es el de por omisión.
+        for id in ["borrado", "", "../x"] {
+            lados.nacen = Some(LadoId(id.into()));
+            assert_eq!(lados.nacen_en(), None, "{id:?}");
+        }
     }
 
     #[test]

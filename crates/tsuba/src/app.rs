@@ -192,6 +192,8 @@ pub enum Message {
     LadoOmision(String),
     /// Lo pegado ahí: no pasa por el filtro de ⌘.
     LadoOmisionPegada(String),
+    /// Un clic en «Los proyectos nuevos nacen en»: ese lado; `None`, el de por omisión.
+    LadoNacen(Option<LadoId>),
     /// No se pudo guardar en `tsuba.toml`: por qué.
     NoSeGuardo(String),
     Mouse {
@@ -1188,6 +1190,7 @@ impl App {
             Message::LadoOmision(nombre) | Message::LadoOmisionPegada(nombre) => {
                 return self.renombrar_omision(nombre);
             }
+            Message::LadoNacen(id) => return self.lado_nacen(id),
             Message::NoSeGuardo(err) => self.no_se_guardo(&err),
             Message::Mouse { pane, input } => return self.mouse(pane, input),
             Message::Wheel {
