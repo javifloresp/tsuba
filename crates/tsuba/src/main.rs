@@ -30,6 +30,9 @@ mod icons;
 mod idioma;
 mod input;
 mod keys;
+// Sin uso aún: las tareas siguientes de «Lados» lo conectan.
+#[allow(dead_code)]
+mod lados;
 mod layers;
 mod layout;
 mod look;
