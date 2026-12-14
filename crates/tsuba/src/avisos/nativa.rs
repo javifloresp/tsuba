@@ -6,13 +6,16 @@
 //! principal; y se muestra con `orderFrontRegardless`.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
 use objc2::{ClassType, sel};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSPanel, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
+use objc2_foundation::{
+    MainThreadMarker, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
+    NSObjectNSKeyValueObservingCustomization, NSPoint, NSRect, ns_string,
+};
 
 use crate::layout::Rect;
 
@@ -54,6 +57,28 @@ fn sin_llave() -> &'static AnyClass {
 /// Vuelve `w` un panel flotante que no activa la app ni recibe el teclado, en todos los escritorios y sobre las apps a
 /// pantalla completa, fuera de ⌘` y de Mission Control. No la muestra.
 pub(crate) fn flotante(w: &NSWindow) {
+    // El delegado que winit 0.30 le pone a su ventana la observa con KVO (`effectiveAppearance`, en
+    // `WindowDelegate::new`), y KVO ata la observación a la clase de la ventana: si la clase cambia por debajo, quitarla
+    // al soltar la ventana (el `Drop` del delegado) lanza una excepción y la app aborta. Se quita antes del cambio y se
+    // vuelve a poner después, ya sobre la clase nueva. Sin observadores no hay nada que mover.
+    let llave = ns_string!("effectiveAppearance");
+    // SAFETY: solo leen, en el hilo principal.
+    let delegado = unsafe {
+        if w.observationInfo().is_null() {
+            None
+        } else {
+            w.delegate()
+        }
+    };
+    // SAFETY: el delegado es un NSObject vivo (la ventana lo tiene) y, con observadores, es el que winit registró con
+    // esta llave.
+    let delegado: Option<&NSObject> = delegado
+        .as_deref()
+        .map(|d| unsafe { &*std::ptr::from_ref(d).cast::<NSObject>() });
+    if let Some(d) = delegado {
+        // SAFETY: quita la observación que puso winit, en el hilo principal.
+        unsafe { w.removeObserver_forKeyPath(d, llave) };
+    }
     // SAFETY: la ventana de winit es una NSWindow sin variables propias, y NSPanel no agrega las suyas en público: el
     // objeto mide lo mismo con cualquiera de las dos clases.
     unsafe {
@@ -61,6 +86,18 @@ pub(crate) fn flotante(w: &NSWindow) {
             std::ptr::from_ref(w).cast_mut().cast(),
             std::ptr::from_ref(sin_llave()).cast(),
         );
+    }
+    if let Some(d) = delegado {
+        // SAFETY: la misma que puso winit (las mismas opciones y sin contexto), y el `Drop` de su delegado la quita.
+        unsafe {
+            w.addObserver_forKeyPath_options_context(
+                d,
+                llave,
+                NSKeyValueObservingOptions::NSKeyValueObservingOptionNew
+                    | NSKeyValueObservingOptions::NSKeyValueObservingOptionOld,
+                std::ptr::null_mut(),
+            );
+        }
     }
     w.setStyleMask(w.styleMask() | NSWindowStyleMask::NonactivatingPanel);
     // SAFETY: la ventana ya es un NSPanel.
