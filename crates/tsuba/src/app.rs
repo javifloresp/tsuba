@@ -28,6 +28,7 @@ use tsuba_term::{
 use crate::acomodo::{self, Saver};
 use crate::ajustes::lados::Fila;
 use crate::ajustes::{Ajustes, Carta, Secreto};
+use crate::avisos::Pila;
 use crate::backend::{Backend, Connected, Terminals};
 use crate::bindings::{Action, Bindings, Os};
 use crate::cajon::Cajon;
@@ -105,6 +106,19 @@ pub enum Message {
     Ventana(window::Id, Box<Message>),
     /// Se cerró la ventana `id`.
     VentanaCerrada(window::Id),
+    /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
+    /// (`avisos/ventana.rs`).
+    AvisosLista(window::Id, Option<Rect>),
+    /// La ventana de la pila `id` ya se puso al frente: el candado de los clics cuenta desde aquí (`avisos/ventana.rs`).
+    AvisosVista(window::Id),
+    /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
+    EnAviso(crate::avisos::vista::Toque),
+    /// Lo que pide Kandy, la app de la barra de menús (`avisos/kandy.rs`).
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "en Linux no hay Kandy")
+    )]
+    Kandy(crate::avisos::kandy::Pide),
     /// Cmd+, o la celda de ajustes del riel: abre la ventana de ajustes o le da el foco (`ajustes.rs`).
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
@@ -706,6 +720,24 @@ pub struct App {
     pub(crate) planes: HashMap<PaneId, (String, PlanCard)>,
     /// El tablero del taisho de cada panel, con el plugin que lo mandó (`FromPlugin::TaishoCard`).
     pub(crate) taishos: HashMap<PaneId, (String, TaishoCard)>,
+    /// Los avisos flotantes de los agentes (`FromPlugin::Avisos`) y lo que Javier hizo con ellos.
+    pub(crate) avisos: Pila,
+    /// El plugin que mandó la lista de `avisos`: se vacía cuando ese plugin se apaga o se reinicia.
+    pub(crate) avisos_de: Option<String>,
+    /// Las filas de la pila de la última vuelta (`App::mover_avisos`): las que se dibujan y miden la ventana.
+    pub(crate) avisos_filas: Vec<crate::avisos::Fila>,
+    /// El grabado de cada aviso de `avisos_filas`.
+    pub(crate) avisos_grabados: crate::avisos::vista::Turnos,
+    /// La ventana de la pila, abierta (`avisos/ventana.rs`).
+    pub(crate) avisos_ventana: Option<window::Id>,
+    /// La pantalla donde cuelga la ventana de la pila y el alto que se le pidió; `None` mientras se prepara.
+    pub(crate) avisos_lugar: Option<(Rect, f32)>,
+    /// `[avisos]` de la configuración.
+    pub(crate) avisos_cfg: config::AvisosConfig,
+    /// La ventana de la pila no se pudo hacer flotante: los avisos quedan apagados hasta reiniciar.
+    pub(crate) avisos_rota: bool,
+    /// Lo último que se le dijo a Kandy (`avisos/kandy.rs`): sin cambios no se repite.
+    pub(crate) kandy_dicho: Option<(u64, &'static str)>,
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
@@ -925,6 +957,15 @@ impl App {
             relanzar_de: HashMap::new(),
             planes: HashMap::new(),
             taishos: HashMap::new(),
+            avisos: Pila::default(),
+            avisos_de: None,
+            avisos_filas: Vec::new(),
+            avisos_grabados: Default::default(),
+            avisos_ventana: None,
+            avisos_lugar: None,
+            avisos_cfg: cfg.avisos.clone(),
+            avisos_rota: false,
+            kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),
@@ -963,6 +1004,9 @@ impl App {
             Err(fallo) => app.tema_fallido = Some(fallo),
         }
         app.vestir_prompt();
+        // Lo que pide Kandy llega por el bucle del hilo principal, y `new` corre en él.
+        #[cfg(all(target_os = "macos", not(test)))]
+        crate::avisos::kandy::mac::escuchar(crate::avisos::kandy::BASE);
         // Las caras genéricas se traman al arrancar, fuera de este hilo: son las que se ven mientras llega la de cada
         // proyecto.
         let genericas = app.tramador.as_ref().map_or_else(Task::none, |t| {
@@ -1034,7 +1078,9 @@ impl App {
         let pagina = self.acomodar_pagina();
         let read = self.track_branch();
         let caras = self.pedir_caras();
-        Task::batch([task, panel, scroll, read, caras, pagina])
+        let avisos = self.mover_avisos();
+        self.anunciar_a_kandy();
+        Task::batch([task, panel, scroll, read, caras, pagina, avisos])
     }
 
     /// La rama del pie sigue a la carpeta del panel con foco de la pestaña activa, la misma de su ficha: cambia con
@@ -1069,9 +1115,19 @@ impl App {
             Message::Ventana(id, m) if self.ajustes.ventana == Some(id) => {
                 return self.en_ajustes(id, *m);
             }
+            Message::Ventana(id, m) if self.avisos_ventana == Some(id) => {
+                return self.en_avisos(*m);
+            }
             // De una ventana que ya no está.
             Message::Ventana(..) => {}
-            Message::VentanaCerrada(id) => return self.ajustes_cerrada(id),
+            Message::VentanaCerrada(id) => {
+                self.avisos_cerrada(id);
+                return self.ajustes_cerrada(id);
+            }
+            Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
+            Message::AvisosVista(id) => self.avisos_vista(id),
+            Message::EnAviso(toque) => return self.en_aviso(toque),
+            Message::Kandy(pide) => return self.en_kandy(pide),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
@@ -1364,6 +1420,8 @@ impl App {
             event::listen_with(por_ventana),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::input::menu_quits),
+            #[cfg(target_os = "macos")]
+            Subscription::run(crate::avisos::kandy::pedidos).map(Message::Kandy),
         ];
         if self.blinks() {
             subs.push(time::every(BLINK).map(|_| Message::BlinkTick));
@@ -1372,7 +1430,12 @@ impl App {
         if self.refreshes() {
             subs.push(time::every(REFRESH_EVERY).map(|_| Message::Refresh));
         }
-        if self.notice.is_some() || self.info.is_some() || self.aviso_abierto() {
+        // Con filas en la pila, también: un Terminó se va a los 8 s.
+        if self.notice.is_some()
+            || self.info.is_some()
+            || self.aviso_abierto()
+            || !self.avisos_filas.is_empty()
+        {
             subs.push(time::every(EXPIRE_EVERY).map(|_| Message::Expire));
         }
         subs.push(time::every(CLOCK_EVERY).map(|_| Message::Clock(SystemTime::now())));

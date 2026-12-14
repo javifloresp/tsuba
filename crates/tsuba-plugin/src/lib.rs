@@ -2,7 +2,7 @@
 //! stdin y stdout. Cada línea es un mensaje con su tipo en `"t"`. Lo explica `docs/plugins.md`.
 //!
 //! Los nombres en JSON van en `snake_case`: los tipos de mensaje (`"t"`), `RunState`, `BlockedKind`, `Anchor`,
-//! `Tone`, `Slot`, `Load` y `Block`.
+//! `Tone`, `Slot`, `Load`, `Block` y `Clase`.
 
 pub mod pagina;
 pub mod socket;
@@ -27,6 +27,10 @@ pub type PaneRef = String;
 pub type LayerId = String;
 /// El id de un botón, que elige el plugin y vuelve en `ToPlugin::Clicked`.
 pub type ButtonId = String;
+
+/// La capa de los avisos, que dibuja la app: el clic en un botón de un aviso vuelve como `ToPlugin::Clicked` con este
+/// `layer`.
+pub const AVISOS: &str = "avisos";
 
 /// El estado de un programa en un panel (OSC 7501). En JSON: `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +253,62 @@ pub enum FromPlugin {
         pane: PaneRef,
         card: Option<Box<TaishoCard>>,
     },
+    /// La lista entera de avisos del plugin; otra la reemplaza. Vacía, ninguno.
+    Avisos {
+        avisos: Vec<Aviso>,
+    },
+}
+
+/// De qué es un aviso. En JSON: `"permiso"`, `"pregunta"`, `"termino"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clase {
+    Permiso,
+    Pregunta,
+    Termino,
+}
+
+/// Un aviso flotante: un agente que pide permiso, que pregunta o que terminó.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Aviso {
+    /// Estable mientras sea el mismo: `"<pane>:<clase>:<desde>"`, y `":<n>"` al final si espera la respuesta a la
+    /// pregunta `n`.
+    pub id: String,
+    pub pane: PaneRef,
+    pub clase: Clase,
+    pub titulo: String,
+    /// Lo que «Sí» aprueba, entero.
+    #[serde(default)]
+    pub detalle: Vec<String>,
+    /// Las líneas que agrega y las que quita: «+14 −3».
+    #[serde(default)]
+    pub cambio: Option<(u32, u32)>,
+    /// En Terminó: lo último que dijo.
+    #[serde(default)]
+    pub nota: Option<String>,
+    /// `"claude"` o `"codex"`.
+    #[serde(default)]
+    pub agente: String,
+    /// Desde cuándo, en segundos desde la época (UTC).
+    pub desde: u64,
+    #[serde(default)]
+    pub botones: Vec<BotonAviso>,
+    /// El botón que suelta la pregunta a la terminal («Ir ›», o que la persona pase a verla).
+    #[serde(default)]
+    pub soltar: Option<ButtonId>,
+}
+
+/// Un botón de un aviso.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotonAviso {
+    pub texto: String,
+    pub id: ButtonId,
+    /// Aprueba lo que dice `detalle`: la app lo quita si el detalle no cabe entero.
+    #[serde(default)]
+    pub aprueba: bool,
+    /// El único con relleno: «Sí», «Aprobar» o la opción recomendada.
+    #[serde(default)]
+    pub relleno: bool,
 }
 
 /// Un plan y en qué va. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con su propio reloj.
@@ -1364,6 +1424,7 @@ mod tests {
                 pane: pane(),
                 card: Some(Box::new(taisho())),
             },
+            FromPlugin::Avisos { avisos: avisos() },
         ];
         let seen: BTreeSet<usize> = all
             .iter()
@@ -1384,9 +1445,83 @@ mod tests {
                 FromPlugin::WorktreeBadges { .. } => 13,
                 FromPlugin::PlanCard { .. } => 14,
                 FromPlugin::TaishoCard { .. } => 15,
+                FromPlugin::Avisos { .. } => 16,
             })
             .collect();
-        assert_eq!(seen, (0..16).collect(), "falta un ejemplo de FromPlugin");
+        assert_eq!(seen, (0..17).collect(), "falta un ejemplo de FromPlugin");
+        all
+    }
+
+    /// Un aviso de cada clase: el permiso con su detalle y sus botones, la pregunta que se suelta y el que terminó.
+    fn avisos() -> Vec<Aviso> {
+        let all = vec![
+            Aviso {
+                id: "4127-3:permiso:1797001380".into(),
+                pane: pane(),
+                clase: Clase::Permiso,
+                titulo: "Editar un archivo".into(),
+                detalle: vec!["src/lib.rs".into()],
+                cambio: Some((14, 3)),
+                nota: None,
+                agente: "claude".into(),
+                desde: 1_797_001_380,
+                botones: vec![
+                    BotonAviso {
+                        texto: "Sí".into(),
+                        id: "aviso:si".into(),
+                        aprueba: true,
+                        relleno: true,
+                    },
+                    BotonAviso {
+                        texto: "No".into(),
+                        id: "aviso:no".into(),
+                        aprueba: false,
+                        relleno: false,
+                    },
+                ],
+                soltar: Some("aviso:ir".into()),
+            },
+            Aviso {
+                id: "4127-5:pregunta:1797001400".into(),
+                pane: "4127-5".into(),
+                clase: Clase::Pregunta,
+                titulo: "¿Qué base de datos usa el kiosko?".into(),
+                detalle: Vec::new(),
+                cambio: None,
+                nota: None,
+                agente: "codex".into(),
+                desde: 1_797_001_400,
+                botones: vec![BotonAviso {
+                    texto: "SQLite".into(),
+                    id: "aviso:sqlite".into(),
+                    aprueba: false,
+                    relleno: true,
+                }],
+                soltar: Some("aviso:ir-5".into()),
+            },
+            Aviso {
+                id: "4127-7:termino:1797001500".into(),
+                pane: "4127-7".into(),
+                clase: Clase::Termino,
+                titulo: "Terminó".into(),
+                detalle: Vec::new(),
+                cambio: None,
+                nota: Some("Las pruebas pasan.".into()),
+                agente: "claude".into(),
+                desde: 1_797_001_500,
+                botones: Vec::new(),
+                soltar: None,
+            },
+        ];
+        let seen: BTreeSet<usize> = all
+            .iter()
+            .map(|a| match a.clase {
+                Clase::Permiso => 0,
+                Clase::Pregunta => 1,
+                Clase::Termino => 2,
+            })
+            .collect();
+        assert_eq!(seen, (0..3).collect(), "falta un aviso de alguna Clase");
         all
     }
 
@@ -2029,6 +2164,36 @@ mod tests {
                 "la doc no muestra {t:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_aviso_can_omit_what_is_optional() {
+        let linea = r#"{"t":"avisos","avisos":[{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","desde":1797001500}]}"#;
+        let Ok(FromPlugin::Avisos { avisos }) = decode::<FromPlugin>(linea) else {
+            panic!("no se lee: {linea}");
+        };
+        assert_eq!(
+            avisos,
+            vec![Aviso {
+                id: "4127-7:termino:1797001500".into(),
+                pane: "4127-7".into(),
+                clase: Clase::Termino,
+                titulo: "Terminó".into(),
+                detalle: Vec::new(),
+                cambio: None,
+                nota: None,
+                agente: String::new(),
+                desde: 1_797_001_500,
+                botones: Vec::new(),
+                soltar: None,
+            }]
+        );
+        // Una lista vacía es «ninguno», y los clics vuelven por la capa `avisos`.
+        assert_eq!(
+            encode(&FromPlugin::Avisos { avisos: Vec::new() }),
+            "{\"t\":\"avisos\",\"avisos\":[]}\n"
+        );
+        assert_eq!(AVISOS, "avisos");
     }
 
     #[test]

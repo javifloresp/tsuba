@@ -1014,7 +1014,8 @@ pub fn pick_page() -> iced::futures::channel::oneshot::Receiver<std::path::PathB
 const BLUR_RADIUS: f32 = 80.0;
 
 /// En la Mac, pone `blur`, de 0 a 1 de `BLUR_RADIUS`, en las ventanas transparentes de la app: la principal y la de
-/// ajustes. winit solo lo prende o lo apaga, así que se llama a la misma función de CoreGraphics que usa él.
+/// ajustes. La de la pila de avisos no: entre una fila y otra se ve lo de atrás tal cual. winit solo lo prende o lo
+/// apaga, así que se llama a la misma función de CoreGraphics que usa él.
 #[cfg(all(target_os = "macos", not(test)))]
 pub fn blur_windows(blur: f32) {
     use objc2::runtime::AnyObject;
@@ -1035,6 +1036,9 @@ pub fn blur_windows(blur: f32) {
         return;
     };
     for window in NSApplication::sharedApplication(mtm).windows() {
+        if window.title().to_string() == crate::avisos::ventana::TITULO {
+            continue;
+        }
         // SAFETY: las firmas son las de winit 0.30 (macos/ffi.rs); la ventana está viva y todo corre en el hilo principal.
         unsafe {
             if !window.isOpaque() && window.windowNumber() > 0 {

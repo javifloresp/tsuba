@@ -28,8 +28,11 @@ use crate::tabs::{Tab, folder_name, tab_label};
 pub const TITULO: &str = "Tsuba";
 
 impl App {
-    /// Lo que se dibuja en la ventana `id`: la de ajustes o la principal.
+    /// Lo que se dibuja en la ventana `id`: la de ajustes, la de la pila de avisos o la principal.
     pub fn ventana(&self, id: iced::window::Id) -> Element<'_, Message> {
+        if self.avisos_ventana == Some(id) {
+            return self.vista_de_avisos();
+        }
         if self.ajustes.ventana == Some(id) {
             return ajustes::vista(
                 &self.ajustes,
@@ -57,6 +60,9 @@ impl App {
     pub fn titulo(&self, id: iced::window::Id) -> String {
         if self.ajustes.ventana == Some(id) {
             return crate::idioma::t(self.lang, "ajustes").to_owned();
+        }
+        if self.avisos_ventana == Some(id) {
+            return crate::avisos::ventana::TITULO.to_owned();
         }
         TITULO.to_owned()
     }
