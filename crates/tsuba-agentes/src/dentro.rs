@@ -931,7 +931,7 @@ pub fn limpiar(state_dir: &Path, ahora: SystemTime) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
@@ -1213,7 +1213,7 @@ mod tests {
     }
 
     /// Una carpeta propia y vacía, que se borra al terminar aunque la prueba falle: las pruebas corren en paralelo.
-    struct Carpeta(PathBuf);
+    pub(crate) struct Carpeta(PathBuf);
 
     impl Drop for Carpeta {
         fn drop(&mut self) {
@@ -1228,7 +1228,7 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> Carpeta {
+    pub(crate) fn scratch(name: &str) -> Carpeta {
         let dir = std::env::temp_dir().join(format!("tsuba-dentro-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("s-1/subagents")).unwrap();

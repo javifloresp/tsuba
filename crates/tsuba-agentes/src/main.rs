@@ -24,6 +24,7 @@ mod avisar;
 mod avisos;
 mod codex;
 mod consumo;
+mod cuadrilla;
 mod cuentas;
 mod dentro;
 mod estado;
