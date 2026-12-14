@@ -93,16 +93,19 @@ pub(crate) fn flotante(w: &NSWindow) {
     let ptr = std::ptr::from_ref(w).cast_mut().cast();
     // SAFETY: la ventana de winit es una NSWindow sin variables propias, y NSPanel no agrega las suyas en público: el
     // objeto mide lo mismo con cualquiera de las dos clases. Su clase de antes se guarda en ella sin retenerla (las
-    // clases viven lo que el proceso) para que `cerrar` se la devuelva.
+    // clases viven lo que el proceso) para que `cerrar` se la devuelva. Si ya la tiene, ya es el panel: guardar el
+    // panel como su clase de antes haría que `cerrar` se llamara a sí mismo sin fin.
     unsafe {
-        let antes = objc2::ffi::object_getClass(ptr);
-        objc2::ffi::objc_setAssociatedObject(
-            ptr,
-            llave_de_antes(),
-            antes.cast_mut().cast(),
-            objc2::ffi::OBJC_ASSOCIATION_ASSIGN,
-        );
-        objc2::ffi::object_setClass(ptr, std::ptr::from_ref(sin_llave()).cast());
+        if objc2::ffi::objc_getAssociatedObject(ptr, llave_de_antes()).is_null() {
+            let antes = objc2::ffi::object_getClass(ptr);
+            objc2::ffi::objc_setAssociatedObject(
+                ptr,
+                llave_de_antes(),
+                antes.cast_mut().cast(),
+                objc2::ffi::OBJC_ASSOCIATION_ASSIGN,
+            );
+            objc2::ffi::object_setClass(ptr, std::ptr::from_ref(sin_llave()).cast());
+        }
     }
     w.setStyleMask(w.styleMask() | NSWindowStyleMask::NonactivatingPanel);
     // SAFETY: la ventana ya es un NSPanel.

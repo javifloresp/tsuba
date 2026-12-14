@@ -28,11 +28,11 @@ const HIJO: &str = "TSUBA_PRUEBA_AVISOS_CIERRE";
 #[cfg(target_os = "macos")]
 fn main() {
     if let Some(como) = std::env::var_os(HIJO) {
-        hijo(como == "salir");
+        hijo(&como.to_string_lossy());
         return;
     }
     // Los dos caminos por los que iced suelta la ventana: `window::close` con la pila vacía, y la salida de la app con
-    // la ventana todavía abierta.
+    // la ventana todavía abierta. Y una ventana vuelta flotante dos veces: su clase de antes no puede ser el panel.
     for (como, que) in [
         (
             "cerrar",
@@ -41,6 +41,10 @@ fn main() {
         (
             "salir",
             "la app sale con la ventana de los avisos abierta sin tumbarse",
+        ),
+        (
+            "dos-veces",
+            "la ventana vuelta flotante dos veces se cierra sin tumbar la app",
         ),
     ] {
         let estado =
@@ -57,7 +61,7 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
-fn hijo(salir: bool) {
+fn hijo(como: &str) {
     use winit::application::ApplicationHandler;
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -68,12 +72,16 @@ fn hijo(salir: bool) {
         // SAFETY: `_exit` es segura dentro de un manejador de señales.
         unsafe { libc::_exit(134) }
     }
-    // SAFETY: el manejador solo llama a `_exit`.
-    unsafe {
-        libc::signal(
-            libc::SIGABRT,
-            sale as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
+    // El aborto por la excepción, y la pila desbordada si `-close` se llamara a sí mismo: este en la pila aparte que Rust
+    // ya le dio al hilo principal (`SA_ONSTACK`), porque en la desbordada no cabe ni el manejador.
+    for senal in [libc::SIGABRT, libc::SIGSEGV, libc::SIGBUS] {
+        // SAFETY: el manejador solo llama a `_exit`.
+        unsafe {
+            let mut accion: libc::sigaction = std::mem::zeroed();
+            accion.sa_sigaction = sale as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            accion.sa_flags = libc::SA_ONSTACK;
+            libc::sigaction(senal, &accion, std::ptr::null_mut());
+        }
     }
 
     /// Las vueltas del run loop: en la primera se suelta la ventana; las que siguen vacían el autorelease pool, donde
@@ -82,6 +90,7 @@ fn hijo(salir: bool) {
 
     struct Prueba {
         salir: bool,
+        dos_veces: bool,
         ventana: Option<Window>,
         abierta: bool,
         vueltas: u32,
@@ -104,6 +113,11 @@ fn hijo(salir: bool) {
                 .expect("la ventana se abre");
             let w = nativa::de(&ventana).expect("la NSWindow de winit");
             nativa::flotante(&w);
+            if self.dos_veces {
+                nativa::flotante(&w);
+            }
+            // Como `ventana::mostrar`: al frente, transparente y vacía.
+            nativa::mostrar(&w);
             event_loop.set_control_flow(ControlFlow::Poll);
             self.ventana = Some(ventana);
         }
@@ -131,14 +145,15 @@ fn hijo(salir: bool) {
     }
 
     let mut eventos = EventLoop::builder();
-    // Sin ícono en el Dock, sin menú y sin ponerse al frente: la prueba no se ve.
+    // Sin ícono en el Dock, sin menú y sin activar la app: la ventana, transparente y vacía, no se nota.
     eventos
         .with_activation_policy(ActivationPolicy::Prohibited)
         .with_default_menu(false)
         .with_activate_ignoring_other_apps(false);
     let eventos = eventos.build().expect("el ciclo de eventos");
     let mut prueba = Prueba {
-        salir,
+        salir: como == "salir",
+        dos_veces: como == "dos-veces",
         ventana: None,
         abierta: false,
         vueltas: 0,
