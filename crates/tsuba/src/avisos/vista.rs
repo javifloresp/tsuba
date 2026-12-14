@@ -13,8 +13,8 @@ use iced::widget::{
     Column, Row, button, column, container, mouse_area, pin, row, space, stack, text,
 };
 use iced::{
-    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Size, Task,
-    window,
+    Background, Border, Bottom, Center, Color, Element, Fill, Font, Length, Padding, Point,
+    Rectangle, Size, Task, window,
 };
 use tsuba_plugin::{AVISOS, Aviso, BotonAviso, ButtonId, Clase, ToPlugin};
 use unicode_segmentation::UnicodeSegmentation;
@@ -189,26 +189,102 @@ fn caben_los_botones<'a>(botones: impl Iterator<Item = &'a BotonAviso>, advance:
 
 /// Lo que cabe de `aviso` en su fila (`Pila::filas`): el detalle, con celdas de la letra de la terminal de `celda` px
 /// a `DETALLE` (`cabe`), y los botones que quedan con «Ir ›», con celdas de Space Mono de `advance` px a `UI_SIZE`.
-/// Si los botones no caben, el aviso solo trae «Ir ›».
+/// Si los botones no caben, las opciones de una pregunta van en lista y los demás avisos solo traen «Ir ›».
 pub(crate) fn cabe_en_la_fila(aviso: &Aviso, celda: f32, advance: f32) -> Cabe {
     let detalle = cabe(aviso, celda);
+    let caben = caben_los_botones(sin_los_que_aprueban(aviso, detalle), advance);
+    let lista = !caben && aviso.clase == Clase::Pregunta;
     Cabe {
         detalle,
-        botones: caben_los_botones(sin_los_que_aprueban(aviso, detalle), advance),
+        botones: caben || lista,
+        lista,
     }
 }
 
 /// Lo que mide la fila `fila`, con celdas de la letra de la terminal de `celda` px a `DETALLE`.
 pub(crate) fn alto(fila: &Fila, celda: f32) -> f32 {
     match fila {
-        Fila::Aviso { aviso, .. } => alto_del_aviso(aviso, celda),
+        Fila::Aviso {
+            aviso,
+            botones,
+            lista,
+            ..
+        } => alto_del_aviso(aviso, celda, renglones_de_botones(*lista, botones.len())),
         Fila::Mas { .. } => MAS_H,
     }
 }
 
-/// Lo que mide `aviso`: sus botones no cambian su alto, porque «Ir ›» siempre va.
-fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
-    let mut h = 2.0 * BORDE + CABEZA_TOP + CABEZA_H + DONDE_TOP + DATO + TITULO_TOP + TITULO_H;
+/// Cuántos renglones de botones lleva un aviso: uno por botón en lista, y si no, uno.
+fn renglones_de_botones(lista: bool, botones: usize) -> usize {
+    if lista { botones.max(1) } else { 1 }
+}
+
+/// Lo ancho de cada opción en lista de un aviso con el grabado `g`: hasta donde empieza.
+fn ancho_en_lista(g: Grabado) -> f32 {
+    lugar_del_grabado(g).x - PAD
+}
+
+/// Lo que dice cada opción en lista del aviso de `d`, como la dibuja `cuerpo`: de `ancho_en_lista`, cortada con «…» si
+/// no cabe.
+fn textos_en_lista(d: &Datos<'_>) -> Vec<String> {
+    let (a, ancho) = (d.advance * BOTON / UI_SIZE, ancho_en_lista(d.grabado));
+    d.botones
+        .iter()
+        .map(|b| cortar(&b.texto, a, ancho - 2.0 * BOTON_X))
+        .collect()
+}
+
+/// Lo que miden `n` renglones de botones, uno sobre otro.
+fn alto_de_botones(n: usize) -> f32 {
+    n as f32 * BOTON_H + n.saturating_sub(1) as f32 * BOTON_GAP
+}
+
+/// Lo de arriba de todo aviso, con el borde: la cabeza, «donde» y el título.
+const ARRIBA: f32 = 2.0 * BORDE + CABEZA_TOP + CABEZA_H + DONDE_TOP + DATO + TITULO_TOP + TITULO_H;
+/// Lo menos que mide un Terminó: lo que una pregunta sin detalle, para que su grabado se vea como en ella. Su texto
+/// va centrado en lo que mide (`relleno_del_termino`).
+const TERMINO_MIN: f32 = ARRIBA + BOTONES_TOP + BOTON_H + PIE;
+
+/// Lo que mide `aviso` con `botones` renglones de botones (`renglones_de_botones`): «Ir ›» siempre va, así que hay
+/// al menos uno.
+fn alto_del_aviso(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
+    let h = alto_justo(aviso, celda, botones);
+    if aviso.clase == Clase::Termino {
+        h.max(TERMINO_MIN)
+    } else {
+        h
+    }
+}
+
+/// Lo que se le pone arriba y abajo al texto de un Terminó que crece hasta `TERMINO_MIN`: lo que lo deja centrado, con
+/// lo mismo del rótulo al borde de arriba que de su último renglón al de abajo. Entre los dos suman lo que crece. Lo
+/// de arriba lo baja también el control, que va en el renglón del rótulo.
+fn relleno_del_termino(aviso: &Aviso, celda: f32) -> (f32, f32) {
+    let sobra = alto_del_aviso(aviso, celda, 1) - alto_justo(aviso, celda, 1);
+    let arriba = ((PIE + sobra - CABEZA_TOP) / 2.0).clamp(0.0, sobra.max(0.0));
+    (arriba, sobra.max(0.0) - arriba)
+}
+
+/// Lo que mide lo que lleva `aviso`, sin el mínimo de un Terminó.
+fn alto_justo(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
+    let h = sin_frase(aviso, celda, botones);
+    if lleva_frase(aviso, celda) {
+        h + NOTA_TOP + NOTA_H
+    } else {
+        h
+    }
+}
+
+/// Si `aviso` lleva frase (`frase`): un Terminó sin nota que crece, en el que cabe sin crecer más.
+fn lleva_frase(aviso: &Aviso, celda: f32) -> bool {
+    aviso.clase == Clase::Termino
+        && notas(aviso, celda).is_empty()
+        && sin_frase(aviso, celda, 1) + NOTA_TOP + NOTA_H <= TERMINO_MIN
+}
+
+/// Lo que mide lo que lleva `aviso`, sin el mínimo de un Terminó ni su frase.
+fn sin_frase(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
+    let mut h = ARRIBA;
     let detalle = renglones(aviso, celda).len().min(RENGLONES);
     if detalle > 0 {
         h += DETALLE_TOP + detalle as f32 * DETALLE_H;
@@ -218,10 +294,9 @@ fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
         if nota > 0 {
             h += NOTA_TOP + nota as f32 * NOTA_H;
         }
-    } else {
-        h += BOTONES_TOP + BOTON_H;
+        return h + PIE;
     }
-    h + PIE
+    h + BOTONES_TOP + alto_de_botones(botones) + PIE
 }
 
 /// «kiosko-api · Corte de caja · hace 3 min»: el proyecto; el plan o, si no hay y el agente no es Claude, «Codex»; y
@@ -245,12 +320,14 @@ pub(crate) fn donde(
 }
 
 /// El grabado de cada aviso de la pila: el siguiente de `ROTAN` cada vez que aparece uno nuevo; el primero, por la
-/// hora, como el busto del explorador.
+/// hora, como el busto del explorador. Con él, la vuelta de su frase (`frases`): la siguiente de las de ese grabado.
 #[derive(Debug, Default)]
 pub(crate) struct Turnos {
     /// El lugar en `ROTAN` del último que se dio.
     ultimo: Option<usize>,
-    de: HashMap<String, Grabado>,
+    /// Cuántos de cada uno de `ROTAN` se han dado, desde la hora del primero.
+    veces: [usize; ROTAN.len()],
+    de: HashMap<String, (Grabado, usize)>,
 }
 
 impl Turnos {
@@ -272,14 +349,23 @@ impl Turnos {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
+            if self.ultimo.is_none() {
+                self.veces = [segundos as usize; ROTAN.len()];
+            }
             let n = self.ultimo.map_or(segundos as usize, |n| n + 1) % ROTAN.len();
             self.ultimo = Some(n);
-            self.de.insert(id.to_owned(), ROTAN[n]);
+            self.de.insert(id.to_owned(), (ROTAN[n], self.veces[n]));
+            self.veces[n] += 1;
         }
     }
 
     pub(crate) fn de(&self, id: &str) -> Grabado {
-        self.de.get(id).copied().unwrap_or(ROTAN[0])
+        self.de.get(id).map_or(ROTAN[0], |(g, _)| *g)
+    }
+
+    /// La vuelta de la frase de `id`: cuál de las de su grabado.
+    pub(crate) fn vuelta(&self, id: &str) -> usize {
+        self.de.get(id).map_or(0, |(_, v)| *v)
     }
 }
 
@@ -300,6 +386,36 @@ fn grabado(g: Grabado, tinta: Color) -> Handle {
     }
     let forma = || FORMAS[g as usize].get_or_init(|| g.forma().con_mascara(mascara));
     TENIDOS.with(|t| t[g as usize].en(tinta, || forma().en(tinta)))
+}
+
+/// Dónde va el grabado `g` en la placa de un aviso, sin el borde: el mismo lugar en todos.
+fn lugar_del_grabado(g: Grabado) -> Rectangle {
+    let (iw, ih) = g.tamano();
+    let aw = ARTE_H * iw / ih;
+    Rectangle::new(
+        Point::new(ANCHO - 2.0 * BORDE - ARTE_DERECHA - aw, ARTE_TOP),
+        Size::new(aw, ARTE_H),
+    )
+}
+
+/// Las frases de `g`, en el catálogo: las de los que rotan; los demás no llevan.
+fn frases(g: Grabado) -> &'static [&'static str] {
+    match g {
+        Grabado::Estoico => &["frase-estoico-1", "frase-estoico-2", "frase-estoico-3"],
+        Grabado::Kabuto => &["frase-kabuto-1", "frase-kabuto-2", "frase-kabuto-3"],
+        Grabado::Hoplita => &["frase-hoplita-1", "frase-hoplita-2", "frase-hoplita-3"],
+        _ => &[],
+    }
+}
+
+/// La letra de la frase: la de los títulos en cursiva, la del lema de un proyecto.
+const FRASE_FONT: Font = look::LEMA_FONT;
+
+/// La frase que lleva el aviso de `d`, si lleva (`lleva_frase`): la de su vuelta entre las de su grabado.
+fn frase(d: &Datos<'_>) -> Option<&'static str> {
+    let claves = frases(d.grabado);
+    (lleva_frase(d.aviso, d.celda) && !claves.is_empty())
+        .then(|| t(d.lang, claves[d.vuelta % claves.len()]))
 }
 
 /// El kanji, la palabra del catálogo y el color del rótulo de cada clase.
@@ -336,16 +452,21 @@ fn sin_caja<'a>(dentro: impl Into<Element<'a, Message>>) -> button::Button<'a, M
         .style(|_, _| button::Style::default())
 }
 
-/// Un botón del plugin: «Sí» (`relleno`) con relleno, los demás con un contorno tenue y, como en el boceto, con el halo
-/// que los despega del grabado.
-fn boton_del_plugin<'a>(id: &str, b: &BotonAviso) -> Element<'a, Message> {
+/// Un botón del plugin con `texto`, de `ancho`: «Sí» (`relleno`) con relleno, los demás con un contorno tenue y, como
+/// en el boceto, con el halo que los despega del grabado.
+fn boton_del_plugin<'a>(
+    id: &str,
+    b: &BotonAviso,
+    texto: String,
+    ancho: Length,
+) -> Element<'a, Message> {
     let (borde, fondo) = if b.relleno {
         (look::tinta(), Some(fade(look::tinta(), 0.14)))
     } else {
         (look::linea_suave(), None)
     };
     let letrero = if b.relleno {
-        text(b.texto.clone())
+        text(texto)
             .font(UI_FONT)
             .size(BOTON)
             .line_height(LineHeight::Absolute(BOTON.into()))
@@ -353,10 +474,11 @@ fn boton_del_plugin<'a>(id: &str, b: &BotonAviso) -> Element<'a, Message> {
             .color(look::tinta())
             .into()
     } else {
-        dato(b.texto.clone(), UI_FONT, BOTON, BOTON, look::suave())
+        dato(texto, UI_FONT, BOTON, BOTON, look::suave())
     };
     button(container(letrero).center_y(Fill))
         .padding(Padding::from([0.0, BOTON_X]))
+        .width(ancho)
         .height(BOTON_H)
         .on_press(Message::EnAviso(Toque::Boton(id.to_owned(), b.id.clone())))
         .style(move |_, _| button::Style {
@@ -394,8 +516,12 @@ struct Datos<'a> {
     aviso: &'a Aviso,
     botones: &'a [BotonAviso],
     queda: Option<f32>,
+    /// Si los botones van uno por renglón (`Cabe::lista`).
+    lista: bool,
     donde: String,
     grabado: Grabado,
+    /// Cuál de las frases de su grabado le toca (`Turnos::vuelta`).
+    vuelta: usize,
     /// La letra de la terminal y lo que mide su celda a `DETALLE`.
     letra: Font,
     celda: f32,
@@ -408,7 +534,11 @@ struct Datos<'a> {
 /// clic fuera de sus botones es «Ir ›».
 fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     let aviso = d.aviso;
-    let h = alto_del_aviso(aviso, d.celda);
+    let h = alto_del_aviso(
+        aviso,
+        d.celda,
+        renglones_de_botones(d.lista, d.botones.len()),
+    );
     let dentro = Size::new(ANCHO - 2.0 * BORDE, h - 2.0 * BORDE);
     let c = cuerpo(d);
 
@@ -432,19 +562,15 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     .height(CTL)
     .on_press(Message::EnAviso(toque));
 
-    let (iw, ih) = d.grabado.tamano();
-    let aw = ARTE_H * iw / ih;
-    let lugar = Rectangle::new(
-        Point::new(dentro.width - ARTE_DERECHA - aw, ARTE_TOP),
-        Size::new(aw, ARTE_H),
-    );
+    let lugar = lugar_del_grabado(d.grabado);
     let mut capas = stack![
         space().width(dentro.width).height(dentro.height),
         lamina_de(grabado(d.grabado, look::tinta()), lugar, ARTE_ALPHA),
         c.width(dentro.width),
+        // Baja con el rótulo lo que se centra el texto de un Terminó que crece.
         pin(ctl).position(Point::new(
             dentro.width - PAD + CTL_FUERA_X - CTL,
-            CABEZA_TOP - CTL_FUERA_Y,
+            relleno_del_termino(aviso, d.celda).0 + CABEZA_TOP - CTL_FUERA_Y,
         )),
     ];
     if let Some(queda) = d.queda {
@@ -465,7 +591,8 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
         .into()
 }
 
-/// Los textos y los botones de un aviso, de arriba abajo: miden `alto_del_aviso` sin el borde.
+/// Los textos y los botones de un aviso, de arriba abajo: miden `alto_del_aviso` sin el borde. Los de un Terminó que
+/// crece van centrados.
 fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
     let aviso = d.aviso;
     let (kanji, clave, color) = rotulo(aviso.clase);
@@ -534,10 +661,48 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
             }
             c = c.push(renglones);
         }
+        // Tenue, en cursiva: acompaña al grabado. Las largas pasan sobre su franja marcada: el halo fuerte.
+        if lleva_frase(aviso, d.celda) {
+            let texto = frase(d).unwrap_or_default().to_owned();
+            c = c.push(
+                container(con_halo_fuerte(
+                    texto,
+                    FRASE_FONT,
+                    NOTA,
+                    NOTA_H,
+                    look::apagado(),
+                    look::alzado(),
+                ))
+                .padding(Padding::from([0.0, PAD]).top(NOTA_TOP))
+                .height(NOTA_TOP + NOTA_H),
+            );
+        }
+    } else if d.lista {
+        // Uno por renglón, hasta donde empieza el grabado, cortados con «…»; «Ir ›» abajo a la derecha, como siempre.
+        let ancho = ancho_en_lista(d.grabado);
+        let mut opciones: Column<'a, Message> = Column::new().spacing(BOTON_GAP);
+        for (b, texto) in d.botones.iter().zip(textos_en_lista(d)) {
+            opciones = opciones.push(boton_del_plugin(&aviso.id, b, texto, ancho.into()));
+        }
+        let alto = alto_de_botones(d.botones.len());
+        c = c.push(
+            container(
+                row![opciones, space::horizontal(), ir(&aviso.id, d.lang)]
+                    .align_y(Bottom)
+                    .height(alto),
+            )
+            .padding(Padding::from([0.0, PAD]).top(BOTONES_TOP))
+            .height(BOTONES_TOP + alto),
+        );
     } else {
         let mut botones: Row<'a, Message> = Row::new().spacing(BOTON_GAP).height(BOTON_H);
         for b in d.botones {
-            botones = botones.push(boton_del_plugin(&aviso.id, b));
+            botones = botones.push(boton_del_plugin(
+                &aviso.id,
+                b,
+                b.texto.clone(),
+                Length::Shrink,
+            ));
         }
         let botones = botones
             .push(space::horizontal())
@@ -548,7 +713,9 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
                 .height(BOTONES_TOP + BOTON_H),
         );
     }
+    let (arriba, abajo) = relleno_del_termino(aviso, d.celda);
     c.push(space().height(PIE))
+        .padding(Padding::ZERO.top(arriba).bottom(abajo))
 }
 
 /// El fondo y el borde de un aviso y de «+N»: los del tablero, sin su sombra, que la orilla de la ventana cortaría.
@@ -630,12 +797,15 @@ impl App {
                     aviso,
                     botones,
                     queda,
+                    lista,
                 } => aviso_vista(&Datos {
                     aviso,
                     botones,
                     queda: *queda,
+                    lista: *lista,
                     donde: self.donde_de(aviso),
                     grabado: self.avisos_grabados.de(&aviso.id),
+                    vuelta: self.avisos_grabados.vuelta(&aviso.id),
                     letra,
                     celda,
                     advance: self.ui_advance,
@@ -830,6 +1000,7 @@ mod tests {
             }),
             botones: Vec::new(),
             queda: None,
+            lista: false,
         };
         // A esta hora, el primero es el kabuto.
         let hora = UNIX_EPOCH + Duration::from_secs(3 * 600_000_000);
@@ -938,17 +1109,23 @@ mod tests {
     }
 
     #[test]
-    fn the_options_that_do_not_fit_leave_only_go() {
+    fn long_options_go_in_a_list() {
         crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
         let app = with_tabs(&["a"], 0);
         let pane = app.pane_ref(100);
+        // La de Javier: tres opciones que no caben con «Ir ›» en un renglón.
         let largas = con_opciones(
             &pane,
             1797001100,
-            &["Corte por turno", "Corte por cajas", "Corte de semana"],
+            &[
+                "Centrar el Terminó (Recomendado)",
+                "Los tres del mismo alto",
+                "Grabados alineados",
+            ],
         );
         let cortas = con_opciones(&pane, 1797001200, &["Aparte", "Dentro", "No"]);
-        let (celda, advance) = (7.5, app.ui_advance);
+        let (celda, advance) = (app.celda_de_avisos(), app.ui_advance);
         let t0 = Instant::now();
         let mut pila = crate::avisos::Pila::default();
         pila.poner(vec![largas.clone(), cortas.clone()], t0);
@@ -957,31 +1134,171 @@ mod tests {
             |a| cabe_en_la_fila(a, celda, advance),
             t0,
         );
-        let botones: Vec<Vec<&str>> = filas
+        let textos = |f: &Fila| match f {
+            Fila::Aviso { botones, .. } => botones.iter().map(|b| b.texto.clone()).collect(),
+            Fila::Mas { .. } => Vec::new(),
+        };
+        // Todas van, y cuentan.
+        assert_eq!(
+            textos(&filas[0]),
+            largas
+                .botones
+                .iter()
+                .map(|b| b.texto.clone())
+                .collect::<Vec<_>>()
+        );
+        let luego = t0 + crate::avisos::GUARDA;
+        assert!(
+            pila.clic(&largas.id, "pregunta:1:1797001100", luego)
+                .is_some()
+        );
+        // Una por renglón: la pregunta crece dos renglones de botones; la de las cortas mide lo de siempre.
+        let (lista, renglon) = (alto(&filas[0], celda), alto(&filas[1], celda));
+        assert!(
+            (lista - renglon - 2.0 * (BOTON_H + BOTON_GAP)).abs() < 1e-3,
+            "{lista} y {renglon}"
+        );
+        let Fila::Aviso {
+            aviso,
+            botones,
+            lista: true,
+            ..
+        } = &filas[0]
+        else {
+            panic!("{:?}", filas[0]);
+        };
+        let a = advance * BOTON / UI_SIZE;
+        for g in ROTAN {
+            let d = Datos {
+                aviso,
+                botones,
+                queda: None,
+                lista: true,
+                donde: "kiosko-api · ahora".into(),
+                grabado: g,
+                vuelta: 0,
+                letra: UI_FONT,
+                celda,
+                advance,
+                lang: "es",
+            };
+            // Lo que se dibuja mide lo que pide la fila: la pila no se encima.
+            let mut e: Element<'_, Message> = cuerpo(&d).into();
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            assert_eq!(nodo.size().height, lista - 2.0 * BORDE, "{g:?}");
+            // Cada opción acaba antes de que empiece el grabado: la caja de los botones, su renglón y su columna.
+            let caja = &nodo.children()[nodo.children().len() - 2];
+            let renglon = &caja.children()[0];
+            let columna = &renglon.children()[0];
+            let x = caja.bounds().x + renglon.bounds().x + columna.bounds().x;
+            assert_eq!(columna.children().len(), 3, "{g:?}");
+            for boton in columna.children() {
+                let derecha = x + boton.bounds().x + boton.bounds().width;
+                assert!(derecha <= lugar_del_grabado(g).x + 1e-3, "{g:?}: {derecha}");
+            }
+            // Y su texto cabe en ella: el que no, con «…».
+            let ancho = ancho_en_lista(g);
+            let textos = textos_en_lista(&d);
+            assert!(textos[0].ends_with('…'), "{g:?}: {textos:?}");
+            for t in &textos {
+                assert!(
+                    text_width(cells(t), a) <= ancho - 2.0 * BOTON_X,
+                    "{g:?}: {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_a_permission_that_do_not_fit_leave_only_go() {
+        crate::palette::tests::space_mono();
+        let app = with_tabs(&["a"], 0);
+        let pane = app.pane_ref(100);
+        let [permiso, ..] = del_boceto(&pane);
+        let n = 1797001100;
+        let largos = Aviso {
+            id: format!("{pane}:permiso:{n}"),
+            botones: vec![
+                boton("Sí, esta vez", &format!("permiso:si:{n}"), true, true),
+                boton(
+                    "Siempre en este proyecto",
+                    &format!("permiso:siempre:{n}"),
+                    true,
+                    false,
+                ),
+                boton(
+                    "No, y dile por qué",
+                    &format!("permiso:no:{n}"),
+                    false,
+                    false,
+                ),
+            ],
+            ..permiso
+        };
+        let largas = con_opciones(
+            &pane,
+            1797001150,
+            &["Corte por turno", "Corte por cajas", "Corte de semana"],
+        );
+        let cortas = con_opciones(&pane, 1797001200, &["Aparte", "Dentro", "No"]);
+        let (celda, advance) = (7.5, app.ui_advance);
+        let t0 = Instant::now();
+        let mut pila = crate::avisos::Pila::default();
+        pila.poner(vec![largos.clone(), largas.clone(), cortas.clone()], t0);
+        let filas = pila.filas(
+            &crate::avisos::Mirando::default(),
+            |a| cabe_en_la_fila(a, celda, advance),
+            t0,
+        );
+        let botones: Vec<(Vec<&str>, bool)> = filas
             .iter()
             .map(|f| match f {
-                Fila::Aviso { botones, .. } => botones.iter().map(|b| b.texto.as_str()).collect(),
-                Fila::Mas { .. } => Vec::new(),
+                Fila::Aviso { botones, lista, .. } => {
+                    (botones.iter().map(|b| b.texto.as_str()).collect(), *lista)
+                }
+                Fila::Mas { .. } => (Vec::new(), false),
             })
             .collect();
-        // Las largas no caben con «Ir ›»: solo va «Ir ›». Las cortas, todas.
-        assert_eq!(botones, [vec![], vec!["Aparte", "Dentro", "No"]]);
+        // Los del permiso no caben con «Ir ›»: solo va «Ir ›». Las opciones largas van en lista; las cortas, en su
+        // renglón.
+        assert_eq!(
+            botones,
+            [
+                (vec![], false),
+                (
+                    vec!["Corte por turno", "Corte por cajas", "Corte de semana"],
+                    true
+                ),
+                (vec!["Aparte", "Dentro", "No"], false),
+            ]
+        );
         let luego = t0 + crate::avisos::GUARDA;
-        assert_eq!(pila.clic(&largas.id, "pregunta:0:1797001100", luego), None);
+        assert_eq!(
+            pila.clic(&largos.id, &format!("permiso:no:{n}"), luego),
+            None
+        );
         assert!(
-            pila.clic(&cortas.id, "pregunta:0:1797001200", luego)
+            pila.clic(&largas.id, "pregunta:0:1797001150", luego)
                 .is_some()
         );
         // «Ir ›» todavía suelta la pregunta a la terminal.
         assert!(
-            pila.clic(&largas.id, "pregunta:soltar:1797001100", luego)
+            pila.clic(&largas.id, "pregunta:soltar:1797001150", luego)
                 .is_some()
         );
         // La cuenta es la del dibujo: los botones y «Ir ›» en un renglón, con el hueco que empuja «Ir ›» a la derecha.
-        for aviso in [&largas, &cortas] {
+        for aviso in [&largos, &largas, &cortas] {
             let mut renglon: Row<'_, Message> = Row::new().spacing(BOTON_GAP);
             for b in &aviso.botones {
-                renglon = renglon.push(boton_del_plugin(&aviso.id, b));
+                renglon = renglon.push(boton_del_plugin(
+                    &aviso.id,
+                    b,
+                    b.texto.clone(),
+                    Length::Shrink,
+                ));
             }
             let ancho = medido_en(renglon.push(ir(&aviso.id, "es")).into(), 10_000.0).width;
             assert_eq!(
@@ -1012,6 +1329,17 @@ mod tests {
             }),
             botones: Vec::new(),
             queda: None,
+            lista: false,
+        };
+        // Y una cuyas opciones van en lista, una por renglón.
+        let en_lista = Fila::Aviso {
+            aviso: Box::new(Aviso {
+                id: format!("{}:en-lista", pregunta.id),
+                ..pregunta.clone()
+            }),
+            botones: pregunta.botones.clone(),
+            queda: None,
+            lista: true,
         };
         let filas: Vec<Fila> = [permiso, pregunta, termino]
             .into_iter()
@@ -1019,8 +1347,9 @@ mod tests {
                 botones: aviso.botones.clone(),
                 queda: (aviso.clase == Clase::Termino).then_some(0.6),
                 aviso: Box::new(aviso),
+                lista: false,
             })
-            .chain([solo_ir])
+            .chain([solo_ir, en_lista])
             .chain([Fila::Mas {
                 n: 2,
                 clase: Clase::Pregunta,
@@ -1031,6 +1360,7 @@ mod tests {
                 aviso,
                 botones,
                 queda,
+                lista,
             } = fila
             else {
                 continue;
@@ -1039,8 +1369,10 @@ mod tests {
                 aviso,
                 botones,
                 queda: *queda,
+                lista: *lista,
                 donde: "kiosko-api · ahora".into(),
                 grabado: Grabado::Kabuto,
+                vuelta: 0,
                 letra: UI_FONT,
                 celda,
                 advance: app.ui_advance,
@@ -1062,6 +1394,225 @@ mod tests {
         let pila = app.vista_de_avisos();
         let pide = super::super::ventana::alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos());
         assert_eq!(medido(pila).height, pide);
+    }
+
+    #[test]
+    fn a_grown_finished_centers_its_text() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, _, termino] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..termino.clone()
+        };
+        let celda = 7.5;
+        for aviso in [&sin_nota, &termino] {
+            let d = Datos {
+                aviso,
+                botones: &[],
+                queda: Some(0.6),
+                lista: false,
+                donde: "kiosko-api · ahora".into(),
+                grabado: Grabado::Kabuto,
+                vuelta: 0,
+                letra: UI_FONT,
+                celda,
+                advance: app.ui_advance,
+                lang: "es",
+            };
+            let mut e: Element<'_, Message> = cuerpo(&d).into();
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            let hijos: Vec<Rectangle> = nodo.children().iter().map(|n| n.bounds()).collect();
+            // El rótulo empieza `CABEZA_TOP` dentro de la cabeza; el texto acaba con el penúltimo, antes de `PIE`.
+            let arriba = hijos[0].y + CABEZA_TOP;
+            let ultimo = hijos[hijos.len() - 2];
+            let abajo = nodo.size().height - (ultimo.y + ultimo.height);
+            assert!(
+                (arriba - abajo).abs() <= 1.0,
+                "{}: {arriba} arriba y {abajo} abajo",
+                aviso.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_grown_finished_without_a_note_carries_a_phrase_of_its_engraving() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, _, con_nota] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..con_nota.clone()
+        };
+        let celda = 7.5;
+        let datos = |aviso, grabado, vuelta, lang| Datos {
+            aviso,
+            botones: &[],
+            queda: Some(0.6),
+            lista: false,
+            donde: "kiosko-api · ahora".into(),
+            grabado,
+            vuelta,
+            letra: UI_FONT,
+            celda,
+            advance: app.ui_advance,
+            lang,
+        };
+        for g in ROTAN {
+            let claves = frases(g);
+            assert!(claves.len() >= 2, "{g:?}");
+            for lang in ["es", "en"] {
+                // La que le toca es de su grabado, y la siguiente vuelta trae otra.
+                for vuelta in 0..=claves.len() {
+                    let d = datos(&sin_nota, g, vuelta, lang);
+                    assert_eq!(
+                        frase(&d),
+                        Some(t(lang, claves[vuelta % claves.len()])),
+                        "{g:?}"
+                    );
+                }
+                // Con nota no lleva.
+                assert_eq!(frase(&datos(&con_nota, g, 0, lang)), None, "{g:?}");
+                // Cada una cabe en un renglón, en la letra en que se dibuja.
+                for k in claves {
+                    let texto = t(lang, k);
+                    assert!(texto.len() > 1 && texto != *k, "{k}");
+                    let ancho = crate::font::ancho(texto, FRASE_FONT, NOTA);
+                    assert!(ancho <= ADENTRO, "{texto}: {ancho}");
+                }
+            }
+            // Y se dibuja, entre el título y lo de abajo, sin cambiar lo que mide el aviso.
+            let d = datos(&sin_nota, g, 0, "es");
+            let mut e: Element<'_, Message> = cuerpo(&d).into();
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            assert_eq!(nodo.children().len(), 5, "{g:?}");
+            assert_eq!(nodo.size().height, TERMINO_MIN - 2.0 * BORDE, "{g:?}");
+        }
+        // Las vueltas siguen a los grabados: el cuarto aviso vuelve al grabado del primero con la frase siguiente.
+        let fila = |n: u64| Fila::Aviso {
+            aviso: Box::new(Aviso {
+                id: format!("t:{n}"),
+                ..sin_nota.clone()
+            }),
+            botones: Vec::new(),
+            queda: None,
+            lista: false,
+        };
+        let mut turnos = Turnos::default();
+        turnos.repartir(&[fila(1), fila(2), fila(3), fila(4)], UNIX_EPOCH);
+        assert_eq!(turnos.de("t:4"), turnos.de("t:1"));
+        assert_eq!(turnos.vuelta("t:4"), turnos.vuelta("t:1") + 1);
+    }
+
+    #[test]
+    fn the_close_of_a_grown_finished_goes_down_with_its_label() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, pregunta, termino] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..termino.clone()
+        };
+        let celda = 7.5;
+        for aviso in [&sin_nota, &termino, &pregunta] {
+            let d = Datos {
+                aviso,
+                botones: &aviso.botones,
+                queda: (aviso.clase == Clase::Termino).then_some(0.6),
+                lista: false,
+                donde: "kiosko-api · ahora".into(),
+                grabado: Grabado::Kabuto,
+                vuelta: 0,
+                letra: UI_FONT,
+                celda,
+                advance: app.ui_advance,
+                lang: "es",
+            };
+            let mut e = aviso_vista(&d);
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            // La placa y, dentro de su borde, las capas: el cuerpo es la tercera y el control la cuarta.
+            let capas = &nodo.children()[0];
+            let cuerpo = &capas.children()[2];
+            let control = &capas.children()[3];
+            let boton = control.children()[0].bounds();
+            // El botón, que es donde se hace clic, va centrado en el renglón del rótulo.
+            let y = control.bounds().y + boton.y;
+            let del_control = y + boton.height / 2.0;
+            let rotulo =
+                cuerpo.bounds().y + cuerpo.children()[0].bounds().y + CABEZA_TOP + CABEZA_H / 2.0;
+            assert!(
+                (del_control - rotulo).abs() <= 0.5,
+                "{}: la × en {del_control}, el rótulo en {rotulo}",
+                aviso.id
+            );
+            assert_eq!(boton.height, CTL, "{}", aviso.id);
+        }
+    }
+
+    #[test]
+    fn a_finished_is_as_tall_as_a_question_and_shows_the_same_engraving() {
+        let app = with_tabs(&["a"], 0);
+        let [permiso, pregunta, termino] = del_boceto(&app.pane_ref(100));
+        let celda = 7.5;
+        let cerca = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // La pregunta y el permiso miden lo que medían, con el grabado donde estaba y el texto de 44 celdas.
+        let de_pregunta = alto_del_aviso(&pregunta, celda, 1);
+        assert!(cerca(de_pregunta, 125.35), "{de_pregunta}");
+        let de_permiso = alto_del_aviso(&permiso, celda, 1);
+        assert!(cerca(de_permiso, 153.475), "{de_permiso}");
+        assert_eq!(columnas(celda), 44);
+        let estoico = lugar_del_grabado(Grabado::Estoico);
+        assert_eq!((estoico.y, estoico.height), (-8.0, 190.0));
+        assert!(cerca(estoico.x + estoico.width, ANCHO - 2.0 * BORDE - 28.0));
+        // Un Terminó, con nota de un renglón o sin ella, mide lo que la pregunta, y de su grabado se ve lo mismo.
+        let visto = |g: Grabado, alto: f32| {
+            let placa = Rectangle::new(
+                Point::ORIGIN,
+                Size::new(ANCHO - 2.0 * BORDE, alto - 2.0 * BORDE),
+            );
+            lugar_del_grabado(g).intersection(&placa)
+        };
+        let sin_nota = Aviso {
+            nota: None,
+            ..termino.clone()
+        };
+        for aviso in [&sin_nota, &termino] {
+            let h = alto_del_aviso(aviso, celda, 1);
+            assert!(h >= de_pregunta, "{}: {h}", aviso.id);
+            for g in ROTAN {
+                assert_eq!(visto(g, h), visto(g, de_pregunta), "{} con {g:?}", aviso.id);
+            }
+        }
+        // Uno con nota de dos renglones ya mide más que la pregunta por su texto: no crece, y su grabado va a la misma
+        // escala y en el mismo lugar, aunque de él se vea un poco más abajo.
+        let dos_notas = Aviso {
+            nota: Some("y".repeat(300)),
+            ..termino
+        };
+        assert_eq!(notas(&dos_notas, celda).len(), 2);
+        let h = alto_del_aviso(&dos_notas, celda, 1);
+        assert!(h > de_pregunta, "{h}");
+        assert_eq!(h, alto_justo(&dos_notas, celda, 1));
+        for g in ROTAN {
+            let lugar = lugar_del_grabado(g);
+            assert_eq!((lugar.y, lugar.height), (ARTE_TOP, ARTE_H), "{g:?}");
+            assert!(
+                cerca(lugar.x + lugar.width, ANCHO - 2.0 * BORDE - ARTE_DERECHA),
+                "{g:?}"
+            );
+        }
     }
 
     #[test]
@@ -1315,7 +1866,9 @@ mod tests {
 
     /// La pila del boceto (un permiso, una pregunta y «+1 terminó»), a 2x, en el tema de `TSUBA_TEMA` (sumi si no se
     /// dice): `TSUBA_AVISOS_PNG=pila-sumi.png cargo test -p tsuba paints_the_stack -- --ignored`. Con
-    /// `TSUBA_AVISOS_CASO=termino` va también el Terminó.
+    /// `TSUBA_AVISOS_CASO=termino` va también el Terminó; con `TSUBA_AVISOS_CASO=busto`, un Terminó sin nota, la
+    /// pregunta y un permiso de detalle largo, cada uno con uno de los tres grabados; con `TSUBA_AVISOS_CASO=lista`, dos
+    /// preguntas cuyas opciones van en lista; con `TSUBA_AVISOS_CASO=frases`, tres Terminós sin nota con su frase.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
     fn paints_the_stack() {
@@ -1347,13 +1900,84 @@ mod tests {
             ..pregunta
         };
         app.hora = UNIX_EPOCH + Duration::from_secs(permiso.desde + 20);
+        let (celda, advance) = (app.celda_de_avisos(), app.ui_advance);
         let fila = |aviso: Aviso, queda| Fila::Aviso {
             botones: aviso.botones.clone(),
+            lista: cabe_en_la_fila(&aviso, celda, advance).lista,
             aviso: Box::new(aviso),
             queda,
         };
-        app.avisos_filas = vec![fila(permiso, None), fila(pregunta, None)];
-        if std::env::var("TSUBA_AVISOS_CASO").as_deref() == Ok("termino") {
+        let caso = std::env::var("TSUBA_AVISOS_CASO");
+        app.avisos_filas = vec![fila(permiso.clone(), None), fila(pregunta.clone(), None)];
+        if caso.as_deref() == Ok("busto") {
+            // Los de la Mac de Javier: un Terminó sin nota, el más bajo, con el kabuto; la pregunta con el estoico; y
+            // un permiso con su detalle largo, con el hoplita.
+            app.tabs[1].proyecto = repo("tsuba");
+            app.planes.get_mut(&101).expect("su plan").1.name = "Busto y nacen en".into();
+            let termino = Aviso {
+                pane: app.pane_ref(101),
+                titulo: "Busto y nacen en".into(),
+                nota: None,
+                ..termino
+            };
+            let permiso = Aviso {
+                detalle: vec![
+                    "cargo test --workspace --no-fail-fast -- --test-threads=1 avisos::vista"
+                        .into(),
+                ],
+                ..permiso
+            };
+            app.avisos_filas = vec![
+                fila(termino, Some(0.62)),
+                fila(pregunta, None),
+                fila(permiso, None),
+            ];
+        } else if caso.as_deref() == Ok("frases") {
+            // Tres Terminós sin nota: cada uno con su grabado y su frase.
+            let sin_nota = |n: u64, titulo: &str| Aviso {
+                id: format!("{}:{n}", termino.id),
+                titulo: titulo.into(),
+                nota: None,
+                ..termino.clone()
+            };
+            app.avisos_filas = vec![
+                fila(sin_nota(1, "Busto y nacen en"), Some(0.62)),
+                fila(sin_nota(2, "Corte de caja"), Some(0.4)),
+                fila(sin_nota(3, "Lados por proyecto"), Some(0.2)),
+            ];
+        } else if caso.as_deref() == Ok("lista") {
+            // La pregunta de Javier, como la manda el plugin: sin «(Recomendado)» y con la recomendada rellena; y otra
+            // con una opción que no cabe ni sola en su renglón.
+            let javier = Aviso {
+                titulo: "¿Cómo dejo los tres avisos?".into(),
+                botones: vec![
+                    boton("Centrar el Terminó", "pregunta:0:1797001200", false, true),
+                    boton(
+                        "Los tres del mismo alto",
+                        "pregunta:1:1797001200",
+                        false,
+                        false,
+                    ),
+                    boton("Grabados alineados", "pregunta:2:1797001200", false, false),
+                ],
+                ..pregunta.clone()
+            };
+            let larga = Aviso {
+                id: format!("{}:larga", pregunta.id),
+                titulo: "¿Qué hago con el corte?".into(),
+                botones: vec![
+                    boton("Aparte", "pregunta:0:1", false, false),
+                    boton(
+                        "Dentro del corte, con las propinas del turno",
+                        "pregunta:1:1",
+                        false,
+                        false,
+                    ),
+                ],
+                ..pregunta
+            };
+            app.avisos_filas = vec![fila(javier, None), fila(larga, None)];
+        } else if caso.as_deref() == Ok("termino") {
             app.avisos_filas.push(fila(termino, Some(0.62)));
         } else {
             app.avisos_filas.push(Fila::Mas {
