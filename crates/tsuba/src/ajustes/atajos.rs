@@ -302,7 +302,7 @@ mod tests {
     use tsuba_plugin::{FromPlugin, VERSION as PROTOCOLO};
 
     use super::super::temas::tests::{lugar, rueda, rueda_en, textos};
-    use super::super::tests::{abierta, acciones, en, flecha, vista_de};
+    use super::super::tests::{CHICA, abierta, acciones, en, flecha, vista_de};
     use super::super::{Ajustes, TAMANO};
     use super::*;
     use crate::app::tests::app;
@@ -634,7 +634,14 @@ mod tests {
             (Os::Linux, "es"),
             (Os::Linux, "en"),
         ] {
-            let (app, _) = en_atajos(os, lang);
+            // Con la ventana entera, la tabla se ve sin correrla; en una pantalla chica, se corre.
+            let (mut app, _) = en_atajos(os, lang);
+            let (ve, adentro, _) = rueda(&app, Task::none());
+            assert!(
+                adentro.height <= ve.height,
+                "{os:?} {lang}: {adentro:?} en {ve:?}"
+            );
+            app.ajustes.tamano = CHICA;
             let filas = renglones(&app);
             let esperados = esperados(os, lang);
             assert_eq!(filas.len(), esperados.len(), "{os:?} {lang}");
@@ -666,7 +673,7 @@ mod tests {
             // La ventana de la tabla deja el margen de abajo, y al final se ve el último renglón entero.
             let al_final = operation::snap_to(TABLA_ID, RelativeOffset::END);
             let (ve, adentro, corrido) = rueda(&app, al_final);
-            assert!(ve.y + ve.height <= TAMANO.height - HOJA.bottom, "{ve:?}");
+            assert!(ve.y + ve.height <= CHICA.height - HOJA.bottom, "{ve:?}");
             assert!(adentro.height > ve.height && corrido.y > 0.0);
             let ultimo = filas.iter().map(|f| f.2[0].center_y()).fold(0.0, f32::max);
             assert!(ultimo + RENGLON / 2.0 - corrido.y <= ve.y + ve.height + 0.5);
@@ -677,6 +684,7 @@ mod tests {
     fn the_table_fades_until_its_end() {
         let _hueso = Hueso;
         let (mut app, _) = en_atajos(Os::Mac, "es");
+        app.ajustes.tamano = CHICA;
         // «Worktrees» no es el último renglón, pero su primera tecla está sobre la placa, sin grabado.
         let tecla = renglones(&app)
             .into_iter()
@@ -689,12 +697,12 @@ mod tests {
         let tinta = |tree: &mut Tree, task| {
             let y = tecla.y - rueda_en(&app, tree, task)[0].2.y;
             assert!(y + tecla.height < ve.y + ve.height);
-            let pixels = render_en(tree, vista_de(&app), TAMANO);
+            let pixels = render_en(tree, vista_de(&app), CHICA);
             (y as usize..(y + tecla.height) as usize)
                 .flat_map(|y| {
                     (tecla.x as usize..(tecla.x + tecla.width) as usize).map(move |x| (x, y))
                 })
-                .map(|(x, y)| px(&pixels, TAMANO.width, x as f32, y as f32)[0])
+                .map(|(x, y)| px(&pixels, CHICA.width, x as f32, y as f32)[0])
                 .max()
         };
         // Al pie de la tabla, con más abajo, se desvanece; al final, no.

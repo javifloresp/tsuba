@@ -2087,7 +2087,7 @@ mod tests {
         let tamano = TAMANO;
         let pixels = render(vista_de(&app), tamano);
         // Debajo de la palabra fantasma y sobre el borde de abajo.
-        for x in 880..tamano.width as u32 - 1 {
+        for x in tamano.width as u32 - 20..tamano.width as u32 - 1 {
             for y in 160..tamano.height as u32 - 1 {
                 let p = px(&pixels, tamano.width, x as f32, y as f32);
                 assert!(is(p, look::ALZADO), "({x}, {y}): {p:?}");

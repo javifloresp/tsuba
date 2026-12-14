@@ -47,8 +47,8 @@ pub const SECCIONES: &[(&str, &str, char)] = &[
 ];
 /// Las que son de la app y no de un plugin.
 const NUCLEO: [&str; 4] = [lados::ID, temas::ID, fuente::ID, atajos::ID];
-/// Lo que mide la ventana al abrirse.
-pub const TAMANO: Size = Size::new(900.0, 620.0);
+/// Lo que mide la ventana al abrirse, si cabe en la pantalla (`al_abrir`): así se ve todo sin correr las secciones.
+pub const TAMANO: Size = Size::new(1080.0, 915.0);
 /// El prefijo de la capa de los clics y del texto de un dossier (R-13).
 const CAPA: &str = "settings:";
 /// El botón que abre el campo del token y el nombre del campo en `Typed`: «Usar un token» del plugin de GitHub.
@@ -137,10 +137,33 @@ impl Ajustes {
     }
 }
 
-/// La ventana: la de la principal (transparente, con desenfoque y el cierre por la app) en 900 × 620.
-pub fn ventana() -> window::Settings {
+/// Lo que mide la ventana al abrirse en una pantalla con el área visible `visible`: `TAMANO`, sin pasar de ella de
+/// ancho ni de alto. Sin saberla, `TAMANO`.
+pub fn al_abrir(visible: Option<Size>) -> Size {
+    visible.map_or(TAMANO, |v| {
+        Size::new(TAMANO.width.min(v.width), TAMANO.height.min(v.height))
+    })
+}
+
+/// El área visible de la pantalla donde se abre la ventana, sin la barra de menús ni el Dock: la principal de AppKit,
+/// la de la ventana con el foco, donde winit la centra. Fuera del hilo principal, como en las pruebas, no se sabe.
+#[cfg(target_os = "macos")]
+fn pantalla_visible() -> Option<Size> {
+    let mtm = objc2_foundation::MainThreadMarker::new()?;
+    let f = objc2_app_kit::NSScreen::mainScreen(mtm)?.visibleFrame();
+    Some(Size::new(f.size.width as f32, f.size.height as f32))
+}
+
+/// En Linux winit no da el área visible: la acota la regla de Hyprland (`scripts/linux/tsuba.conf`).
+#[cfg(not(target_os = "macos"))]
+fn pantalla_visible() -> Option<Size> {
+    None
+}
+
+/// La ventana: la de la principal (transparente, con desenfoque y el cierre por la app) en `tamano`.
+pub fn ventana(tamano: Size) -> window::Settings {
     window::Settings {
-        size: TAMANO,
+        size: tamano,
         ..crate::window_settings()
     }
 }
@@ -167,10 +190,11 @@ impl App {
         if let Some(id) = self.ajustes.ventana {
             return window::gain_focus(id);
         }
-        let (id, abierta) = window::open(ventana());
+        let tamano = al_abrir(pantalla_visible());
+        let (id, abierta) = window::open(ventana(tamano));
         self.ajustes.ventana = Some(id);
         self.ajustes.cambio = None;
-        self.ajustes.tamano = TAMANO;
+        self.ajustes.tamano = tamano;
         Task::batch([abierta.discard(), self.mostrar_seccion()])
     }
 
@@ -531,6 +555,9 @@ pub(crate) mod tests {
         tecla(Key::Named(n), Modifiers::empty())
     }
 
+    /// Lo que medía antes al abrirse, como en una pantalla chica: ahí las listas se corren.
+    pub(crate) const CHICA: Size = Size::new(900.0, 620.0);
+
     /// Una app con la ventana de ajustes abierta: su id.
     pub(crate) fn abierta(app: &mut App) -> window::Id {
         let _ = app.update(Message::AbrirAjustes);
@@ -660,7 +687,8 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(abre, vec![(id, TAMANO)]);
-        assert_eq!(TAMANO, Size::new(900.0, 620.0));
+        assert_eq!(TAMANO, Size::new(1080.0, 915.0));
+        assert_eq!(app.ajustes.tamano, TAMANO);
         // La segunda no abre otra: le da el foco a la que ya está.
         let segunda = acciones(app.update(Message::Key(cmd_coma(&app))));
         assert_eq!(app.ajustes.ventana, Some(id));
@@ -679,6 +707,25 @@ pub(crate) mod tests {
                 [Hace::Window(iced_runtime::window::Action::GainFocus(_))]
             ),
             "{tercera:?}"
+        );
+    }
+
+    #[test]
+    fn it_opens_within_the_visible_screen() {
+        // Sin saber la pantalla, el tamaño entero; con ella, sin pasar de su área visible, de ancho ni de alto.
+        assert_eq!(al_abrir(None), TAMANO);
+        assert_eq!(al_abrir(Some(Size::new(1512.0, 945.0))), TAMANO);
+        assert_eq!(
+            al_abrir(Some(Size::new(1280.0, 775.0))),
+            Size::new(1080.0, 775.0)
+        );
+        assert_eq!(
+            al_abrir(Some(Size::new(1024.0, 1366.0))),
+            Size::new(1024.0, 915.0)
+        );
+        assert_eq!(
+            al_abrir(Some(Size::new(800.0, 600.0))),
+            Size::new(800.0, 600.0)
         );
     }
 
@@ -1244,10 +1291,23 @@ pub(crate) mod tests {
         assert!(caja.x >= mas.x - 2.0, "{caja:?} y {mas:?}");
     }
 
-    /// Hasta dónde llega la tinta de los renglones `rows`: iced recorta la caja de un texto, pero no su tinta.
+    /// Hasta dónde llega la tinta de los renglones `rows`: iced recorta la caja de un texto, pero no su tinta. Solo la
+    /// que cae sobre la placa: sobre el kanji fantasma, el halo del texto también cambia px.
     fn tinta_hasta(rows: &[(&str, &str)]) -> f32 {
-        let caja = cambian(&con_renglones(&[], |_| {}), &con_renglones(rows, |_| {}), 0);
-        caja.x + caja.width
+        let pinta = |app: &App| render(vista_de(app), TAMANO);
+        let (a, b) = (
+            pinta(&con_renglones(&[], |_| {})),
+            pinta(&con_renglones(rows, |_| {})),
+        );
+        let w = TAMANO.width as usize;
+        let hasta = a
+            .chunks(4)
+            .zip(b.chunks(4))
+            .enumerate()
+            .filter(|(_, (p, q))| p != q && is([p[0], p[1], p[2]], crate::look::ALZADO))
+            .map(|(i, _)| i % w + 1)
+            .max();
+        hasta.expect("no cambia nada") as f32
     }
 
     #[test]
@@ -1284,7 +1344,7 @@ pub(crate) mod tests {
     #[test]
     fn without_network_the_pulse_is_flat() {
         // El trazo: 190 × 34 a 24 px de la derecha y 22 de abajo, con su base a 30.
-        let arriba = 620 - 22 - 34;
+        let arriba = TAMANO.height as usize - 22 - 34;
         let base = arriba as f32 + 30.0;
         let con = |still: Option<bool>| {
             con_renglones(&[], |d| {
@@ -1299,7 +1359,7 @@ pub(crate) mod tests {
         assert!(plana.x > DERECHA, "{plana:?}");
         let late = cambian(&sin_pulso, &con(Some(false)), arriba);
         assert!(late.y < base - 20.0, "{late:?}");
-        assert_eq!((late.x, late.width), (900.0 - 24.0 - 190.0, 190.0));
+        assert_eq!((late.x, late.width), (TAMANO.width - 24.0 - 190.0, 190.0));
         assert_eq!(plana.x + plana.width, late.x + late.width);
     }
 
@@ -1401,13 +1461,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hint_goes_beside_the_buttons_or_below() {
-        let en = |hint: &str| {
-            let app = con_renglones(&[("Permisos", "en la terminal")], |d| {
+        let en_una = |tamano: Size, hint: &str| {
+            let mut app = con_renglones(&[("Permisos", "en la terminal")], |d| {
                 d.buttons.truncate(1);
                 d.buttons[0].text = "Instalar en Claude Code".into();
                 d.hint = hint.into();
             });
-            let ts = textos_de(vista_de(&app), TAMANO);
+            app.ajustes.tamano = tamano;
+            let ts = textos_de(vista_de(&app), tamano);
             let donde = |t: &str| donde(&ts, t);
             (
                 donde("Instalar en Claude Code"),
@@ -1415,18 +1476,26 @@ pub(crate) mod tests {
                 donde("Permisos").y,
             )
         };
-        // A su lado aunque juntos pasen de la columna, como en el boceto: caben hasta el borde de la hoja.
+        // En una pantalla chica: a su lado aunque juntos pasen de la columna, como en el boceto: caben hasta el borde
+        // de la hoja.
+        let en = |hint: &str| en_una(CHICA, hint);
         let (_, _, fila) = en("lo deshace");
         let (boton, nota, junto) = en("deja el settings.json como estaba");
         assert_eq!(nota.center_y(), boton.center_y());
         assert!(nota.x > boton.x + boton.width);
-        assert!(nota.x + nota.width > DERECHA && nota.x + nota.width <= TAMANO.width - 48.0);
+        assert!(nota.x + nota.width > DERECHA && nota.x + nota.width <= CHICA.width - 48.0);
         assert_eq!(junto, fila);
         // La que ni así cabe va abajo.
-        let (boton, nota, mas_abajo) = en("deja el settings.json de Claude Code como estaba");
+        let largo = "deja el settings.json de Claude Code como estaba";
+        let (boton, nota, mas_abajo) = en(largo);
         assert!(nota.x < boton.x && nota.y > boton.y + boton.height);
         assert!(nota.x + nota.width <= DERECHA);
         assert!(mas_abajo > fila, "los renglones bajan con ella");
+        // Con la ventana entera, esa también cabe al lado.
+        let (boton, nota, junto) = en_una(TAMANO, largo);
+        assert_eq!(nota.center_y(), boton.center_y());
+        assert!(nota.x + nota.width <= TAMANO.width - 48.0);
+        assert_eq!(junto, fila);
     }
 
     #[test]
