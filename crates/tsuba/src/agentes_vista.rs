@@ -205,6 +205,18 @@ impl AgentesMov {
         })
     }
 
+    /// Cuánto tiempo de `ENTRA` lleva lo que hace `agente` desde que cambió, de 0 a 1, sin curva: 1 si no ha cambiado.
+    pub(crate) fn pasado(&self, agente: &str, now: Instant) -> f32 {
+        self.cambios.get(agente).map_or(1.0, |(desde, _)| {
+            paso_con(
+                now.saturating_duration_since(*desde),
+                Duration::ZERO,
+                ENTRA,
+                |t| t,
+            )
+        })
+    }
+
     /// Si el renglón `llave` es el que la app tiene bajo el mouse.
     pub(crate) fn es_el_de_encima(&self, llave: &str) -> bool {
         self.encima.as_deref() == Some(llave)
@@ -301,10 +313,11 @@ impl AgentesMov {
     }
 }
 
-/// El alfa del punto de un agente que trabaja mientras entra lo que hace (`entra`, de 0 a 1): baja a 0.35 y vuelve, una
-/// sola vez (el `late` del boceto, que ahí late sin parar; aquí solo cuando cambia, Ruling).
-pub(crate) fn latido(entra: f32) -> f32 {
-    1.0 - 0.65 * (std::f32::consts::PI * entra).sin()
+/// El alfa del punto de un agente que trabaja mientras entra lo que hace, con `pasado` el tiempo de `ENTRA` que lleva (de
+/// 0 a 1, sin curva): baja parejo a 0.35 a la mitad y vuelve, una sola vez (el `late` del boceto, que ahí late sin parar;
+/// aquí solo cuando cambia, Ruling).
+pub(crate) fn latido(pasado: f32) -> f32 {
+    1.0 - 0.65 * (std::f32::consts::PI * pasado).sin()
 }
 
 /// `d`, o nada si no se mueve nada.
@@ -584,7 +597,7 @@ fn agente<'a>(plan: &str, a: &PlanAgent, fila: f32, app: &App) -> Element<'a, Me
     } else if quieto {
         (anillo(NODO, look::ambar()), look::tinta())
     } else {
-        let latido = latido(app.agentes_mov.entra(&a.id, now));
+        let latido = latido(app.agentes_mov.pasado(&a.id, now));
         (punto(NODO, fade(look::oxido(), latido)), look::tinta())
     };
     let haciendo = cortar(&limpio(hace(a, ahora)), chico, room);
@@ -1087,6 +1100,7 @@ pub(crate) mod tests {
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard};
     use iced::{Color, Point, Rectangle, Size, mouse};
+    use std::f32::consts::FRAC_PI_4;
     use std::time::Instant;
     use tsuba_plugin::{AgentKind, PlanAgent, ThreadMsg, Way};
 
@@ -1917,18 +1931,21 @@ pub(crate) mod tests {
         let t0 = app.now;
         let agentes = app.plan_a_la_vista().unwrap().agents.clone();
         let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
-        // Al principio de `ENTRA`, lo más tenue; a la mitad, todavía menos que entero; al final, entero y quieto.
-        let _ = app.update(Message::Frame(t0 + ENTRA / 10));
-        assert!(latido(app.agentes_mov.entra("a1", app.now)) < 0.5);
-        let tenue = punto_de(&app, &agentes, "construye").0;
+        // Parejo en el tiempo, sin la curva: lo más tenue a la mitad de `ENTRA`, entero al principio y al final.
+        let alfa = |app: &App, d| latido(app.agentes_mov.pasado("a1", t0 + d));
+        assert_eq!(alfa(&app, Duration::ZERO), 1.0);
+        assert!((alfa(&app, ENTRA / 4) - (1.0 - 0.65 * FRAC_PI_4.sin())).abs() < 1e-3);
+        assert!((alfa(&app, ENTRA / 2) - 0.35).abs() < 1e-3);
+        assert!((alfa(&app, ENTRA) - 1.0).abs() < 1e-6);
+        let _ = app.update(Message::Frame(t0 + ENTRA / 4));
+        let cuarto = punto_de(&app, &agentes, "construye").0;
         let _ = app.update(Message::Frame(t0 + ENTRA / 2));
-        assert!(latido(app.agentes_mov.entra("a1", app.now)) < 0.95);
         let medio = punto_de(&app, &agentes, "construye").0;
         let _ = app.update(Message::Frame(t0 + ENTRA));
         let fin = punto_de(&app, &agentes, "construye").0;
         assert!(
-            suma(tenue) < suma(medio) && suma(medio) < suma(fin),
-            "{tenue:?} {medio:?} {fin:?}"
+            suma(medio) < suma(cuarto) && suma(cuarto) < suma(fin),
+            "{medio:?} {cuarto:?} {fin:?}"
         );
         assert_eq!(fin, entero);
         assert!(!app.agentes_moving());
