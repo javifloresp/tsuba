@@ -217,16 +217,11 @@ fn descripcion(s: &str) -> String {
 }
 
 /// Las líneas que entran y salen: Edit, las de `new_string` y las de `old_string`; Write, las de `content` y 0. Sin esos
-/// campos, si no son texto o en otra herramienta, `None`. Un texto vacío no tiene líneas.
+/// campos, si no son texto o en otra herramienta, `None`. Un texto vacío no tiene líneas, y una línea final vacía no cuenta.
 fn cambio(tool: &str, input: &Value) -> Option<(u32, u32)> {
     let lines = |key: &str| {
         let s = input.get(key)?.as_str()?;
-        let n = if s.is_empty() {
-            0
-        } else {
-            s.split('\n').count()
-        };
-        Some(u32::try_from(n).unwrap_or(u32::MAX))
+        Some(u32::try_from(s.lines().count()).unwrap_or(u32::MAX))
     };
     match tool {
         "Edit" => Some((lines("new_string")?, lines("old_string")?)),
@@ -1355,6 +1350,26 @@ mod tests {
         assert_eq!(
             cambio("Write", json!({"file_path": "/r/vacío.md", "content": ""})),
             Some((0, 0))
+        );
+        // Una línea final vacía no cuenta: un archivo de 10 líneas termina en «\n» y es «+10», no «+11».
+        let write =
+            |content: &str| cambio("Write", json!({"file_path": "/r/n.md", "content": content}));
+        assert_eq!(
+            ["", "a", "a\n", "a\nb", "a\n\nb\n"].map(write),
+            [
+                Some((0, 0)),
+                Some((1, 0)),
+                Some((1, 0)),
+                Some((2, 0)),
+                Some((3, 0))
+            ]
+        );
+        assert_eq!(
+            cambio(
+                "Edit",
+                json!({"file_path": "/r/a.rs", "old_string": "uno\ndos\n", "new_string": "uno\n"})
+            ),
+            Some((1, 2))
         );
         assert_eq!(
             cambio(
