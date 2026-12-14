@@ -37,8 +37,8 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// Su nombre en el protocolo (`Field::Event::agent`).
-    fn name(self) -> &'static str {
+    /// Su nombre en el protocolo (`Field::Event::agent`, `Aviso::agente`).
+    pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
@@ -607,10 +607,6 @@ impl Panes {
     /// Una pregunta espera en el hook de las preguntas (`Some`, desde cuándo) o ya no (`None`): la ficha y el pie dicen
     /// que espera tu respuesta. Devuelve los que cambiaron. Como `asking`: la pregunta viene del hook de Claude Code,
     /// marca el panel como Claude si no corría nada conocido, y no crea paneles.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "el aviso todavía no sigue las preguntas")
-    )]
     pub fn preguntando(
         &mut self,
         pane: &str,
@@ -628,10 +624,6 @@ impl Panes {
     }
 
     /// Lo que el aviso necesita de un panel con agente y estado. Sin uno de los dos, nada.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "el aviso todavía no lee los paneles")
-    )]
     pub fn vista(&self, pane: &str) -> Option<Vista<'_>> {
         let p = self.each.get(pane)?;
         Some(Vista {

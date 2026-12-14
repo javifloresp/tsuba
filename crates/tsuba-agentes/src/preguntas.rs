@@ -42,14 +42,14 @@ pub const SOCK: &str = "agentes/pregunta.sock";
 
 /// Las herramientas que atiende el hook.
 const ASK: &str = "AskUserQuestion";
-const PLAN: &str = "ExitPlanMode";
+pub const PLAN: &str = "ExitPlanMode";
 /// Lo más largo de la pregunta y de cada opción, en caracteres: lo que cabe en el aviso.
 const TEXTO: usize = 200;
 const OPCION: usize = 60;
 /// Las opciones que caben en una fila del aviso.
 const MAX_OPCIONES: usize = 4;
 /// Lo que una opción lleva al final cuando Claude la recomienda, en minúsculas.
-const RECOMENDADA: [&str; 3] = ["(recommended)", "(recomendado)", "(recomendada)"];
+pub const RECOMENDADA: [&str; 3] = ["(recommended)", "(recomendado)", "(recomendada)"];
 /// La línea más larga de una pregunta: sus textos ya van cortados y caben de sobra.
 const MAX_PREGUNTA: usize = 8 * 1024;
 /// La línea más larga de una respuesta.
@@ -298,10 +298,6 @@ impl Preguntas {
 
     /// `pregunta:<i>:<id>`, `pregunta:aprobar:<id>`, `pregunta:seguir:<id>` o `pregunta:soltar:<id>`.
     /// Devuelve el panel cuya pregunta se contestó o se soltó. Un botón que no es de esa pregunta no hace nada.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "los clics del aviso todavía no llegan")
-    )]
     pub fn click(&mut self, button: &str) -> Option<PaneRef> {
         let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
         let pane = self.pane_de(id.parse().ok()?)?;
@@ -330,10 +326,6 @@ impl Preguntas {
     }
 
     /// Un mensaje de la app. Devuelve el panel cuya pregunta se soltó.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "el aviso todavía no sigue los paneles")
-    )]
     pub fn apply(&mut self, msg: &ToPlugin) -> Option<PaneRef> {
         match msg {
             // El panel se cerró, su comando terminó o la shell volvió al primer plano: Claude Code ya no está.
@@ -348,10 +340,6 @@ impl Preguntas {
     }
 
     /// La pregunta que espera en `pane`, y desde cuándo.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "el aviso todavía no las muestra")
-    )]
     pub fn de(&self, pane: &str) -> Option<(&Pregunta, SystemTime)> {
         self.each.get(pane).map(|e| (&e.pregunta, e.at))
     }

@@ -625,23 +625,33 @@ impl Asks {
     /// Un clic en un botón de la capa del agente, que está abierta en el panel `open`. Devuelve el panel cuya tarjeta
     /// cambió. Solo cuenta en una tarjeta del panel abierto que lleva `GUARD` a la vista.
     pub fn click(&mut self, button: &str, open: Option<&str>, now: Instant) -> Option<PaneRef> {
-        let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
-        let answer = match what {
-            "si" => Answer::Yes,
-            "siempre" => Answer::Always,
-            "no" => Answer::No,
-            _ => return None,
-        };
-        let id: u64 = id.parse().ok()?;
+        let (answer, id) = boton(button)?;
+        let (pane, card) = self
+            .cards
+            .iter()
+            .find(|(_, c)| c.ask.id == id && c.said.is_none())?;
+        let young = now.saturating_duration_since(card.since) < GUARD;
+        if open != Some(pane.as_str()) || young {
+            return None;
+        }
+        self.answer(answer, id)
+    }
+
+    /// Un clic en un botón de un aviso flotante. Devuelve el panel cuya tarjeta cambió. La app ya revisó que el aviso se
+    /// viera y que llevara `GUARD` a la vista: aquí no se revisa la capa ni el tiempo.
+    pub fn responder_aviso(&mut self, button: &str) -> Option<PaneRef> {
+        let (answer, id) = boton(button)?;
+        self.answer(answer, id)
+    }
+
+    /// Contesta la tarjeta de la pregunta `id` que no se ha contestado. «Siempre» solo cuenta si se ofreció. Devuelve su
+    /// panel.
+    fn answer(&mut self, answer: Answer, id: u64) -> Option<PaneRef> {
         let (pane, card) = self
             .cards
             .iter_mut()
             .find(|(_, c)| c.ask.id == id && c.said.is_none())?;
-        let young = now.saturating_duration_since(card.since) < GUARD;
-        if open != Some(pane.as_str())
-            || young
-            || (answer == Answer::Always && card.ask.always.is_none())
-        {
+        if answer == Answer::Always && card.ask.always.is_none() {
             return None;
         }
         let pane = pane.clone();
@@ -720,6 +730,12 @@ impl Asks {
         }]
     }
 
+    /// La pregunta de la tarjeta de `pane` que no se ha contestado.
+    pub fn tarjeta(&self, pane: &str) -> Option<&Ask> {
+        let c = self.cards.get(pane).filter(|c| c.said.is_none())?;
+        Some(&c.ask)
+    }
+
     /// Lo que dice el pie de `pane` mientras su pregunta espera.
     pub fn waiting(&self, pane: &str) -> Option<Waiting> {
         let c = self.cards.get(pane).filter(|c| c.said.is_none())?;
@@ -728,6 +744,18 @@ impl Asks {
             raccoon: c.raccoon,
         })
     }
+}
+
+/// La respuesta y el número de la pregunta de un botón: `permiso:si:<id>`, `permiso:siempre:<id>` o `permiso:no:<id>`.
+fn boton(button: &str) -> Option<(Answer, u64)> {
+    let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
+    let answer = match what {
+        "si" => Answer::Yes,
+        "siempre" => Answer::Always,
+        "no" => Answer::No,
+        _ => return None,
+    };
+    Some((answer, id.parse().ok()?))
 }
 
 /// La respuesta, como una línea JSON.
@@ -1548,6 +1576,24 @@ mod tests {
         assert!(!hook.is_finished());
         assert_eq!(asks.click(&yes, Some("p1"), later), Some("p1".into()));
         assert_eq!(json(&hook.join().unwrap().unwrap()), allow());
+    }
+
+    #[test]
+    fn an_aviso_answers_without_the_layer_or_the_guard() {
+        // La capa y la guarda las revisa la app para su aviso; un botón que no es de la tarjeta no hace nada.
+        let p = plugin("aviso", None);
+        let mut asks = Asks::default();
+        let hook = p.hook("p1", BASH);
+        let ask = p.take(&mut asks, true);
+        assert_eq!(asks.tarjeta("p1").map(|a| a.id), Some(ask.id));
+        assert_eq!(asks.responder_aviso("permiso:si:999"), None);
+        assert_eq!(asks.responder_aviso("pregunta:0:1"), None);
+        let yes = format!("permiso:si:{}", ask.id);
+        assert_eq!(asks.responder_aviso(&yes), Some("p1".into()));
+        assert_eq!(json(&hook.join().unwrap().unwrap()), allow());
+        // Contestada, ya no es tarjeta y otro clic no hace nada.
+        assert_eq!(asks.tarjeta("p1"), None);
+        assert_eq!(asks.responder_aviso(&yes), None);
     }
 
     #[test]
