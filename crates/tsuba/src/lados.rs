@@ -7,7 +7,7 @@
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -67,8 +67,9 @@ impl Lados {
     }
 }
 
-/// La lista de `<state>/lados.json`. Sin archivo, uno roto o de otra versión: `Lados::default()`. Lee el disco: nunca
-/// en el hilo de la interfaz.
+/// La lista de `<state>/lados.json`. Sin archivo, uno roto o de otra versión: `Lados::default()`. Un lado cuyo id no es
+/// `[a-z0-9-]+` (escrito a mano, como `../x`) se quita: su carpeta saldría de `base`. Lee el disco: nunca en el hilo
+/// de la interfaz.
 pub fn leer(state: &Path) -> Lados {
     let path = state.join(FILE);
     let text = match std::fs::read(&path) {
@@ -80,7 +81,20 @@ pub fn leer(state: &Path) -> Lados {
         }
     };
     match serde_json::from_slice::<Lados>(&text) {
-        Ok(lados) if lados.version == VERSION => lados,
+        Ok(mut lados) if lados.version == VERSION => {
+            lados.otros.retain(|lado| {
+                let seguro = id_seguro(&lado.id);
+                if !seguro {
+                    eprintln!(
+                        "tsuba: {}: el lado con id {:?} no cabe en una carpeta propia: se ignora",
+                        path.display(),
+                        lado.id.0
+                    );
+                }
+                seguro
+            });
+            lados
+        }
         Ok(lados) => {
             eprintln!(
                 "tsuba: {} es de la versión {} y no de la {VERSION}: se ignora",
@@ -177,6 +191,133 @@ pub fn nuevo_id(nombre: &str, lados: &Lados) -> LadoId {
         }
         n += 1;
     }
+}
+
+/// Lo que un lado comparte con la carpeta de Claude Code de siempre, enlazado. Las credenciales (`.claude.json`) y lo
+/// que es de cada cuenta (`CLAUDE.md`, `remote-settings.json`) no están: cada lado tiene los suyos.
+pub const COMPARTE_CLAUDE: [&str; 11] = [
+    "settings.json",
+    "skills",
+    "plugins",
+    "plugin-data",
+    "agents",
+    "commands",
+    "projects",
+    "themes",
+    "statusline-command.sh",
+    "history.jsonl",
+    "file-history",
+];
+/// Lo que un lado comparte con la carpeta de Codex de siempre. `auth.json` y `AGENTS.md` no están.
+pub const COMPARTE_CODEX: [&str; 4] = ["config.toml", "skills", "plugins", "hooks.json"];
+
+/// Lo que en la carpeta de un lado es un archivo o carpeta de verdad en vez de un enlace: dejó de compartirse.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rotos {
+    pub claude: Vec<String>,
+    pub codex: Vec<String>,
+}
+
+/// Un id que cabe en una sola carpeta dentro de `base`: no vacío, solo `[a-z0-9-]`. Lo que escribe `nuevo_id`.
+fn id_seguro(id: &LadoId) -> bool {
+    !id.0.is_empty()
+        && id
+            .0
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Crea `dir` y las carpetas que le falten con permisos 0700. Una que ya existe se deja como está.
+fn crear_privada(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Enlaza en `destino` cada uno de `nombres` que haya en `origen`: crea `destino` (0700) si falta y, si un nombre no
+/// está en él, el enlace a `origen/<nombre>`. Lo que ya está, enlace o no, se deja: nunca borra ni reemplaza nada.
+/// Devuelve los nombres que en `destino` son un archivo o carpeta de verdad (los que dejaron de compartirse; ver
+/// `reenlazar`). Mira con `symlink_metadata`, sin seguir los enlaces. Lee el disco: nunca en el hilo de la interfaz.
+pub fn enlazar(origen: &Path, destino: &Path, nombres: &[&str]) -> io::Result<Vec<String>> {
+    crear_privada(destino)?;
+    let mut rotos = Vec::new();
+    for &nombre in nombres {
+        let fuente = origen.join(nombre);
+        match std::fs::symlink_metadata(&fuente) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+        let enlace = destino.join(nombre);
+        match std::fs::symlink_metadata(&enlace) {
+            Ok(meta) if meta.file_type().is_symlink() => {}
+            Ok(_) => rotos.push(nombre.to_owned()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::os::unix::fs::symlink(&fuente, &enlace)?
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(rotos)
+}
+
+/// Deja listas las carpetas `claude` y `codex` del lado `id` en `base`, con lo que se comparte enlazado a
+/// `origen_claude` y `origen_codex` (`origenes`). Devuelve lo que dejó de compartirse en cada una.
+pub fn preparar(
+    base: &Path,
+    id: &LadoId,
+    origen_claude: &Path,
+    origen_codex: &Path,
+) -> io::Result<Rotos> {
+    let carpeta = carpeta(base, id);
+    Ok(Rotos {
+        claude: enlazar(origen_claude, &carpeta.join("claude"), &COMPARTE_CLAUDE)?,
+        codex: enlazar(origen_codex, &carpeta.join("codex"), &COMPARTE_CODEX)?,
+    })
+}
+
+/// Vuelve a compartir `nombre`: mueve `destino/<nombre>` a `respaldos/<nombre>.<segundos unix>` (con `-2`, `-3`… si
+/// ya hay uno con ese nombre, para no pisarlo) y deja en su lugar el enlace a `origen/<nombre>`. Si no había nada,
+/// solo enlaza. `respaldos` se crea (0700) si falta.
+pub fn reenlazar(origen: &Path, destino: &Path, nombre: &str, respaldos: &Path) -> io::Result<()> {
+    let enlace = destino.join(nombre);
+    match std::fs::symlink_metadata(&enlace) {
+        Ok(_) => {
+            crear_privada(respaldos)?;
+            let segundos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let raiz = format!("{nombre}.{segundos}");
+            let mut respaldo = respaldos.join(&raiz);
+            let mut n = 2;
+            while std::fs::symlink_metadata(&respaldo).is_ok() {
+                respaldo = respaldos.join(format!("{raiz}-{n}"));
+                n += 1;
+            }
+            std::fs::rename(&enlace, &respaldo)?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    std::os::unix::fs::symlink(origen.join(nombre), &enlace)
+}
+
+/// Las carpetas del lado por omisión, de donde se enlaza lo que se comparte: `CLAUDE_CONFIG_DIR` o `~/.claude`, y
+/// `CODEX_HOME` o `~/.codex`. Se leen una vez del entorno de la app; un valor vacío o relativo se ignora, como en
+/// `base`.
+pub fn origenes(
+    claude_config_dir: Option<&OsStr>,
+    codex_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> (PathBuf, PathBuf) {
+    let home = PathBuf::from(home.unwrap_or_default());
+    let o = |var: Option<&OsStr>, omision: &str| {
+        var.map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(omision))
+    };
+    (o(claude_config_dir, ".claude"), o(codex_home, ".codex"))
 }
 
 #[cfg(test)]
@@ -332,5 +473,211 @@ mod tests {
             kanji: '私',
         });
         assert_eq!(nuevo_id("!!", &lados), LadoId("lado-2".into()));
+    }
+
+    #[test]
+    fn an_unsafe_id_is_dropped() {
+        let dir = scratch("id-peligroso");
+        let raro = |id: &str| Lado {
+            id: LadoId(id.into()),
+            nombre: "Raro".into(),
+            kanji: '外',
+        };
+        let lados = Lados {
+            otros: vec![raro("../x"), personal(), raro("/etc"), raro("")],
+            ..Lados::default()
+        };
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&lados).unwrap()).unwrap();
+        assert_eq!(leer(&dir).otros, vec![personal()]);
+    }
+
+    /// `origen` con `nombres` dentro: los que terminan en `/` son carpetas, los demás archivos con su nombre dentro.
+    fn origen(dir: &Path, nombres: &[&str]) -> PathBuf {
+        let origen = dir.join("origen");
+        std::fs::create_dir_all(&origen).unwrap();
+        for nombre in nombres {
+            match nombre.strip_suffix('/') {
+                Some(carpeta) => std::fs::create_dir_all(origen.join(carpeta)).unwrap(),
+                None => std::fs::write(origen.join(nombre), nombre).unwrap(),
+            }
+        }
+        origen
+    }
+
+    #[test]
+    fn only_what_exists_is_linked() {
+        let dir = scratch("solo-lo-que-hay");
+        let origen = origen(&dir, &["settings.json", "skills/"]);
+        let destino = dir.join("lado/claude");
+        let rotos = enlazar(&origen, &destino, &COMPARTE_CLAUDE).unwrap();
+        assert!(rotos.is_empty());
+        for nombre in ["settings.json", "skills"] {
+            assert_eq!(
+                std::fs::read_link(destino.join(nombre)).unwrap(),
+                origen.join(nombre)
+            );
+        }
+        assert!(std::fs::symlink_metadata(destino.join("themes")).is_err());
+    }
+
+    #[test]
+    fn an_existing_link_is_left_alone() {
+        let dir = scratch("enlace-hecho");
+        let origen = origen(&dir, &["settings.json"]);
+        let destino = dir.join("lado/claude");
+        std::fs::create_dir_all(&destino).unwrap();
+        let otro = dir.join("otro.json");
+        std::fs::write(&otro, "otro").unwrap();
+        std::os::unix::fs::symlink(&otro, destino.join("settings.json")).unwrap();
+        let antes = std::fs::symlink_metadata(destino.join("settings.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let rotos = enlazar(&origen, &destino, &COMPARTE_CLAUDE).unwrap();
+        assert!(rotos.is_empty());
+        assert_eq!(
+            std::fs::read_link(destino.join("settings.json")).unwrap(),
+            otro
+        );
+        let despues = std::fs::symlink_metadata(destino.join("settings.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(antes, despues);
+    }
+
+    #[test]
+    fn a_real_file_is_reported_not_replaced() {
+        let dir = scratch("archivo-de-verdad");
+        let origen = origen(&dir, &["settings.json", "skills/"]);
+        let destino = dir.join("lado/claude");
+        std::fs::create_dir_all(&destino).unwrap();
+        std::fs::write(destino.join("settings.json"), "local").unwrap();
+        let rotos = enlazar(&origen, &destino, &COMPARTE_CLAUDE).unwrap();
+        assert_eq!(rotos, vec!["settings.json".to_owned()]);
+        assert_eq!(
+            std::fs::read_to_string(destino.join("settings.json")).unwrap(),
+            "local"
+        );
+        assert!(
+            !std::fs::symlink_metadata(destino.join("settings.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn the_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("carpeta-privada");
+        let origen = origen(&dir, &["config.toml"]);
+        let destino = dir.join("lado/codex");
+        enlazar(&origen, &destino, &COMPARTE_CODEX).unwrap();
+        let modo = std::fs::metadata(&destino).unwrap().permissions().mode();
+        assert_eq!(modo & 0o777, 0o700);
+    }
+
+    #[test]
+    fn credentials_are_never_shared() {
+        let dir = scratch("credenciales");
+        let claude = dir.join("claude");
+        let codex = dir.join("codex");
+        for (carpeta, nombres) in [
+            (
+                &claude,
+                &[
+                    ".claude.json",
+                    "CLAUDE.md",
+                    "remote-settings.json",
+                    "settings.json",
+                ][..],
+            ),
+            (&codex, &["auth.json", "AGENTS.md", "config.toml"][..]),
+        ] {
+            std::fs::create_dir_all(carpeta).unwrap();
+            for nombre in nombres {
+                std::fs::write(carpeta.join(nombre), nombre).unwrap();
+            }
+        }
+        let base = dir.join("lados");
+        let id = personal().id;
+        let rotos = preparar(&base, &id, &claude, &codex).unwrap();
+        assert!(rotos.claude.is_empty() && rotos.codex.is_empty());
+        let lado = carpeta(&base, &id);
+        for nombre in [".claude.json", "CLAUDE.md", "remote-settings.json"] {
+            assert!(std::fs::symlink_metadata(lado.join("claude").join(nombre)).is_err());
+        }
+        for nombre in ["auth.json", "AGENTS.md"] {
+            assert!(std::fs::symlink_metadata(lado.join("codex").join(nombre)).is_err());
+        }
+        assert!(std::fs::read_link(lado.join("claude/settings.json")).is_ok());
+        assert!(std::fs::read_link(lado.join("codex/config.toml")).is_ok());
+    }
+
+    #[test]
+    fn relinking_backs_up_first() {
+        let dir = scratch("reenlazar");
+        let origen = origen(&dir, &["settings.json"]);
+        let destino = dir.join("lado/claude");
+        std::fs::create_dir_all(&destino).unwrap();
+        std::fs::write(destino.join("settings.json"), "local").unwrap();
+        let respaldos = dir.join("respaldos");
+        reenlazar(&origen, &destino, "settings.json", &respaldos).unwrap();
+        assert_eq!(
+            std::fs::read_link(destino.join("settings.json")).unwrap(),
+            origen.join("settings.json")
+        );
+        let guardados: Vec<_> = std::fs::read_dir(&respaldos)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(guardados.len(), 1);
+        let nombre = guardados[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(nombre.starts_with("settings.json."), "{nombre}");
+        assert_eq!(std::fs::read_to_string(&guardados[0]).unwrap(), "local");
+    }
+
+    #[test]
+    fn relinking_twice_keeps_both_backups() {
+        let dir = scratch("reenlazar-dos-veces");
+        let origen = origen(&dir, &["settings.json"]);
+        let destino = dir.join("lado/claude");
+        let respaldos = dir.join("respaldos");
+        std::fs::create_dir_all(&destino).unwrap();
+        for texto in ["uno", "dos"] {
+            std::fs::write(destino.join("settings.json"), texto).unwrap();
+            // Se quita el enlace para que la siguiente vuelta encuentre otro archivo de verdad, en el mismo segundo.
+            reenlazar(&origen, &destino, "settings.json", &respaldos).unwrap();
+            std::fs::remove_file(destino.join("settings.json")).unwrap();
+        }
+        let mut textos: Vec<String> = std::fs::read_dir(&respaldos)
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        textos.sort();
+        assert_eq!(textos, vec!["dos".to_owned(), "uno".to_owned()]);
+    }
+
+    #[test]
+    fn origins_follow_the_app_env() {
+        let home = Some(OsStr::new("/h"));
+        assert_eq!(
+            origenes(None, None, home),
+            (PathBuf::from("/h/.claude"), PathBuf::from("/h/.codex"))
+        );
+        assert_eq!(
+            origenes(Some(OsStr::new("/c")), Some(OsStr::new("/x")), home),
+            (PathBuf::from("/c"), PathBuf::from("/x"))
+        );
+        assert_eq!(
+            origenes(Some(OsStr::new("")), Some(OsStr::new("rel")), home),
+            (PathBuf::from("/h/.claude"), PathBuf::from("/h/.codex"))
+        );
     }
 }
