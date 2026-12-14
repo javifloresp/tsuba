@@ -2027,6 +2027,7 @@ mod tests {
             Default::default(),
             otras,
             None,
+            None,
         )));
         let (tx, _rx) = iced::futures::channel::mpsc::unbounded();
         let _ = app.update(Message::WakerReady(tx));

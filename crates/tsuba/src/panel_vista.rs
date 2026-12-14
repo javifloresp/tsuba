@@ -1919,7 +1919,7 @@ mod tests {
             args: vec!["30".into()],
         };
         let size = app.grid_size(app.body());
-        app.spawn(pane, size, Some("/".into()), Some(sleep))
+        app.spawn(pane, size, Some("/".into()), Some(sleep), None)
             .expect("el panel");
         app.panes.get_mut(&pane).expect("el panel").pwd = Some(dir.into());
     }

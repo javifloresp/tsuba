@@ -42,6 +42,7 @@ use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
 use crate::input::{ctrl_v, por_ventana, shortcut};
+use crate::lados::{self, LadoId, Lados};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
@@ -395,6 +396,8 @@ pub struct Slot {
     active: bool,
     /// Px de la rueda que todavía no suman una línea.
     pub wheel: f32,
+    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Una división hereda este.
+    pub lado: Option<LadoId>,
 }
 
 impl Slot {
@@ -408,6 +411,7 @@ impl Slot {
             size,
             active: false,
             wheel: 0.0,
+            lado: None,
         }
     }
 
@@ -601,6 +605,14 @@ pub struct App {
     pub(crate) proyectos_dir: Option<PathBuf>,
     /// El hilo que guarda la lista: desde que se leyó, con sesión o sin ella.
     pub(crate) guardador: Option<Guardador>,
+    /// Los lados (`lados.rs`). Solo el de por omisión hasta que llega la lista que se leyó al conectarse, junto con
+    /// la de proyectos.
+    pub(crate) lados: Lados,
+    /// Donde viven las carpetas de los lados (`lados::base`), del entorno de la app.
+    pub(crate) lados_base: PathBuf,
+    /// Las carpetas de Claude Code y de Codex de siempre, de donde se enlaza lo que se comparte (`lados::origenes`).
+    /// Se leen una vez del entorno de la app.
+    pub(crate) origenes: (PathBuf, PathBuf),
     /// Cambió la lista en este mensaje: `update` la manda a guardar al final (`save_proyectos`).
     pub(crate) proyectos_changed: bool,
     /// El hilo que trama las caras del riel (`caras::Tramador`). Las pruebas no traman nada salvo que pongan el suyo.
@@ -827,6 +839,17 @@ impl App {
             proyectos: Proyectos::default(),
             proyectos_dir: (!cfg!(test)).then(config::state_dir),
             guardador: None,
+            lados: Lados::default(),
+            lados_base: lados::base(
+                std::env::var_os("XDG_DATA_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+                cfg!(debug_assertions),
+            ),
+            origenes: lados::origenes(
+                std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+                std::env::var_os("CODEX_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
             proyectos_changed: false,
             // Como `proyectos_dir`: las pruebas no arrancan un hilo por cada app; la que lo necesita pone el suyo.
             tramador: (!cfg!(test)).then(Tramador::nuevo),
@@ -1470,20 +1493,27 @@ impl App {
 
     // --- Paneles y pestañas ---
 
+    /// Abre el panel `id`. Con `lado`, recibe además las variables de sus cuentas (`lados::entorno`); un lado que no
+    /// está en la lista es el de por omisión, que no suma nada. No mira si la carpeta del lado existe: no se toca el
+    /// disco en el hilo de la interfaz, y sin ella las herramientas igual quedan apartadas de las de siempre.
     pub(crate) fn spawn(
         &mut self,
         id: PaneId,
         size: GridSize,
         cwd: Option<PathBuf>,
         command: Option<CommandSpec>,
+        lado: Option<LadoId>,
     ) -> Result<(), String> {
         let waker = self.waker().ok_or("la app todavía no puede despertar")?;
         // Sin carpeta, la shell arranca en la casa (`portable-pty`, cmdbuilder.rs:501-507).
         let proc_cwd = cwd.clone().or_else(|| self.home.clone());
-        let env = vec![(
+        let lado = lado.and_then(|l| self.lados.buscar(&l));
+        let mut env = vec![(
             STATE_ENV.to_owned(),
             config::state_dir().to_string_lossy().into_owned(),
         )];
+        env.extend(lados::entorno(&self.lados_base, lado));
+        let lado = lado.map(|l| l.id.clone());
         let pane = match &self.terminals {
             // Un panel remoto despierta a la app con el `Waker` de la sesión; si no se pudo abrir, lo dice en el
             // siguiente despertar (`Backend::failure`).
@@ -1514,8 +1544,19 @@ impl App {
         if let Some(fg) = pane.foreground() {
             self.plugins.watch_pane(id, fg);
         }
-        self.panes.insert(id, Slot::new(pane, size, proc_cwd));
+        let mut slot = Slot::new(pane, size, proc_cwd);
+        slot.lado = lado;
+        self.panes.insert(id, slot);
         Ok(())
+    }
+
+    /// El lado de las terminales de `proyecto`. Uno que no está en la lista (se quitó, o el archivo trae otra cosa) es
+    /// el de por omisión: `None`.
+    pub(crate) fn lado_de(&self, proyecto: &ProyectoId) -> Option<LadoId> {
+        self.proyectos
+            .lado(proyecto)
+            .filter(|l| self.lados.buscar(l).is_some())
+            .cloned()
     }
 
     /// El `Waker` de un panel: solo manda un `()` por el canal si no hay ya un despertar en camino. `None` hasta que
@@ -1530,8 +1571,9 @@ impl App {
         }))
     }
 
-    /// Divide el panel con foco; el nuevo nace en la misma carpeta y se queda con el foco. No divide si alguna
-    /// mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían encimando paneles.
+    /// Divide el panel con foco; el nuevo nace en la misma carpeta y en el mismo lado (`Slot::lado`), y se queda con el
+    /// foco. No divide si alguna mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían
+    /// encimando paneles.
     pub fn split(&mut self, dir: Dir) {
         let (body, min) = (self.cuerpo(), self.min_cell());
         let Some(tab) = self.tabs.get(self.active) else {
@@ -1558,7 +1600,8 @@ impl App {
                 self.grid_size(snap(r, self.metrics.scale))
             });
         let cwd = self.cwd_of(focus);
-        match self.spawn(id, size, cwd, None) {
+        let lado = self.panes.get(&focus).and_then(|s| s.lado.clone());
+        match self.spawn(id, size, cwd, None, lado) {
             Ok(()) => {
                 let tab = &mut self.tabs[self.active];
                 tab.root = root;

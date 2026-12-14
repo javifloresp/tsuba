@@ -1011,6 +1011,7 @@ pub(crate) mod tests {
             ubicados,
             Vec::new(),
             Some(lista),
+            None,
         )));
         let primeras: Vec<&ProyectoId> = app.tabs.iter().map(|t| &t.proyecto).collect();
         assert_eq!(primeras, [&a, &b, &c]);

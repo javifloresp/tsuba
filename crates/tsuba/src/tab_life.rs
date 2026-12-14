@@ -258,9 +258,10 @@ impl App {
     }
 
     /// Una pestaña de `proyecto` con las divisiones y proporciones de `arbol` y un panel en la carpeta de cada hoja (sin
-    /// carpeta, en la casa), con foco en el primero, y la elige como `open_tab`; con `name` puesto, y el proyecto se
-    /// toca en la lista con `origin`. Devuelve su lugar en `tabs`, o `None` mientras la app se conecta. Si un panel no se
-    /// puede abrir, se cierran los que ya se abrieron y no queda pestaña.
+    /// carpeta, en la casa) y en el lado del proyecto (`App::lado_de`), con foco en el primero, y la elige como
+    /// `open_tab`; con `name` puesto, y el proyecto se toca en la lista con `origin`. Devuelve su lugar en `tabs`, o
+    /// `None` mientras la app se conecta. Si un panel no se puede abrir, se cierran los que ya se abrieron y no queda
+    /// pestaña.
     pub(crate) fn abrir_arbol(
         &mut self,
         arbol: &NodoGuardado<Option<PathBuf>>,
@@ -282,13 +283,14 @@ impl App {
         let root = prune(&ids, &todos, &mut HashSet::new()).ok_or("un árbol sin paneles")?;
         let (body, scale) = (self.body(), self.metrics.scale);
         let rects = root.rects(body, self.min_cell());
+        let lado = self.lado_de(&proyecto);
         for (k, (id, cwd)) in hojas.iter().enumerate() {
             let r = rects
                 .iter()
                 .find(|(l, _)| l == id)
                 .map_or(body, |(_, r)| *r);
             let size = self.grid_size(snap(r, scale));
-            if let Err(err) = self.spawn(*id, size, cwd.clone(), None) {
+            if let Err(err) = self.spawn(*id, size, cwd.clone(), None, lado.clone()) {
                 for (abierto, _) in &hojas[..k] {
                     self.close(*abierto);
                 }
@@ -337,7 +339,7 @@ impl App {
                 args: Vec::new(),
             });
             let id = self.take_id();
-            if let Err(err) = self.spawn(id, size, None, command) {
+            if let Err(err) = self.spawn(id, size, None, command, None) {
                 eprintln!("tsuba: la medición abrió {i} de {tabs} pestañas: {err}");
                 break;
             }
@@ -1246,7 +1248,8 @@ pub(crate) mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), script],
         };
-        app.spawn(id, size, Some(a.clone()), Some(command)).unwrap();
+        app.spawn(id, size, Some(a.clone()), Some(command), None)
+            .unwrap();
         app.tabs.push(Tab::new(id, ProyectoId::Repo(a.clone())));
         app.activar(app.tabs.len() - 1);
         let en_a = ProyectoId::Repo(a);
@@ -1280,7 +1283,7 @@ pub(crate) mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), script],
         };
-        app.spawn(id, size, None, Some(command)).unwrap();
+        app.spawn(id, size, None, Some(command), None).unwrap();
         app.tabs.push(Tab::new(id, ProyectoId::Sueltas));
         app.activar(app.tabs.len() - 1);
         assert!(eventually(|| {

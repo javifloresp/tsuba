@@ -115,6 +115,8 @@ pub fn leer(state: &Path) -> Lados {
 
 /// Escribe `<state>/lados.json` como `proyectos::escribir`: un temporal propio (pid y cuenta) con permisos 0600, bajado
 /// al disco y luego renombrado, así quien lea nunca ve medio archivo. La carpeta de estado se crea si falta.
+// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+#[allow(dead_code)]
 pub fn guardar(state: &Path, lados: &Lados) -> io::Result<()> {
     static CUENTA: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(state)?;
@@ -168,6 +170,8 @@ pub fn entorno(base: &Path, lado: Option<&Lado>) -> Vec<(String, String)> {
 
 /// El id de un lado nuevo que se llama `nombre`: sus letras y números ASCII en minúsculas, y un guion por cada tramo
 /// de lo demás. Un nombre sin nada de eso (como «私») da «lado». Si ya hay uno con ese id: `-2`, `-3`…
+// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+#[allow(dead_code)]
 pub fn nuevo_id(nombre: &str, lados: &Lados) -> LadoId {
     let palabras: Vec<String> = nombre
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -299,10 +303,34 @@ pub fn preparar(
     })
 }
 
+/// Lo que se hace al conectar la app, en el hilo que lee `proyectos.json`: la lista de `<state>/lados.json` y, para
+/// cada lado, sus carpetas con lo que se comparte enlazado (`preparar`). Un lado que no se puede preparar se dice en
+/// la consola y se salta: sus terminales reciben sus variables igual. Lo que dejó de compartirse no se guarda; Ajustes
+/// lo vuelve a mirar al mostrarse. Lee y escribe el disco: nunca en el hilo de la interfaz.
+pub fn leer_y_preparar(
+    state: &Path,
+    base: &Path,
+    origen_claude: &Path,
+    origen_codex: &Path,
+) -> Lados {
+    let lados = leer(state);
+    for lado in &lados.otros {
+        if let Err(err) = preparar(base, &lado.id, origen_claude, origen_codex) {
+            eprintln!(
+                "tsuba: no se pudo preparar la carpeta del lado {:?}: {err}",
+                lado.id.0
+            );
+        }
+    }
+    lados
+}
+
 /// Vuelve a compartir `nombre`: mueve `destino/<nombre>` a `respaldos/<nombre>.<segundos unix>` (con `-2`, `-3`… si
 /// ya hay uno con ese nombre, para no pisarlo) y deja en su lugar el enlace a `origen/<nombre>`. Si no había nada,
 /// solo enlaza. `respaldos` se crea (0700) si falta. Un `nombre` que no está en `COMPARTE_CLAUDE` ni en
 /// `COMPARTE_CODEX` (como `.claude.json` o `auth.json`) es un error y no se mueve nada: las cuentas no se comparten.
+// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+#[allow(dead_code)]
 pub fn reenlazar(origen: &Path, destino: &Path, nombre: &str, respaldos: &Path) -> io::Result<()> {
     if !COMPARTE_CLAUDE.contains(&nombre) && !COMPARTE_CODEX.contains(&nombre) {
         return Err(io::Error::new(
@@ -772,5 +800,53 @@ mod tests {
         }
         assert!(std::fs::symlink_metadata(dir.join("x")).is_err());
         assert!(std::fs::symlink_metadata(&base).is_err());
+    }
+    #[test]
+    fn connecting_reads_the_sides_and_prepares_them() {
+        // Al conectar, en el hilo que lee `proyectos.json`: la lista y las carpetas de cada lado, con sus enlaces.
+        let dir = scratch("al-conectar");
+        let claude = origen(&dir, &["settings.json"]);
+        let codex = dir.join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("config.toml"), "").unwrap();
+        let base = dir.join("base");
+        let mut lados = Lados::default();
+        lados.otros.push(personal());
+        guardar(&dir, &lados).unwrap();
+        assert_eq!(leer_y_preparar(&dir, &base, &claude, &codex), lados);
+        assert_eq!(
+            std::fs::read_link(base.join("personal/claude/settings.json")).unwrap(),
+            claude.join("settings.json")
+        );
+        assert_eq!(
+            std::fs::read_link(base.join("personal/codex/config.toml")).unwrap(),
+            codex.join("config.toml")
+        );
+    }
+
+    #[test]
+    fn a_side_that_cannot_be_prepared_does_not_stop_the_others() {
+        // Un lado cuya carpeta no se puede hacer (aquí, un archivo en su lugar) se salta; el siguiente sí se prepara.
+        let dir = scratch("al-conectar-roto");
+        let claude = origen(&dir, &["settings.json"]);
+        let base = dir.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("roto"), "").unwrap();
+        let mut lados = Lados::default();
+        lados.otros.push(Lado {
+            id: LadoId("roto".into()),
+            nombre: "Roto".into(),
+            kanji: '壊',
+        });
+        lados.otros.push(personal());
+        guardar(&dir, &lados).unwrap();
+        assert_eq!(leer_y_preparar(&dir, &base, &claude, &claude), lados);
+        assert!(base.join("roto").is_file());
+        assert!(
+            std::fs::symlink_metadata(base.join("personal/claude/settings.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }

@@ -194,8 +194,6 @@ impl Proyectos {
     }
 
     /// El lado de `id`; `None` es el de por omisión.
-    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-    #[allow(dead_code)]
     pub fn lado(&self, id: &ProyectoId) -> Option<&LadoId> {
         self.buscar(id)?.lado.as_ref()
     }
@@ -854,6 +852,7 @@ mod tests {
                 Default::default(),
                 Vec::new(),
                 Some(guardada.clone()),
+                None,
             )));
             assert_eq!(app.proyectos, guardada);
             // Un cambio se escribe en su hilo, un segundo después.
@@ -906,6 +905,7 @@ mod tests {
             Default::default(),
             Vec::new(),
             Some(guardada),
+            None,
         )));
         // Los tres están: lo del disco que memoria no tenía sigue, lo de memoria se suma, y `usado` es el mayor.
         let tsuba = app
