@@ -13,6 +13,7 @@ use tsuba_plugin::{
     BlockedKind, FromPlugin, PaneRef, PlanCard, PlanDone, PlanTask, RunState, Stuck,
 };
 
+use crate::cuadrilla::{Dentro, TOPE_TARJETA, recortar_plan};
 use crate::estado::{Agent, Panes};
 use crate::lineas::{Relaunches, read_upto};
 use crate::transcripcion::{one_line, parse_time};
@@ -401,8 +402,15 @@ impl Plan {
         }
     }
 
-    /// La tarjeta, con el panel de su agente.
-    fn tarjeta(&self, agente: Option<&PaneRef>, panes: &Panes) -> PlanCard {
+    /// La tarjeta, con el panel de su agente y quién trabaja en él por dentro, menos la sesión que lo dirige: la tarjeta
+    /// es suya.
+    fn tarjeta(
+        &self,
+        agente: Option<&PaneRef>,
+        panes: &Panes,
+        relanzar: &Relaunches,
+        dentro: &Dentro,
+    ) -> PlanCard {
         let actual = self.actual();
         let finished: Vec<PlanDone> = self
             .tasks
@@ -421,7 +429,8 @@ impl Plan {
             .filter(|t| actual.is_none_or(|a| !std::ptr::eq(a, *t)))
             .map(PlanTask::from)
             .collect();
-        PlanCard {
+        let (agents, thread) = dentro.de(self, self.session.as_deref(), panes, relanzar);
+        let mut card = PlanCard {
             id: self.id.clone(),
             number: self.number.clone(),
             name: self.name.clone(),
@@ -437,7 +446,11 @@ impl Plan {
                 .estado(agente, panes)
                 .is_some_and(|(run, ..)| run == RunState::Working),
             stuck: self.stuck(agente, panes),
-        }
+            agents,
+            thread,
+        };
+        recortar_plan(&mut card, TOPE_TARJETA);
+        card
     }
 }
 
@@ -459,6 +472,7 @@ pub fn tarjetas(
     planes: &[Plan],
     panes: &Panes,
     relanzar: &Relaunches,
+    dentro: &Dentro,
 ) -> BTreeMap<PaneRef, PlanCard> {
     panes
         .refs()
@@ -477,7 +491,7 @@ pub fn tarjetas(
                 .max_by_key(|(orden, _)| *orden)?;
             Some((
                 pane.clone(),
-                plan.tarjeta(plan.agente(panes, relanzar), panes),
+                plan.tarjeta(plan.agente(panes, relanzar), panes, relanzar, dentro),
             ))
         })
         .collect()
@@ -1058,8 +1072,11 @@ mod tests {
             self.panes.apply(&msg, at);
         }
 
+        /// Sin nadie que trabaje por dentro.
         fn tarjetas(&self, planes: &[Plan]) -> BTreeMap<PaneRef, PlanCard> {
-            tarjetas(planes, &self.panes, &self.relanzar)
+            let (sesiones, tokens, metas, nombres) = Default::default();
+            let dentro = Dentro::new(&sesiones, planes, &tokens, &metas, &nombres, "es", 0);
+            tarjetas(planes, &self.panes, &self.relanzar, &dentro)
         }
 
         /// El nombre del plan de cada panel que tiene.
@@ -1111,6 +1128,7 @@ mod tests {
                 agent: Some(ORQUESTA.into()),
                 working: false,
                 stuck: None,
+                ..Default::default()
             }
         );
         assert_eq!(card.finished.len(), 7);

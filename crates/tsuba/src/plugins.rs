@@ -32,7 +32,8 @@ use iced::futures::stream::{self, BoxStream};
 use iced::{Subscription, Task};
 use serde::Deserialize;
 use tsuba_plugin::{
-    Anchor, Bad, Field, FromPlugin, MAX_LINE, PaneRef, ToPlugin, VERSION, decode, encode,
+    Anchor, Bad, Field, FromPlugin, MAX_LINE, PaneRef, PlanAgent, TaishoCard, ToPlugin, VERSION,
+    decode, encode,
 };
 use tsuba_term::{Event, Foreground};
 
@@ -1050,18 +1051,35 @@ impl App {
             FromPlugin::PlanCard { pane, card } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match card {
-                        Some(card) => _ = self.planes.insert(id, (name, *card)),
+                        Some(card) => {
+                            let antes = self.planes.get(&id).into_iter();
+                            let antes: Vec<_> = antes.flat_map(|(_, c)| &c.agents).collect();
+                            let ahora: Vec<_> = card.agents.iter().collect();
+                            let cambiaron = crate::agentes_vista::cambiaron(&antes, &ahora);
+                            self.planes.insert(id, (name, *card));
+                            self.notar_cambios(cambiaron);
+                        }
                         None => _ = self.planes.remove(&id),
                     }
+                    self.revisar_agentes();
                 }
             }
             FromPlugin::TaishoCard { pane, card } => {
                 if let Some(id) = self.our_pane(&pane) {
                     match card {
-                        Some(card) => _ = self.taishos.insert(id, (name, *card)),
+                        Some(card) => {
+                            let antes = self.taishos.get(&id).map(|(_, c)| agentes(c));
+                            let cambiaron = crate::agentes_vista::cambiaron(
+                                &antes.unwrap_or_default(),
+                                &agentes(&card),
+                            );
+                            self.taishos.insert(id, (name, *card));
+                            self.notar_cambios(cambiaron);
+                        }
                         None => _ = self.taishos.remove(&id),
                     }
                     self.revisar_relevos();
+                    self.revisar_agentes();
                 }
             }
             FromPlugin::Relaunch { pane, command } => {
@@ -1102,6 +1120,7 @@ impl App {
         self.planes.retain(|_, (by, _)| by != name);
         self.taishos.retain(|_, (by, _)| by != name);
         self.revisar_relevos();
+        self.revisar_agentes();
         if self.avisos_de.as_deref() == Some(name) {
             self.avisos.poner(Vec::new(), self.now);
             self.avisos_de = None;
@@ -1208,6 +1227,7 @@ impl App {
         self.planes.remove(&id);
         self.taishos.remove(&id);
         self.revisar_relevos();
+        self.revisar_agentes();
         self.fields.remove(&id);
         self.told.remove(&id);
         self.al_volver.remove(&id);
@@ -1321,6 +1341,11 @@ impl App {
         }
         iced::exit()
     }
+}
+
+/// Los agentes de todos los planes de un tablero.
+fn agentes(card: &TaishoCard) -> Vec<&PlanAgent> {
+    card.plans.iter().flat_map(|p| &p.agents).collect()
 }
 
 #[cfg(test)]

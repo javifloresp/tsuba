@@ -456,26 +456,42 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
     }
     // El de las preguntas y el de las respuestas, cada uno en un solo renglón para que la línea de estado quepa. Si no
     // cabe, se corta el principio de la ruta, que ya se lee en el de permisos: lo que importa es `pregunta` o
-    // `contestada`.
+    // `contestada`. Su entrada se busca por el subcomando: el de por dentro también va en esas listas.
     let (antes, despues) = (
         instalar::present(&plan.before),
         instalar::present(&plan.after),
     );
-    for (evento, nuevo) in [
-        ("PreToolUse", antes.2.is_none() && despues.2.is_some()),
-        ("PostToolUse", antes.3.is_none() && despues.3.is_some()),
+    for (evento, sub, nuevo) in [
+        (
+            "PreToolUse",
+            "pregunta",
+            antes.2.is_none() && despues.2.is_some(),
+        ),
+        (
+            "PostToolUse",
+            "contestada",
+            antes.3.is_none() && despues.3.is_some(),
+        ),
     ] {
         if !nuevo {
             continue;
         }
         let lista = format!("/hooks/{evento}");
         let van = plan.after.pointer(&lista).and_then(Value::as_array);
-        let ultimo = van.map_or(0, Vec::len).saturating_sub(1);
-        let comando = dice(&plan.after, &format!("{lista}/{ultimo}/hooks/0/command"));
+        let van = van.map_or(&[][..], Vec::as_slice);
+        let suyo =
+            |e: &Value| instalar::commands(e).any(|c| instalar::tsuba_word(c, sub).is_some());
+        let en = van.iter().position(suyo).unwrap_or(0);
+        let comando = dice(&plan.after, &format!("{lista}/{en}/hooks/0/command"));
         let comando = comando.unwrap_or_default();
-        let otros = if ultimo > 0 { " …," } else { "" };
+        let otros = if en > 0 { " …," } else { "" };
+        let luego = if en + 1 < van.len() {
+            " }, … ]"
+        } else {
+            " } ]"
+        };
         let antes = format!("\"{evento}\": [{otros} {{ … ");
-        let cabe = LETRAS - antes.chars().count() - " } ]".len();
+        let cabe = LETRAS - antes.chars().count() - luego.chars().count();
         let n = comando.chars().count();
         let comando = if n > cabe {
             let fin: String = comando.chars().skip(n + 2 - cabe).collect();
@@ -483,24 +499,40 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
         } else {
             comando
         };
-        abajo.push((format!("{antes}{comando} }} ]"), Tone::Green));
+        abajo.push((format!("{antes}{comando}{luego}"), Tone::Green));
+    }
+    // Los de por dentro, los cuatro en un renglón: el comando con su guarda no cabe, y es el mismo en todos.
+    let ya = instalar::dentro_present(&plan.before);
+    let nuevos = instalar::dentro_present(&plan.after);
+    let nuevos = nuevos.iter().filter(|e| !ya.contains(e)).count();
+    if nuevos > 0 {
+        let linea = format!("{nuevos} × {{ … \"…tsuba-agentes dentro…\", \"async\": true }}");
+        abajo.push((linea, Tone::Green));
     }
     if hay.fragil {
         abajo.push((t("cambio-fragil"), Tone::Amber));
     }
-    if !crea {
+    let linea = "/statusLine/command";
+    let (antes, despues) = (dice(&plan.before, linea), dice(&plan.after, linea));
+    // El título, y si cambia la línea de estado, su encabezado y un renglón para cada una. Si con todo lo de abajo no
+    // queda lugar para «lo demás queda igual», se va: es lo que menos dice.
+    let minimo = 1 + if antes != despues {
+        2 + usize::from(antes.is_some())
+    } else {
+        0
+    };
+    let ocupan = abajo.iter().map(|(l, _)| ocupa(l)).sum::<usize>();
+    if !crea && minimo + ocupan < RENGLONES {
         abajo.push((t("cambio-resto"), Tone::Dim));
     }
     let mut code = vec![(arriba, Tone::Dim)];
-    let linea = "/statusLine/command";
-    let (antes, despues) = (dice(&plan.before, linea), dice(&plan.after, linea));
     if antes != despues {
-        // Quedan al menos tres renglones para las dos.
-        let quedan = RENGLONES - 2 - abajo.iter().map(|(l, _)| ocupa(l)).sum::<usize>();
-        let quedan = quedan.min(PARA_LINEA);
+        // Quedan al menos dos renglones para las dos.
+        let abajo = abajo.iter().map(|(l, _)| ocupa(l)).sum::<usize>();
+        let quedan = RENGLONES.saturating_sub(2 + abajo).min(PARA_LINEA);
         code.push(("\"statusLine\" → \"command\":".into(), Tone::Ink));
         let antes = antes.map(|a| cut(format!("  {a}"), quedan / 2 * LETRAS));
-        let quedan = quedan - antes.as_deref().map_or(0, ocupa);
+        let quedan = quedan.saturating_sub(antes.as_deref().map_or(0, ocupa));
         code.extend(antes.map(|a| (format!("- {a}"), Tone::Dim)));
         let despues = format!("  {}", despues.unwrap_or_default());
         code.push((cut(despues, quedan * LETRAS), Tone::Green));
@@ -771,11 +803,15 @@ mod tests {
                 ),
                 (r#"    "timeout": 600 } ]"#, &Tone::Green),
                 (
-                    r#""PreToolUse": [ { … "…tsuba-agentes pregunta" } ]"#,
+                    r#""PreToolUse": [ { … "…ba-agentes pregunta" }, … ]"#,
                     &Tone::Green
                 ),
                 (
-                    r#""PostToolUse": [ { … "…ba-agentes contestada" } ]"#,
+                    r#""PostToolUse": [ { … "…agentes contestada" }, … ]"#,
+                    &Tone::Green
+                ),
+                (
+                    r#"4 × { … "…tsuba-agentes dentro…", "async": true }"#,
                     &Tone::Green
                 ),
                 ("// lo demás queda igual, byte por byte", &Tone::Dim),
@@ -906,6 +942,96 @@ mod tests {
         assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[QUITAR][..]));
         assert_eq!(casa.texto().matches("tsuba-agentes pregunta").count(), 1);
         assert_eq!(casa.texto().matches("tsuba-agentes pide").count(), 1);
+    }
+
+    /// Lo que deja «Instalar» con `ruta`, sin los hooks de por dentro: como lo dejaba un Tsuba de antes.
+    fn sin_dentro(casa: &Casa, ruta: &Path) -> String {
+        let mut todo: Value =
+            serde_json::from_str(&plan_install(Some(&casa.texto()), ruta).unwrap().text).unwrap();
+        let hooks = todo["hooks"].as_object_mut().unwrap();
+        for lista in hooks.values_mut() {
+            let lista = lista.as_array_mut().unwrap();
+            lista.retain(|e| !e.to_string().contains(" dentro;"));
+        }
+        hooks.retain(|_, lista| lista.as_array().is_some_and(|l| !l.is_empty()));
+        todo.to_string()
+    }
+
+    /// Los renglones de la caja que hablan de los hooks de por dentro.
+    fn de_dentro(d: &Dossier) -> Vec<(&str, &Tone)> {
+        let c = codigo(d).into_iter();
+        c.filter(|(l, _)| l.contains("dentro")).collect()
+    }
+
+    #[test]
+    fn an_old_install_offers_the_inside_hooks() {
+        let mut casa = casa("sin-dentro", Some(AJENO));
+        let fija = casa.programa(".local/bin", "nuevo", 1);
+        let viejo = sin_dentro(&casa, &fija);
+        assert!(viejo.contains(" linea") && viejo.contains(" pide") && viejo.contains(" pregunta"));
+        assert!(matches!(
+            estado(Some(&viejo), &fija),
+            EstadoHook::SinInstalar { hook: true, .. }
+        ));
+        fs::write(&casa.p.settings, &viejo).unwrap();
+        // Los permisos ya los contesta; el cambio trae solo los de por dentro.
+        let d = casa.muestra();
+        assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[INSTALAR][..]));
+        assert_eq!(de_dentro(&d).len(), 1, "{:?}", d.code);
+        let dice = |que: &str| d.code.iter().any(|(l, _)| l.contains(que));
+        for no in ["statusLine", "PermissionRequest", "pregunta", "contestada"] {
+            assert!(!dice(no), "{no}: {:?}", d.code);
+        }
+        // «Instalar» los pone, uno por evento.
+        let d = casa.clic(INSTALAR);
+        assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[QUITAR][..]));
+        assert_eq!(casa.texto().matches(" dentro;").count(), 4);
+        assert_eq!(casa.texto().matches("tsuba-agentes pregunta").count(), 1);
+        assert!(matches!(
+            estado(Some(&casa.texto()), &fija),
+            EstadoHook::Instalado
+        ));
+    }
+
+    #[test]
+    fn the_preview_says_the_inside_hooks() {
+        let mut casa = casa("vista-dentro", Some(AJENO));
+        casa.programa(".local/bin", "nuevo", 1);
+        let d = casa.muestra();
+        // Los cuatro en un solo renglón verde, que dice que van en segundo plano.
+        let [(linea, tono)] = de_dentro(&d)[..] else {
+            panic!("{:?}", d.code);
+        };
+        assert_eq!(tono, &Tone::Green);
+        assert!(
+            linea.contains("4 ×") && linea.contains("\"async\": true"),
+            "{linea}"
+        );
+        assert!(ocupa(linea) == 1, "{linea}");
+        // El de las preguntas y el de las respuestas siguen diciendo el suyo, aunque el de por dentro vaya después en
+        // la misma lista.
+        let de = |evento: &str| {
+            let mut c = codigo(&d).into_iter();
+            c.find(|(l, _)| l.starts_with(&format!("\"{evento}\"")))
+                .unwrap()
+                .0
+        };
+        assert!(de("PreToolUse").contains("pregunta"), "{:?}", d.code);
+        assert!(de("PostToolUse").contains("contestada"), "{:?}", d.code);
+        // Con solo uno de los cuatro, el renglón dice uno.
+        let fija = casa.dir.join(".local/bin/tsuba-agentes");
+        let mut casi: Value =
+            serde_json::from_str(&plan_install(Some(&casa.texto()), &fija).unwrap().text).unwrap();
+        casi["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SubagentStop");
+        fs::write(&casa.p.settings, casi.to_string()).unwrap();
+        let d = casa.muestra();
+        let [(linea, _)] = de_dentro(&d)[..] else {
+            panic!("{:?}", d.code);
+        };
+        assert!(linea.starts_with("1 ×"), "{linea}");
     }
 
     #[test]

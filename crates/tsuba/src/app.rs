@@ -409,6 +409,22 @@ pub enum Message {
     VistaDePlan(String, Vista),
     /// Un clic en «Faltan» de la tarjeta de ese plan: abre o cierra la lista.
     FaltanDePlan(String),
+    /// Un clic en «Agentes» de la tarjeta de ese plan: abre o cierra sus agentes y su hilo.
+    AgentesDePlan(String),
+    /// Un clic en un plan del tablero que tiene agentes o hilo, con la llave del tablero (`taisho_vista::llave`) y el id
+    /// del plan: abre su bloque y cierra el que estuviera abierto en ese tablero; si era ese, lo cierra.
+    AbrirPlanDelTablero(String, String),
+    /// Un clic en «N mensajes» del hilo de ese plan: abre o cierra los de antes (`agentes_vista.rs`).
+    AbrirHilo(String),
+    /// Un clic en un mensaje del hilo, por su id: lo muestra entero o lo vuelve a cerrar.
+    AbrirMensaje(String),
+    /// Un clic en un subagente de ese plan, por su id: abre o cierra su detalle.
+    VerSubagente(String, String),
+    /// El mouse entró (`true`) o salió de un renglón del tablero o de un bloque de agentes (un plan, un agente, un
+    /// mensaje o «N mensajes»), por su llave (`agentes_vista::llave`): se enciende o se apaga.
+    EncimaDeRenglon(String, bool),
+    /// Se apretó uno de esos renglones, por su llave: su fondo se enciende más hasta que se suelte el botón.
+    ApretarRenglon(String),
     /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
     RelevoElegir(String, String),
     /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
@@ -755,6 +771,19 @@ pub struct App {
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
     /// Los planes con la lista de lo que falta abierta, por su id, mientras la app siga abierta.
     pub(crate) faltan_abiertas: HashSet<String>,
+    /// Los planes con sus agentes abiertos en la tarjeta, por su id (`plan_vista.rs`).
+    pub(crate) agentes_abiertos: HashSet<String>,
+    /// El plan con sus agentes abiertos en cada tablero, por la llave del tablero (`taisho_vista::llave`): uno por
+    /// tablero.
+    pub(crate) plan_abierto: HashMap<String, String>,
+    /// Los planes con el hilo abierto entero, por su id (`agentes_vista.rs`).
+    pub(crate) hilos_abiertos: HashSet<String>,
+    /// Los mensajes del hilo que se leen enteros, por su id.
+    pub(crate) mensajes_abiertos: HashSet<String>,
+    /// El subagente con su detalle abierto, con el id de su plan: uno a la vez.
+    pub(crate) sub_abierto: Option<(String, String)>,
+    /// Lo que se mueve de los agentes y de su hilo (`agentes_vista.rs`).
+    pub(crate) agentes_mov: crate::agentes_vista::AgentesMov,
     /// A quién se eligió en la lista del relevo de cada tablero, por su id. Sin nadie, un agente nuevo.
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
@@ -982,6 +1011,12 @@ impl App {
             kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
+            agentes_abiertos: HashSet::new(),
+            plan_abierto: HashMap::new(),
+            hilos_abiertos: HashSet::new(),
+            mensajes_abiertos: HashSet::new(),
+            sub_abierto: None,
+            agentes_mov: crate::agentes_vista::AgentesMov::default(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
             asomado: None,
@@ -1378,6 +1413,21 @@ impl App {
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
             Message::FaltanDePlan(id) => self.alternar_faltan(id),
+            Message::AgentesDePlan(id) => self.alternar_agentes(id),
+            Message::AbrirPlanDelTablero(tablero, plan) => {
+                self.abrir_plan_del_tablero(tablero, plan)
+            }
+            Message::AbrirHilo(plan) => self.abrir_hilo(plan),
+            Message::AbrirMensaje(id) => self.abrir_mensaje(id),
+            Message::VerSubagente(plan, agente) => self.ver_subagente(plan, agente),
+            Message::EncimaDeRenglon(llave, si) => {
+                let (now, reducir) = (self.now, self.reducir);
+                self.agentes_mov.encima(llave, si, now, reducir);
+            }
+            Message::ApretarRenglon(llave) => {
+                let (now, reducir) = (self.now, self.reducir);
+                self.agentes_mov.apretar(llave, now, reducir);
+            }
             Message::RelevoElegir(id, opcion) => self.elegir_relevo(id, opcion),
             Message::PasarElMando(id) => self.pasar_el_mando(&id),
             Message::FijarProyecto(id) => return self.fijar_proyecto(id),

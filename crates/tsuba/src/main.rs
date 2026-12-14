@@ -3,6 +3,7 @@
 mod acomodo;
 mod agente_dibujo;
 mod agente_vista;
+mod agentes_vista;
 mod ajustes;
 mod app;
 mod atlas;

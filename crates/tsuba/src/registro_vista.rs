@@ -1652,7 +1652,7 @@ impl<'a> Tecla<'a> {
 }
 
 /// De `a` a `b` en `t`, canal por canal.
-fn mezcla(a: Color, b: Color, t: f32) -> Color {
+pub(crate) fn mezcla(a: Color, b: Color, t: f32) -> Color {
     let m = |x: f32, y: f32| x + (y - x) * t;
     Color {
         r: m(a.r, b.r),

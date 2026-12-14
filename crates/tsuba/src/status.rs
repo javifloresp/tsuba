@@ -21,13 +21,14 @@ use iced::{
 use tsuba_plugin::{BlockedKind, Field, PlanCard, RunState, TaishoCard};
 
 use crate::agente_dibujo::{self, dibujo};
+use crate::agentes_vista;
 use crate::app::Message;
 use crate::chrome::{Chrome, PANEL_GAP, RAIL};
 use crate::header::{MIN_CELLS, cells, cortar, state_color, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
-use crate::plan_vista::{self, NODO, Vista, hechas, listo, punto};
+use crate::plan_vista::{self, NODO, Vista, anillo, hechas, listo, punto};
 use crate::rail::{Glyph, boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
@@ -512,7 +513,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     let tablero = pie
         .taisho
         .as_ref()
-        .map(|(card, ultima)| Pastilla::del_tablero(card, ultima, pie.lang));
+        .map(|(card, ultima)| Pastilla::del_tablero(card, ultima, pie.hora, pie.lang));
     let pastilla = tablero
         .or_else(|| pie.plan.map(|card| Pastilla::del_plan(card, pie.lang)))
         .map(Pieza::Pastilla)
@@ -747,6 +748,8 @@ struct Pastilla {
     tono: Color,
     /// Algo espera a la persona o queda poco contexto: toda en ámbar.
     ambar: bool,
+    /// Un agente se quedó quieto y nada espera: su punto es un anillo ámbar y lo demás sigue igual.
+    anillo: bool,
 }
 
 impl Pastilla {
@@ -764,27 +767,55 @@ impl Pastilla {
             lado: PLAN_PUNTO,
             tono,
             ambar: card.stuck.is_some(),
+            anillo: false,
         }
     }
 
-    /// La del tablero `card`, con su última línea: cuántos planes y cómo van o, si le queda poco contexto, cuánto. En
-    /// ámbar, por eso o porque algo espera a la persona, también su respuesta a quién pasarle el mando.
-    fn del_tablero(card: &TaishoCard, ultima: &str, lang: &str) -> Pastilla {
+    /// La del tablero `card`, con su última línea, a la hora `hora`. Si le queda poco contexto, cuánto; si no, si nada
+    /// espera a la persona y algún agente de sus planes está quieto, cuántos, con el anillo; si no, cuántos planes, cómo
+    /// van y cuántos agentes no han terminado, si hay. En ámbar, por el contexto o porque algo espera a la persona,
+    /// también su respuesta a quién pasarle el mando.
+    fn del_tablero(card: &TaishoCard, ultima: &str, hora: SystemTime, lang: &str) -> Pastilla {
+        let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let poco = card.ctx.filter(|ctx| poco(*ctx));
         let espera = card.stuck.is_some()
             || oferta(card).is_some()
             || card.plans.iter().any(|p| p.stuck.is_some());
+        let ambar = poco.is_some() || espera;
+        let agentes = card.plans.iter().map(|p| p.agents.as_slice());
+        let activos: usize = agentes.clone().map(agentes_vista::activos).sum();
+        let quietos: usize = agentes.map(|a| agentes_vista::quietos(a, ahora)).sum();
+        let anillo = !ambar && quietos > 0;
+        let dice = match poco {
+            Some(ctx) => queda(ctx, lang),
+            None if anillo => {
+                let cuantos = match quietos {
+                    1 => t(lang, "un-quieto").to_owned(),
+                    n => t(lang, "n-quietos").replace("{n}", &n.to_string()),
+                };
+                format!("{cuantos} · {}", van(card))
+            }
+            None => {
+                let planes = format!("{} · {}", cuantos(card, lang), van(card));
+                match activos {
+                    0 => planes,
+                    1 => format!("{planes} · {}", t(lang, "un-agente")),
+                    n => format!(
+                        "{planes} · {}",
+                        t(lang, "n-agentes").replace("{n}", &n.to_string())
+                    ),
+                }
+            }
+        };
         Pastilla {
             id: llave(card),
             kanji: taisho_vista::KANJI,
-            dice: poco.map_or_else(
-                || format!("{} · {}", cuantos(card, lang), van(card)),
-                |ctx| queda(ctx, lang),
-            ),
+            dice,
             asoma: ultima.to_owned(),
             lado: NODO,
             tono: look::oxido(),
-            ambar: poco.is_some() || espera,
+            ambar,
+            anillo,
         }
     }
 
@@ -796,8 +827,13 @@ impl Pastilla {
         } else {
             (self.tono, look::tinta(), look::linea_fuerte())
         };
+        let marca = if self.anillo {
+            anillo(self.lado, look::ambar())
+        } else {
+            punto(self.lado, tono)
+        };
         let dentro = row![
-            punto(self.lado, tono),
+            marca,
             text(self.kanji.to_string())
                 .font(GHOST_FONT)
                 .size(PLAN_KANJI)
@@ -922,7 +958,7 @@ mod tests {
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell};
     use iced::{Point, Size, Vector};
-    use tsuba_plugin::{FromPlugin, Tone};
+    use tsuba_plugin::{FromPlugin, PlanAgent, QUIETO, Tone};
 
     use super::*;
     use crate::app::App;
@@ -1195,7 +1231,7 @@ mod tests {
         assert_eq!(asoma_del_plan(&plan), "GitHub, nativo");
         // La de un tablero dice su última línea, entera.
         let ultima = "Corte de caja te espera hace 6 min.";
-        let pastilla = Pastilla::del_tablero(&al_mando(), ultima, "es");
+        let pastilla = Pastilla::del_tablero(&al_mando(), ultima, a_las(HORA), "es");
         assert_eq!(pastilla.asoma, ultima);
     }
 
@@ -1352,8 +1388,9 @@ mod tests {
         }
     }
 
-    /// Lo que dice la pastilla del tablero `card`, y los colores de su punto, su letra y su borde.
-    fn pastilla_de(card: &TaishoCard) -> (String, [[u8; 3]; 3]) {
+    /// Lo que dice la pastilla del tablero `card`, y los colores del centro de su punto, su letra, su borde y la orilla
+    /// de su punto.
+    fn pastilla_de(card: &TaishoCard) -> (String, [[u8; 3]; 4]) {
         space_mono();
         let fields = claude(trabaja());
         let textos = en_barra(1200.0, con_tablero(&fields, card));
@@ -1366,8 +1403,99 @@ mod tests {
             .map(|dx| px(&pixels, ancho, punto - 3.5 - 9.0 + dx as f32, r.center_y()))
             .max_by_key(|p| p[0])
             .expect("hay tres");
+        // El px más ámbar de la orilla izquierda del punto.
+        let orilla = [3.0, 2.5, 2.0]
+            .map(|dx| px(&pixels, ancho, punto - dx, r.center_y()))
+            .into_iter()
+            .max_by_key(|p| p[0])
+            .expect("hay tres");
         let punto = px(&pixels, ancho, punto, r.center_y());
-        (texto, [punto, mas_claro(&pixels, ancho, r), borde])
+        (texto, [punto, mas_claro(&pixels, ancho, r), borde, orilla])
+    }
+
+    /// Un agente del tablero: lleva `quieto` segundos sin actividad nueva a la hora de las pruebas y, si `terminado`,
+    /// ya terminó.
+    fn agente(quieto: u64, terminado: bool) -> PlanAgent {
+        PlanAgent {
+            id: format!("a{quieto}"),
+            role: "construye".into(),
+            started: HORA - 3600,
+            last: HORA - quieto,
+            finished: terminado.then_some(HORA - quieto),
+            ..PlanAgent::default()
+        }
+    }
+
+    #[test]
+    fn the_pill_counts_agents() {
+        let mut card = al_mando();
+        card.plans[1].stuck = None;
+        // Sin agentes, como hoy.
+        assert_eq!(pastilla_de(&card).0, "3 planes · 17/23");
+        // El que terminó no cuenta, aunque lleve rato sin hacer nada.
+        card.plans[0].agents = vec![agente(30, false), agente(3600, true)];
+        let (texto, [punto, letra, borde, _]) = pastilla_de(&card);
+        assert_eq!(texto, "3 planes · 17/23 · 1 agente");
+        assert!(es_de(punto, look::oxido()), "{punto:?}");
+        assert!(es_de(letra, look::tinta()), "{letra:?}");
+        assert!(borde[0] <= 2 * borde[2], "{borde:?}");
+        // Los de todos los planes, también el que ya está listo.
+        card.plans[1].agents = vec![agente(60, false)];
+        card.plans[2].agents = vec![agente(QUIETO - 1, false)];
+        assert_eq!(pastilla_de(&card).0, "3 planes · 17/23 · 3 agentes");
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "en");
+        assert_eq!(pastilla.dice, "3 plans · 17/23 · 3 agents");
+        card.plans[1].agents.clear();
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "en");
+        assert_eq!(pastilla.dice, "3 plans · 17/23 · 2 agents");
+        card.plans[2].agents.clear();
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "en");
+        assert_eq!(pastilla.dice, "3 plans · 17/23 · 1 agent");
+    }
+
+    #[test]
+    fn a_quiet_agent_changes_the_pill() {
+        let mut card = al_mando();
+        card.plans[1].stuck = None;
+        card.plans[0].agents = vec![agente(30, false), agente(QUIETO, false)];
+        card.plans[1].agents = vec![agente(3600, true)];
+        let (texto, [centro, letra, borde, orilla]) = pastilla_de(&card);
+        assert_eq!(texto, "1 quieto · 17/23");
+        // Su punto es un anillo ámbar: la orilla en ámbar y el centro no.
+        assert!(!es_de(centro, look::ambar()), "{centro:?}");
+        assert!(es_de(orilla, look::ambar()), "{orilla:?}");
+        // La letra sigue en tinta y el borde no se vuelve ámbar.
+        assert!(es_de(letra, look::tinta()), "{letra:?}");
+        assert!(borde[0] <= 2 * borde[2], "{borde:?}");
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "es");
+        assert!(pastilla.anillo && !pastilla.ambar, "{pastilla:?}");
+        // Los de todos los planes.
+        card.plans[2].agents = vec![agente(20 * 60, false)];
+        assert_eq!(pastilla_de(&card).0, "2 quietos · 17/23");
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "en");
+        assert_eq!(pastilla.dice, "2 idle · 17/23");
+        card.plans[2].agents.clear();
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "en");
+        assert_eq!(pastilla.dice, "1 idle · 17/23");
+        // Sin quietos, sin anillo.
+        card.plans[0].agents.pop();
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "es");
+        assert!(!pastilla.anillo, "{pastilla:?}");
+    }
+
+    #[test]
+    fn waiting_wins_over_quieto_in_the_pill() {
+        // «Corte de caja» espera un permiso y otro plan tiene un quieto.
+        let mut card = al_mando();
+        card.plans[0].agents = vec![agente(30, false), agente(QUIETO + 60, false)];
+        card.plans[1].agents = vec![agente(10, false)];
+        let (texto, [punto, letra, borde, _]) = pastilla_de(&card);
+        assert_eq!(texto, "3 planes · 17/23 · 3 agentes");
+        assert!(es_de(punto, look::ambar()), "{punto:?}");
+        assert!(es_de(letra, look::ambar()), "{letra:?}");
+        assert!(borde[0] > 2 * borde[2], "{borde:?}");
+        let pastilla = Pastilla::del_tablero(&card, "", a_las(HORA), "es");
+        assert!(pastilla.ambar && !pastilla.anillo, "{pastilla:?}");
     }
 
     #[test]
@@ -1383,7 +1511,7 @@ mod tests {
             (Some(0.86), true, "queda 14 %"),
         ] {
             card.ctx = ctx;
-            let (texto, [punto, letra, borde]) = pastilla_de(&card);
+            let (texto, [punto, letra, borde, _]) = pastilla_de(&card);
             assert_eq!(texto, dice);
             let (tono, tinta) = if en_ambar {
                 (look::ambar(), look::ambar())
@@ -1394,7 +1522,13 @@ mod tests {
             assert!(es_de(letra, tinta), "{ctx:?}: {letra:?}");
             assert_eq!(borde[0] > 2 * borde[2], en_ambar, "{ctx:?}: {borde:?}");
         }
+        // También con agentes, y con uno quieto: el contexto va primero.
+        card.plans[0].agents = vec![agente(30, false), agente(QUIETO, false)];
+        let (texto, [punto, ..]) = pastilla_de(&card);
+        assert_eq!(texto, "queda 14 %");
+        assert!(es_de(punto, look::ambar()), "{punto:?}");
         (card.ctx, card.plans) = (Some(0.42), card.plans[..1].to_vec());
+        card.plans[0].agents.clear();
         assert_eq!(pastilla_de(&card).0, "1 plan · 3/6");
     }
 
@@ -1415,7 +1549,7 @@ mod tests {
         assert_eq!(texto, "3 planes · 17/23");
         assert!(es_de(punto, look::oxido()), "{punto:?}");
         for card in [al_mando(), el, ofrece] {
-            let (texto, [punto, letra, borde]) = pastilla_de(&card);
+            let (texto, [punto, letra, borde, _]) = pastilla_de(&card);
             assert_eq!(texto, "3 planes · 17/23");
             assert!(es_de(punto, look::ambar()), "{punto:?}");
             assert!(es_de(letra, look::ambar()), "{letra:?}");

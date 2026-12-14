@@ -61,7 +61,8 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide`, `avance`, `taisho` y `pagina` la usan si es una ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `pregunta`, `contestada`, `dentro`, `avance`, `taisho` y `pagina` la usan si es una
+  ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
@@ -598,12 +599,25 @@ se cerró, y se borra cuando el panel se cierra o el plugin se apaga o se reinic
   también va aquí;
 - `agent`: el panel del agente que lo corre, a donde va el clic en la tarea, o `null`, y `working`, si trabaja;
 - `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
-  o `note`, con lo que dice la tarea detenida.
+  o `note`, con lo que dice la tarea detenida;
+- `agents`: los agentes que lo trabajan por dentro. Cada uno con `id`, el `agent_id` del subagente o la sesión; `kind`,
+  `subagent` (se lanzó con `Agent`: lo lanza el taisho o, en un plan sin mando, la sesión del plan) o `session` (una
+  sesión de Claude que corre el plan);
+  `role`, su papel («construye», «revisa», «sesión»); `task`, la tarea que trabaja, o `null`; `doing`, lo que hace ahora
+  en una línea («corre cargo test --workspace», «terminó: aprobado»); `stalled`, lo que dice si queda quieto con una
+  herramienta abierta («espera cargo test»); `started` y `last`, cuándo empezó y su última actividad; `finished`, cuándo
+  terminó, o `null`; `tokens`, los que lleva, o `null`; `pane`, solo en las sesiones, el panel a donde va su clic, o
+  `null`; y `brief` y `report`, el encargo y el informe de un subagente, hasta 1 KB cada uno. Uno sin `finished` que pasa
+  `QUIETO` (300 s) sin actividad nueva está quieto: lo cuenta la app con su reloj;
+- `thread`: el hilo, lo que se encarga a los agentes y lo que contestan, del más viejo al más nuevo. Cada mensaje con
+  `id`, estable (`"<sesión>:<n>"`); `at`, cuándo; `way`, `to_agent` (`→ construye`) o `from_agent` (`← construye`);
+  `who`, el papel del agente; y `text`, hasta `MAX_MSG` (4096) bytes, cortado con «…».
 
-Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working` y `stuck`.
+Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working`, `stuck`, `agents` y `thread`;
+de un agente, todo menos `id`, `role`, `started` y `last` (`kind` es `subagent`), y de un mensaje, `way` (`to_agent`).
 
 ```json
-{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
+{"t":"plan_card","pane":"4127-3","card":{"id":"tsuba:2026-12-11-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380},"agents":[{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"construye","task":8,"doing":"corre cargo test --workspace","stalled":"espera cargo test","started":1797001200,"last":1797001350,"finished":null,"tokens":150000,"pane":null,"brief":"plan: 2026-12-11-github · tarea: 8\nLa ventana de ajustes…","report":""}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797001200,"way":"to_agent","who":"construye","text":"plan: 2026-12-11-github · tarea: 8\nLa ventana de ajustes…"}]}}
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
@@ -614,23 +628,26 @@ como en `plan_card`. La `card` lleva:
 - `started`, cuándo empezó, y `taken`, cuándo lo tomó quien manda si lo recibió de otro, o `null`;
 - `ctx`: el contexto que ha usado quien manda, de 0 a 1, o `null` si todavía no se sabe;
 - `stuck`: qué espera quien manda, como en `plan_card`, o `null`;
-- `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
+- `plans`: sus planes, en el orden del mando. Cada uno con `id`, estable mientras sea el mismo plan (el `id` de su
+  `plan_card`, si la tiene); `name`; `done` y `total`, cuántas tareas están hechas y cuántas
   tiene (`total` en 0: de ese plan no hay avisos); `current`, la que corre, como en `plan_card`, o `null`; `stage`, qué le hacen
   (`building`, `reviewing` o `fixing`), o `null` si está detenida; `next`, el nombre de la primera que falta, o `null`;
   `last`, la última que terminó, como en `finished` de `plan_card`, o `null`; `updated`, cuándo cambió o, si ya
   acabó, cuándo terminó;
-  `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
-  quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
+  `agent`, el panel de su agente, a donde va el clic, o `null`; `stuck`, como en `plan_card`; y `agents` y `thread`,
+  sus agentes por dentro y su hilo, como en `plan_card`. Lo que espera quien manda va solo en el `stuck` de la `card`,
+  no en los planes que corre él mismo;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
   orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
   espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
   mando, vacío si es un agente nuevo, o `null` si no hay o si ya pasaron 10 minutos sin que lo tome. Que lo tome un agente
   nuevo siempre se puede, y no viene en `choices`.
 
-Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `agent`, `busy`, `chosen` y los dos `stuck`.
+Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `agent`, `busy`, `chosen`, los dos `stuck`
+y, de un plan, `id`, `agents` y `thread`, como en `plan_card`.
 
 ```json
-{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"id":"tsuba:2026-12-12-corte/Corte de caja","name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100},"agents":[{"id":"00000000-0000-4000-8000-000000000003","kind":"session","role":"sesión","task":4,"doing":"escribe src/caja/corte.rs","stalled":"","started":1797111000,"last":1797112000,"finished":null,"tokens":210000,"pane":"4127-5","brief":"","report":""},{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"revisa","task":3,"doing":"terminó: aprobado","stalled":"","started":1797110000,"last":1797110900,"finished":1797110900,"tokens":90000,"pane":null,"brief":"plan: 2026-12-12-corte · tarea: 3\nRevisa la pantalla…","report":"Aprobado: sin hallazgos."}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797110000,"way":"to_agent","who":"revisa","text":"plan: 2026-12-12-corte · tarea: 3\nRevisa la pantalla…"},{"id":"00000000-0000-4000-8000-000000000001:2","at":1797110900,"way":"from_agent","who":"revisa","text":"Aprobado: sin hallazgos."}]},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 
@@ -828,6 +845,58 @@ FIN
   plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
   que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
   dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
+
+**Lo que hacen los agentes, por dentro.** `tsuba-agentes dentro` es un hook de Claude Code: guarda qué hace cada
+sesión y cada uno de sus subagentes, lo que les encarga y lo que le contestan. El plugin lo vuelve los `agents` y el
+`thread` de `plan_card` y `taisho_card`. Lo pone `tsuba-agentes instalar` al final de `PreToolUse`, `PostToolUse`,
+`SubagentStart` y `SubagentStop`, sin matcher, en segundo plano (`"async": true`, `"timeout": 10`: no detiene a Claude
+Code) y con una guarda, para que fuera de un panel de Tsuba no arranque el binario:
+
+```sh
+if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi
+```
+
+- **Salida:** siempre 0, sin escribir nada y callando sus pánicos. Sin `TSUBA_PANE`, o vacía, tampoco guarda nada.
+- **Ruta:** `<carpeta de estado>/agentes/dentro/<session_id>.json`, uno por sesión, con la carpeta de estado de arriba.
+  El archivo es 0600 y la carpeta 0700. Los hooks llegan a la vez, cada uno en su proceso: con la carpeta bloqueada van
+  uno tras otro, y cada uno escribe el archivo entero o nada (un temporal y `rename`).
+- **Qué guarda:** de la sesión, su panel, su carpeta, su transcript y cuánto medía al verla (los tokens se cuentan desde
+  ahí), cuándo empezó y su última actividad. De ella y de cada subagente, lo que hace ahora: un verbo (`corre`, `lee`,
+  `escribe`, `busca`, `encarga`, `manda`, `entrega` o `usa`), el `tool_use_id` de esa herramienta y su argumento en una
+  línea de hasta 120 caracteres. El argumento es, según la herramienta: de `Bash`, el primer renglón del comando, tal
+  como viene; una ruta (relativa a su carpeta si está dentro); el patrón de `Grep` o `Glob`; la consulta de `WebSearch`;
+  de `WebFetch`, solo el host; la descripción de `Agent`; el destino de `SendMessage`; el nombre del skill; y de las
+  demás, el nombre de la herramienta (de una MCP, sin su servidor). De cada subagente, además, su tipo, su nombre y su
+  descripción, de hasta 120 bytes; su etiqueta; su carpeta; sus horas; su transcript; el `tool_use_id` de su `Agent` y
+  si corre en segundo plano; y su encargo y su informe, de hasta 1 KB cada uno. Aparte del hilo, los `encargos`: de
+  cada `Agent` que lanza la sesión, su `tool_use_id`, su tipo, su nombre y su descripción (hasta 120 bytes) y su
+  `prompt` (hasta `MAX_MSG`). El hilo: los encargos (`Agent.prompt`), los mensajes (`SendMessage.message`) y los
+  informes (`SubagentHandback.message`, el `last_assistant_message` del `SubagentStop` o el resultado de `Agent`), cada
+  uno de hasta `MAX_MSG` (4096) bytes, con quién lo manda y a quién (hasta 120 bytes). Y los `tool_use_id` de las
+  herramientas que ya terminaron. Los topes incluyen el «…» del corte.
+- **Qué no guarda:** nada más de las herramientas. Ni lo que se escribe (`content`, `new_string`, `old_string`…), ni sus
+  respuestas (de la de `Agent`, solo el informe, el subagente y si quedó en segundo plano), ni los renglones de un
+  comando después del primero, ni el usuario, la contraseña, el puerto, la ruta o la consulta de una dirección, ni los
+  argumentos de un skill o de una herramienta MCP. Tampoco caracteres de control, salvo los saltos de línea y los
+  tabuladores.
+- **Topes:** hasta 40 mensajes en el hilo, los últimos; 48 subagentes, y al pasar se van primero los terminados más
+  viejos; 16 encargos; 128 `tool_use_id` de herramientas que terminaron. Una sesión que pasaría de 1 MiB no se escribe:
+  se queda la de antes. Del stdin se leen hasta 16 MiB, y un evento más grande se descarta.
+- **Al instante:** después de intentar guardar, el hook se conecta a `agentes/avance.sock`, como `avance`, y el plugin
+  relee. Si nadie contesta en 200 ms, sigue.
+- **Cuánto se ve:** el plugin lee las sesiones que cambiaron en las últimas 24 h. Al empezar a leer borra las que llevan
+  más de 7 días sin cambios, también los temporales que dejó un hook que murió a media escritura.
+- **A qué plan va cada agente:** una sesión, a los planes que dirige (su `session` en `avance`). Un subagente, al plan
+  de su etiqueta: la línea `plan: <id> · tarea: <n>` de su encargo, con el id de `tsuba-agentes avance --plan` y su
+  tarea. El skill `skills/tsuba-taisho` la pide en el primer renglón; se lee en cualquiera. Es solo etiqueta: lo que
+  hace sale de los hooks. Si el archivo lleva varios planes, va al único que tiene la tarea `<n>`; una etiqueta que no
+  da con un plan no lo pone en ninguno. Sin etiqueta, va al único plan vivo (le falta algo y cambió en las últimas
+  24 h) que dirige su sesión, y si dirige varios, a ninguno: no se adivina.
+
+  ```text
+  plan: 2026-12-12-corte · tarea: 4
+  Cuenta el efectivo al cerrar la caja…
+  ```
 
 **Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
 `skills/tsuba-pagina` le dice cuándo usarlo. No da clics ni escribe en la página.

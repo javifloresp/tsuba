@@ -402,6 +402,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("sesion", "sesión", "sign-in"),
     ("faltan", "Faltan", "Left"),
     ("hechas", "Hechas", "Done"),
+    ("agentes-rotulo", "Agentes", "Agents"),
     ("y-mas", "y {n} más", "and {n} more"),
     (
         "solo-la-actual",
@@ -471,6 +472,35 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("n-libre", "{n} % libre", "{n}% free"),
     ("trabajando", "trabajando", "working"),
     ("pasar-el-mando", "Pasar el mando", "Hand over command"),
+    // Los agentes de un plan y su hilo (`agentes_vista.rs`). `{t}` es cuánto, como «6 min»; `{n}`, tokens como «210 k».
+    ("el-hilo", "El hilo", "The thread"),
+    ("n-mensajes", "{n} mensajes", "{n} messages"),
+    ("n-tok", "{n} tok", "{n} tok"),
+    ("t-quieto", "{t} quieto", "{t} idle"),
+    // El plan con un agente quieto, y lo que dice la última línea del tablero. `{agente}` es su papel.
+    ("quieto", "quieto", "idle"),
+    (
+        "quieto-uno",
+        "{plan}: {agente} lleva {t} quieto.",
+        "{plan}: {agente} has been idle for {t}.",
+    ),
+    (
+        "quietos",
+        "{n} agentes llevan rato quietos.",
+        "{n} agents have been idle for a while.",
+    ),
+    // La pastilla del tablero (`status.rs`): cuántos agentes trabajan y cuántos están quietos.
+    ("un-agente", "1 agente", "1 agent"),
+    ("n-agentes", "{n} agentes", "{n} agents"),
+    ("un-quieto", "1 quieto", "1 idle"),
+    ("n-quietos", "{n} quietos", "{n} idle"),
+    ("encargo", "Encargo", "Brief"),
+    ("informe", "Informe", "Report"),
+    (
+        "sin-informe",
+        "Todavía no entrega su informe.",
+        "No report yet.",
+    ),
     (
         "tomo-el-mando-hace",
         "Tomó el mando hace {t}.",

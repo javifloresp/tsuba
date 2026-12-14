@@ -117,7 +117,13 @@ fn path_data(svg: &str) -> Option<&str> {
 /// El ícono `name` en una caja de `size` px de lado, relleno de `color`. Un nombre que no está (como uno que manda un
 /// plugin y la app no trae), o uno que no se pudo leer, da la caja vacía.
 pub fn icon<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
-    de(&ICONS, name, size, color, VIEW, fill::Rule::NonZero)
+    girado(name, size, color, 0.0)
+}
+
+/// Como `icon`, girado `giro` radianes sobre su centro, en el sentido del reloj (`rotate` de CSS): la flecha de lo que
+/// se abre gira mientras se abre.
+pub fn girado<'a>(name: &str, size: f32, color: Color, giro: f32) -> Element<'a, Message> {
+    de(&ICONS, name, size, color, VIEW, fill::Rule::NonZero, giro)
 }
 
 /// El logo del agente `name`, como `icon`.
@@ -130,6 +136,7 @@ pub fn logo<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
         color,
         VIEW_AGENTES,
         fill::Rule::EvenOdd,
+        0.0,
     )
 }
 
@@ -140,6 +147,7 @@ fn de<'a>(
     color: Color,
     view: f32,
     rule: fill::Rule,
+    giro: f32,
 ) -> Element<'a, Message> {
     match de.iter().find(|(n, _)| *n == name) {
         Some((_, Some(segs))) => canvas::Canvas::new(Shape {
@@ -147,6 +155,7 @@ fn de<'a>(
             color,
             view,
             rule,
+            giro,
         })
         .width(size)
         .height(size)
@@ -155,12 +164,13 @@ fn de<'a>(
     }
 }
 
-/// Un ícono leído, del color que se pidió.
+/// Un ícono leído, del color que se pidió, girado `giro` radianes sobre su centro.
 struct Shape {
     segs: &'static [Seg],
     color: Color,
     view: f32,
     rule: fill::Rule,
+    giro: f32,
 }
 
 impl canvas::Program<Message> for Shape {
@@ -176,7 +186,14 @@ impl canvas::Program<Message> for Shape {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let k = bounds.width.min(bounds.height) / self.view;
-        let path = build(self.segs, |p| Point::new(p.x * k, p.y * k));
+        let (seno, coseno) = self.giro.sin_cos();
+        let c = self.view / 2.0;
+        let path = build(self.segs, |p| {
+            // En la pantalla y crece hacia abajo: un giro positivo va con el reloj.
+            let (x, y) = (p.x - c, p.y - c);
+            let (x, y) = (x * coseno - y * seno + c, x * seno + y * coseno + c);
+            Point::new(x * k, y * k)
+        });
         frame.fill(
             &path,
             Fill {

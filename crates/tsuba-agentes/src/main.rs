@@ -13,6 +13,8 @@
 //! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
 //! varios y a quién le pasa el mando (mando.rs).
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
+//! `tsuba-agentes dentro` es el hook de lo que hacen por dentro los agentes: guarda la sesión y sus subagentes, y el
+//! plugin la lee (dentro.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 
 mod ajustes;
@@ -22,7 +24,9 @@ mod avisar;
 mod avisos;
 mod codex;
 mod consumo;
+mod cuadrilla;
 mod cuentas;
+mod dentro;
 mod estado;
 mod hoy;
 mod idioma;
@@ -56,6 +60,7 @@ use crate::ajustes_permisos::{COPIAR, INSTALAR, Permisos, QUITAR};
 use crate::avance::{Lector, Plan};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
+use crate::cuadrilla::{Dentro, Fichas, Metas, Tokens};
 use crate::estado::Panes;
 use crate::lineas::{Capture, Relaunches, Watcher};
 use crate::mando::{Eleccion, Mando};
@@ -65,12 +70,13 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
+  dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
@@ -85,6 +91,7 @@ fn main() {
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "pregunta" => pregunta(),
         Some(cmd) if cmd == "contestada" => contestada(),
+        Some(cmd) if cmd == "dentro" => dentro(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
@@ -188,6 +195,50 @@ fn contestada() -> ! {
     });
     panic::set_hook(hook);
     std::process::exit(0)
+}
+
+/// `tsuba-agentes dentro`: el hook `PreToolUse`, `PostToolUse`, `SubagentStart` y `SubagentStop` de lo que hacen los
+/// agentes por dentro (dentro.rs). Guarda la sesión y avisa al plugin. Como `contestada`: sale siempre con 0, no
+/// imprime nada, y un pánico se atrapa y se calla.
+fn dentro() -> ! {
+    let pane = env::var("TSUBA_PANE").ok().filter(|p| !p.is_empty());
+    let state_dir = pane_state_dir();
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let _ = panic::catch_unwind(|| {
+        por_dentro(
+            io::stdin().lock(),
+            pane.clone(),
+            &state_dir,
+            SystemTime::now(),
+        );
+        // Fuera de un panel no se guardó nada que releer. El aviso va dentro: si no puede abrir su hilo, también se
+        // calla.
+        if pane.is_some() {
+            avisar::tocar(&state_dir.join(avisar::SOCK));
+        }
+    });
+    panic::set_hook(hook);
+    std::process::exit(0)
+}
+
+/// Lee hasta MAX_STDIN y vacía lo que sobre (Claude Code no recibe un tubo roto); fuera de un panel (`pane` None) no
+/// guarda nada. Uno de más de MAX_STDIN se descarta.
+fn por_dentro(mut stdin: impl Read, pane: Option<String>, state_dir: &Path, ahora: SystemTime) {
+    let mut bytes = Vec::new();
+    let leido = match pane {
+        Some(_) => (&mut stdin)
+            .take(dentro::MAX_STDIN + 1)
+            .read_to_end(&mut bytes),
+        None => Ok(0),
+    };
+    let _ = io::copy(&mut stdin, &mut io::sink());
+    let Some(pane) = pane else {
+        return;
+    };
+    if leido.is_ok() && bytes.len() as u64 <= dentro::MAX_STDIN {
+        let _ = dentro::registrar(&bytes, Some(&pane), state_dir, ahora);
+    }
 }
 
 const USO_AVANCE: &str = "uso: tsuba-agentes avance --plan <id> < contrato.json
@@ -456,6 +507,9 @@ fn state_dir(xdg: Option<OsString>, home: Option<OsString>) -> PathBuf {
 
 /// Cada cuánto se revisan las carpetas de los avances.
 const AVANCE: Duration = Duration::from_secs(2);
+/// Lo que se espera a los toques que siguen a uno que llegó en ráfaga: los hooks de por dentro tocan a cada paso de cada
+/// agente, y una lectura los junta.
+const RESPIRO: Duration = Duration::from_millis(250);
 
 /// Lo que despierta al bucle del plugin.
 enum Input {
@@ -493,6 +547,12 @@ struct Avances {
     elegidos: BTreeMap<String, Eleccion>,
     /// Cómo se llama cada sesión de Claude Code. Solo si hay mandos.
     nombres: BTreeMap<String, String>,
+    /// Lo que cuentan los hooks de cada sesión de Claude Code (dentro.rs), por su id.
+    sesiones: BTreeMap<String, dentro::Sesion>,
+    /// Los tokens de los agentes de los planes (`Fichas::al_dia`).
+    tokens: Tokens,
+    /// Lo que dice el `meta.json` de los subagentes de los planes que todavía cuentan (`cuadrilla::metas`).
+    metas: Metas,
 }
 
 /// Lo que se le pide al hilo del consumo.
@@ -521,7 +581,9 @@ enum Pedido {
 /// «Uso», de `sessions` y de `projects` (la carpeta de las transcripciones), con los commits de cada proyecto, y el
 /// socket de los permisos, que lee `settings` (el `settings.json` de Claude Code) para saber si Raccoon también pregunta.
 /// El socket de las preguntas que contesta el aviso. Los avances de los planes, de la carpeta de estado y de la
-/// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones. Y las secciones de los ajustes, de
+/// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones, y lo que dejan los hooks de por dentro:
+/// las sesiones, los tokens de sus agentes y el `meta.json` de sus subagentes; aquí solo se arman las tarjetas con lo
+/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de
 /// `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
 fn run(
     input: impl BufRead + Send + 'static,
@@ -840,10 +902,20 @@ fn run(
                 elige(&estado, id.clone(), e, &mut elecciones, &mut avances);
             }
         }
-        let tarjetas = avance::tarjetas(&avances.planes, &panes, &relaunches);
+        // Quién trabaja por dentro, con la hora de esta vuelta: uno que terminó deja de verse a su tiempo.
+        let dentro = Dentro::new(
+            &avances.sesiones,
+            &avances.planes,
+            &avances.tokens,
+            &avances.metas,
+            &avances.nombres,
+            panes.lang,
+            at,
+        );
+        let tarjetas = avance::tarjetas(&avances.planes, &panes, &relaunches, &dentro);
         let cambios = avance::cambios(&dichas, &tarjetas);
         dichas = tarjetas;
-        let tableros = taisho::tarjetas(&avances, &panes, &relaunches, &mut sitios, at);
+        let tableros = taisho::tarjetas(&avances, &panes, &relaunches, &mut sitios, at, &dentro);
         let mudanzas = taisho::cambios(&dichos, &tableros);
         dichos = tableros;
         // La lista entera de avisos, si cambió.
@@ -1008,8 +1080,9 @@ fn read_settings(
     }
 }
 
-/// Revisa los avances y los mandos `cada` tanto, y en cuanto alguien toca el socket (`relee`), y le manda al bucle del
-/// plugin lo que dicen cuando cambia.
+/// Revisa los avances, los mandos y lo que dejaron los hooks de por dentro `cada` tanto, y en cuanto alguien toca el
+/// socket (`relee`), y le manda al bucle del plugin lo que dicen cuando cambia. Al arrancar borra las sesiones viejas
+/// de por dentro (`dentro::limpiar`), y si un hook tiene la carpeta, lo intenta en la vuelta siguiente.
 fn read_plans(
     mut lector: Lector,
     state_dir: &Path,
@@ -1018,9 +1091,22 @@ fn read_plans(
     cada: Duration,
     tx: &Sender<Input>,
 ) {
+    let mut dentro = dentro::Lector::new(state_dir);
+    let mut fichas = Fichas::new();
+    let mut limpio = false;
+    let mut toque: Option<Instant> = None;
     let mut antes = Avances::default();
     loop {
-        let avances = leer_avances(&mut lector, state_dir, claude, SystemTime::now());
+        let ahora = SystemTime::now();
+        limpio = limpio || dentro::limpiar(state_dir, ahora).is_some();
+        let avances = leer_avances(
+            &mut lector,
+            &mut dentro,
+            &mut fichas,
+            state_dir,
+            claude,
+            ahora,
+        );
         if avances != antes {
             if tx.send(Input::Avance(avances.clone())).is_err() {
                 return;
@@ -1028,8 +1114,15 @@ fn read_plans(
             antes = avances;
         }
         match relee.recv_timeout(cada) {
-            // Varios avisos juntos se leen una vez.
-            Ok(()) => while relee.try_recv().is_ok() {},
+            // Varios avisos juntos se leen una vez. Uno que llega a menos de RESPIRO del anterior es de una ráfaga:
+            // espera a los que siguen. Uno suelto, como el de `avance`, se lee en el acto.
+            Ok(()) => {
+                if toque.is_some_and(|t| t.elapsed() < RESPIRO) {
+                    thread::sleep(RESPIRO);
+                }
+                while relee.try_recv().is_ok() {}
+                toque = Some(Instant::now());
+            }
             Err(RecvTimeoutError::Timeout) => {}
             // Sin socket (otra app ya lo atiende), solo el reloj.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(cada),
@@ -1037,10 +1130,13 @@ fn read_plans(
     }
 }
 
-/// Lo que dicen los archivos: los avances, los mandos de `state_dir` y los nombres de la carpeta de Claude Code. Un
-/// mando sale con todos sus planes mientras él o alguno haya cambiado en las últimas 24 h.
+/// Lo que dicen los archivos: los avances, los mandos de `state_dir`, los nombres de la carpeta de Claude Code, las
+/// sesiones que guardan los hooks de por dentro y los tokens de los agentes de los planes. Un mando sale con todos sus
+/// planes mientras él o alguno haya cambiado en las últimas 24 h.
 fn leer_avances(
     lector: &mut Lector,
+    dentro: &mut dentro::Lector,
+    fichas: &mut Fichas,
     state_dir: &Path,
     claude: Option<&Path>,
     ahora: SystemTime,
@@ -1067,11 +1163,18 @@ fn leer_avances(
         .filter(|_| !mandos.is_empty())
         .map(taisho::nombres)
         .unwrap_or_default();
+    let sesiones = dentro.vivas(ahora);
+    let at = avance::epoca(ahora);
+    let metas = cuadrilla::metas(&sesiones, &planes, at);
+    let tokens = fichas.al_dia(&sesiones, &planes, &metas, at);
     Avances {
         planes,
         mandos,
         elegidos,
         nombres,
+        sesiones,
+        tokens,
+        metas,
     }
 }
 
@@ -1472,6 +1575,24 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// `leer_avances`, con un lector de por dentro y unas fichas nuevos.
+    fn leer(
+        lector: &mut Lector,
+        estado: &Path,
+        claude: Option<&Path>,
+        ahora: SystemTime,
+    ) -> Avances {
+        let mut dentro = dentro::Lector::new(estado);
+        leer_avances(
+            lector,
+            &mut dentro,
+            &mut Fichas::new(),
+            estado,
+            claude,
+            ahora,
+        )
+    }
+
     /// El mando `id` de la sesión `session`, sin tocar desde `updated`, con un solo plan.
     fn guarda_mando(estado: &Path, id: &str, session: &str, plan: &str, updated: SystemTime) {
         let dir = estado.join(mando::DIR);
@@ -1511,7 +1632,7 @@ mod tests {
         guarda_mando(&estado, "b-plan-de-hoy", "s-1", "nuevo", hace(40));
         guarda_mando(&estado, "c-quieto", "s-1", "otro-viejo", hace(40));
         let mut lector = Lector::new(&estado, &dir);
-        let mut lee = |ahora| leer_avances(&mut lector, &estado, Some(&claude), ahora);
+        let mut lee = |ahora| leer(&mut lector, &estado, Some(&claude), ahora);
         let ids = |a: &Avances| {
             a.mandos
                 .iter()
@@ -1550,7 +1671,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replacen('{', r#"{"antes":["s-1"],"#, 1)).unwrap();
         let mut lector = Lector::new(&dir, &dir);
-        let a = leer_avances(&mut lector, &dir, None, SystemTime::now());
+        let a = leer(&mut lector, &dir, None, SystemTime::now());
         let de = |id| {
             let plan = a.planes.iter().find(|p| p.es_de(id)).unwrap();
             plan.session.as_deref()
@@ -1575,7 +1696,7 @@ mod tests {
                 at: desde,
             };
             mando::elegir(&dir, "kiosko", &e).unwrap();
-            let a = leer_avances(&mut lector, &dir, None, ahora);
+            let a = leer(&mut lector, &dir, None, ahora);
             assert_eq!(a.elegidos.contains_key("kiosko"), cuenta);
         }
         let _ = fs::remove_dir_all(&dir);
@@ -1647,6 +1768,226 @@ mod tests {
         assert_eq!(tablero(), (pane, None));
         send(ToPlugin::Bye);
         plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Lo que guarda el hook `dentro` de `ev`, en el panel 4127-9.
+    fn hook(estado: &Path, ev: &serde_json::Value) {
+        let stdin = ev.to_string();
+        dentro::registrar(stdin.as_bytes(), Some("4127-9"), estado, SystemTime::now()).unwrap();
+    }
+
+    /// La sesión s-1 le encarga `prompt` a «construye», que nace como a1 y corre `cargo test`.
+    fn encarga_y_corre(estado: &Path, prompt: &str) {
+        use serde_json::json;
+
+        hook(
+            estado,
+            &json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "tool_name": "Agent",
+                "tool_use_id": "t1", "tool_input": {"prompt": prompt, "description": "construye"}}),
+        );
+        hook(
+            estado,
+            &json!({"hook_event_name": "SubagentStart", "session_id": "s-1", "agent_id": "a1",
+                "agent_type": "general-purpose"}),
+        );
+        corre_cargo_test(estado);
+    }
+
+    /// El subagente a1 de s-1 corre `cargo test`.
+    fn corre_cargo_test(estado: &Path) {
+        hook(
+            estado,
+            &serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "agent_id": "a1",
+                "agent_type": "general-purpose", "tool_name": "Bash", "tool_use_id": "u1",
+                "tool_input": {"command": "cargo test"}}),
+        );
+    }
+
+    /// El avance del archivo «uno», que dirige s-1: el plan «Uno», con una tarea que corre.
+    fn avance_uno(estado: &Path) {
+        let dir = estado.join(avance::DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let text = r#"{"session":"s-1","plans":[{"name":"Uno","tasks":[{"n":1,"title":"a","state":"implementing"}]}]}"#;
+        fs::write(dir.join("uno.json"), text).unwrap();
+    }
+
+    /// Cierra el plugin y borra su carpeta.
+    fn cierra(estado: &Path, app: io::PipeWriter, plugin: JoinHandle<io::Result<()>>) {
+        drop(app);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(estado.parent().unwrap());
+    }
+
+    #[test]
+    fn the_board_shows_who_works_inside() {
+        let estado = crate::transcripcion::tests::scratch("tablero-por-dentro").join("estado");
+        guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
+        avance_uno(&estado);
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        encarga_y_corre(&estado, "plan: uno · tarea: 1\nConstruye el corte.");
+        avisar::tocar(&estado.join(avisar::SOCK));
+        let card = loop {
+            let card = tablero(&mut heard);
+            if card.plans.first().is_some_and(|p| !p.agents.is_empty()) {
+                break card;
+            }
+        };
+        let p = &card.plans[0];
+        let a = &p.agents[0];
+        assert_eq!(
+            (a.role.as_str(), a.task, a.doing.as_str()),
+            ("construye", Some(1), "corre cargo test")
+        );
+        // Quien manda no sale entre sus agentes.
+        assert_eq!(p.agents.len(), 1);
+        assert_eq!(p.thread.len(), 1, "el encargo");
+        assert!(p.id.starts_with("tsuba:uno/"), "{}", p.id);
+        cierra(&estado, app, plugin);
+    }
+
+    #[test]
+    fn a_plugin_that_starts_later_reads_what_hooks_left() {
+        let estado = crate::transcripcion::tests::scratch("hooks-antes").join("estado");
+        guarda_mando(&estado, "kiosko", "s-1", "uno", SystemTime::now());
+        avance_uno(&estado);
+        encarga_y_corre(&estado, "plan: uno · tarea: 1\nConstruye el corte.");
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        let card = tablero(&mut heard);
+        let agentes: Vec<_> = card.plans[0].agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(agentes, ["a1"], "el primer tablero ya los trae");
+        cierra(&estado, app, plugin);
+    }
+
+    #[test]
+    fn a_plan_card_has_its_agents_too() {
+        let estado = crate::transcripcion::tests::scratch("tarjeta-por-dentro").join("estado");
+        avance_uno(&estado);
+        // Sin etiqueta: es del único plan de s-1.
+        corre_cargo_test(&estado);
+        let (mut app, mut heard, plugin) = arranca(&estado);
+        abre_panel(&mut app, "4127-9");
+        captura_de(&estado, "4127-9", r#"{"session_id":"s-1"}"#);
+        let card = loop {
+            match heard.next(PLAZO).expect("una tarjeta") {
+                FromPlugin::PlanCard {
+                    card: Some(card), ..
+                } => break card,
+                FromPlugin::TaishoCard { .. } => panic!("sin mando no hay tablero"),
+                _ => {}
+            }
+        };
+        let agentes: Vec<_> = card
+            .agents
+            .iter()
+            .map(|a| (a.id.as_str(), a.kind))
+            .collect();
+        // La sesión es la de la tarjeta: no sale.
+        assert_eq!(agentes, [("a1", tsuba_plugin::AgentKind::Subagent)]);
+        assert_eq!(card.agents[0].doing, "corre cargo test");
+        cierra(&estado, app, plugin);
+    }
+
+    /// Una sesión de por dentro, s-1, que no cambia hace más de LIMPIA, y el avance del plan «Uno».
+    fn sesion_vieja(estado: &Path) -> PathBuf {
+        avance_uno(estado);
+        corre_cargo_test(estado);
+        let vieja = estado.join(dentro::DIR).join("s-1.json");
+        let hace = SystemTime::now() - dentro::LIMPIA - Duration::from_secs(60);
+        let archivo = fs::File::options().write(true).open(&vieja).unwrap();
+        archivo.set_modified(hace).unwrap();
+        vieja
+    }
+
+    /// `read_plans` en su hilo, sobre `estado`, que solo relee con un toque: el reloj tardaría una hora.
+    struct Lee {
+        toques: Sender<()>,
+        rx: Receiver<Input>,
+        hilo: JoinHandle<()>,
+        estado: PathBuf,
+    }
+
+    impl Lee {
+        fn new(estado: &Path) -> Lee {
+            let (toques, relee) = mpsc::channel();
+            let (tx, rx) = mpsc::channel();
+            let lector = Lector::new(estado, estado);
+            let dir = estado.to_path_buf();
+            let hilo = thread::spawn(move || {
+                read_plans(lector, &dir, None, &relee, Duration::from_secs(3600), &tx);
+            });
+            let estado = estado.to_path_buf();
+            Lee {
+                toques,
+                rx,
+                hilo,
+                estado,
+            }
+        }
+
+        /// El plan del archivo «uno» pasa a llamarse `nombre`, y se toca el socket.
+        fn renombra(&self, nombre: &str) {
+            renombra(&self.estado, nombre);
+            self.toques.send(()).unwrap();
+        }
+
+        /// El nombre del plan de lo siguiente que manda.
+        fn plan(&self) -> String {
+            match self.rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(Input::Avance(a)) => a.planes[0].name.clone(),
+                _ => panic!("no leyó"),
+            }
+        }
+
+        /// Sin nadie que lo escuche, el hilo se va en cuanto tiene algo que decir.
+        fn termina(self) {
+            drop(self.rx);
+            renombra(&self.estado, "Fin");
+            self.toques.send(()).unwrap();
+            self.hilo.join().unwrap();
+        }
+    }
+
+    fn renombra(estado: &Path, nombre: &str) {
+        let text =
+            format!(r#"{{"session":"s-1","plans":[{{"name":"{nombre}","tasks":[{{"n":1}}]}}]}}"#);
+        fs::write(estado.join(avance::DIR).join("uno.json"), text).unwrap();
+    }
+
+    #[test]
+    fn old_inside_sessions_are_cleaned_when_reading_starts() {
+        let dir = crate::transcripcion::tests::scratch("limpia-al-leer");
+        let estado = dir.join("estado");
+        let vieja = sesion_vieja(&estado);
+        let lee = Lee::new(&estado);
+        assert_eq!(lee.plan(), "Uno");
+        assert!(!vieja.exists());
+        lee.termina();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleaning_is_tried_again_while_a_hook_holds_the_folder() {
+        let dir = crate::transcripcion::tests::scratch("limpia-luego");
+        let estado = dir.join("estado");
+        let vieja = sesion_vieja(&estado);
+        let hook = fs::File::open(estado.join(dentro::DIR)).unwrap();
+        hook.lock().unwrap();
+        let lee = Lee::new(&estado);
+        assert_eq!(lee.plan(), "Uno");
+        assert!(
+            vieja.exists(),
+            "con la carpeta tomada no se borra ni se espera"
+        );
+        drop(hook);
+        lee.renombra("Dos");
+        assert_eq!(lee.plan(), "Dos");
+        assert!(!vieja.exists(), "en la vuelta siguiente, sí");
+        lee.termina();
         let _ = fs::remove_dir_all(&dir);
     }
 

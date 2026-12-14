@@ -83,7 +83,7 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 /// más por la hora local).
 const WINDOW: Duration = Duration::from_secs(61 * 86_400);
 /// Hasta qué profundidad se buscan los subagentes y los rollouts.
-const DEPTH: usize = 4;
+pub(crate) const DEPTH: usize = 4;
 /// El formato del índice: otro se rehace. La 2 guarda la carpeta de cada sesión (`cwd`).
 const VERSION: u32 = 2;
 /// La lista de los lados, en la carpeta de estado; la escribe la app (`lados.rs`), en su formato `SIDES_VERSION`.
@@ -550,7 +550,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 
 /// Los archivos de `dir` y sus subcarpetas, hasta `depth` niveles, cuyo nombre pasa `keep`, en orden. Los enlaces no
 /// se siguen.
-fn walk(dir: &Path, depth: usize, keep: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk(dir: &Path, depth: usize, keep: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -638,24 +638,11 @@ fn read_claude(files: &[PathBuf], mtime: SystemTime) -> Session {
             let Ok(l) = serde_json::from_slice::<ClaudeLine>(bytes) else {
                 return;
             };
-            if let Some(u) = l.message.0.as_ref().and_then(|m| m.usage.0.as_ref())
-                && l.kind.0 == "assistant"
-            {
-                let m = l
-                    .message
-                    .0
-                    .as_ref()
-                    .map(|m| (m.id.0.as_str(), m.model.0.as_str()));
-                let (id, model) = m.unwrap_or_default();
-                if model != "<synthetic>" && (id.is_empty() || seen.insert(id.to_owned())) {
-                    let n = count(&u.input_tokens)
-                        .saturating_add(count(&u.output_tokens))
-                        .saturating_add(count(&u.cache_creation_input_tokens));
-                    tokens = tokens.saturating_add(n);
-                    if main && !model.is_empty() {
-                        let t = models.entry(one_line(model, 64)).or_default();
-                        *t = t.saturating_add(n);
-                    }
+            if let Some((n, model)) = tokens_of(&l, &mut seen) {
+                tokens = tokens.saturating_add(n);
+                if main && !model.is_empty() {
+                    let t = models.entry(one_line(model, 64)).or_default();
+                    *t = t.saturating_add(n);
                 }
             }
             if !main {
@@ -710,6 +697,33 @@ fn read_claude(files: &[PathBuf], mtime: SystemTime) -> Session {
         cwd: PathBuf::from(cwd),
         side: None,
     }
+}
+
+/// Los tokens de una línea del asistente y su modelo: `input + output + cache_creation`. Un `message.id` cuenta una vez
+/// (`seen`) y `<synthetic>` no cuenta. `None` si la línea no cuenta.
+fn tokens_of<'a>(l: &'a ClaudeLine, seen: &mut HashSet<String>) -> Option<(u64, &'a str)> {
+    let m = l.message.0.as_ref()?;
+    let u = m.usage.0.as_ref()?;
+    let (id, model) = (m.id.0.as_str(), m.model.0.as_str());
+    if l.kind.0 != "assistant"
+        || model == "<synthetic>"
+        || !(id.is_empty() || seen.insert(id.to_owned()))
+    {
+        return None;
+    }
+    let n = count(&u.input_tokens)
+        .saturating_add(count(&u.output_tokens))
+        .saturating_add(count(&u.cache_creation_input_tokens));
+    Some((n, model))
+}
+
+/// Los tokens de una línea de transcript de Claude Code con la regla del consumo (input + output + cache_creation; un
+/// `message.id` una vez; `<synthetic>` no cuenta). 0 si no es del asistente.
+pub(crate) fn tokens_de_linea(bytes: &[u8], vistos: &mut HashSet<String>) -> u64 {
+    serde_json::from_slice::<ClaudeLine>(bytes)
+        .ok()
+        .and_then(|l| tokens_of(&l, vistos).map(|(n, _)| n))
+        .unwrap_or(0)
 }
 
 /// El modelo con más tokens, y «+N» si hubo otros.
@@ -1827,6 +1841,28 @@ mod tests {
 
     fn ledger_of(s: &Sheet) -> &Ledger {
         s.ledger.as_deref().expect("con registro")
+    }
+
+    #[test]
+    fn a_line_counts_like_the_usage_sheet() {
+        let l = br#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":1000,"cache_read_input_tokens":5000}}}"#;
+        let mut v = HashSet::new();
+        assert_eq!(tokens_de_linea(l, &mut v), 1120);
+        assert_eq!(tokens_de_linea(l, &mut v), 0);
+        assert_eq!(
+            tokens_de_linea(
+                br#"{"type":"assistant","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":9}}}"#,
+                &mut v
+            ),
+            0
+        );
+        assert_eq!(
+            tokens_de_linea(
+                br#"{"type":"user","message":{"content":"SECRETO"}}"#,
+                &mut v
+            ),
+            0
+        );
     }
 
     #[test]
