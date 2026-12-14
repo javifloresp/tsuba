@@ -238,9 +238,24 @@ fn crear_privada(dir: &Path) -> io::Result<()> {
 /// Enlaza en `destino` cada uno de `nombres` que haya en `origen`: crea `destino` (0700) si falta y, si un nombre no
 /// está en él, el enlace a `origen/<nombre>`. Lo que ya está, enlace o no, se deja: nunca borra ni reemplaza nada.
 /// Devuelve los nombres que en `destino` son un archivo o carpeta de verdad (los que dejaron de compartirse; ver
-/// `reenlazar`). Mira con `symlink_metadata`, sin seguir los enlaces. Lee el disco: nunca en el hilo de la interfaz.
+/// `reenlazar`). Mira con `symlink_metadata`, sin seguir los enlaces. Un `destino` que es un enlace, o que lleva a
+/// `origen`, es un error: se enlazaría dentro de otra carpeta. Lee el disco: nunca en el hilo de la interfaz.
 pub fn enlazar(origen: &Path, destino: &Path, nombres: &[&str]) -> io::Result<Vec<String>> {
     crear_privada(destino)?;
+    if !std::fs::symlink_metadata(destino)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} no es una carpeta de verdad", destino.display()),
+        ));
+    }
+    if std::fs::canonicalize(origen)
+        .is_ok_and(|o| std::fs::canonicalize(destino).is_ok_and(|d| d == o))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} lleva a {}", destino.display(), origen.display()),
+        ));
+    }
     let mut rotos = Vec::new();
     for &nombre in nombres {
         let fuente = origen.join(nombre);
@@ -263,13 +278,20 @@ pub fn enlazar(origen: &Path, destino: &Path, nombres: &[&str]) -> io::Result<Ve
 }
 
 /// Deja listas las carpetas `claude` y `codex` del lado `id` en `base`, con lo que se comparte enlazado a
-/// `origen_claude` y `origen_codex` (`origenes`). Devuelve lo que dejó de compartirse en cada una.
+/// `origen_claude` y `origen_codex` (`origenes`). Devuelve lo que dejó de compartirse en cada una. Un id que no es
+/// `[a-z0-9-]+` es un error y no se crea nada: su carpeta saldría de `base`.
 pub fn preparar(
     base: &Path,
     id: &LadoId,
     origen_claude: &Path,
     origen_codex: &Path,
 ) -> io::Result<Rotos> {
+    if !id_seguro(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("el id {:?} no cabe en una carpeta propia", id.0),
+        ));
+    }
     let carpeta = carpeta(base, id);
     Ok(Rotos {
         claude: enlazar(origen_claude, &carpeta.join("claude"), &COMPARTE_CLAUDE)?,
@@ -279,8 +301,15 @@ pub fn preparar(
 
 /// Vuelve a compartir `nombre`: mueve `destino/<nombre>` a `respaldos/<nombre>.<segundos unix>` (con `-2`, `-3`… si
 /// ya hay uno con ese nombre, para no pisarlo) y deja en su lugar el enlace a `origen/<nombre>`. Si no había nada,
-/// solo enlaza. `respaldos` se crea (0700) si falta.
+/// solo enlaza. `respaldos` se crea (0700) si falta. Un `nombre` que no está en `COMPARTE_CLAUDE` ni en
+/// `COMPARTE_CODEX` (como `.claude.json` o `auth.json`) es un error y no se mueve nada: las cuentas no se comparten.
 pub fn reenlazar(origen: &Path, destino: &Path, nombre: &str, respaldos: &Path) -> io::Result<()> {
+    if !COMPARTE_CLAUDE.contains(&nombre) && !COMPARTE_CODEX.contains(&nombre) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{nombre:?} no es de lo que se comparte"),
+        ));
+    }
     let enlace = destino.join(nombre);
     match std::fs::symlink_metadata(&enlace) {
         Ok(_) => {
@@ -679,5 +708,69 @@ mod tests {
             origenes(Some(OsStr::new("")), Some(OsStr::new("rel")), home),
             (PathBuf::from("/h/.claude"), PathBuf::from("/h/.codex"))
         );
+    }
+
+    #[test]
+    fn relinking_refuses_an_account_file() {
+        let dir = scratch("reenlazar-cuenta");
+        let origen = origen(&dir, &[".claude.json", "auth.json"]);
+        let destino = dir.join("lado/claude");
+        std::fs::create_dir_all(&destino).unwrap();
+        let respaldos = dir.join("respaldos");
+        for nombre in [".claude.json", "auth.json", "../settings.json"] {
+            std::fs::write(destino.join(nombre.trim_start_matches("../")), "cuenta").ok();
+            let err = reenlazar(&origen, &destino, nombre, &respaldos).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{nombre}");
+        }
+        for nombre in [".claude.json", "auth.json"] {
+            let meta = std::fs::symlink_metadata(destino.join(nombre)).unwrap();
+            assert!(meta.file_type().is_file(), "{nombre}");
+            assert_eq!(
+                std::fs::read_to_string(destino.join(nombre)).unwrap(),
+                "cuenta"
+            );
+        }
+        assert!(std::fs::symlink_metadata(&respaldos).is_err());
+    }
+
+    #[test]
+    fn a_side_folder_that_is_a_link_is_refused() {
+        let dir = scratch("carpeta-enlazada");
+        let origen = origen(&dir, &["settings.json"]);
+        let otra = dir.join("otra");
+        std::fs::create_dir_all(&otra).unwrap();
+        std::fs::create_dir_all(dir.join("lado")).unwrap();
+        // La carpeta del lado es un enlace a otra carpeta: no se trabaja dentro de ella.
+        let destino = dir.join("lado/claude");
+        std::os::unix::fs::symlink(&otra, &destino).unwrap();
+        assert!(enlazar(&origen, &destino, &COMPARTE_CLAUDE).is_err());
+        assert!(std::fs::symlink_metadata(otra.join("settings.json")).is_err());
+        // Un padre enlazado que hace que la carpeta del lado sea el origen mismo.
+        let base = dir.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink(&dir, base.join("personal")).unwrap();
+        std::fs::rename(&origen, dir.join("claude")).unwrap();
+        let claude = dir.join("claude");
+        let codex = dir.join("codex");
+        assert!(preparar(&base, &personal().id, &claude, &codex).is_err());
+        assert!(
+            std::fs::symlink_metadata(claude.join("settings.json"))
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn preparing_an_unsafe_id_is_refused() {
+        let dir = scratch("preparar-id-peligroso");
+        let claude = origen(&dir, &["settings.json"]);
+        let base = dir.join("base");
+        for id in ["../x", "/etc", ""] {
+            let err = preparar(&base, &LadoId(id.into()), &claude, &claude).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{id:?}");
+        }
+        assert!(std::fs::symlink_metadata(dir.join("x")).is_err());
+        assert!(std::fs::symlink_metadata(&base).is_err());
     }
 }
