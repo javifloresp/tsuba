@@ -912,6 +912,124 @@ fn change(now: f64, before: f64) -> Option<i64> {
     (before != 0.0).then(|| ((now - before) / before * 100.0).round() as i64)
 }
 
+/// Cuánto gastó cada proyecto en el rango, de más a menos (empate: por nombre). `(proyecto, usd, sesiones)`.
+#[allow(dead_code)]
+fn by_project(chosen: &[&Session]) -> Vec<(String, f64, usize)> {
+    let mut sum: BTreeMap<&str, (f64, usize)> = BTreeMap::new();
+    for s in chosen {
+        let p = sum.entry(&s.project).or_default();
+        p.0 += s.cost_usd.unwrap_or(0.0);
+        p.1 += 1;
+    }
+    let mut out: Vec<(String, f64, usize)> = sum
+        .into_iter()
+        .map(|(name, (usd, n))| (name.to_owned(), usd, n))
+        .collect();
+    // El orden por nombre viene del mapa; el `sort` estable lo guarda en los empates.
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+/// Una columna: su inicio (0:00 del día, o la hora en Hoy), lo de cada grupo y si aún no llega.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Bucket {
+    pub start: SystemTime,
+    pub parts: Vec<f64>,
+    pub future: bool,
+}
+
+#[allow(dead_code)]
+impl Bucket {
+    /// La suma de `parts`.
+    pub(crate) fn usd(&self) -> f64 {
+        self.parts.iter().sum()
+    }
+}
+
+/// Las columnas de `range` en `now`: 24 por hora en Hoy (`future` las que empiezan después de la hora actual), 7 o
+/// 30 por día. `groups` son los nombres de los cuatro primeros de `by_project`; `parts` lleva uno por grupo y, al
+/// final, el resto.
+#[allow(dead_code)]
+fn buckets(chosen: &[&Session], range: Range, now: SystemTime, groups: &[String]) -> Vec<Bucket> {
+    let first = range.start(now);
+    let empty = |start, future| Bucket {
+        start,
+        parts: vec![0.0; groups.len() + 1],
+        future,
+    };
+    let mut out: Vec<Bucket> = if range == Range::Today {
+        let current = local(now).map_or(23, |tm| tm.tm_hour);
+        (0..24)
+            .map(|h| {
+                // Cada hora por `mktime`, no sumando 3600: el día del cambio de horario no tiene 24 h.
+                let start = local(first)
+                    .and_then(|mut tm| {
+                        tm.tm_hour = h;
+                        from_local(tm)
+                    })
+                    .unwrap_or_else(|| {
+                        first + Duration::from_secs(u64::from(h.unsigned_abs()) * 3_600)
+                    });
+                empty(start, h > current)
+            })
+            .collect()
+    } else {
+        (0..range.days())
+            .rev()
+            .map(|back| empty(midnight(now, back).unwrap_or(first), false))
+            .collect()
+    };
+    for s in chosen {
+        let (Some(usd), Some(tm)) = (s.cost_usd, local(s.started)) else {
+            continue;
+        };
+        // El día de la sesión por su hora local, como `Range::start`; en Hoy, además, su hora.
+        let day = midnight(s.started, 0);
+        let at = if range == Range::Today {
+            (day == Some(first))
+                .then(|| usize::try_from(tm.tm_hour).ok())
+                .flatten()
+        } else {
+            out.iter().position(|b| Some(b.start) == day)
+        };
+        let Some(column) = at.and_then(|i| out.get_mut(i)) else {
+            continue;
+        };
+        let group = groups
+            .iter()
+            .position(|g| *g == s.project)
+            .unwrap_or(groups.len());
+        column.parts[group] += usd;
+    }
+    out
+}
+
+/// La primera columna con más gasto, si alguna gastó algo.
+#[allow(dead_code)]
+fn peak(buckets: &[Bucket]) -> Option<usize> {
+    buckets
+        .iter()
+        .enumerate()
+        .fold(None, |best: Option<(usize, f64)>, (i, b)| match best {
+            Some((_, top)) if b.usd() <= top => best,
+            _ if b.usd() > 0.0 => Some((i, b.usd())),
+            _ => best,
+        })
+        .map(|(i, _)| i)
+}
+
+/// El promedio: el gasto entre los días del rango; en Hoy, entre las horas que van (la actual cuenta).
+#[allow(dead_code)]
+fn average(t: &Totals, range: Range, now: SystemTime) -> f64 {
+    let parts = if range == Range::Today {
+        local(now).map_or(24, |tm| tm.tm_hour + 1)
+    } else {
+        range.days()
+    };
+    t.usd / f64::from(parts.max(1))
+}
+
 /// Las líneas `+/−` se saben si hubo `cost-state` (Claude Code); Codex no las da.
 fn has_lines(s: &Session) -> bool {
     s.cost_usd.is_some() || s.added > 0 || s.removed > 0
@@ -1599,5 +1717,191 @@ mod tests {
             totals(&refs, Range::Today.start(now), now - HOUR).sessions,
             1
         );
+    }
+
+    /// Una sesión de Claude Code en `project`, con su costo.
+    fn spent(project: &str, started: SystemTime, cost: Option<f64>) -> Session {
+        Session {
+            project: project.into(),
+            cwd: PathBuf::from("/Users/ana").join(project),
+            ..session(Agent::Claude, started, 1_000, cost)
+        }
+    }
+
+    /// Hoy a la hora local `h:m`, sin sumar horas: un cambio de horario no la mueve.
+    fn today_at(h: i32, m: i32) -> SystemTime {
+        let mut tm = local(noon()).unwrap();
+        tm.tm_hour = h;
+        tm.tm_min = m;
+        tm.tm_sec = 0;
+        from_local(tm).unwrap()
+    }
+
+    /// Lo que dice la columna «$» de las filas de la hoja, sin el encabezado ni las que no tienen costo.
+    fn dollars(s: &Sheet) -> f64 {
+        cells(s)
+            .iter()
+            .skip(1)
+            .map(|row| row[6].as_str())
+            .filter(|usd| *usd != NONE)
+            .map(|usd| {
+                usd.trim_start_matches('$')
+                    .replace(',', "")
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn columns_projects_and_total_agree() {
+        let now = noon();
+        let all = [
+            spent("kiosko-api", now - HOUR, Some(3.25)),
+            spent("kiosko-api", now - DAY, Some(1.10)),
+            spent("kiosko-api", now - 12 * DAY, Some(7.40)),
+            spent("kandy", now - 2 * HOUR, Some(0.35)),
+            spent("kandy", now - 3 * DAY, None),
+            spent("kandy", now - 29 * DAY, Some(2.05)),
+            spent("dojo-web", now - 5 * DAY, Some(11.80)),
+            spent("dojo-web", now - 6 * DAY, Some(0.01)),
+            spent("notas", now - 9 * DAY, Some(4.44)),
+            spent("notas", now - 20 * DAY, None),
+            spent("cartas", now - 15 * DAY, Some(1_204.85)),
+            spent("cartas", now - 28 * DAY, Some(0.99)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let t = totals(&refs, Range::Month.start(now), now);
+        assert_eq!((t.sessions, t.unpriced), (12, 2));
+        let projects = by_project(&refs);
+        assert_eq!(projects.len(), 5);
+        assert_eq!(projects[0].0, "cartas");
+        let groups: Vec<String> = projects.iter().take(4).map(|p| p.0.clone()).collect();
+        let columns = buckets(&refs, Range::Month, now, &groups);
+        assert_eq!(columns.len(), 30);
+        assert!(columns.iter().all(|b| !b.future));
+        let by_column: f64 = columns.iter().map(Bucket::usd).sum();
+        assert!((by_column - t.usd).abs() < 1e-9, "{by_column} != {}", t.usd);
+        let by_name: f64 = projects.iter().map(|p| p.1).sum();
+        assert!((by_name - t.usd).abs() < 1e-9, "{by_name} != {}", t.usd);
+        assert_eq!(projects.iter().map(|p| p.2).sum::<usize>(), 12);
+        let sheet = sheet_at(&refs, Range::Month, now);
+        assert_eq!(money(t.usd), money(dollars(&sheet)));
+        // La columna de hoy es la última, y lo de hace 29 días cae en la primera.
+        assert!((columns[29].usd() - 3.60).abs() < 1e-9);
+        assert!((columns[0].usd() - 2.05).abs() < 1e-9);
+        assert_eq!(columns[0].start, Range::Month.start(now));
+        assert_eq!(peak(&columns), Some(14));
+    }
+
+    #[test]
+    fn today_is_by_hour_and_the_future_is_empty() {
+        let now = today_at(9, 30);
+        let all = [
+            spent("kiosko-api", today_at(9, 5), Some(1.5)),
+            spent("kandy", today_at(0, 10), Some(0.5)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let groups = vec!["kiosko-api".to_owned()];
+        let hours = buckets(&refs, Range::Today, now, &groups);
+        assert_eq!(hours.len(), 24);
+        assert_eq!(hours[0].start, Range::Today.start(now));
+        assert_eq!(hours[9].start, today_at(9, 0));
+        for (h, b) in hours.iter().enumerate() {
+            assert_eq!(b.future, h >= 10, "{h}");
+            if b.future {
+                assert_eq!(b.usd(), 0.0, "{h}");
+            }
+        }
+        assert_eq!(hours[9].parts, vec![1.5, 0.0]);
+        assert_eq!(hours[0].parts, vec![0.0, 0.5]);
+        assert_eq!(peak(&hours), Some(9));
+    }
+
+    #[test]
+    fn the_rest_is_the_last_part() {
+        let now = noon();
+        let all = [
+            spent("cartas", now - HOUR, Some(60.0)),
+            spent("kiosko-api", now - DAY, Some(50.0)),
+            spent("dojo-web", now - 2 * DAY, Some(40.0)),
+            spent("kandy", now - 3 * DAY, Some(30.0)),
+            spent("notas", now - 4 * DAY, Some(2.0)),
+            spent("tsuba", now - 4 * DAY, Some(1.0)),
+            spent("tsuba", now - 6 * DAY, Some(0.5)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let projects = by_project(&refs);
+        assert_eq!(projects.len(), 6);
+        let groups: Vec<String> = projects.iter().take(4).map(|p| p.0.clone()).collect();
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups, ["cartas", "kiosko-api", "dojo-web", "kandy"]);
+        assert_eq!(projects[5], ("tsuba".to_owned(), 1.5, 2));
+        let days = buckets(&refs, Range::Week, now, &groups);
+        assert_eq!(days.len(), 7);
+        assert!(days.iter().all(|b| b.parts.len() == 5));
+        let rest: f64 = days.iter().map(|b| b.parts[4]).sum();
+        assert!((rest - 3.5).abs() < 1e-9, "{rest}");
+        assert_eq!(days[6].parts, vec![60.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(days[2].parts, vec![0.0, 0.0, 0.0, 0.0, 3.0]);
+    }
+
+    #[test]
+    fn projects_tie_by_name() {
+        let now = noon();
+        let all = [
+            spent("notas", now - HOUR, Some(2.0)),
+            spent("cartas", now - HOUR, Some(2.0)),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let names: Vec<String> = by_project(&refs).into_iter().map(|p| p.0).collect();
+        assert_eq!(names, ["cartas", "notas"]);
+    }
+
+    #[test]
+    fn a_range_without_money_draws_nothing_odd() {
+        let now = noon();
+        let all = [
+            Session {
+                project: "notas".into(),
+                ..session(Agent::Codex, now - HOUR, 4_000, None)
+            },
+            Session {
+                project: "kandy".into(),
+                ..session(Agent::Codex, now - 3 * DAY, 2_000, None)
+            },
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let projects = by_project(&refs);
+        assert_eq!(projects.len(), 2);
+        assert!(projects.iter().all(|p| p.1 == 0.0));
+        let groups: Vec<String> = projects.iter().take(4).map(|p| p.0.clone()).collect();
+        for range in [Range::Today, Range::Week, Range::Month] {
+            let columns = buckets(&refs, range, now, &groups);
+            assert!(columns.iter().all(|b| b.usd() == 0.0), "{range:?}");
+            assert_eq!(peak(&columns), None, "{range:?}");
+            let t = totals(&refs, range.start(now), now);
+            assert_eq!(t.usd, 0.0);
+            let avg = average(&t, range, now);
+            assert!(!avg.is_nan(), "{range:?}");
+            assert_eq!(avg, 0.0, "{range:?}");
+        }
+    }
+
+    #[test]
+    fn average_counts_hours_so_far_today() {
+        let now = today_at(9, 30);
+        let all = [spent("kiosko-api", today_at(8, 0), Some(4.30))];
+        let refs: Vec<&Session> = all.iter().collect();
+        let t = totals(&refs, Range::Today.start(now), now);
+        let avg = average(&t, Range::Today, now);
+        assert!((avg - 0.43).abs() < 1e-9, "{avg}");
+        // Semana y Mes: entre sus días.
+        let week = Totals {
+            usd: 70.0,
+            ..Totals::default()
+        };
+        assert!((average(&week, Range::Week, now) - 10.0).abs() < 1e-9);
+        assert!((average(&week, Range::Month, now) - 70.0 / 30.0).abs() < 1e-9);
     }
 }
