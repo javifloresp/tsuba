@@ -228,6 +228,7 @@ mod tests {
             added: 0,
             removed: 0,
             cwd: PathBuf::from(cwd),
+            side: None,
         }
     }
 

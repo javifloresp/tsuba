@@ -45,7 +45,7 @@
 //! caso, muy por debajo de `MAX_LINE` del protocolo (1 MiB; lo prueba `the_sheet_stays_small`). El total cuenta todas
 //! las del rango, también las que no se muestran.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -105,6 +105,9 @@ pub struct Session {
     pub removed: u32,
     /// La carpeta donde corrió; vacía si la transcripción no la dice.
     pub cwd: PathBuf,
+    /// El id del lado; `None`, el de omisión. No se guarda en el índice: lo pone `Index::mark_sides`.
+    #[allow(dead_code)]
+    pub side: Option<String>,
 }
 
 /// Qué sesiones muestra la hoja, por cuándo empezaron.
@@ -310,6 +313,74 @@ impl Index {
         out.sort_by_key(|s| std::cmp::Reverse(s.started));
         out
     }
+
+    /// El lado de cada sesión de Claude Code, por el nombre de su archivo (el `session_id`); las demás, en el de
+    /// omisión. Pisa lo de antes: una captura que ya no está deja su sesión en el de omisión.
+    #[allow(dead_code)]
+    pub fn mark_sides(&mut self, sides: &HashMap<String, String>) {
+        for (key, e) in &mut self.entries {
+            // Codex no cuenta por lado: no da dinero.
+            e.session.side = (e.session.agent == Agent::Claude)
+                .then(|| key.file_stem()?.to_str())
+                .flatten()
+                .and_then(|id| sides.get(id).cloned());
+        }
+    }
+}
+
+/// El id del lado de una ruta `…/lados/<id>/claude/…`: el componente tras el último `lados`, si el que le sigue es
+/// `claude` y el id es `[a-z0-9-]+` (como los crea Ajustes → Lados).
+#[allow(dead_code)]
+pub(crate) fn side_of(path: &Path) -> Option<String> {
+    use std::path::Component;
+    let parts: Vec<Component> = path.components().collect();
+    let at = parts
+        .iter()
+        .rposition(|c| *c == Component::Normal("lados".as_ref()))?;
+    let (Some(Component::Normal(id)), Some(Component::Normal(next))) =
+        (parts.get(at + 1), parts.get(at + 2))
+    else {
+        return None;
+    };
+    let id = id.to_str()?;
+    let ok = !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (ok && *next == "claude").then(|| id.to_owned())
+}
+
+/// `session_id → lado`, de las capturas de la línea de estado en `dir` (`agentes/lineas`). La transcripción es
+/// compartida entre lados, así que solo la captura dice con qué cuenta corrió. Solo las que dicen un lado; lo que no se
+/// lee como captura se salta.
+#[allow(dead_code)]
+pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let n = name.to_string_lossy();
+        // Los temporales del envoltorio (`.…tmp`) y lo que no es `.json`, como `Watcher`.
+        if n.starts_with('.') || !n.ends_with(".json") {
+            continue;
+        }
+        let Some(c) = crate::lineas::read_upto(&e.path(), 64 << 10)
+            .and_then(|b| crate::lineas::load(&b, UNIX_EPOCH))
+        else {
+            continue;
+        };
+        // Por orden de confianza; por ahora solo la transcripción, que pasa por la carpeta del lado (hipótesis).
+        let side = [c.transcript.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(side_of);
+        if let Some(side) = side {
+            out.insert(c.session, side);
+        }
+    }
+    out
 }
 
 /// Las sesiones de Claude Code: cada `<carpeta>/<sesión>.jsonl` con sus subagentes.
@@ -551,6 +622,7 @@ fn read_claude(files: &[PathBuf], mtime: SystemTime) -> Session {
         added,
         removed,
         cwd: PathBuf::from(cwd),
+        side: None,
     }
 }
 
@@ -603,6 +675,7 @@ fn read_codex(path: &Path, mtime: SystemTime) -> Session {
         added: 0,
         removed: 0,
         cwd: PathBuf::from(cwd),
+        side: None,
     }
 }
 
@@ -748,6 +821,7 @@ impl SavedEntry {
                     added: self.added,
                     removed: self.removed,
                     cwd: PathBuf::from(self.cwd),
+                    side: None,
                 },
             },
         ))
@@ -1268,6 +1342,7 @@ mod tests {
             added: if agent == Agent::Claude { 10 } else { 0 },
             removed: if agent == Agent::Claude { 2 } else { 0 },
             cwd: PathBuf::from("/r/tsuba"),
+            side: None,
         }
     }
 
@@ -1449,6 +1524,101 @@ mod tests {
         let mut cwds: Vec<&Path> = again.sessions().iter().map(|s| s.cwd.as_path()).collect();
         cwds.sort();
         assert_eq!(cwds, [Path::new("/r/notas"), Path::new("/r/tsuba")]);
+    }
+
+    #[test]
+    fn side_of_reads_the_folder_of_a_side() {
+        assert_eq!(
+            side_of(Path::new(
+                "/Users/ana/.local/share/tsuba/lados/personal/claude/.claude.json"
+            )),
+            Some("personal".into())
+        );
+        for other in [
+            "/Users/ana/.claude.json",
+            "/Users/ana/.claude/projects/-r/s1.jsonl",
+            "/x/lados/../claude/a",
+            "/x/lados/Mal/claude/a",
+        ] {
+            assert_eq!(side_of(Path::new(other)), None, "{other}");
+        }
+    }
+
+    /// La captura de la línea de estado de `session`, con su transcripción, en `dir`.
+    fn capture(dir: &Path, session: &str, transcript: &str) {
+        let c = crate::lineas::Capture {
+            session: session.into(),
+            pane: None,
+            model: "Opus".into(),
+            ctx_used: None,
+            cost_usd: Some(0.5),
+            five_hour: None,
+            seven_day: None,
+            transcript: Some(PathBuf::from(transcript)),
+            cwd: Some(PathBuf::from("/r/tsuba")),
+            at: SystemTime::now(),
+        };
+        assert!(crate::lineas::save(&c, dir).unwrap());
+    }
+
+    /// Dos sesiones de Claude Code: `s1` del lado «personal» y `s2` del de omisión.
+    fn two_sides(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (claude, codex) = both(dir, true);
+        write(&claude.join("-r-notas/s2.jsonl"), &claude_lines(true));
+        let lineas = dir.join("estado").join(crate::lineas::DIR);
+        capture(
+            &lineas,
+            "s1",
+            "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-tsuba/s1.jsonl",
+        );
+        capture(
+            &lineas,
+            "s2",
+            "/Users/ana/.claude/projects/-r-notas/s2.jsonl",
+        );
+        // Un archivo roto se salta.
+        fs::write(lineas.join("roto.json"), "{roto").unwrap();
+        (claude, codex, lineas)
+    }
+
+    fn side_by_key(index: &Index, key: &Path) -> Option<String> {
+        index.entries[key].session.side.clone()
+    }
+
+    #[test]
+    fn sessions_take_their_side_from_the_captures() {
+        let dir = scratch("consumo-lados");
+        let (claude, codex, lineas) = two_sides(&dir);
+        let found = sides(&lineas);
+        assert_eq!(
+            found,
+            HashMap::from([("s1".to_owned(), "personal".to_owned())])
+        );
+        let mut index = Index::default();
+        index.refresh(&claude, &codex);
+        index.mark_sides(&found);
+        assert_eq!(
+            side_by_key(&index, &claude.join("-r-tsuba/s1.jsonl")),
+            Some("personal".into())
+        );
+        assert_eq!(side_by_key(&index, &claude.join("-r-notas/s2.jsonl")), None);
+    }
+
+    #[test]
+    fn the_index_does_not_keep_sides() {
+        let dir = scratch("consumo-lados-indice");
+        let (claude, codex, lineas) = two_sides(&dir);
+        let mut index = Index::default();
+        index.refresh(&claude, &codex);
+        index.mark_sides(&sides(&lineas));
+        let file = dir.join("estado/agentes/consumo.json");
+        index.save(&file).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("personal"));
+        let mut again = Index::load(&file);
+        let s1 = claude.join("-r-tsuba/s1.jsonl");
+        assert_eq!(side_by_key(&again, &s1), None);
+        again.mark_sides(&sides(&lineas));
+        assert_eq!(side_by_key(&again, &s1), Some("personal".into()));
     }
 
     #[test]
