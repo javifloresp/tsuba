@@ -27,7 +27,7 @@ use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade, placa}
 use crate::panel_vista::Fundido;
 use crate::sheet_spec::tone;
 
-use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, nombre, temas};
+use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, lados, nombre, temas};
 
 // --- La columna (`.nav`, `.marca`, `.buscar`, `.grupo`, `.op`, `.bajo`), apretada a los 620 px de la ventana ---
 
@@ -106,7 +106,7 @@ fn linea_color() -> Color {
     }
 }
 const ACTS_ARRIBA: f32 = 14.0;
-const BOTON_H: f32 = 32.0;
+pub(super) const BOTON_H: f32 = 32.0;
 const BOTON_X: f32 = 13.0;
 const BOTON_LETRA: f32 = 12.0;
 const BOTON_GAP: f32 = 8.0;
@@ -442,6 +442,7 @@ fn cuerpo<'a>(
         temas::ID => (Grabado::Oni, temas::ARTE, temas::ARTE_ALPHA),
         fuente::ID => (Grabado::Ronin, temas::ARTE, temas::ARTE_ALPHA),
         atajos::ID => (Grabado::Samurai, atajos::ARTE, atajos::ARTE_ALPHA),
+        lados::ID => (Grabado::Hoplita, ARTE, ARTE_ALPHA),
         _ => (g, ARTE, ARTE_ALPHA),
     };
     let (iw, ih) = g.tamano();
@@ -457,6 +458,7 @@ fn cuerpo<'a>(
         temas::ID => temas::hoja(&a.temas, propio, pose, responde, caja, avance, lang),
         fuente::ID => fuente::hoja(&a.fuente, propio, pose, responde, caja, avance, lang),
         atajos::ID => atajos::hoja(&a.filtro, propio, pose, responde, caja, avance, lang),
+        lados::ID => lados::hoja(&a.lados, propio, pose, responde, caja, avance, lang),
         _ => hoja(a, i, pose, responde, caja, avance, lang),
     };
     let mut capas = stack![
@@ -906,6 +908,23 @@ fn codigo<'a>(lineas: &'a [(String, Tone)], al: f32) -> Element<'a, Message> {
 /// Un botón del dossier (`.btn`): borde de 1 px, ícono opcional y texto; el principal, relleno de hueso con letra
 /// negra. Apagado, tenue y con su porqué al pasar el mouse. Un texto que no cabe en la columna se corta con «…».
 fn boton<'a>(b: &'a Button, al: f32, avance: f32, responde: bool) -> Element<'a, Message> {
+    boton_que(
+        b,
+        al,
+        avance,
+        responde,
+        Message::AjustesClic(b.button.clone()),
+    )
+}
+
+/// `boton` que manda `clic`: el de una sección de la app (`lados.rs`), que no va a ningún plugin.
+pub(super) fn boton_que<'a>(
+    b: &Button,
+    al: f32,
+    avance: f32,
+    responde: bool,
+    clic: Message,
+) -> Element<'a, Message> {
     let alfa = if b.off.is_some() { al * APAGADO } else { al };
     let tinta = fade(
         if b.primary {
@@ -959,7 +978,7 @@ fn boton<'a>(b: &'a Button, al: f32, avance: f32, responde: bool) -> Element<'a,
         .gap(6)
         .into(),
         None => mouse_area(caja)
-            .on_press(Message::AjustesClic(b.button.clone()))
+            .on_press(clic)
             .interaction(mouse::Interaction::Pointer)
             .into(),
     }

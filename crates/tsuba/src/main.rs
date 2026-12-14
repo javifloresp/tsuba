@@ -30,6 +30,7 @@ mod icons;
 mod idioma;
 mod input;
 mod keys;
+mod lados;
 mod layers;
 mod layout;
 mod look;

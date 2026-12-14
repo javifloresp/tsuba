@@ -1017,6 +1017,7 @@ pub(crate) mod tests {
                 usado: 0,
                 mesa: None,
                 grabado: None,
+                lado: None,
             }
         }
     }

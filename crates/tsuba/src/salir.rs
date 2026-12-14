@@ -2027,6 +2027,7 @@ mod tests {
             Default::default(),
             otras,
             None,
+            None,
         )));
         let (tx, _rx) = iced::futures::channel::mpsc::unbounded();
         let _ = app.update(Message::WakerReady(tx));
@@ -2286,6 +2287,7 @@ mod tests {
             focus,
             proyecto: Some(crate::proyecto::ProyectoId::Sueltas),
             rama: None,
+            lados: std::collections::BTreeMap::new(),
         };
         Acomodo {
             version: VERSION,
@@ -2971,6 +2973,7 @@ mod tests {
             focus: id,
             proyecto: Some(crate::proyecto::ProyectoId::Sueltas),
             rama: None,
+            lados: std::collections::BTreeMap::new(),
         };
         let pestanas = || Acomodo {
             tabs: (1..=5).map(pestana).collect(),

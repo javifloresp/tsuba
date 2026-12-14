@@ -269,7 +269,7 @@ impl App {
                     let at = self.nyc_rect();
                     let alpha = self.layers.alpha(layer, self.now);
                     let open = self.layers.top() == Some(layer);
-                    self.veiled(hoja(e, at, alpha, open), layer, at)
+                    self.veiled(hoja(e, &self.lados, self.lang, at, alpha, open), layer, at)
                 }
                 None => iced::widget::space().into(),
             },

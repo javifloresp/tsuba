@@ -26,6 +26,7 @@ use tsuba_term::{
 };
 
 use crate::acomodo::{self, Saver};
+use crate::ajustes::lados::Fila;
 use crate::ajustes::{Ajustes, Carta, Secreto};
 use crate::backend::{Backend, Connected, Terminals};
 use crate::bindings::{Action, Bindings, Os};
@@ -42,6 +43,7 @@ use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
 use crate::input::{ctrl_v, por_ventana, shortcut};
+use crate::lados::{self, Herramienta, Lado, LadoId, Lados};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
@@ -139,6 +141,43 @@ pub enum Message {
     },
     /// Pasó `ajustes::temas::ESPERA` desde el cambio de fuente con este número.
     FuenteQuieta(u64),
+    /// Volvieron los lados de Ajustes → Lados, leídos fuera del hilo de la interfaz (`ajustes::lados::leer`), con el
+    /// número de su pedido: una lectura de un pedido anterior se descarta.
+    LadosLeidos(u64, Vec<Fila>),
+    /// «Volver a leer» de Ajustes → Lados.
+    LadosReleer,
+    /// Terminó lo que se escribió para Ajustes → Lados, fuera del hilo de la interfaz: el error, si hubo, y si hay que
+    /// volver a leer la sección.
+    LadosEscritos(Option<String>, bool),
+    /// «+ Nuevo lado»: abre en la sección el campo del nombre y los kanji.
+    LadoNuevo,
+    /// Lo escrito en el nombre del lado nuevo.
+    LadoNombre(String),
+    /// Lo pegado ahí: no pasa por el filtro de ⌘ (`App::typed`).
+    LadoNombrePegado(String),
+    /// Un clic en uno de los kanji del lado nuevo.
+    LadoKanji(char),
+    /// «Crear»: el lado con este nombre y este kanji.
+    LadoCrear(String, char),
+    /// El lado que se creó, con su id y sus carpetas ya preparadas fuera del hilo de la interfaz, y el error si no se
+    /// pudieron preparar.
+    LadoCreado(Lado, Option<String>),
+    /// «Cancelar»: cierra el lado nuevo o la pregunta de quitar uno.
+    LadoCancelar,
+    /// «Quitar lado»: pregunta en la sección.
+    LadoQuitar(LadoId),
+    /// «Quitar», ya preguntado: sus proyectos pasan al de por omisión y su carpeta se queda.
+    LadoQuitarSi(LadoId),
+    /// «Entrar a Claude» (o a Codex): una pestaña del lado con el login de la herramienta.
+    LadoEntrar(LadoId, Herramienta),
+    /// «Editar CLAUDE.md» del lado; `None`, el de por omisión.
+    LadoEditarMd(Option<LadoId>),
+    /// «Volver a compartir» lo que dejó de compartirse en la carpeta de esa herramienta del lado.
+    LadoReenlazar(LadoId, Herramienta, String),
+    /// Lo escrito en el nombre del lado por omisión.
+    LadoOmision(String),
+    /// Lo pegado ahí: no pasa por el filtro de ⌘.
+    LadoOmisionPegada(String),
     /// No se pudo guardar en `tsuba.toml`: por qué.
     NoSeGuardo(String),
     Mouse {
@@ -274,6 +313,8 @@ pub enum Message {
     EdCara(Cara),
     /// Un clic en el grabado de la hoja: uno de los quince, o `None`, «Automático».
     EdGrabado(Option<Grabado>),
+    /// Un clic en un lado de la hoja; `None`, el de por omisión.
+    EdLado(Option<LadoId>),
     /// Volvió la imagen de «Tu imagen», tramada fuera del hilo de la interfaz (`nombre_y_cara::vista`): el número de su
     /// pedido, su ruta y su cara, o `None` si no se pudo leer. La de un pedido anterior se descarta.
     EdVista(u64, PathBuf, Option<Tramada>),
@@ -395,6 +436,10 @@ pub struct Slot {
     active: bool,
     /// Px de la rueda que todavía no suman una línea.
     pub wheel: f32,
+    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Puede ser uno que ya no está en la
+    /// lista: el panel sigue con su carpeta. Uno que volvió con la sesión lleva el que guardó el acomodo o, sin él, el
+    /// que su proyecto tiene al volver (`App::reattach`): `tsuba-sesion` no devuelve el entorno.
+    pub lado: Option<LadoId>,
 }
 
 impl Slot {
@@ -408,6 +453,7 @@ impl Slot {
             size,
             active: false,
             wheel: 0.0,
+            lado: None,
         }
     }
 
@@ -601,6 +647,19 @@ pub struct App {
     pub(crate) proyectos_dir: Option<PathBuf>,
     /// El hilo que guarda la lista: desde que se leyó, con sesión o sin ella.
     pub(crate) guardador: Option<Guardador>,
+    /// Los lados (`lados.rs`). Solo el de por omisión hasta que llega la lista que se leyó al conectarse, junto con
+    /// la de proyectos.
+    pub(crate) lados: Lados,
+    /// Donde viven las carpetas de los lados (`lados::base`), del entorno de la app.
+    pub(crate) lados_base: PathBuf,
+    /// Las carpetas de Claude Code y de Codex de siempre, de donde se enlaza lo que se comparte (`lados::origenes`).
+    /// Se leen una vez del entorno de la app.
+    pub(crate) origenes: (PathBuf, PathBuf),
+    /// Donde está el `.claude.json` del lado por omisión (`ajustes::lados::carpeta_de_cuenta`), del entorno de la app.
+    pub(crate) claude_omision: Option<PathBuf>,
+    /// Con qué se edita el `CLAUDE.md` de un lado (Ajustes → Lados): `$EDITOR` o, sin él, `nvim`. Se lee una vez del
+    /// entorno de la app.
+    pub(crate) editor: String,
     /// Cambió la lista en este mensaje: `update` la manda a guardar al final (`save_proyectos`).
     pub(crate) proyectos_changed: bool,
     /// El hilo que trama las caras del riel (`caras::Tramador`). Las pruebas no traman nada salvo que pongan el suyo.
@@ -827,6 +886,22 @@ impl App {
             proyectos: Proyectos::default(),
             proyectos_dir: (!cfg!(test)).then(config::state_dir),
             guardador: None,
+            lados: Lados::default(),
+            lados_base: lados::base(
+                std::env::var_os("XDG_DATA_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+                cfg!(debug_assertions),
+            ),
+            origenes: lados::origenes(
+                std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+                std::env::var_os("CODEX_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
+            claude_omision: crate::ajustes::lados::carpeta_de_cuenta(
+                std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
+            editor: crate::ajustes::lados::editor(std::env::var("EDITOR").ok()),
             proyectos_changed: false,
             // Como `proyectos_dir`: las pruebas no arrancan un hilo por cada app; la que lo necesita pone el suyo.
             tramador: (!cfg!(test)).then(Tramador::nuevo),
@@ -1023,6 +1098,37 @@ impl App {
             Message::TemaQuieto(pedido) => return self.tema_quieto(pedido),
             Message::Fuente { family, size } => return self.elegir_fuente(family, size),
             Message::FuenteQuieta(pedido) => return self.fuente_quieta(pedido),
+            Message::LadosLeidos(pedido, filas) => self.lados_leidos(pedido, filas),
+            Message::LadosReleer => return self.leer_lados(),
+            Message::LadosEscritos(err, releer) => return self.lados_escritos(err, releer),
+            Message::LadoNuevo => return self.lado_nuevo(),
+            Message::LadoNombre(nombre)
+                if !self.typed(self.ajustes.lados.nombre_nuevo(), &nombre) => {}
+            Message::LadoNombre(nombre) | Message::LadoNombrePegado(nombre) => {
+                if let Some((escrito, _)) = &mut self.ajustes.lados.nuevo {
+                    *escrito = nombre;
+                }
+            }
+            Message::LadoKanji(kanji) => {
+                if let Some((_, elegido)) = &mut self.ajustes.lados.nuevo {
+                    *elegido = kanji;
+                }
+            }
+            Message::LadoCrear(nombre, kanji) => return self.lado_crear(&nombre, kanji),
+            Message::LadoCreado(lado, err) => return self.lado_creado(lado, err),
+            Message::LadoCancelar => self.ajustes.lados.olvidar(),
+            Message::LadoQuitar(id) => {
+                self.ajustes.lados.nuevo = None;
+                self.ajustes.lados.quitar = Some(id);
+            }
+            Message::LadoQuitarSi(id) => return self.lado_quitar(&id),
+            Message::LadoEntrar(id, h) => return self.lado_entrar(&id, h),
+            Message::LadoEditarMd(id) => return self.lado_editar_md(id),
+            Message::LadoReenlazar(id, h, nombre) => return self.lado_reenlazar(&id, h, &nombre),
+            Message::LadoOmision(nombre) if !self.typed(&self.lados.omision.nombre, &nombre) => {}
+            Message::LadoOmision(nombre) | Message::LadoOmisionPegada(nombre) => {
+                return self.renombrar_omision(nombre);
+            }
             Message::NoSeGuardo(err) => self.no_se_guardo(&err),
             Message::Mouse { pane, input } => return self.mouse(pane, input),
             Message::Wheel {
@@ -1161,6 +1267,7 @@ impl App {
             Message::EdPestana(pestana) => self.ed_pestana(pestana),
             Message::EdCara(cara) => self.ed_cara(cara),
             Message::EdGrabado(grabado) => self.ed_grabado(grabado),
+            Message::EdLado(lado) => self.ed_lado(lado),
             Message::EdAbrirRuta => return self.ed_abrir_ruta(),
             Message::EdVista(pedido, ruta, vista) => self.ed_vista(pedido, ruta, vista),
             Message::EdDelRepo(id, imagen) => self.ed_del_repo(&id, imagen),
@@ -1470,20 +1577,27 @@ impl App {
 
     // --- Paneles y pestañas ---
 
+    /// Abre el panel `id`. Con `lado`, recibe además las variables de sus cuentas (`lados::entorno`); un lado que no
+    /// está en la lista es el de por omisión, que no suma nada. No mira si la carpeta del lado existe: no se toca el
+    /// disco en el hilo de la interfaz, y sin ella las herramientas igual quedan apartadas de las de siempre.
     pub(crate) fn spawn(
         &mut self,
         id: PaneId,
         size: GridSize,
         cwd: Option<PathBuf>,
         command: Option<CommandSpec>,
+        lado: Option<LadoId>,
     ) -> Result<(), String> {
         let waker = self.waker().ok_or("la app todavía no puede despertar")?;
         // Sin carpeta, la shell arranca en la casa (`portable-pty`, cmdbuilder.rs:501-507).
         let proc_cwd = cwd.clone().or_else(|| self.home.clone());
-        let env = vec![(
+        let lado = lado.and_then(|l| self.lados.buscar(&l));
+        let mut env = vec![(
             STATE_ENV.to_owned(),
             config::state_dir().to_string_lossy().into_owned(),
         )];
+        env.extend(lados::entorno(&self.lados_base, lado));
+        let lado = lado.map(|l| l.id.clone());
         let pane = match &self.terminals {
             // Un panel remoto despierta a la app con el `Waker` de la sesión; si no se pudo abrir, lo dice en el
             // siguiente despertar (`Backend::failure`).
@@ -1514,8 +1628,19 @@ impl App {
         if let Some(fg) = pane.foreground() {
             self.plugins.watch_pane(id, fg);
         }
-        self.panes.insert(id, Slot::new(pane, size, proc_cwd));
+        let mut slot = Slot::new(pane, size, proc_cwd);
+        slot.lado = lado;
+        self.panes.insert(id, slot);
         Ok(())
+    }
+
+    /// El lado de las terminales de `proyecto`. Uno que no está en la lista (se quitó, o el archivo trae otra cosa) es
+    /// el de por omisión: `None`.
+    pub(crate) fn lado_de(&self, proyecto: &ProyectoId) -> Option<LadoId> {
+        self.proyectos
+            .lado(proyecto)
+            .filter(|l| self.lados.buscar(l).is_some())
+            .cloned()
     }
 
     /// El `Waker` de un panel: solo manda un `()` por el canal si no hay ya un despertar en camino. `None` hasta que
@@ -1530,8 +1655,9 @@ impl App {
         }))
     }
 
-    /// Divide el panel con foco; el nuevo nace en la misma carpeta y se queda con el foco. No divide si alguna
-    /// mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían encimando paneles.
+    /// Divide el panel con foco; el nuevo nace en la misma carpeta y en el lado del proyecto (`App::lado_de`), y se queda
+    /// con el foco. No divide si alguna mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían
+    /// encimando paneles.
     pub fn split(&mut self, dir: Dir) {
         let (body, min) = (self.cuerpo(), self.min_cell());
         let Some(tab) = self.tabs.get(self.active) else {
@@ -1558,7 +1684,13 @@ impl App {
                 self.grid_size(snap(r, self.metrics.scale))
             });
         let cwd = self.cwd_of(focus);
-        match self.spawn(id, size, cwd, None) {
+        // Una terminal nueva: el lado que el proyecto tiene ahora, aunque el panel dividido abriera en otro. «Sueltas»
+        // no tiene lado: la división de una pestaña suya (la de «Entrar», por ejemplo) abre en el del panel con foco.
+        let lado = match &self.tabs[self.active].proyecto {
+            ProyectoId::Sueltas => self.panes.get(&focus).and_then(|s| s.lado.clone()),
+            proyecto => self.lado_de(proyecto),
+        };
+        match self.spawn(id, size, cwd, None, lado) {
             Ok(()) => {
                 let tab = &mut self.tabs[self.active];
                 tab.root = root;

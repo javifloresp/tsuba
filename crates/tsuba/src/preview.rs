@@ -1050,7 +1050,7 @@ pub(crate) mod tests {
             program: "sleep".into(),
             args: vec!["30".into()],
         };
-        app.spawn(100, size, Some(cwd.to_path_buf()), Some(sleep))
+        app.spawn(100, size, Some(cwd.to_path_buf()), Some(sleep), None)
             .expect("el panel");
         let slot = app.panes.get_mut(&100).expect("el panel");
         slot.pwd = Some(cwd.to_path_buf());
