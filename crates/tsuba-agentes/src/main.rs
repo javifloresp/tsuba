@@ -60,7 +60,7 @@ use crate::ajustes_permisos::{COPIAR, INSTALAR, Permisos, QUITAR};
 use crate::avance::{Lector, Plan};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
-use crate::cuadrilla::{Dentro, Fichas};
+use crate::cuadrilla::{Dentro, Fichas, Metas, Tokens};
 use crate::estado::Panes;
 use crate::lineas::{Capture, Relaunches, Watcher};
 use crate::mando::{Eleccion, Mando};
@@ -548,8 +548,10 @@ struct Avances {
     nombres: BTreeMap<String, String>,
     /// Lo que cuentan los hooks de cada sesión de Claude Code (dentro.rs), por su id.
     sesiones: BTreeMap<String, dentro::Sesion>,
-    /// Los tokens de cada transcript de los agentes de un plan (`Fichas::al_dia`).
-    tokens: BTreeMap<PathBuf, u64>,
+    /// Los tokens de los agentes de los planes (`Fichas::al_dia`).
+    tokens: Tokens,
+    /// Lo que dice el `meta.json` de los subagentes de los planes que todavía cuentan (`cuadrilla::metas`).
+    metas: Metas,
 }
 
 /// Lo que se le pide al hilo del consumo.
@@ -578,7 +580,9 @@ enum Pedido {
 /// «Uso», de `sessions` y de `projects` (la carpeta de las transcripciones), con los commits de cada proyecto, y el
 /// socket de los permisos, que lee `settings` (el `settings.json` de Claude Code) para saber si Raccoon también pregunta.
 /// El socket de las preguntas que contesta el aviso. Los avances de los planes, de la carpeta de estado y de la
-/// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones. Y las secciones de los ajustes, de
+/// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones, y lo que dejan los hooks de por dentro:
+/// las sesiones, los tokens de sus agentes y el `meta.json` de sus subagentes; aquí solo se arman las tarjetas con lo
+/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de
 /// `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
 fn run(
     input: impl BufRead + Send + 'static,
@@ -902,6 +906,7 @@ fn run(
             &avances.sesiones,
             &avances.planes,
             &avances.tokens,
+            &avances.metas,
             &avances.nombres,
             panes.lang,
             at,
@@ -1158,7 +1163,9 @@ fn leer_avances(
         .map(taisho::nombres)
         .unwrap_or_default();
     let sesiones = dentro.vivas(ahora);
-    let tokens = fichas.al_dia(&sesiones, &planes, avance::epoca(ahora));
+    let at = avance::epoca(ahora);
+    let metas = cuadrilla::metas(&sesiones, &planes, at);
+    let tokens = fichas.al_dia(&sesiones, &planes, &metas, at);
     Avances {
         planes,
         mandos,
@@ -1166,6 +1173,7 @@ fn leer_avances(
         nombres,
         sesiones,
         tokens,
+        metas,
     }
 }
 
@@ -1883,32 +1891,102 @@ mod tests {
         cierra(&estado, app, plugin);
     }
 
+    /// Una sesión de por dentro, s-1, que no cambia hace más de LIMPIA, y el avance del plan «Uno».
+    fn sesion_vieja(estado: &Path) -> PathBuf {
+        avance_uno(estado);
+        corre_cargo_test(estado);
+        let vieja = estado.join(dentro::DIR).join("s-1.json");
+        let hace = SystemTime::now() - dentro::LIMPIA - Duration::from_secs(60);
+        let archivo = fs::File::options().write(true).open(&vieja).unwrap();
+        archivo.set_modified(hace).unwrap();
+        vieja
+    }
+
+    /// `read_plans` en su hilo, sobre `estado`, que solo relee con un toque: el reloj tardaría una hora.
+    struct Lee {
+        toques: Sender<()>,
+        rx: Receiver<Input>,
+        hilo: JoinHandle<()>,
+        estado: PathBuf,
+    }
+
+    impl Lee {
+        fn new(estado: &Path) -> Lee {
+            let (toques, relee) = mpsc::channel();
+            let (tx, rx) = mpsc::channel();
+            let lector = Lector::new(estado, estado);
+            let dir = estado.to_path_buf();
+            let hilo = thread::spawn(move || {
+                read_plans(lector, &dir, None, &relee, Duration::from_secs(3600), &tx);
+            });
+            let estado = estado.to_path_buf();
+            Lee {
+                toques,
+                rx,
+                hilo,
+                estado,
+            }
+        }
+
+        /// El plan del archivo «uno» pasa a llamarse `nombre`, y se toca el socket.
+        fn renombra(&self, nombre: &str) {
+            renombra(&self.estado, nombre);
+            self.toques.send(()).unwrap();
+        }
+
+        /// El nombre del plan de lo siguiente que manda.
+        fn plan(&self) -> String {
+            match self.rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(Input::Avance(a)) => a.planes[0].name.clone(),
+                _ => panic!("no leyó"),
+            }
+        }
+
+        /// Sin nadie que lo escuche, el hilo se va en cuanto tiene algo que decir.
+        fn termina(self) {
+            drop(self.rx);
+            renombra(&self.estado, "Fin");
+            self.toques.send(()).unwrap();
+            self.hilo.join().unwrap();
+        }
+    }
+
+    fn renombra(estado: &Path, nombre: &str) {
+        let text =
+            format!(r#"{{"session":"s-1","plans":[{{"name":"{nombre}","tasks":[{{"n":1}}]}}]}}"#);
+        fs::write(estado.join(avance::DIR).join("uno.json"), text).unwrap();
+    }
+
     #[test]
     fn old_inside_sessions_are_cleaned_when_reading_starts() {
         let dir = crate::transcripcion::tests::scratch("limpia-al-leer");
         let estado = dir.join("estado");
-        avance_uno(&estado);
-        corre_cargo_test(&estado);
-        let vieja = estado.join(dentro::DIR).join("s-1.json");
-        let hace = SystemTime::now() - dentro::LIMPIA - Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&vieja)
-            .unwrap()
-            .set_modified(hace)
-            .unwrap();
-        let (_toques, relee) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
-        let lector = Lector::new(&estado, &dir);
-        let lee = estado.clone();
-        thread::spawn(move || {
-            read_plans(lector, &lee, None, &relee, Duration::from_secs(3600), &tx)
-        });
-        let Ok(Input::Avance(avances)) = rx.recv_timeout(Duration::from_secs(20)) else {
-            panic!("no leyó");
-        };
+        let vieja = sesion_vieja(&estado);
+        let lee = Lee::new(&estado);
+        assert_eq!(lee.plan(), "Uno");
         assert!(!vieja.exists());
-        assert!(avances.sesiones.is_empty());
+        lee.termina();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleaning_is_tried_again_while_a_hook_holds_the_folder() {
+        let dir = crate::transcripcion::tests::scratch("limpia-luego");
+        let estado = dir.join("estado");
+        let vieja = sesion_vieja(&estado);
+        let hook = fs::File::open(estado.join(dentro::DIR)).unwrap();
+        hook.lock().unwrap();
+        let lee = Lee::new(&estado);
+        assert_eq!(lee.plan(), "Uno");
+        assert!(
+            vieja.exists(),
+            "con la carpeta tomada no se borra ni se espera"
+        );
+        drop(hook);
+        lee.renombra("Dos");
+        assert_eq!(lee.plan(), "Dos");
+        assert!(!vieja.exists(), "en la vuelta siguiente, sí");
+        lee.termina();
         let _ = fs::remove_dir_all(&dir);
     }
 

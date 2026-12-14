@@ -677,7 +677,15 @@ mod tests {
     /// Lo de dentro que se leyó con `avances`: sin sesiones, nadie.
     fn vacio(avances: &Avances) -> Dentro<'_> {
         let a = avances;
-        Dentro::new(&a.sesiones, &a.planes, &a.tokens, &a.nombres, "es", 950)
+        Dentro::new(
+            &a.sesiones,
+            &a.planes,
+            &a.tokens,
+            &a.metas,
+            &a.nombres,
+            "es",
+            950,
+        )
     }
 
     /// El de la sesión `s-ana`, que se ofrece desde el segundo 900.

@@ -150,16 +150,18 @@ impl Fichas {
         (ficha.tokens, leido.len() as u64)
     }
 
-    /// Los de cada sesión (desde su `inicio`) y de cada subagente atados a alguno de `planes`, sin leer más de
-    /// `MAX_VUELTA` entre todos; olvida los que ya no están. Uno que no alcanzó a leerse se queda con su cuenta. Un
-    /// subagente que terminó hace más de LISTO_VIDA (al segundo `ahora`) ya no se ve: no se lee.
+    /// Los de cada sesión (desde su `inicio`) y de cada subagente atados a alguno de `planes`, por quién (`Tokens`), sin
+    /// leer más de `MAX_VUELTA` entre todos; olvida los que ya no están. Uno que no alcanzó a leerse se queda con su
+    /// cuenta. Un subagente que ya no se ve en el segundo `ahora` (`se_ve`, con lo que dicen sus `metas`) no se lee.
     pub fn al_dia(
         &mut self,
         sesiones: &BTreeMap<String, Sesion>,
         planes: &[Plan],
+        metas: &Metas,
         ahora: u64,
-    ) -> BTreeMap<PathBuf, u64> {
+    ) -> Tokens {
         let mut leer = BTreeMap::new();
+        let mut de = Vec::new();
         for atado in atar(sesiones, planes).values().flatten() {
             let (sid, sub) = match atado {
                 Atado::Sesion(sid) => (sid, None),
@@ -174,12 +176,13 @@ impl Fichas {
                     .subagentes
                     .iter()
                     .find(|x| x.id == *aid)
-                    .filter(|x| x.finished.is_none_or(|f| f + LISTO_VIDA >= ahora))
+                    .filter(|x| se_ve(terminado(metas, s, x), ahora))
                     .and_then(|x| transcript_de(x, s))
                     .map(|t| (t, 0)),
             };
             if let Some((t, desde)) = ruta {
-                leer.insert(t, desde);
+                leer.insert(t.clone(), desde);
+                de.push(((sid.clone(), sub.cloned().unwrap_or_default()), t));
             }
         }
         let mut quedan = self.vuelta;
@@ -195,8 +198,59 @@ impl Fichas {
             cuentas.insert(path, n);
         }
         self.fichas.retain(|path, _| cuentas.contains_key(path));
-        cuentas
+        de.into_iter()
+            .filter_map(|(quien, t)| Some((quien, *cuentas.get(&t)?)))
+            .collect()
     }
+}
+
+/// Los tokens de cada agente, por (sesión, subagente); el subagente vacío es la sesión misma.
+pub type Tokens = BTreeMap<(String, String), u64>;
+
+/// Lo que dice el `meta.json` de un subagente, por (sesión, subagente): si terminó.
+pub type Metas = BTreeMap<(String, String), bool>;
+
+/// El `meta.json` de los subagentes atados a alguno de `planes` que todavía cuentan en el segundo `ahora`: los que no
+/// terminaron, los que terminaron hace LISTO_VIDA o menos, y los que se movieron después de terminar (pudieron
+/// reanudarse). Lee disco: va en el hilo que lee, no en el bucle del plugin.
+pub fn metas(sesiones: &BTreeMap<String, Sesion>, planes: &[Plan], ahora: u64) -> Metas {
+    let mut metas = Metas::new();
+    for atado in atar(sesiones, planes).values().flatten() {
+        let Atado::Sub(sid, aid, _) = atado else {
+            continue;
+        };
+        let Some(s) = sesiones.get(sid) else {
+            continue;
+        };
+        let Some(sub) = s.subagentes.iter().find(|x| x.id == *aid) else {
+            continue;
+        };
+        if sub
+            .finished
+            .is_some_and(|f| !se_ve(Some(f), ahora) && sub.last <= f)
+        {
+            continue;
+        }
+        if let Some(fin) = s.transcript.as_deref().and_then(|t| meta(t, aid)?.finished) {
+            metas.insert((sid.clone(), aid.clone()), fin);
+        }
+    }
+    metas
+}
+
+/// Cuándo terminó: con su Stop o, si su `meta.json` lo dice, con su última actividad; o sigue aunque un Stop haya
+/// llegado, si el `meta.json` dice que se reanudó.
+fn terminado(metas: &Metas, s: &Sesion, sub: &Subagente) -> Option<u64> {
+    match metas.get(&(s.session.clone(), sub.id.clone())) {
+        Some(true) => Some(sub.finished.unwrap_or(sub.last)),
+        Some(false) => None,
+        None => sub.finished,
+    }
+}
+
+/// Si un agente que terminó en `fin` (o que no terminó) se ve en el segundo `ahora`.
+fn se_ve(fin: Option<u64>, ahora: u64) -> bool {
+    fin.is_none_or(|f| f + LISTO_VIDA >= ahora)
 }
 
 /// El transcript de un subagente: el de su `SubagentStop`, o junto al de su sesión,
@@ -294,45 +348,30 @@ pub fn papel(tipo: &str, description: &str, lang: &str) -> String {
 pub struct Dentro<'a> {
     pub sesiones: &'a BTreeMap<String, Sesion>,
     pub atados: BTreeMap<String, Vec<Atado>>,
-    /// Por transcript (`Fichas::al_dia`).
-    pub tokens: &'a BTreeMap<PathBuf, u64>,
+    /// De `Fichas::al_dia`.
+    pub tokens: &'a Tokens,
     /// El nombre de cada sesión, por su id.
     pub nombres: &'a BTreeMap<String, String>,
     pub lang: &'static str,
     pub ahora: u64,
-    /// Lo que dice el `meta.json` de los subagentes atados que se pueden ver: si terminaron.
-    metas: BTreeMap<(String, String), bool>,
+    /// De `metas`.
+    pub metas: &'a Metas,
 }
 
 impl<'a> Dentro<'a> {
+    /// Con lo que ya se leyó: no toca disco.
     pub fn new(
         sesiones: &'a BTreeMap<String, Sesion>,
         planes: &[Plan],
-        tokens: &'a BTreeMap<PathBuf, u64>,
+        tokens: &'a Tokens,
+        metas: &'a Metas,
         nombres: &'a BTreeMap<String, String>,
         lang: &'static str,
         ahora: u64,
     ) -> Dentro<'a> {
-        let atados = atar(sesiones, planes);
-        let mut metas = BTreeMap::new();
-        for atado in atados.values().flatten() {
-            let Atado::Sub(sid, aid, _) = atado else {
-                continue;
-            };
-            let Some(s) = sesiones.get(sid) else {
-                continue;
-            };
-            let sub = s.subagentes.iter().find(|x| x.id == *aid);
-            // Uno que terminó hace más de LISTO_VIDA no se ve: su meta.json no hace falta.
-            let se_ve = sub.is_some_and(|x| x.finished.is_none_or(|f| f + LISTO_VIDA >= ahora));
-            let dice = s.transcript.as_deref().and_then(|t| meta(t, aid)?.finished);
-            if let (true, Some(fin)) = (se_ve, dice) {
-                metas.insert((sid.clone(), aid.clone()), fin);
-            }
-        }
         Dentro {
             sesiones,
-            atados,
+            atados: atar(sesiones, planes),
             tokens,
             nombres,
             lang,
@@ -381,8 +420,8 @@ impl<'a> Dentro<'a> {
                     let Some(sub) = s.subagentes.iter().find(|x| x.id == *aid) else {
                         continue;
                     };
-                    let finished = self.terminado(s, sub);
-                    if finished.is_none_or(|f| f + LISTO_VIDA >= self.ahora) {
+                    let finished = terminado(self.metas, s, sub);
+                    if se_ve(finished, self.ahora) {
                         agentes.push(self.subagente(s, sub, *tarea, finished));
                     }
                 }
@@ -394,16 +433,6 @@ impl<'a> Dentro<'a> {
         agentes.truncate(MAX_AGENTES);
         agentes.sort_by_key(|a| (a.finished.is_some(), a.started));
         (agentes, self.hilo(atados, manda))
-    }
-
-    /// Cuándo terminó: con su Stop o, si su `meta.json` lo dice, con su última actividad; o sigue aunque un Stop haya
-    /// llegado, si el `meta.json` dice que se reanudó.
-    fn terminado(&self, s: &Sesion, sub: &Subagente) -> Option<u64> {
-        match self.metas.get(&(s.session.clone(), sub.id.clone())) {
-            Some(true) => Some(sub.finished.unwrap_or(sub.last)),
-            Some(false) => None,
-            None => sub.finished,
-        }
     }
 
     fn sesion(&self, plan: &Plan, s: &Sesion, panes: &Panes, relanzar: &Relaunches) -> PlanAgent {
@@ -420,10 +449,9 @@ impl<'a> Dentro<'a> {
             started: actual.and_then(|t| t.started).map_or(s.started, epoca),
             last: subs.fold(s.last, u64::max),
             finished: None,
-            tokens: s
-                .transcript
-                .as_ref()
-                .and_then(|t| self.tokens.get(t))
+            tokens: self
+                .tokens
+                .get(&(s.session.clone(), String::new()))
                 .copied(),
             pane: pane.or_else(|| plan.agente(panes, relanzar).cloned()),
             brief: String::new(),
@@ -459,7 +487,10 @@ impl<'a> Dentro<'a> {
             started: sub.started,
             last: sub.last,
             finished,
-            tokens: transcript_de(sub, s).and_then(|t| self.tokens.get(&t).copied()),
+            tokens: self
+                .tokens
+                .get(&(s.session.clone(), sub.id.clone()))
+                .copied(),
             pane: None,
             brief: cortar(&sub.encargo, MAX_DETALLE),
             report: cortar(&sub.informe, MAX_DETALLE),
@@ -787,10 +818,10 @@ mod tests {
         };
         let sesiones = BTreeMap::from([("s-1".to_string(), sesion)]);
         let mut fichas = Fichas::new();
-        let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], AHORA);
-        assert_eq!(cuentas.get(&t), Some(&30), "solo la tercera");
+        let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], &Metas::new(), AHORA);
+        assert_eq!(cuentas.get(&quien("s-1", "")), Some(&30), "solo la tercera");
         assert_eq!(
-            cuentas.get(&sub),
+            cuentas.get(&quien("s-1", "a1")),
             Some(&1127),
             "el subagente, desde el principio"
         );
@@ -810,12 +841,13 @@ mod tests {
         let cuentas = fichas.al_dia(
             &BTreeMap::from([("s-1".to_string(), sesion)]),
             &[corte("s-1")],
+            &Metas::new(),
             AHORA,
         );
-        assert_eq!(cuentas.get(&t), Some(&1120));
+        assert_eq!(cuentas.get(&quien("s-1", "")), Some(&1120));
         assert!(
             fichas
-                .al_dia(&BTreeMap::new(), &[corte("s-1")], AHORA)
+                .al_dia(&BTreeMap::new(), &[corte("s-1")], &Metas::new(), AHORA)
                 .is_empty()
         );
         assert!(fichas.fichas.is_empty());
@@ -949,6 +981,11 @@ mod tests {
             .collect()
     }
 
+    /// La llave de `Tokens` y `Metas`.
+    fn quien(sesion: &str, agente: &str) -> (String, String) {
+        (sesion.into(), agente.into())
+    }
+
     fn sub_de(sesion: &str, agente: &str, tarea: Option<u32>) -> Atado {
         Atado::Sub(sesion.into(), agente.into(), tarea)
     }
@@ -984,7 +1021,8 @@ mod tests {
         }
     }
 
-    /// Los agentes y el hilo del plan `i`, sin tokens ni nombres, en el segundo AHORA.
+    /// Los agentes y el hilo del plan `i`, sin tokens ni nombres, en el segundo AHORA, con los `meta.json` que leería el
+    /// hilo lector.
     fn de(
         sesiones: &BTreeMap<String, Sesion>,
         planes: &[Plan],
@@ -993,7 +1031,8 @@ mod tests {
         mesa: &Mesa,
     ) -> (Vec<PlanAgent>, Vec<ThreadMsg>) {
         let (tokens, nombres) = (BTreeMap::new(), BTreeMap::new());
-        let dentro = Dentro::new(sesiones, planes, &tokens, &nombres, "es", AHORA);
+        let metas = metas(sesiones, planes, AHORA);
+        let dentro = Dentro::new(sesiones, planes, &tokens, &metas, &nombres, "es", AHORA);
         dentro.de(&planes[i], manda, &mesa.panes, &mesa.relanzar)
     }
 
@@ -1100,9 +1139,9 @@ mod tests {
         let sesiones = mapa(vec![sesion("s-1", Vec::new()), s2]);
         let planes = [corte("s-2"), terminado(recibos("s-2"))];
         let mesa = Mesa::con(&[("4127-1", "s-1"), ("4127-5", "s-2")]);
-        let tokens = BTreeMap::from([(PathBuf::from("/p/s-2.jsonl"), 210_000)]);
-        let nombres = BTreeMap::new();
-        let dentro = Dentro::new(&sesiones, &planes, &tokens, &nombres, "es", AHORA);
+        let tokens = BTreeMap::from([(("s-2".to_string(), String::new()), 210_000)]);
+        let (metas, nombres) = (Metas::new(), BTreeMap::new());
+        let dentro = Dentro::new(&sesiones, &planes, &tokens, &metas, &nombres, "es", AHORA);
         let (agentes, _) = dentro.de(&planes[0], Some("s-1"), &mesa.panes, &mesa.relanzar);
         let a = &agentes[0];
         assert_eq!(
@@ -1314,6 +1353,44 @@ mod tests {
         assert_eq!(fin("a2"), None);
     }
 
+    #[test]
+    fn only_the_meta_of_agents_that_count_is_read() {
+        let dir = scratch("cuadrilla-metas");
+        let viejo = AHORA - LISTO_VIDA - 1;
+        // a1 trabaja; a2 terminó hace más de media hora y no se movió desde entonces; a3 también, pero se movió después.
+        let mut s1 = sesion(
+            "s-1",
+            vec![
+                agente("a1", None),
+                Subagente {
+                    finished: Some(viejo),
+                    last: viejo,
+                    ..agente("a2", None)
+                },
+                Subagente {
+                    finished: Some(viejo - 60),
+                    last: viejo,
+                    ..agente("a3", None)
+                },
+            ],
+        );
+        s1.transcript = Some(dir.join("s-1.jsonl"));
+        fs::create_dir_all(dir.join("s-1/subagents")).unwrap();
+        for (agente, fin) in [
+            ("a1", json!(true)),
+            ("a2", json!(null)),
+            ("a3", json!(null)),
+        ] {
+            let ruta = dir.join(format!("s-1/subagents/agent-{agente}.meta.json"));
+            fs::write(ruta, json!({"finished": fin}).to_string()).unwrap();
+        }
+        let leidas = metas(&mapa(vec![s1]), &[corte("s-1")], AHORA);
+        assert_eq!(
+            leidas,
+            Metas::from([(quien("s-1", "a1"), true), (quien("s-1", "a3"), false)])
+        );
+    }
+
     /// La sesión s-1 encargó a a1 (corte) y a a2 (recibos); a1 contestó.
     fn con_hilo() -> BTreeMap<String, Sesion> {
         let mut a2 = agente("a2", Some(("2026-12-12-recibos", 1)));
@@ -1411,9 +1488,9 @@ mod tests {
         let sesiones = mapa(vec![s1, sesion("s-2", Vec::new())]);
         let planes = [recibos("s-2")];
         let mesa = Mesa::con(&[("4127-1", "s-1"), ("4127-5", "s-2")]);
-        let tokens = BTreeMap::new();
+        let (tokens, metas) = (Tokens::new(), Metas::new());
         let nombres = BTreeMap::from([("s-2".to_string(), "recibos".to_string())]);
-        let dentro = Dentro::new(&sesiones, &planes, &tokens, &nombres, "es", AHORA);
+        let dentro = Dentro::new(&sesiones, &planes, &tokens, &metas, &nombres, "es", AHORA);
         let (_, hilo) = dentro.de(&planes[0], Some("s-1"), &mesa.panes, &mesa.relanzar);
         assert_eq!(hilo.len(), 1);
         assert_eq!(
@@ -1554,26 +1631,33 @@ mod tests {
                 ..Sesion::nueva(id, 0)
             });
         }
-        // De s-1: uno que terminó hace media hora justa, que todavía se ve, y otro hace más, que ya no.
-        for (id, fin) in [("a1", AHORA - LISTO_VIDA), ("a2", AHORA - LISTO_VIDA - 1)] {
+        // De s-1: a1 terminó hace media hora justa y todavía se ve; a2, hace más, y ya no. a3 no tuvo Stop, pero su
+        // meta.json lo cerró y no se mueve hace más de media hora; a4 terminó hace más, pero el suyo dice que se reanudó.
+        let viejo = AHORA - LISTO_VIDA - 1;
+        let subs = [
+            ("a1", Some(AHORA - LISTO_VIDA), T0),
+            ("a2", Some(viejo), T0),
+            ("a3", None, viejo),
+            ("a4", Some(viejo), viejo),
+        ];
+        for (id, finished, last) in subs {
             agregar(
                 &dir.join(format!("s-1/subagents/agent-{id}.jsonl")),
                 &renglones(&[L1]),
             );
             sesiones[0].subagentes.push(Subagente {
-                finished: Some(fin),
+                finished,
+                last,
                 ..agente(id, None)
             });
         }
+        let metas = Metas::from([(quien("s-1", "a3"), true), (quien("s-1", "a4"), false)]);
         let mut fichas = Fichas::new();
-        let cuentas = fichas.al_dia(&mapa(sesiones), &[corte("s-1")], AHORA);
+        let cuentas = fichas.al_dia(&mapa(sesiones), &[corte("s-1")], &metas, AHORA);
         assert_eq!(
             cuentas.keys().collect::<Vec<_>>(),
-            [
-                &dir.join("s-1/subagents/agent-a1.jsonl"),
-                &dir.join("s-1.jsonl")
-            ],
-            "s-2 no corre ningún plan, y a2 ya no se ve"
+            [&quien("s-1", ""), &quien("s-1", "a1"), &quien("s-1", "a4")],
+            "s-2 no corre ningún plan; a2 y a3 ya no se ven"
         );
     }
 
@@ -1606,7 +1690,7 @@ mod tests {
         let mut antes = 0;
         let mut vueltas = 0;
         let cuentas = loop {
-            let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], AHORA);
+            let cuentas = fichas.al_dia(&sesiones, &[corte("s-1")], &Metas::new(), AHORA);
             let ahora = leido(&fichas);
             assert!(ahora - antes <= 1024, "una vuelta leyó {}", ahora - antes);
             if ahora == antes {
@@ -1617,11 +1701,7 @@ mod tests {
         assert!(vueltas >= 3, "{vueltas} vueltas");
         assert_eq!(antes, 3 * todo.len() as u64);
         // La sesión no tiene transcript todavía: 0.
-        let subs = cuentas.iter().filter(|(t, _)| {
-            t.ends_with("agent-a1.jsonl")
-                || t.ends_with("agent-a2.jsonl")
-                || t.ends_with("agent-a3.jsonl")
-        });
+        let subs = cuentas.iter().filter(|((_, agente), _)| !agente.is_empty());
         assert_eq!(
             subs.map(|(_, n)| *n).collect::<Vec<_>>(),
             [40, 40, 40],
@@ -1646,7 +1726,7 @@ mod tests {
         let sesiones = mapa(vec![s1]);
         let (listo, espera) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let cuentas = Fichas::new().al_dia(&sesiones, &[corte("s-1")], AHORA);
+            let cuentas = Fichas::new().al_dia(&sesiones, &[corte("s-1")], &Metas::new(), AHORA);
             let mesa = Mesa::con(&[("4127-1", "s-1")]);
             let agentes = de(&sesiones, &[corte("s-1")], 0, Some("s-1"), &mesa).0;
             let _ = listo.send((cuentas, agentes.len()));
@@ -1654,7 +1734,7 @@ mod tests {
         let (cuentas, agentes) = espera
             .recv_timeout(Duration::from_secs(5))
             .expect("se congeló");
-        assert_eq!(cuentas.get(&t), Some(&0));
+        assert_eq!(cuentas.get(&quien("s-1", "")), Some(&0));
         assert_eq!(agentes, 1);
     }
 }

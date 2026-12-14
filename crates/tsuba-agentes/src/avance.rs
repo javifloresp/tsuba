@@ -1074,8 +1074,8 @@ mod tests {
 
         /// Sin nadie que trabaje por dentro.
         fn tarjetas(&self, planes: &[Plan]) -> BTreeMap<PaneRef, PlanCard> {
-            let (sesiones, tokens, nombres) = Default::default();
-            let dentro = Dentro::new(&sesiones, planes, &tokens, &nombres, "es", 0);
+            let (sesiones, tokens, metas, nombres) = Default::default();
+            let dentro = Dentro::new(&sesiones, planes, &tokens, &metas, &nombres, "es", 0);
             tarjetas(planes, &self.panes, &self.relanzar, &dentro)
         }
 
