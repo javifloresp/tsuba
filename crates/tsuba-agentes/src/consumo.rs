@@ -939,7 +939,7 @@ fn sheet_at(
             text: t(lang, "consumo-ninguna").into(),
             tone: Tone::Dim,
         });
-        return frame(range, lang, rows, Some(ledger));
+        return frame(range, lang, rows, ledger);
     }
     let header = [
         "consumo-col-proyecto",
@@ -966,10 +966,10 @@ fn sheet_at(
             tone: Tone::Dim,
         });
     }
-    frame(range, lang, rows, Some(ledger))
+    frame(range, lang, rows, ledger)
 }
 
-/// La hoja mientras se leen las sesiones por primera vez: sin registro, que aún no hay qué contar.
+/// La hoja mientras se leen las sesiones por primera vez: con el registro sin datos, que aún no hay qué contar.
 pub fn reading_sheet(range: Range, lang: &str) -> Sheet {
     frame(
         range,
@@ -978,11 +978,11 @@ pub fn reading_sheet(range: Range, lang: &str) -> Sheet {
             text: t(lang, "consumo-leyendo").into(),
             tone: Tone::Dim,
         }],
-        None,
+        bare_ledger(range, lang),
     )
 }
 
-fn frame(range: Range, lang: &str, rows: Vec<Row>, ledger: Option<Ledger>) -> Sheet {
+fn frame(range: Range, lang: &str, rows: Vec<Row>, ledger: Ledger) -> Sheet {
     Sheet {
         label: t(lang, "consumo-rotulo").into(),
         title: t(lang, range.row().3).into(),
@@ -999,7 +999,7 @@ fn frame(range: Range, lang: &str, rows: Vec<Row>, ledger: Option<Ledger>) -> Sh
         max_h: MAX_H,
         split: None,
         card: None,
-        ledger: ledger.map(Box::new),
+        ledger: Some(Box::new(ledger)),
     }
 }
 
@@ -1134,10 +1134,6 @@ fn ledger(
             note: String::new(),
         },
     ];
-    let (kanji, axis, per) = match range {
-        Range::Today => ('時', "consumo-por-hora", "consumo-prom-hora"),
-        _ => ('日', "consumo-por-dia", "consumo-prom-dia"),
-    };
     let dates = match range {
         Range::Today => date(lang, "consumo-fecha", now),
         Range::Week => {
@@ -1163,6 +1159,34 @@ fn ledger(
             date(lang, "consumo-n-mes", now)
         ),
     };
+    let per = match range {
+        Range::Today => "consumo-prom-hora",
+        _ => "consumo-prom-dia",
+    };
+    Ledger {
+        dates,
+        totals,
+        average: if unknown {
+            String::new()
+        } else {
+            t(lang, per).replace("{usd}", &money(average(&total, range, now)))
+        },
+        columns: columns_of(&columns, range, lang),
+        projects: shares,
+        rest,
+        sides: sides_of(chosen, names, lang),
+        selected,
+        ..bare_ledger(range, lang)
+    }
+}
+
+/// El registro sin datos: sus rótulos, el atajo y el grabado. Lo lleva también «Leyendo…», para que la hoja ya sea la
+/// alta y no salte cuando llegan las sesiones.
+fn bare_ledger(range: Range, lang: &str) -> Ledger {
+    let (kanji, axis) = match range {
+        Range::Today => ('時', "consumo-por-hora"),
+        _ => ('日', "consumo-por-dia"),
+    };
     Ledger {
         kanji: Some('費'),
         hint: if cfg!(target_os = "macos") {
@@ -1171,23 +1195,12 @@ fn ledger(
             "Ctrl+Shift+U"
         }
         .into(),
-        dates,
-        totals,
         axis: format!("{kanji} · {}", t(lang, axis)),
-        average: if unknown {
-            String::new()
-        } else {
-            t(lang, per).replace("{usd}", &money(average(&total, range, now)))
-        },
-        columns: columns_of(&columns, range, lang),
         projects_label: format!("陣 · {}", t(lang, "consumo-por-proyecto")),
-        projects: shares,
-        rest,
         sides_label: format!("側 · {}", t(lang, "consumo-por-lado")),
-        sides: sides_of(chosen, names, lang),
         rows_label: format!("録 · {}", t(lang, "consumo-sesiones-rotulo")),
-        selected,
         art: Some("taisho".into()),
+        ..Ledger::default()
     }
 }
 
@@ -3148,6 +3161,47 @@ mod tests {
         assert_eq!(notes(&reading), ["Reading the sessions…"]);
         let empty = sheet_at(&[], Range::Week, None, &[], "en", now);
         assert_eq!(notes(&empty), ["No sessions in this range."]);
+    }
+
+    #[test]
+    fn the_reading_sheet_is_already_tall() {
+        // «Leyendo…» lleva el registro sin datos: la app la dibuja alta y no salta cuando llegan las sesiones.
+        let now = noon();
+        let all = month_and_today(now);
+        let refs: Vec<&Session> = all.iter().collect();
+        for range in [Range::Today, Range::Week, Range::Month] {
+            for lang in ["es", "en"] {
+                let reading = reading_sheet(range, lang);
+                assert_eq!(notes(&reading), [t(lang, "consumo-leyendo")]);
+                let read = sheet_at(&refs, range, None, &[], lang, now);
+                assert_eq!((&reading.label, &reading.title), (&read.label, &read.title));
+                let (e, l) = (ledger_of(&reading), ledger_of(&read));
+                let labels = |l: &Ledger| {
+                    (
+                        l.kanji,
+                        l.hint.clone(),
+                        l.art.clone(),
+                        l.axis.clone(),
+                        l.projects_label.clone(),
+                        l.sides_label.clone(),
+                        l.rows_label.clone(),
+                    )
+                };
+                assert_eq!(labels(e), labels(l), "{range:?} {lang}");
+                // Sin nada que aún no se sabe.
+                assert!(
+                    e.totals.is_empty()
+                        && e.columns.is_empty()
+                        && e.projects.is_empty()
+                        && e.rest.is_none()
+                        && e.sides.is_empty()
+                        && e.dates.is_empty()
+                        && e.average.is_empty()
+                        && e.selected.is_none(),
+                    "{e:?}"
+                );
+            }
+        }
     }
 
     #[test]
