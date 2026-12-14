@@ -190,6 +190,7 @@ impl App {
                 usado: 0,
                 mesa: None,
                 grabado: None,
+                lado: None,
             }));
         }
         if nuevos.is_empty() {
@@ -966,6 +967,7 @@ mod tests {
             usado: 0,
             mesa: None,
             grabado: None,
+            lado: None,
         };
         let caras: Vec<(ProyectoId, Tramada)> = [&tsuba, &dotfiles, &ProyectoId::Sueltas]
             .into_iter()
@@ -1047,6 +1049,7 @@ mod tests {
             usado: 0,
             mesa: None,
             grabado: None,
+            lado: None,
         };
         let caras = [&tsuba, &kiosko]
             .into_iter()
@@ -1124,6 +1127,7 @@ mod tests {
             usado: 0,
             mesa: None,
             grabado: None,
+            lado: None,
         };
         let caras = [&tsuba, &kiosko, &dotfiles, &ProyectoId::Sueltas]
             .into_iter()

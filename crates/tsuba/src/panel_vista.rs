@@ -1526,7 +1526,8 @@ mod tests {
             kanji: Some(kanji),
             frase: frase.into(),
         };
-        app.proyectos.cambiar(id, None, Some(lema), None, None);
+        app.proyectos
+            .cambiar(id, None, Some(lema), None, None, None);
     }
 
     /// La sección de GitHub, en medio: un PR con la CI que falla, uno que espera tu revisión y un issue tuyo.
@@ -1704,7 +1705,7 @@ mod tests {
             frase: "la guarda entre la mano y la hoja".into(),
         };
         app.proyectos
-            .cambiar(&a, None, Some(lema), None, Some(Grabado::Menpo));
+            .cambiar(&a, None, Some(lema), None, Some(Grabado::Menpo), None);
         app.secciones.insert(PathBuf::from("/x/tsuba"), vec![hoy()]);
         (app, a)
     }
@@ -1905,7 +1906,8 @@ mod tests {
         let mut app = with_projects(&tabs, 0);
         app.lang = "es";
         let _ = app.update(Message::GenericasListas(tramar_genericas()));
-        app.proyectos.cambiar(&id, None, None, None, Some(grabado));
+        app.proyectos
+            .cambiar(&id, None, None, None, Some(grabado), None);
         (app, id)
     }
 
@@ -2477,6 +2479,7 @@ mod tests {
             }),
             None,
             Some(Grabado::Oni),
+            None,
         );
         fijo(&mut app, &id, leido);
         let at = app.panel_rect(&id);
@@ -2529,7 +2532,7 @@ mod tests {
     fn the_engraving_stays_in_the_header() {
         let pinta = |g: Grabado| {
             let (mut app, id, leido) = tsuba_del_boceto();
-            app.proyectos.cambiar(&id, None, None, None, Some(g));
+            app.proyectos.cambiar(&id, None, None, None, Some(g), None);
             fijo(&mut app, &id, leido);
             let pixels = render(app.view(), size(&app));
             (pixels, app.panel_rect(&id), app.window.height)
@@ -2565,7 +2568,7 @@ mod tests {
     fn the_summary_shows_the_face_above_its_line() {
         let pinta = |g: Grabado| {
             let (mut app, a) = como_el_boceto();
-            app.proyectos.cambiar(&a, None, None, None, Some(g));
+            app.proyectos.cambiar(&a, None, None, None, Some(g), None);
             let _ = app.update(Message::AsomarProyecto(a.clone()));
             llega(&mut app, &a, leido_de("tsuba"));
             let raya = donde(&textos(&app), "RAMA").y - SEC_BOTTOM;
@@ -3635,7 +3638,7 @@ mod tests {
                     .expect("el nombre")
             };
             app.proyectos
-                .cambiar(&id, Some(largo.into()), None, None, Some(g));
+                .cambiar(&id, Some(largo.into()), None, None, Some(g), None);
             fijo(&mut app, &id, leido);
             ventana(&mut app, 1200.0, 900.0);
             let (dice, at) = nombre(&app);
@@ -3652,7 +3655,7 @@ mod tests {
             assert!(entra <= tope, "{g:?}: entra {entra}");
             // Uno corto va entero.
             app.proyectos
-                .cambiar(&id, Some("kiosko-api".into()), None, None, Some(g));
+                .cambiar(&id, Some("kiosko-api".into()), None, None, Some(g), None);
             assert_eq!(nombre(&app).0, "kiosko-api", "{g:?}");
         }
     }

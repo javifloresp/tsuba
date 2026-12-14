@@ -457,7 +457,8 @@ impl App {
         let frase = e.frase.trim().to_owned();
         let lema = (kanji.is_some() || !frase.is_empty()).then_some(Lema { kanji, frase });
         let (id, cara) = (e.id.clone(), e.cara.clone());
-        self.proyectos.cambiar(&id, nombre, lema, cara, e.grabado);
+        self.proyectos
+            .cambiar(&id, nombre, lema, cara, e.grabado, None);
         self.proyectos_changed = true;
         // `pedir_caras` la vuelve a pedir al terminar este mensaje.
         self.caras.remove(&id);
@@ -1406,7 +1407,7 @@ mod tests {
         let id = repo_id("tsuba");
         let mut app = with_projects(&[("t1", &id)], 0);
         app.proyectos
-            .cambiar(&id, None, None, None, Some(Grabado::Casco));
+            .cambiar(&id, None, None, None, Some(Grabado::Casco), None);
         let _ = app.update(Message::EditarProyecto(id.clone()));
         assert_eq!(edicion(&app).grabado, Some(Grabado::Casco));
         let _ = app.update(Message::EdGrabado(None));
@@ -1424,7 +1425,7 @@ mod tests {
         let mut app = with_projects(&[("t1", &id)], 0);
         app.proyectos.tocar(&id, Some("javi/tsuba".into()), 10);
         app.proyectos
-            .cambiar(&id, Some("Otro".into()), None, None, None);
+            .cambiar(&id, Some("Otro".into()), None, None, None, None);
         let _ = app.update(Message::EditarProyecto(id.clone()));
         assert_eq!(edicion(&app).nombre, "Otro");
         let _ = app.update(Message::EdNombre("  ".into()));
@@ -1581,7 +1582,7 @@ mod tests {
         let id = repo_id("tsuba");
         let mut app = with_projects(&[("t1", &id)], 0);
         app.proyectos
-            .cambiar(&id, None, None, Some(Cara::Kanji('仁')), None);
+            .cambiar(&id, None, None, Some(Cara::Kanji('仁')), None, None);
         let _ = app.update(Message::EditarProyecto(id.clone()));
         let _ = app.update(Message::EdPestana(PestanaCara::TuImagen));
         // Una ruta escrita y Enter: se trama en un hilo.

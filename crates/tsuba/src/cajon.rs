@@ -1840,7 +1840,7 @@ mod tests {
         app.proyectos.tocar(&b, None, now - 20);
         app.proyectos.tocar(&c, None, now - 30);
         app.proyectos
-            .cambiar(&b, Some("Música".into()), None, None, None);
+            .cambiar(&b, Some("Música".into()), None, None, None, None);
         let _ = app.action(Action::Cajon);
         let plan = wt("/x/a-v1-plan-6a", "v1/plan-6a", false);
         let feat = wt("/x/a-feat-z", "feat/z", false);

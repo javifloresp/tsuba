@@ -1,5 +1,5 @@
-//! La lista de proyectos conocidos: su nombre, su lema, su cara y su grabado, y cuándo se usó cada uno. Se guarda en
-//! `<estado>/proyectos.json`.
+//! La lista de proyectos conocidos: su nombre, su lema, su cara, su grabado y su lado, y cuándo se usó cada uno. Se
+//! guarda en `<estado>/proyectos.json`.
 //!
 //! La guardan las dos instancias de la app, a diferencia de `ventana.json`: una segunda Tsuba (local) también conoce
 //! proyectos, y si las dos escriben gana la última. Ni leer ni escribir pasan por el hilo de la interfaz: se lee junto
@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::app::App;
 use crate::grabados::{Grabado, por_nombre};
+use crate::lados::LadoId;
 use crate::mesa::Mesa;
 use crate::proyecto::{ProyectoId, nombre_por_omision};
 
@@ -60,11 +61,22 @@ pub struct Proyecto {
     /// trae, y uno que esta versión no conoce se lee como `None` (`grabado_o_nada`).
     #[serde(default, deserialize_with = "grabado_o_nada")]
     pub grabado: Option<Grabado>,
+    /// El lado de sus terminales (`lados.rs`); `None` es el de por omisión. Un archivo de antes de «Lados» no lo trae,
+    /// y uno que no se entiende se lee como `None` (`lado_o_nada`).
+    #[serde(default, deserialize_with = "lado_o_nada")]
+    pub lado: Option<LadoId>,
 }
 
 /// El grabado de un proyecto, tal como venga: uno que esta versión no conoce (de una más nueva) o que no es un texto
 /// se lee como `None`, «Automático». Si fallara, `leer` tiraría el archivo entero y la lista quedaría vacía.
 fn grabado_o_nada<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Grabado>, D::Error> {
+    let valor = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(valor).ok())
+}
+
+/// El lado de un proyecto, tal como venga: uno que no es un texto se lee como `None`, el de por omisión, por la misma
+/// razón que `grabado_o_nada`.
+fn lado_o_nada<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LadoId>, D::Error> {
     let valor = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(valor).ok())
 }
@@ -142,6 +154,7 @@ impl Proyectos {
                 usado: 0,
                 mesa: None,
                 grabado: None,
+                lado: None,
             }),
         }
     }
@@ -162,6 +175,7 @@ impl Proyectos {
         lema: Option<Lema>,
         cara: Option<Cara>,
         grabado: Option<Grabado>,
+        lado: Option<LadoId>,
     ) {
         if *id == ProyectoId::Sueltas {
             return;
@@ -175,6 +189,35 @@ impl Proyectos {
             p.lema = lema;
             p.cara = cara;
             p.grabado = grabado;
+            p.lado = lado;
+        }
+    }
+
+    /// El lado de `id`; `None` es el de por omisión.
+    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+    #[allow(dead_code)]
+    pub fn lado(&self, id: &ProyectoId) -> Option<&LadoId> {
+        self.buscar(id)?.lado.as_ref()
+    }
+
+    /// Cuántos proyectos tiene `lado`.
+    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+    #[allow(dead_code)]
+    pub fn cuantos_en(&self, lado: &LadoId) -> usize {
+        self.todos
+            .iter()
+            .filter(|p| p.lado.as_ref() == Some(lado))
+            .count()
+    }
+
+    /// Se quitó `lado`: sus proyectos vuelven al de por omisión.
+    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
+    #[allow(dead_code)]
+    pub fn sacar_de(&mut self, lado: &LadoId) {
+        for p in &mut self.todos {
+            if p.lado.as_ref() == Some(lado) {
+                p.lado = None;
+            }
         }
     }
 
@@ -198,8 +241,7 @@ impl Proyectos {
 
     /// Junta encima de esta lista (la leída) la que la app ya tenía en memoria (Ruling R8): un proyecto que solo estaba
     /// en memoria entra; uno que está en las dos se queda con lo que memoria eligió (nombre, lema, cara, origin, Mesa,
-    /// grabado)
-    /// y, lo que memoria no tiene, con lo del disco; `usado`, el mayor de los dos.
+    /// grabado, lado) y, lo que memoria no tiene, con lo del disco; `usado`, el mayor de los dos.
     fn juntar(&mut self, memoria: Proyectos) {
         for nuevo in memoria.todos {
             match self.todos.iter_mut().find(|p| p.id == nuevo.id) {
@@ -211,6 +253,7 @@ impl Proyectos {
                     p.usado = p.usado.max(nuevo.usado);
                     p.mesa = nuevo.mesa.or(p.mesa.take());
                     p.grabado = nuevo.grabado.or(p.grabado.take());
+                    p.lado = nuevo.lado.or(p.lado.take());
                 }
                 None => self.todos.push(nuevo),
             }
@@ -431,6 +474,7 @@ mod tests {
             }),
             Some(Cara::Kanji('鍔')),
             None,
+            None,
         );
         lista.cambiar(
             &repo("kiosko"),
@@ -441,6 +485,7 @@ mod tests {
             }),
             Some(Cara::Imagen("/Users/ana/cara.png".into())),
             Some(Grabado::Quilon),
+            None,
         );
         let hecho = Guardador::start(&dir).terminar(lista.clone());
         hecho.recv_timeout(WITHIN).unwrap();
@@ -534,7 +579,7 @@ mod tests {
         let dir = scratch("grabado");
         let mut lista = Proyectos::default();
         lista.tocar(&repo("tsuba"), None, 100);
-        lista.cambiar(&repo("tsuba"), None, None, None, Some(Grabado::Menpo));
+        lista.cambiar(&repo("tsuba"), None, None, None, Some(Grabado::Menpo), None);
         assert_eq!(lista.grabado(&repo("tsuba")), Grabado::Menpo);
         let hecho = Guardador::start(&dir).terminar(lista.clone());
         hecho.recv_timeout(WITHIN).unwrap();
@@ -545,9 +590,105 @@ mod tests {
         assert_eq!(leida, lista);
         assert_eq!(leida.todos[0].grabado, Some(Grabado::Menpo));
         // «Automático» lo quita.
-        lista.cambiar(&repo("tsuba"), None, None, None, None);
+        lista.cambiar(&repo("tsuba"), None, None, None, None, None);
         assert_eq!(lista.todos[0].grabado, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn personal() -> LadoId {
+        LadoId("personal".into())
+    }
+
+    #[test]
+    fn a_project_without_lado_reads() {
+        // Un `proyectos.json` de antes de «Lados»: sin `lado`, es el de por omisión.
+        let dir = scratch("sin-lado");
+        let antes = r#"{"version":1,"todos":[{"id":{"Repo":"/Users/ana/Sites/tsuba"},"nombre":"Tsuba","origin":null,
+            "lema":null,"cara":null,"usado":100,"mesa":null,"grabado":"menpo"}]}"#;
+        std::fs::write(dir.join(FILE), antes).unwrap();
+        let leida = leer(&dir);
+        assert_eq!(leida.todos.len(), 1);
+        assert_eq!(leida.todos[0].lado, None);
+        assert_eq!(leida.todos[0].grabado, Some(Grabado::Menpo));
+        assert_eq!(leida.lado(&repo("tsuba")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_odd_lado_reads_as_default() {
+        // Un `lado` que no es un texto se lee como el de por omisión, y el resto del archivo llega entero.
+        let dir = scratch("lado-raro");
+        let raro = r#"{"version":1,"todos":[{"id":{"Repo":"/Users/ana/Sites/tsuba"},"nombre":"Tsuba","origin":null,
+            "lema":null,"cara":null,"usado":100,"mesa":null,"grabado":null,"lado":7},
+            {"id":{"Repo":"/Users/ana/Sites/kiosko"},"nombre":null,"origin":null,"lema":null,"cara":null,"usado":20,
+            "mesa":null,"lado":"personal"}]}"#;
+        std::fs::write(dir.join(FILE), raro).unwrap();
+        let leida = leer(&dir);
+        assert_eq!(leida.todos.len(), 2);
+        assert_eq!(leida.todos[0].lado, None);
+        assert_eq!(leida.todos[0].nombre.as_deref(), Some("Tsuba"));
+        assert_eq!(leida.todos[0].usado, 100);
+        assert_eq!(leida.todos[1].lado, Some(personal()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lado_round_trips() {
+        let dir = scratch("lado");
+        let mut lista = Proyectos::default();
+        lista.tocar(&repo("tsuba"), None, 100);
+        lista.cambiar(&repo("tsuba"), None, None, None, None, Some(personal()));
+        assert_eq!(lista.lado(&repo("tsuba")), Some(&personal()));
+        let hecho = Guardador::start(&dir).terminar(lista.clone());
+        hecho.recv_timeout(WITHIN).unwrap();
+        let texto = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(texto.contains(r#""lado":"personal""#), "{texto}");
+        let leida = leer(&dir);
+        assert_eq!(leida, lista);
+        assert_eq!(leida.lado(&repo("tsuba")), Some(&personal()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn going_back_to_default_clears_it() {
+        let mut lista = Proyectos::default();
+        lista.cambiar(&repo("tsuba"), None, None, None, None, Some(personal()));
+        assert_eq!(lista.lado(&repo("tsuba")), Some(&personal()));
+        lista.cambiar(&repo("tsuba"), None, None, None, None, None);
+        assert_eq!(lista.lado(&repo("tsuba")), None);
+    }
+
+    #[test]
+    fn removing_a_side_moves_its_projects() {
+        let mut lista = Proyectos::default();
+        let otro = LadoId("otro".into());
+        lista.cambiar(&repo("a"), None, None, None, None, Some(personal()));
+        lista.cambiar(&repo("b"), None, None, None, None, Some(personal()));
+        lista.cambiar(&repo("c"), None, None, None, None, Some(otro.clone()));
+        assert_eq!(lista.cuantos_en(&personal()), 2);
+        lista.sacar_de(&personal());
+        assert_eq!(lista.lado(&repo("a")), None);
+        assert_eq!(lista.lado(&repo("b")), None);
+        assert_eq!(lista.cuantos_en(&personal()), 0);
+        // Los de otro lado no se mueven.
+        assert_eq!(lista.lado(&repo("c")), Some(&otro));
+        assert_eq!(lista.cuantos_en(&otro), 1);
+    }
+
+    #[test]
+    fn sueltas_never_gets_a_side() {
+        let mut lista = Proyectos::default();
+        lista.cambiar(
+            &ProyectoId::Sueltas,
+            None,
+            None,
+            None,
+            None,
+            Some(personal()),
+        );
+        assert!(lista.todos.is_empty());
+        assert_eq!(lista.lado(&ProyectoId::Sueltas), None);
+        assert_eq!(lista.cuantos_en(&personal()), 0);
     }
 
     #[test]
@@ -638,7 +779,14 @@ mod tests {
     fn sueltas_is_never_saved() {
         let mut lista = Proyectos::default();
         lista.tocar(&ProyectoId::Sueltas, None, 100);
-        lista.cambiar(&ProyectoId::Sueltas, Some("Mías".into()), None, None, None);
+        lista.cambiar(
+            &ProyectoId::Sueltas,
+            Some("Mías".into()),
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(lista.todos.is_empty());
         assert_eq!(lista.nombre(&ProyectoId::Sueltas), "Sueltas");
         // Ni si un archivo editado a mano la trae.
@@ -654,6 +802,7 @@ mod tests {
             usado: 200,
             mesa: None,
             grabado: None,
+            lado: None,
         });
         std::fs::write(dir.join(FILE), serde_json::to_vec(&a_mano).unwrap()).unwrap();
         let leida = leer(&dir);
@@ -672,10 +821,10 @@ mod tests {
         lista.tocar(&tsuba, Some("ana/tsuba".into()), 100);
         lista.tocar(&tsuba, None, 200);
         assert_eq!(lista.nombre(&tsuba), "ana/tsuba");
-        lista.cambiar(&tsuba, Some("Tsuba".into()), None, None, None);
+        lista.cambiar(&tsuba, Some("Tsuba".into()), None, None, None, None);
         assert_eq!(lista.nombre(&tsuba), "Tsuba");
         // Un nombre vacío vuelve al de por omisión.
-        lista.cambiar(&tsuba, Some("  ".into()), None, None, None);
+        lista.cambiar(&tsuba, Some("  ".into()), None, None, None, None);
         assert_eq!(lista.nombre(&tsuba), "ana/tsuba");
     }
 
@@ -714,7 +863,7 @@ mod tests {
             assert!(eventually(|| leer(&dir) == app.proyectos), "{name}");
             // Al salir, lo último se escribe sin esperar el segundo: este cambio no se avisó.
             app.proyectos
-                .cambiar(&repo("tsuba"), Some("Tsuba".into()), None, None, None);
+                .cambiar(&repo("tsuba"), Some("Tsuba".into()), None, None, None, None);
             // `quit` espera a que quede escrita (hasta `SAVE_WAIT`): se ve en cuanto vuelve.
             let _ = app.quit();
             assert_eq!(leer(&dir).nombre(&repo("tsuba")), "Tsuba", "{name}");
@@ -744,6 +893,7 @@ mod tests {
             Some("Tsuba".into()),
             None,
             Some(Cara::Kanji('鍔')),
+            None,
             None,
         );
         guardada.tocar(&repo("kiosko"), None, 100);
