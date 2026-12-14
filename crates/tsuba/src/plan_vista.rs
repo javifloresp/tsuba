@@ -11,7 +11,7 @@ use iced::widget::{Column, Row, button, column, container, opaque, pin, row, spa
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{BlockedKind, PlanCard, PlanDone, PlanTask, RunState, Stuck};
 
-use crate::agentes_vista::{alto_del_bloque, bloque, quietos};
+use crate::agentes_vista::{self, a_medias, alto_del_bloque, bloque, quietos};
 use crate::app::{App, Message};
 use crate::chrome::{FOOT, RAIL};
 use crate::dossier::{
@@ -20,7 +20,7 @@ use crate::dossier::{
 use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width};
-use crate::icons::icon;
+use crate::icons::{girado, icon};
 use crate::idioma::t;
 use crate::layers::Layer;
 use crate::layout::Rect;
@@ -174,6 +174,9 @@ struct Listas {
 struct Agentes {
     abierta: bool,
     alto: f32,
+    /// Lo que mide su bloque entero y cuánto se ve, de 0 a 1, mientras se abre o se cierra.
+    bloque: f32,
+    t: f32,
 }
 
 /// La tarjeta como va a verse.
@@ -258,9 +261,13 @@ impl App {
 
     /// Abre o cierra los agentes del plan `id`.
     pub(crate) fn alternar_agentes(&mut self, id: String) {
-        if !self.agentes_abiertos.remove(&id) {
+        let llave = agentes_vista::llave("agentes", &id);
+        let antes = self.agentes_abiertos.remove(&id);
+        if !antes {
             self.agentes_abiertos.insert(id);
         }
+        let (now, reducir) = (self.now, self.reducir);
+        self.agentes_mov.abrir(llave, antes, !antes, now, reducir);
     }
 
     /// Esconde el tablero o la tarjeta del plan de la pestaña; escondido, cerrado o sin lugar, lo trae completo.
@@ -319,19 +326,25 @@ impl App {
             },
             avisos.len(),
         );
-        let bloque = (titulo > 0.0 && self.agentes_abiertos.contains(&card.id))
+        // Mientras se abre o se cierra, mide lo que se ve.
+        let llave = agentes_vista::llave("agentes", &card.id);
+        let es = self.agentes_abiertos.contains(&card.id);
+        let t = self.agentes_mov.abierto(&llave, es, self.now);
+        let bloque = (titulo > 0.0 && t > 0.0)
             .then(|| {
                 let (agentes, hilo, abierto) = (&card.agents, &card.thread, self.abierto(&card.id));
                 alto_del_bloque(agentes, hilo, &abierto, ROOM, self.ui_advance)
             })
             .filter(|b| sin_hechas + b <= libre_h);
         let listas = match bloque {
-            Some(b) if !encogida => listas(abierta, b),
+            Some(b) if !encogida => listas(abierta, b * t),
             _ => hoy,
         };
         let agentes = (titulo > 0.0).then_some(Agentes {
             abierta: bloque.is_some(),
-            alto: titulo + bloque.unwrap_or(0.0),
+            alto: titulo + bloque.map_or(0.0, |b| b * t),
+            bloque: bloque.unwrap_or(0.0),
+            t: if bloque.is_some() { t } else { 0.0 },
         });
         Some(Forma {
             card,
@@ -572,7 +585,7 @@ fn tarjeta<'a>(app: &'a App, forma: Forma<'a>) -> Element<'a, Message> {
         c = c.push(container(column(lineas)).padding(Padding::from([0.0, MARGEN]).top(AVISO_TOP)));
     }
     if let Some(agentes) = agentes {
-        c = c.push(los_agentes(app, card, agentes.abierta));
+        c = c.push(los_agentes(app, card, agentes));
     }
     if let Some(f) = listas.faltan {
         c = c.push(las_que_faltan(card, f, abierta, advance, lang));
@@ -867,9 +880,10 @@ fn titulo_de_lista<'a>(
     .padding(Padding::ZERO.top(SEC_TOP).bottom(SEC_BOTTOM))
 }
 
-/// «AGENTES», cuántos y, si alguno está quieto, cuántos, con el anillo; abierta, el bloque de sus agentes y su hilo. Un
-/// clic en el título la abre o la cierra.
-fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, abierta: bool) -> Element<'a, Message> {
+/// «AGENTES», cuántos y, si alguno está quieto, cuántos, con el anillo; abierta, el bloque de sus agentes y su hilo, y
+/// la flecha hacia arriba. Mientras se abre o se cierra, se ve lo que mide y la flecha gira. Un clic en el título la
+/// abre o la cierra.
+fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, agentes: Agentes) -> Element<'a, Message> {
     let lang = app.lang;
     let ahora = app
         .hora
@@ -887,15 +901,18 @@ fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, abierta: bool) -> Element<'
             Some(anillo(NODO, look::ambar()))
         }
     };
-    let flecha = if abierta { "caret-up" } else { "caret-down" };
-    let titulo = titulo_de_lista("agentes-rotulo", cuenta, marca, lang).push(icon(
-        flecha,
+    // Media vuelta: de abajo, cerrada, a arriba, abierta.
+    let flecha = girado(
+        "caret-down",
         CHECK_ICONO,
         look::apagado(),
-    ));
-    let bloque = abierta.then(|| {
+        agentes.t * std::f32::consts::PI,
+    );
+    let titulo = titulo_de_lista("agentes-rotulo", cuenta, marca, lang).push(flecha);
+    let bloque = agentes.abierta.then(|| {
         let abierto = app.abierto(&card.id);
-        bloque(&card.id, &card.agents, &card.thread, &abierto, ROOM, app)
+        let b = bloque(&card.id, &card.agents, &card.thread, &abierto, ROOM, app);
+        a_medias(b, agentes.bloque, agentes.t)
     });
     column![boton(titulo, Message::AgentesDePlan(card.id.clone()))]
         .push(bloque)
@@ -1147,10 +1164,12 @@ pub(crate) mod tests {
         Point::new(r.center_x(), r.center_y())
     }
 
+    /// Un clic en el texto `en`, y lo que se mueve, ya en su lugar.
     fn clic(app: &mut App, en: &str) {
         let p = medio(donde(&textos(app), en));
         let size = app.window;
         click_in(app, p, size);
+        crate::agentes_vista::tests::asentar(app);
     }
 
     fn cerca(p: [u8; 3], c: Color) -> bool {
@@ -2021,6 +2040,34 @@ pub(crate) mod tests {
         let bloque = alto_del_bloque(&card.agents, &card.thread, &abierto, ROOM, app.ui_advance);
         assert_eq!(app.tarjeta_rect().unwrap().h, cerrada.h + bloque);
         assert!(hay(&textos(&app), "El protocolo crece"));
+    }
+
+    #[test]
+    fn the_card_opens_its_agents_with_the_curve() {
+        // En una ventana alta, donde todo cabe: crece lo que se ve del bloque, y se cierra igual.
+        let mut app = mesa(1, Size::new(1200.0, 900.0));
+        llega(&mut app, 100, Some(con_agentes()));
+        let id = plan_7().id;
+        let card = con_agentes();
+        let cerrada = app.tarjeta_rect().unwrap().h;
+        let abierto = app.abierto(&id);
+        let bloque = alto_del_bloque(&card.agents, &card.thread, &abierto, ROOM, app.ui_advance);
+        let _ = app.update(Message::AgentesDePlan(id.clone()));
+        let t0 = app.now;
+        assert_eq!(app.tarjeta_rect().unwrap().h, cerrada);
+        let _ = app.update(Message::Frame(t0 + LENTO / 2));
+        let medio = cerrada + bloque * look::sale(0.5);
+        let h = app.tarjeta_rect().unwrap().h;
+        assert!((h - medio).abs() <= 0.5, "{h} ≠ {medio}");
+        assert!(app.moving());
+        let _ = app.update(Message::Frame(t0 + LENTO));
+        assert!((app.tarjeta_rect().unwrap().h - (cerrada + bloque)).abs() < 0.01);
+        assert!(!app.moving());
+        // De golpe con «reducir movimiento».
+        app.reducir = true;
+        let _ = app.update(Message::AgentesDePlan(id));
+        assert_eq!(app.tarjeta_rect().unwrap().h, cerrada);
+        assert!(!app.moving());
     }
 
     #[test]

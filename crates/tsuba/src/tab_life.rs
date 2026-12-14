@@ -934,6 +934,7 @@ impl App {
             || self.registro_moving()
             || self.pagina_moviendo()
             || self.ajustes.moviendo(self.now)
+            || self.agentes_moving()
     }
 }
 

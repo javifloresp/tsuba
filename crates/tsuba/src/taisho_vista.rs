@@ -17,7 +17,9 @@ use tsuba_plugin::{
     TaishoPlan, ThreadMsg, ToPlugin,
 };
 
-use crate::agentes_vista::{FLECHA_GAP, alto_del_bloque, bloque, quieto, quietos};
+use crate::agentes_vista::{
+    self, FLECHA_GAP, a_medias, alto_del_bloque, bloque, flecha, quieto, quietos,
+};
 use crate::app::{App, Message};
 use crate::dossier::{con_halo, con_halo_fuerte, lamina, linea, raya};
 use crate::grabados::Grabado;
@@ -92,8 +94,9 @@ struct Forma<'a> {
     card: &'a TaishoCard,
     /// Los planes que se ven, en su orden, con lo que dice cada uno bajo su nombre.
     planes: Vec<(&'a TaishoPlan, Vec<Detalle>)>,
-    /// El plan con sus agentes abiertos, si se ve, y lo que mide su bloque.
-    abierto: Option<(&'a str, f32)>,
+    /// Los planes que se ven con su bloque abierto, o abriéndose o cerrándose: lo que mide entero y cuánto se ve, de 0
+    /// a 1.
+    bloques: Vec<(&'a str, f32, f32)>,
     /// Si los planes no caben: el alto que les queda. Van en un `scrollable`, y lo demás se queda en su lugar.
     desplaza: Option<f32>,
 }
@@ -121,8 +124,8 @@ impl Forma<'_> {
     fn alto_de_planes(&self) -> f32 {
         let mas = f32::from(u8::from(self.planes.len() < self.card.plans.len()));
         let planes: f32 = self.planes.iter().map(|(_, d)| alto_de_plan(d)).sum();
-        let bloque = self.abierto.map_or(0.0, |(_, alto)| alto);
-        planes + bloque + mas * FILA_H
+        let bloques: f32 = self.bloques.iter().map(|(_, alto, t)| alto * t).sum();
+        planes + bloques + mas * FILA_H
     }
 
     fn size(&self) -> Size {
@@ -160,21 +163,33 @@ impl App {
             return None;
         }
         let planes = caben(card, libre.height)?;
-        let abierto = self.plan_abierto.get(&llave(card));
+        let tablero = llave(card);
+        let abierto = self.plan_abierto.get(&tablero);
+        let bloques = planes
+            .iter()
+            .filter(|plan| con_agentes(plan))
+            .filter_map(|plan| {
+                let es = Some(&plan.id) == abierto;
+                let llave = agentes_vista::llave(&tablero, &plan.id);
+                let t = self.agentes_mov.abierto(&llave, es, self.now);
+                (t > 0.0).then(|| {
+                    let (agentes, hilo) = (&plan.agents, &plan.thread);
+                    let abierto = self.abierto(&plan.id);
+                    let alto = alto_del_bloque(agentes, hilo, &abierto, W - 2.0, self.ui_advance);
+                    (plan.id.as_str(), alto, t)
+                })
+            })
+            .collect();
+        // El que se abre no se recorta.
         let abierto = planes
             .iter()
             .find(|plan| Some(&plan.id) == abierto && con_agentes(plan))
-            .map(|plan| {
-                let (agentes, hilo) = (&plan.agents, &plan.thread);
-                let abierto = self.abierto(&plan.id);
-                let alto = alto_del_bloque(agentes, hilo, &abierto, W - 2.0, self.ui_advance);
-                (plan.id.as_str(), alto)
-            });
+            .map(|plan| plan.id.as_str());
         let mut forma = Forma {
             panel,
             card,
             planes: planes.into_iter().map(|plan| (plan, Vec::new())).collect(),
-            abierto,
+            bloques,
             desplaza: None,
         };
         // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
@@ -183,7 +198,6 @@ impl App {
                 *detalles = self.detalles(plan);
             }
             // En una ventana baja, cada plan dice menos: primero se va lo que ya hizo. El abierto no se recorta.
-            let abierto = abierto.map(|(id, _)| id);
             for hasta in [Some(Que::Sigue), Some(Que::Corre), Some(Que::Espera), None] {
                 if forma.size().height <= libre.height {
                     break;
@@ -326,12 +340,21 @@ impl App {
     }
 
     /// Un clic en el plan `plan` del tablero `tablero`: abre sus agentes y cierra los del que estuviera abierto; si era
-    /// ese, lo cierra.
+    /// ese, lo cierra. Los dos se mueven a la vez.
     pub(crate) fn abrir_plan_del_tablero(&mut self, tablero: String, plan: String) {
-        if self.plan_abierto.get(&tablero) == Some(&plan) {
-            self.plan_abierto.remove(&tablero);
+        let (now, reducir) = (self.now, self.reducir);
+        let antes = if self.plan_abierto.get(&tablero) == Some(&plan) {
+            self.plan_abierto.remove(&tablero)
         } else {
-            self.plan_abierto.insert(tablero, plan);
+            self.plan_abierto.insert(tablero.clone(), plan.clone())
+        };
+        if let Some(antes) = antes {
+            let llave = agentes_vista::llave(&tablero, &antes);
+            self.agentes_mov.abrir(llave, true, false, now, reducir);
+        }
+        if self.plan_abierto.get(&tablero) == Some(&plan) {
+            let llave = agentes_vista::llave(&tablero, &plan);
+            self.agentes_mov.abrir(llave, false, true, now, reducir);
         }
     }
 
@@ -392,7 +415,7 @@ impl App {
             panel,
             card,
             planes,
-            abierto,
+            bloques,
             desplaza,
         } = forma;
         let mut c: Column<'_, Message> = column![
@@ -417,11 +440,14 @@ impl App {
         let mut filas: Column<'a, Message> = column![].width(Fill);
         for (plan, detalles) in &planes {
             let plan: &TaishoPlan = plan;
-            filas = filas.push(fila(plan, detalles, &llave, self));
-            if abierto.is_some_and(|(id, _)| id == plan.id) {
+            let abre = bloques.iter().find(|(id, ..)| *id == plan.id);
+            let giro = abre.map_or(0.0, |(_, _, t)| *t);
+            filas = filas.push(fila(plan, detalles, &llave, giro, self));
+            if let Some((_, alto, t)) = abre {
                 let abierto = self.abierto(&plan.id);
                 let (agentes, hilo) = (&plan.agents, &plan.thread);
-                filas = filas.push(bloque(&plan.id, agentes, hilo, &abierto, W - 2.0, self));
+                let b = bloque(&plan.id, agentes, hilo, &abierto, W - 2.0, self);
+                filas = filas.push(a_medias(b, *alto, *t));
             }
         }
         if planes.len() < card.plans.len() {
@@ -731,12 +757,13 @@ fn con_agentes(plan: &TaishoPlan) -> bool {
 }
 
 /// Un plan: su punto o su ✓, su nombre, cuántas van y en qué anda. Sin `detalles`, en qué anda va junto a la cuenta. Un
-/// clic abre sus agentes, si los tiene, con la flecha junto a su nombre; si no, lleva a su agente. Con uno quieto y sin
-/// nada que espere de ti, lo dice, con el anillo ámbar.
+/// clic abre sus agentes, si los tiene, con la flecha junto a su nombre, girada lo que se ve su bloque (`giro`); si no,
+/// lleva a su agente. Con uno quieto y sin nada que espere de ti, lo dice, con el anillo ámbar.
 fn fila<'a>(
     plan: &TaishoPlan,
     detalles: &[Detalle],
     tablero: &str,
+    giro: f32,
     app: &App,
 ) -> Element<'a, Message> {
     let (advance, lang) = (app.ui_advance, app.lang);
@@ -777,7 +804,7 @@ fn fila<'a>(
     };
     let textos = [(&*plan.name, nombre), (&*dice, color)];
     let abre = con_agentes(plan);
-    let nombre = renglon(marca, textos, abre, look::alzado(), advance);
+    let nombre = renglon(marca, textos, abre.then_some(giro), look::alzado(), advance);
     let clic = if abre {
         Some(Message::AbrirPlanDelTablero(
             tablero.to_owned(),
@@ -827,37 +854,24 @@ fn detalle<'a>(d: &Detalle, advance: f32) -> Element<'a, Message> {
     fila.into()
 }
 
-/// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, con la `flecha` si abre algo, la raya
-/// y su valor.
+/// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, con la flecha si abre algo (lo que
+/// gira, `giro`), la raya y su valor.
 fn renglon<'a>(
     marca: Element<'a, Message>,
     [(nombre, tinta), (valor, color)]: [(&str, Color); 2],
-    flecha: bool,
+    giro: Option<f32>,
     fondo: Color,
     advance: f32,
 ) -> Element<'a, Message> {
     let w = text_width(cells(valor), advance * VALOR / UI_SIZE);
     let advance = advance * TITULO / UI_SIZE;
-    let flecha_w = if flecha {
-        FLECHA_GAP + text_width(1, advance)
-    } else {
-        0.0
-    };
+    let flecha_w = giro.map_or(0.0, |_| FLECHA_GAP + CHECK_ICONO);
     let room = ROOM - CHECK - 3.0 * GAP - LINEA_MIN - w - flecha_w;
     let nombre = cortar(&field_text(nombre), advance, room);
-    let flecha = flecha.then(|| {
-        con_halo(
-            "›".into(),
-            UI_FONT,
-            TITULO,
-            TITULO_H,
-            look::apagado(),
-            fondo,
-        )
-    });
     let nombre = row![con_halo(nombre, UI_FONT, TITULO, TITULO_H, tinta, fondo)]
-        .push(flecha)
-        .spacing(FLECHA_GAP);
+        .push(giro.map(flecha))
+        .spacing(FLECHA_GAP)
+        .align_y(Center);
     row![
         container(marca).center_x(CHECK),
         nombre,
@@ -959,7 +973,7 @@ fn candidato<'a>(
         }
     };
     let textos = [(nombre, tinta), (&*valor, color)];
-    let fila = button(renglon(marca, textos, false, fondo, advance))
+    let fila = button(renglon(marca, textos, None, fondo, advance))
         .padding([0.0, MARGEN - RELEVO_X])
         .width(Fill)
         .height(FILA_H)
@@ -1004,9 +1018,11 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::agentes_vista::alto_del_bloque;
+    use crate::agentes_vista::tests::asentar;
     use crate::bindings::Action;
     use crate::header::tests::{headless, px, render, render_a};
     use crate::layers::Layer;
+    use crate::look::LENTO;
     use crate::look::tests::poner;
     use crate::look::{ALZADO, AMBER, INK, NEGRO, RUST};
     use crate::palette::PALETTE;
@@ -1151,10 +1167,12 @@ pub(crate) mod tests {
         t
     }
 
+    /// Un clic en el texto `en`, y lo que se mueve, ya en su lugar.
     fn clic(app: &mut App, en: &str) {
         let r = donde(&textos(app), en);
         let size = app.window;
         click_in(app, r.center(), size);
+        asentar(app);
     }
 
     fn cerca(p: [u8; 3], c: Color) -> bool {
@@ -1412,6 +1430,19 @@ pub(crate) mod tests {
         ultima.clone()
     }
 
+    /// Los px de donde va la flecha del plan `plan`: tras su nombre, a `FLECHA_GAP`, a la altura de su centro.
+    fn flecha_de(app: &App, plan: &str) -> Vec<[u8; 3]> {
+        let nombre = donde(&dice(app), plan);
+        let pixels = render(app.view(), app.window);
+        let x0 = nombre.x + nombre.width + FLECHA_GAP;
+        let y0 = nombre.center_y() - CHECK_ICONO / 2.0;
+        let lado = CHECK_ICONO as u32;
+        (0..lado)
+            .flat_map(|y| (0..lado).map(move |x| (x, y)))
+            .map(|(x, y)| px(&pixels, app.window.width, x0 + x as f32, y0 + y as f32))
+            .collect()
+    }
+
     #[test]
     fn a_click_on_a_plan_opens_its_agents_and_closes_the_other() {
         let mut app = en_alta(con_agentes());
@@ -1426,17 +1457,19 @@ pub(crate) mod tests {
         };
         assert_eq!(ve(&app), [false; 3]);
         // La flecha va junto al nombre de los que tienen agentes; Impresora no lleva.
-        let t = dice(&app);
-        let flechas: Vec<_> = t.iter().filter(|(s, _)| s == "›").map(|(_, r)| r).collect();
-        assert_eq!(flechas.len(), 2, "{t:?}");
-        for (plan, flecha) in ["Pagos con QR", "Corte de caja"].iter().zip(&flechas) {
-            let nombre = donde(&t, plan);
-            assert!(
-                (flecha.center_y() - nombre.center_y()).abs() < 2.0,
-                "{plan}"
-            );
-            assert!(
-                (flecha.x - (nombre.x + nombre.width) - 6.0).abs() < 1.5,
+        let mut sin = con_agentes();
+        for plan in &mut sin.plans {
+            (plan.agents, plan.thread) = (Vec::new(), Vec::new());
+        }
+        let sin = en_alta(sin);
+        for (plan, lleva) in [
+            ("Pagos con QR", true),
+            ("Corte de caja", true),
+            ("Impresora", false),
+        ] {
+            assert_eq!(
+                flecha_de(&app, plan) != flecha_de(&sin, plan),
+                lleva,
                 "{plan}"
             );
         }
@@ -1471,6 +1504,210 @@ pub(crate) mod tests {
         assert_eq!(ve(&app), [false; 3]);
         assert_eq!(app.tarjeta_rect().unwrap().h, cerrado);
         assert!(app.plan_abierto.is_empty());
+    }
+
+    /// Lo que mide el bloque de `qr` en `app` con los mensajes de antes del hilo vistos `hilo`, de 0 a 1.
+    fn bloque_de_qr(app: &App, qr: &TaishoPlan, hilo: f32) -> f32 {
+        let abierto = crate::agentes_vista::Abierto {
+            hilo,
+            ..app.abierto(QR)
+        };
+        alto_del_bloque(&qr.agents, &qr.thread, &abierto, W - 2.0, app.ui_advance)
+    }
+
+    /// Lo que mandan `mensajes`, ya en su lugar: sin moverse. Cada mensaje trae su instante, que en las pruebas va
+    /// detrás del de los cuadros que se adelantan; así cada fase empieza quieta.
+    fn de_golpe(app: &mut App, mensajes: impl IntoIterator<Item = Message>) {
+        app.reducir = true;
+        for m in mensajes {
+            let _ = app.update(m);
+        }
+        app.reducir = false;
+    }
+
+    #[test]
+    fn the_accordion_opens_in_220_ms_with_the_curve() {
+        let mut card = con_agentes();
+        card.plans[0].thread.insert(
+            0,
+            ThreadMsg {
+                id: "s1:0".into(),
+                at: AHORA - 120,
+                way: Way::ToAgent,
+                who: "revisa".into(),
+                text: "Revisa la tarea 3.".into(),
+            },
+        );
+        let tablero = llave(&card);
+        let nuevo = || en_alta(card.clone());
+        let abrir = |plan: &str| Message::AbrirPlanDelTablero(tablero.clone(), plan.into());
+        let alto = |app: &App| app.tarjeta_rect().unwrap().h;
+        let caja = |app: &App| donde(&dice(app), "Corte de caja").y;
+        let mut app = nuevo();
+        let cerrado = alto(&app);
+        let caja_cerrado = caja(&app);
+        let bloque = bloque_de_qr(&app, &card.plans[0], 0.0);
+        let previo = bloque_de_qr(&app, &card.plans[0], 1.0) - bloque;
+        assert!(previo > 0.0);
+        let _ = app.update(abrir(QR));
+        let t0 = app.now;
+        assert_eq!(alto(&app), cerrado);
+        assert!(app.moving());
+        // A la mitad del tiempo, lo que dice la curva: ya más de la mitad.
+        let _ = app.update(Message::Frame(t0 + LENTO / 2));
+        let medio = cerrado + bloque * look::sale(0.5);
+        assert!(
+            (alto(&app) - medio).abs() <= 0.5,
+            "{} ≠ {medio}",
+            alto(&app)
+        );
+        assert!(alto(&app) > cerrado + bloque / 2.0);
+        assert!(app.moving());
+        // El plan de abajo baja lo que se ve del bloque, no lo que mide.
+        assert!((caja(&app) - caja_cerrado - bloque * look::sale(0.5)).abs() <= 0.5);
+        let _ = app.update(Message::Frame(t0 + LENTO));
+        assert!((alto(&app) - (cerrado + bloque)).abs() < 0.01);
+        assert!(!app.moving());
+        assert_eq!(al_pie(&app), "Nada te espera.");
+        // «2 mensajes» abre el de antes igual.
+        let mut app = nuevo();
+        de_golpe(&mut app, [abrir(QR)]);
+        let _ = app.update(Message::AbrirHilo(QR.into()));
+        let t1 = app.now;
+        let _ = app.update(Message::Frame(t1 + LENTO / 2));
+        let medio = cerrado + bloque + previo * look::sale(0.5);
+        assert!(
+            (alto(&app) - medio).abs() <= 0.5,
+            "{} ≠ {medio}",
+            alto(&app)
+        );
+        let _ = app.update(Message::Frame(t1 + LENTO));
+        assert!((alto(&app) - (cerrado + bloque + previo)).abs() < 0.01);
+        assert!(hay(&dice(&app), "Revisa la tarea 3."));
+        assert!(!app.moving());
+        // Y se cierra igual, desde abajo.
+        let mut app = nuevo();
+        de_golpe(&mut app, [abrir(QR), Message::AbrirHilo(QR.into())]);
+        let _ = app.update(abrir(QR));
+        let t2 = app.now;
+        let _ = app.update(Message::Frame(t2 + LENTO / 2));
+        let medio = cerrado + (bloque + previo) * (1.0 - look::sale(0.5));
+        assert!(
+            (alto(&app) - medio).abs() <= 0.5,
+            "{} ≠ {medio}",
+            alto(&app)
+        );
+        let _ = app.update(Message::Frame(t2 + LENTO));
+        assert_eq!(alto(&app), cerrado);
+        assert!(!app.moving());
+        // Abrir otro cierra éste a la vez: los dos se mueven.
+        let mut app = nuevo();
+        de_golpe(&mut app, [abrir(QR)]);
+        let _ = app.update(abrir(CAJA));
+        let t3 = app.now;
+        let _ = app.update(Message::Frame(t3 + LENTO / 2));
+        let t = dice(&app);
+        assert!(hay(&t, "corre cargo test --workspace") && hay(&t, "escribe src/caja/corte.rs"));
+        let _ = app.update(Message::Frame(t3 + LENTO));
+        let t = dice(&app);
+        assert!(!hay(&t, "corre cargo test --workspace") && hay(&t, "escribe src/caja/corte.rs"));
+    }
+
+    #[test]
+    fn the_arrow_turns_with_the_accordion() {
+        // Sola: cerrada apunta a la derecha (más alta que ancha) y abierta, abajo (más ancha que alta).
+        let caja = |t: f32| {
+            let lado = Size::new(CHECK_ICONO, CHECK_ICONO);
+            let pixels = render(flecha(t), lado);
+            let tinta: Vec<(u32, u32)> = (0..lado.height as u32)
+                .flat_map(|y| (0..lado.width as u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    px(&pixels, lado.width, x as f32, y as f32)
+                        .iter()
+                        .any(|&c| c > 40)
+                })
+                .collect();
+            let ancho =
+                tinta.iter().map(|p| p.0).max().unwrap() - tinta.iter().map(|p| p.0).min().unwrap();
+            let alto =
+                tinta.iter().map(|p| p.1).max().unwrap() - tinta.iter().map(|p| p.1).min().unwrap();
+            (ancho, alto)
+        };
+        let (ancho, alto) = caja(0.0);
+        assert!(alto > ancho, "cerrada: {ancho}×{alto}");
+        let (ancho, alto) = caja(1.0);
+        assert!(ancho > alto, "abierta: {ancho}×{alto}");
+        // A medio camino, de lado.
+        let (ancho, alto) = caja(0.5);
+        assert!(
+            ancho > 0 && alto > 0 && ancho.abs_diff(alto) <= 1,
+            "a medias: {ancho}×{alto}"
+        );
+        // En el tablero gira con el bloque: en `LENTO`, de cerrada a abierta, pasando por en medio.
+        let card = con_agentes();
+        let tablero = llave(&card);
+        let mut app = en_alta(card.clone());
+        // Se comparan en placas del mismo alto: el grabado de detrás crece con ella.
+        let qr = |app: &App| flecha_de(app, "Pagos con QR");
+        let caja = |app: &App| flecha_de(app, "Corte de caja");
+        let cerrada = qr(&app);
+        let mut ya = en_alta(card);
+        de_golpe(
+            &mut ya,
+            [Message::AbrirPlanDelTablero(tablero.clone(), QR.into())],
+        );
+        let abierta = qr(&ya);
+        assert_ne!(cerrada, abierta);
+        let _ = app.update(Message::AbrirPlanDelTablero(tablero, QR.into()));
+        let t0 = app.now;
+        assert_eq!(qr(&app), cerrada);
+        let _ = app.update(Message::Frame(t0 + LENTO / 2));
+        let medio = qr(&app);
+        assert!(medio != cerrada && medio != abierta);
+        let _ = app.update(Message::Frame(t0 + LENTO));
+        assert_eq!(qr(&app), abierta);
+        // La de los otros planes no se mueve.
+        assert_eq!(caja(&app), caja(&ya));
+    }
+
+    #[test]
+    fn reduced_motion_moves_nothing() {
+        let card = con_agentes();
+        let tablero = llave(&card);
+        let mut app = en_alta(card);
+        app.reducir = true;
+        let cerrado = app.tarjeta_rect().unwrap().h;
+        let bloque = bloque_de_qr(&app, &con_agentes().plans[0], 0.0);
+        // El bloque, entero al instante.
+        let _ = app.update(Message::AbrirPlanDelTablero(tablero.clone(), QR.into()));
+        assert!((app.tarjeta_rect().unwrap().h - (cerrado + bloque)).abs() < 0.01);
+        assert!(hay(&dice(&app), "Aprobado, con dos detalles."));
+        assert!(!app.moving());
+        // El hilo y el fondo de un renglón, igual.
+        let _ = app.update(Message::AbrirHilo(QR.into()));
+        assert_eq!(app.abierto(QR).hilo, 1.0);
+        let renglon = crate::agentes_vista::llave(QR, "a1");
+        let _ = app.update(Message::EncimaDeAgente(renglon.clone(), true));
+        assert_eq!(
+            app.agentes_mov.fondo(&renglon, app.now),
+            crate::agentes_vista::ENCIMA
+        );
+        let _ = app.update(Message::ApretarAgente(renglon.clone()));
+        assert_eq!(
+            app.agentes_mov.fondo(&renglon, app.now),
+            crate::agentes_vista::APRETADO
+        );
+        assert!(!app.moving());
+        // Lo que hace un agente cambia sin entrar.
+        let mut otra = con_agentes();
+        otra.plans[0].agents[0].doing = "lee el resultado: 1980 pasan".into();
+        llega(&mut app, 100, Some(otra));
+        assert_eq!(app.agentes_mov.entra("a1", app.now), 1.0);
+        assert!(!app.moving());
+        // Y se cierra de golpe.
+        let _ = app.update(Message::AbrirPlanDelTablero(tablero, QR.into()));
+        assert_eq!(app.tarjeta_rect().unwrap().h, cerrado);
+        assert!(!app.moving());
     }
 
     #[test]
@@ -1694,6 +1931,7 @@ pub(crate) mod tests {
         let sin_abrir = app.tarjeta_rect().unwrap().h;
         let _ = app.update(Message::AbrirPlanDelTablero(llave(&card), QR.into()));
         let _ = app.update(Message::AbrirHilo(QR.into()));
+        asentar(&mut app);
         // Cabe en lo que deja la ventana, y la placa se dibuja de ese alto.
         let placa = app.tarjeta_rect().unwrap();
         assert!(placa.h > sin_abrir);

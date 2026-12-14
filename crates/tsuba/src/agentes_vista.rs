@@ -3,21 +3,30 @@
 //! taisho lo pone bajo el renglón de su plan y la tarjeta del plan, bajo su tarea. Lo mandan los plugins en
 //! `TaishoPlan` y `PlanCard` (`agents` y `thread`); aquí van lo puro, las medidas del boceto y la vista.
 
-use std::collections::HashSet;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::FRAC_PI_2;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
 use iced::gradient::{self, Gradient};
-use iced::widget::{Column, button, column, container, row, space, stack};
-use iced::{Background, Center, Color, Element, Fill, Padding, Radians};
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::{Column, button, column, container, row, scrollable, space, stack};
+use iced::{
+    Background, Center, Color, Element, Event, Fill, Length, Padding, Radians, Rectangle, Renderer,
+    Size, Theme, Vector, mouse,
+};
 use tsuba_plugin::{AgentKind, PlanAgent, QUIETO, ThreadMsg, Way};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{App, Message};
 use crate::dossier::{ROTULO, con_halo, con_halo_fuerte, raya, rotulo};
 use crate::header::{cells, cortar, text_width};
+use crate::icons::girado;
 use crate::idioma::t;
-use crate::look::{self, UI_FONT, UI_SIZE, fade};
-use crate::plan_vista::{CHECK, GAP, NODO, VALOR, anillo, punto};
+use crate::look::{self, LENTO, MEDIO, RAPIDO, UI_FONT, UI_SIZE, ease, fade, sale};
+use crate::motion::{Tramo, paso_con};
+use crate::plan_vista::{CHECK, CHECK_ICONO, GAP, NODO, VALOR, anillo, punto};
 use crate::status::{clock, desde};
 
 // Las medidas del boceto (`.agentes`, `.agente`, `.hilo`, `.msg`).
@@ -56,6 +65,22 @@ const MSG_LINEAS: usize = 2;
 const HORA_GAP: f32 = 8.0;
 const QUE_TOP: f32 = 2.0;
 
+// Lo que se mueve (`interaccion.html` y las transiciones del boceto).
+
+/// El bloque de un plan y los mensajes de antes del hilo se abren y se cierran en `LENTO` con `sale`
+/// (`grid-template-rows`), y su flecha gira con ellos (`.flecha`).
+const ABRE: Duration = LENTO;
+/// Lo que hace un agente, cuando cambia, entra fundiéndose desde `SUBE` px más abajo en `MEDIO` con `sale` (`@keyframes
+/// cambia`).
+const ENTRA: Duration = MEDIO;
+pub(crate) const SUBE: f32 = 3.0;
+/// El fondo de un renglón: tinta al `ENCIMA` bajo el mouse, en `MEDIO` con `ease`, y al `APRETADO` mientras se aprieta,
+/// en `RAPIDO`; al soltarlo vuelve en `MEDIO`, como los botones del registro (`registro_vista.rs`).
+const PASA: Duration = MEDIO;
+const APRIETA: Duration = RAPIDO;
+pub(crate) const ENCIMA: f32 = 0.06;
+pub(crate) const APRETADO: f32 = 0.16;
+
 /// Si `a` lleva `QUIETO` sin actividad nueva a la hora `ahora`. Uno que terminó nunca está quieto.
 pub(crate) fn quieto(a: &PlanAgent, ahora: u64) -> bool {
     a.finished.is_none() && ahora.saturating_sub(a.last) >= QUIETO
@@ -90,9 +115,181 @@ pub(crate) fn hace(a: &PlanAgent, ahora: u64) -> &str {
     }
 }
 
-/// Lo abierto del bloque de un plan: el hilo entero, los mensajes que se leen enteros y el subagente con su detalle.
+/// La llave con que se mueve algo de `de`, por su `id`: el bloque de un plan en un tablero (`de` es la llave del
+/// tablero) o en su tarjeta (`agentes`), los mensajes de antes de un hilo (`hilo`) y el renglón de un agente (`de` es
+/// su plan).
+pub(crate) fn llave(de: &str, id: &str) -> String {
+    format!("{de}\n{id}")
+}
+
+/// Lo que se mueve de los agentes y de su hilo, con el instante en que empezó: cuánto se ve cada bloque y cada hilo que
+/// se abre o se cierra, lo que hace cada agente desde que cambió y el fondo de los renglones bajo el mouse. Lo guarda la
+/// app (`App::agentes_mov`) y la vista lo lee con el instante del cuadro.
+#[derive(Default)]
+pub(crate) struct AgentesMov {
+    /// Cuánto se ve cada bloque y cada hilo, de 0 a 1, por su llave (`llave`), desde que se abrió o se cerró.
+    abre: HashMap<String, Tramo>,
+    /// Cuándo cambió lo que hace cada agente, por su id: entra desde ahí.
+    cambios: HashMap<String, Instant>,
+    /// El renglón bajo el mouse, por su llave.
+    encima: Option<String>,
+    /// El que se está apretando.
+    apretado: Option<String>,
+    /// Lo encendido y lo apretado de cada renglón que no está en reposo, de 0 a 1.
+    fondos: HashMap<String, Fondo>,
+}
+
+/// Lo encendido (`ease`) y lo apretado (`sale`) de un renglón.
+#[derive(Clone, Copy)]
+struct Fondo {
+    encima: Tramo,
+    apretado: Tramo,
+}
+
+impl Default for Fondo {
+    fn default() -> Fondo {
+        Fondo {
+            encima: Tramo::new(0.0).con(ease),
+            apretado: Tramo::new(0.0),
+        }
+    }
+}
+
+impl AgentesMov {
+    /// Lo que se ve, de 0 a 1, de lo que se abre con `llave`, que ahora está `abierto`. Si se abrió o se cerró por
+    /// fuera (`App::revisar_agentes`, que olvida lo de un plan que se fue), ya está en su lugar.
+    pub(crate) fn abierto(&self, llave: &str, abierto: bool, now: Instant) -> f32 {
+        let destino = f32::from(u8::from(abierto));
+        match self.abre.get(llave) {
+            Some(t) if t.destino() == destino => t.at(now),
+            _ => destino,
+        }
+    }
+
+    /// Lo de `llave` pasa de `antes` a `ahora` (abierto o cerrado): va desde donde se ve en `now`, en `ABRE`, o de golpe
+    /// si no se mueve nada (`reducir`).
+    pub(crate) fn abrir(
+        &mut self,
+        llave: String,
+        antes: bool,
+        ahora: bool,
+        now: Instant,
+        reducir: bool,
+    ) {
+        let mut t = Tramo::new(self.abierto(&llave, antes, now));
+        t.ir(f32::from(u8::from(ahora)), dura(ABRE, reducir), now);
+        self.abre.insert(llave, t);
+    }
+
+    /// Cambió lo que hace el agente `agente`: entra en `now`. Se olvidan los que ya entraron.
+    pub(crate) fn cambio(&mut self, agente: &str, now: Instant) {
+        self.cambios
+            .retain(|_, desde| now.saturating_duration_since(*desde) < ENTRA);
+        self.cambios.insert(agente.to_owned(), now);
+    }
+
+    /// Cuánto ha entrado lo que hace `agente`, de 0 a 1: 1 si no ha cambiado.
+    pub(crate) fn entra(&self, agente: &str, now: Instant) -> f32 {
+        self.cambios.get(agente).map_or(1.0, |desde| {
+            paso_con(
+                now.saturating_duration_since(*desde),
+                Duration::ZERO,
+                ENTRA,
+                sale,
+            )
+        })
+    }
+
+    /// Si el renglón `llave` es el que la app tiene bajo el mouse.
+    pub(crate) fn es_el_de_encima(&self, llave: &str) -> bool {
+        self.encima.as_deref() == Some(llave)
+    }
+
+    /// El mouse entró al renglón `llave` (`si`) o salió de él. Salir de uno que ya no era el de encima no apaga al que sí.
+    pub(crate) fn encima(&mut self, llave: String, si: bool, now: Instant, reducir: bool) {
+        if si {
+            if let Some(antes) = self.encima.take().filter(|antes| *antes != llave) {
+                self.fondo_de(antes)
+                    .encima
+                    .ir(0.0, dura(PASA, reducir), now);
+            }
+            self.fondo_de(llave.clone())
+                .encima
+                .ir(1.0, dura(PASA, reducir), now);
+            self.encima = Some(llave);
+        } else if self.encima.as_ref() == Some(&llave) {
+            self.encima = None;
+            self.fondo_de(llave)
+                .encima
+                .ir(0.0, dura(PASA, reducir), now);
+        }
+        self.olvidar_quietos(now);
+    }
+
+    /// Se aprieta el renglón `llave`.
+    pub(crate) fn apretar(&mut self, llave: String, now: Instant, reducir: bool) {
+        self.soltar(now, reducir);
+        self.fondo_de(llave.clone())
+            .apretado
+            .ir(1.0, dura(APRIETA, reducir), now);
+        self.apretado = Some(llave);
+    }
+
+    /// Se soltó el botón del mouse, donde sea: el apretado vuelve.
+    pub(crate) fn soltar(&mut self, now: Instant, reducir: bool) {
+        if let Some(llave) = self.apretado.take() {
+            self.fondo_de(llave)
+                .apretado
+                .ir(0.0, dura(PASA, reducir), now);
+        }
+    }
+
+    /// El alfa de la tinta en el fondo del renglón `llave`: de nada a `ENCIMA` con el mouse encima, y hacia `APRETADO`
+    /// mientras se aprieta.
+    pub(crate) fn fondo(&self, llave: &str, now: Instant) -> f32 {
+        self.fondos.get(llave).map_or(0.0, |f| {
+            let encima = ENCIMA * f.encima.at(now);
+            encima + (APRETADO - encima) * f.apretado.at(now)
+        })
+    }
+
+    /// Si algo se mueve en `now`: mientras tanto se piden cuadros.
+    pub(crate) fn moving(&self, now: Instant) -> bool {
+        self.abre.values().any(|t| t.moving(now))
+            || self
+                .cambios
+                .values()
+                .any(|desde| now.saturating_duration_since(*desde) < ENTRA)
+            || self
+                .fondos
+                .values()
+                .any(|f| f.encima.moving(now) || f.apretado.moving(now))
+    }
+
+    fn fondo_de(&mut self, llave: String) -> &mut Fondo {
+        self.fondos.entry(llave).or_default()
+    }
+
+    /// Los renglones apagados y quietos no se guardan.
+    fn olvidar_quietos(&mut self, now: Instant) {
+        self.fondos.retain(|_, f| {
+            f.encima.destino() > 0.0
+                || f.apretado.destino() > 0.0
+                || f.encima.moving(now)
+                || f.apretado.moving(now)
+        });
+    }
+}
+
+/// `d`, o nada si no se mueve nada.
+fn dura(d: Duration, reducir: bool) -> Duration {
+    if reducir { Duration::ZERO } else { d }
+}
+
+/// Lo abierto del bloque de un plan: cuánto se ven los mensajes de antes del hilo (de 0 a 1, mientras se abren o se
+/// cierran), los mensajes que se leen enteros y el subagente con su detalle.
 pub(crate) struct Abierto<'a> {
-    pub hilo: bool,
+    pub hilo: f32,
     pub mensajes: &'a HashSet<String>,
     pub sub: Option<&'a str>,
 }
@@ -129,14 +326,14 @@ pub(crate) fn bloque<'a>(
     ancho: f32,
     app: &App,
 ) -> Element<'a, Message> {
-    let (hora, advance, lang) = (app.hora, app.ui_advance, app.lang);
+    let (advance, lang) = (app.ui_advance, app.lang);
     if agentes.is_empty() && hilo.is_empty() {
         return space().width(ancho).into();
     }
     let fila = ancho - SANGRIA - 1.0;
     let mut c: Column<'a, Message> = column![];
     for a in agentes {
-        c = c.push(agente(plan, a, fila, hora, advance, lang));
+        c = c.push(agente(plan, a, fila, app));
         if con_detalle(a, abierto) {
             c = c.push(detalle(a, fila, advance, lang));
         }
@@ -163,11 +360,56 @@ pub(crate) fn bloque<'a>(
     .into()
 }
 
+/// Los agentes de `ahora` que ya estaban en `antes` haciendo otra cosa. Uno nuevo no: no se sabe qué hacía.
+pub(crate) fn cambiaron(antes: &[&PlanAgent], ahora: &[&PlanAgent]) -> Vec<String> {
+    ahora
+        .iter()
+        .filter(|a| antes.iter().any(|b| b.id == a.id && b.doing != a.doing))
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+/// `bloque`, del que se ve `t` de su alto `alto` mientras se abre o se cierra: cortado abajo, como el `overflow:
+/// hidden` del boceto. Entero, tal cual.
+pub(crate) fn a_medias<'a>(
+    bloque: impl Into<Element<'a, Message>>,
+    alto: f32,
+    t: f32,
+) -> Element<'a, Message> {
+    if t >= 1.0 {
+        return bloque.into();
+    }
+    // Un `scrollable` sin barra: deja al bloque medir lo suyo y lo corta en su alto. Mientras se mueve, nadie lo desplaza.
+    scrollable(bloque)
+        .direction(Direction::Vertical(Scrollbar::hidden()))
+        .width(Fill)
+        .height(alto * t)
+        .into()
+}
+
+/// La flecha de lo que se abre (`.flecha`): `›` cerrado y hacia abajo abierto, girando con `t`, lo que se ve.
+pub(crate) fn flecha<'a>(t: f32) -> Element<'a, Message> {
+    girado(
+        "caret-down",
+        CHECK_ICONO,
+        look::apagado(),
+        (t - 1.0) * FRAC_PI_2,
+    )
+}
+
 impl App {
+    /// Si algo de los agentes se mueve: mientras tanto se piden cuadros.
+    pub(crate) fn agentes_moving(&self) -> bool {
+        self.agentes_mov.moving(self.now)
+    }
+
     /// Lo abierto del bloque del plan `plan`.
     pub(crate) fn abierto(&self, plan: &str) -> Abierto<'_> {
+        let hilo = self.hilos_abiertos.contains(plan);
         Abierto {
-            hilo: self.hilos_abiertos.contains(plan),
+            hilo: self
+                .agentes_mov
+                .abierto(&llave("hilo", plan), hilo, self.now),
             mensajes: &self.mensajes_abiertos,
             sub: self
                 .sub_abierto
@@ -179,8 +421,22 @@ impl App {
 
     /// Abre o cierra el hilo entero del plan `plan`.
     pub(crate) fn abrir_hilo(&mut self, plan: String) {
-        if !self.hilos_abiertos.remove(&plan) {
+        let llave = llave("hilo", &plan);
+        let antes = self.hilos_abiertos.remove(&plan);
+        if !antes {
             self.hilos_abiertos.insert(plan);
+        }
+        let (now, reducir) = (self.now, self.reducir);
+        self.agentes_mov.abrir(llave, antes, !antes, now, reducir);
+    }
+
+    /// Cambió lo que hacen los agentes `ids` (`cambiaron`): entra lo nuevo, salvo que nada se mueva.
+    pub(crate) fn notar_cambios(&mut self, ids: Vec<String>) {
+        if self.reducir {
+            return;
+        }
+        for id in ids {
+            self.agentes_mov.cambio(&id, self.now);
         }
     }
 
@@ -264,15 +520,10 @@ fn sin_caja<'a>(dentro: impl Into<Element<'a, Message>>) -> button::Button<'a, M
 
 /// Un agente: su punto, su papel y su tarea, lo que hace y, a la derecha, cuánto lleva y sus tokens. El que terminó,
 /// en verde y apagado; el quieto, con el anillo ámbar y cuánto lleva quieto. Un clic en una sesión lleva a su pestaña;
-/// en un subagente, abre su detalle.
-fn agente<'a>(
-    plan: &str,
-    a: &PlanAgent,
-    fila: f32,
-    hora: SystemTime,
-    advance: f32,
-    lang: &str,
-) -> Element<'a, Message> {
+/// en un subagente, abre su detalle. Lo que hace, recién cambiado, entra desde abajo; si el clic hace algo, el fondo se
+/// enciende con el mouse encima y más al apretarlo.
+fn agente<'a>(plan: &str, a: &PlanAgent, fila: f32, app: &App) -> Element<'a, Message> {
+    let (hora, advance, lang, now) = (app.hora, app.ui_advance, app.lang, app.now);
     let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let quieto = quieto(a, ahora);
     let tiempo = match a.finished {
@@ -309,6 +560,18 @@ fn agente<'a>(
         (punto(NODO, look::oxido()), look::tinta())
     };
     let haciendo = cortar(&limpio(hace(a, ahora)), chico, room);
+    let entra = app.agentes_mov.entra(&a.id, now);
+    let haciendo = Corrido {
+        content: con_halo(
+            haciendo,
+            UI_FONT,
+            HACE,
+            HACE * HACE_LH,
+            fade(color, entra),
+            fade(look::alzado(), entra),
+        ),
+        dy: SUBE * (1.0 - entra),
+    };
     let izquierda_col = column![
         // El papel arriba de su renglón y el punto en medio (`.pt { align-self: center }`).
         row![
@@ -317,12 +580,9 @@ fn agente<'a>(
         ]
         .spacing(GAP)
         .height(QUIEN + REPARTO),
-        row![
-            space().width(CHECK),
-            letra(haciendo, HACE, HACE * HACE_LH, color)
-        ]
-        .spacing(GAP)
-        .height(HACE * HACE_LH + REPARTO),
+        row![space().width(CHECK), Element::new(haciendo)]
+            .spacing(GAP)
+            .height(HACE * HACE_LH + REPARTO),
     ]
     .spacing(ENTRE)
     .width(Fill);
@@ -341,7 +601,9 @@ fn agente<'a>(
         AgentKind::Session => a.pane.clone().map(Message::IrAlAgente),
         AgentKind::Subagent => Some(Message::VerSubagente(plan.to_owned(), a.id.clone())),
     };
-    sin_caja(
+    let llave = llave(plan, &a.id);
+    let alfa = app.agentes_mov.fondo(&llave, now);
+    let boton = button(
         row![izquierda_col, va]
             .spacing(GAP)
             .align_y(Center)
@@ -355,8 +617,18 @@ fn agente<'a>(
     })
     .width(Fill)
     .height(AGENTE_H)
-    .on_press_maybe(clic)
-    .into()
+    .style(move |_, _| button::Style {
+        background: (alfa > 0.0).then(|| Background::Color(fade(look::tinta(), alfa))),
+        ..button::Style::default()
+    });
+    match clic {
+        Some(clic) => Element::new(Renglon {
+            encima: app.agentes_mov.es_el_de_encima(&llave),
+            llave,
+            boton: boton.on_press(clic).into(),
+        }),
+        None => boton.into(),
+    }
 }
 
 /// Si bajo `a` va su detalle: es un subagente y es el abierto.
@@ -436,26 +708,29 @@ fn room_del_hilo(fila: f32) -> f32 {
     fila - AGENTE_PAD[3] - AGENTE_PAD[1]
 }
 
-/// Los mensajes que se ven: el último o, con el hilo abierto, todos.
-fn vistos<'a>(hilo: &'a [ThreadMsg], abierto: &Abierto) -> &'a [ThreadMsg] {
-    if abierto.hilo {
-        hilo
-    } else {
-        &hilo[hilo.len().saturating_sub(1)..]
-    }
+/// Los mensajes de antes, que abre «N mensajes», y el último, que siempre se ve.
+fn partes(hilo: &[ThreadMsg]) -> (&[ThreadMsg], &[ThreadMsg]) {
+    hilo.split_at(hilo.len().saturating_sub(1))
 }
 
-/// Lo que mide el hilo, con al menos un mensaje.
-fn alto_del_hilo(hilo: &[ThreadMsg], abierto: &Abierto, fila: f32, advance: f32) -> f32 {
-    let advance = advance * VALOR / UI_SIZE;
-    let room = room_del_hilo(fila);
-    let mensajes: f32 = vistos(hilo, abierto)
+/// Lo que miden `mensajes` en renglones de `room` px; `advance` es el de `VALOR`.
+fn alto_de(mensajes: &[ThreadMsg], abierto: &Abierto, advance: f32, room: f32) -> f32 {
+    mensajes
         .iter()
         .map(|m| {
             let lineas = lo_que_se_lee(m, abierto.mensajes.contains(&m.id), advance, room);
             alto_del_mensaje(lineas.len())
         })
-        .sum();
+        .sum()
+}
+
+/// Lo que mide el hilo, con al menos un mensaje: los de antes, lo que se vean.
+fn alto_del_hilo(hilo: &[ThreadMsg], abierto: &Abierto, fila: f32, advance: f32) -> f32 {
+    let advance = advance * VALOR / UI_SIZE;
+    let room = room_del_hilo(fila);
+    let (antes, ultimo) = partes(hilo);
+    let mensajes = alto_de(antes, abierto, advance, room) * abierto.hilo
+        + alto_de(ultimo, abierto, advance, room);
     HILO_TOP + 1.0 + VALOR + 2.0 * MAS_PAD + CAB_BOTTOM + mensajes + HILO_PIE + HILO_BOTTOM
 }
 
@@ -463,7 +738,8 @@ fn alto_del_mensaje(lineas: usize) -> f32 {
     2.0 * MSG_PAD + renglon() + QUE_TOP + lineas as f32 * renglon()
 }
 
-/// El hilo: su raya, «EL HILO» y, si son varios, «N mensajes ›», que abre los de antes; luego los mensajes.
+/// El hilo: su raya, «EL HILO» y, si son varios, «N mensajes ›», que abre los de antes y gira su flecha mientras se
+/// abren; luego los mensajes.
 fn el_hilo<'a>(
     plan: &str,
     hilo: &[ThreadMsg],
@@ -479,9 +755,10 @@ fn el_hilo<'a>(
         sin_caja(
             row![
                 con_halo_fuerte(n, UI_FONT, VALOR, VALOR, look::suave(), look::alzado()),
-                letra("›".into(), VALOR, VALOR, look::apagado()),
+                flecha(abierto.hilo),
             ]
-            .spacing(FLECHA_GAP),
+            .spacing(FLECHA_GAP)
+            .align_y(Center),
         )
         .padding([MAS_PAD, 0.0])
         .on_press(Message::AbrirHilo(plan.to_owned()))
@@ -490,15 +767,27 @@ fn el_hilo<'a>(
         .push(mas)
         .align_y(Center)
         .height(VALOR + 2.0 * MAS_PAD);
-    let mensajes = vistos(hilo, abierto).iter().map(|m| {
-        let lineas = lo_que_se_lee(m, abierto.mensajes.contains(&m.id), chico, room);
-        mensaje(m, lineas, abierto.mensajes.contains(&m.id), room, chico)
+    let mensajes = |de: &[ThreadMsg]| {
+        let de: Vec<Element<'a, Message>> = de
+            .iter()
+            .map(|m| {
+                let lineas = lo_que_se_lee(m, abierto.mensajes.contains(&m.id), chico, room);
+                mensaje(m, lineas, abierto.mensajes.contains(&m.id), room, chico)
+            })
+            .collect();
+        column(de)
+    };
+    let (antes, ultimo) = partes(hilo);
+    let antes = (abierto.hilo > 0.0).then(|| {
+        let alto = alto_de(antes, abierto, chico, room);
+        a_medias(mensajes(antes), alto, abierto.hilo)
     });
     column![
         raya(Fill, 1.0, look::linea_suave()),
         container(cabeza).padding(Padding::ZERO.top(HILO_TOP - HILO_RAYA).bottom(CAB_BOTTOM)),
     ]
-    .extend(mensajes)
+    .push(antes)
+    .push(mensajes(ultimo))
     .padding(Padding {
         top: HILO_RAYA,
         right: AGENTE_PAD[1],
@@ -552,14 +841,195 @@ fn mensaje<'a>(
         .into()
 }
 
+/// Lo que hace un agente, `dy` px más abajo al dibujarlo, sin cambiar su lugar (`transform: translateY` del boceto):
+/// así entra desde abajo sin mover lo demás del renglón.
+struct Corrido<'a> {
+    content: Element<'a, Message>,
+    dy: f32,
+}
+
+impl Widget<Message, Theme, Renderer> for Corrido<'_> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        renderer.with_translation(Vector::new(0.0, self.dy), |r| {
+            self.content
+                .as_widget()
+                .draw(tree, r, theme, style, layout, cursor, viewport);
+        });
+    }
+}
+
+/// El renglón de un agente que hace algo con un clic: le dice a la app si el mouse está encima (`EncimaDeAgente`)
+/// cuando no es lo que ella cree (`encima`), y cuándo lo aprietan (`ApretarAgente`), sin quitarle el clic a su botón.
+/// Un `mouse_area` no sirve: no ve lo que el botón ya capturó, y su salida no dice de cuál sale, así que al subir de un
+/// renglón al de arriba la salida del de abajo apagaría al nuevo.
+struct Renglon<'a> {
+    boton: Element<'a, Message>,
+    llave: String,
+    encima: bool,
+}
+
+impl Widget<Message, Theme, Renderer> for Renglon<'_> {
+    fn tag(&self) -> tree::Tag {
+        self.boton.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.boton.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.boton.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.boton.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.boton.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.boton.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.boton
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let Event::Mouse(ev) = event else {
+            self.boton.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+            return;
+        };
+        let sobre = cursor.is_over(layout.bounds());
+        if sobre
+            && !shell.is_event_captured()
+            && matches!(ev, mouse::Event::ButtonPressed(mouse::Button::Left))
+        {
+            shell.publish(Message::ApretarAgente(self.llave.clone()));
+        }
+        self.boton.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        if sobre != self.encima {
+            shell.publish(Message::EncimaDeAgente(self.llave.clone(), sobre));
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.boton
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.boton
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard};
     use iced::{Color, Point, Rectangle, Size, mouse};
+    use std::time::Instant;
     use tsuba_plugin::{AgentKind, PlanAgent, ThreadMsg, Way};
 
     use super::*;
@@ -645,7 +1115,18 @@ mod tests {
         alto_del_bloque(agentes, hilo, &app.abierto(PLAN), ANCHO, app.ui_advance)
     }
 
-    /// Un clic en el texto `en` del bloque: lo que mandan sus botones, que ya recibió la app.
+    /// Lo que se mueve, ya en su lugar.
+    pub(crate) fn asentar(app: &mut App) {
+        let _ = app.update(Message::Frame(app.now + LENTO));
+    }
+
+    /// Si `m` solo mueve algo: el fondo de un renglón bajo el mouse o apretado.
+    fn mueve(m: &Message) -> bool {
+        matches!(m, Message::EncimaDeAgente(..) | Message::ApretarAgente(_))
+    }
+
+    /// Un clic en el texto `en` del bloque: lo que mandan sus botones, que ya recibió la app, sin lo que solo mueve, y
+    /// ya en su lugar.
     fn clic(app: &mut App, agentes: &[PlanAgent], hilo: &[ThreadMsg], en: &str) -> Vec<Message> {
         let r = donde(&textos(app, agentes, hilo), en);
         let p = Point::new(r.center_x(), r.center_y());
@@ -676,6 +1157,8 @@ mod tests {
         for m in mandados.clone() {
             let _ = app.update(m);
         }
+        asentar(app);
+        mandados.retain(|m| !mueve(m));
         mandados
     }
 
@@ -1012,11 +1495,15 @@ mod tests {
         assert!(cerrado > solo);
         mide(&app, &[], &hilo);
         let _ = app.update(Message::AbrirHilo(PLAN.into()));
+        asentar(&mut app);
         let abierto = mide(&app, &agentes, &hilo);
         assert!(abierto > cerrado);
+        // Cada mensaje trae su instante, que en las pruebas va detrás del cuadro de `asentar`.
         let _ = app.update(Message::AbrirMensaje("s1:4".into()));
+        asentar(&mut app);
         assert!(mide(&app, &agentes, &hilo) > abierto);
         let _ = app.update(Message::VerSubagente(PLAN.into(), "a1".into()));
+        asentar(&mut app);
         assert!(mide(&app, &agentes, &hilo) > abierto);
         // El detalle sin encargo ni informe también.
         let mut sin = agentes.clone();
@@ -1035,5 +1522,238 @@ mod tests {
         // Que no entrega su informe mide lo mismo en los dos idiomas: `alto_del_bloque` no sabe cuál.
         app.lang = "en";
         assert_eq!(mide(&app, &sin, &hilo), en_espanol);
+        // Mientras se cierra el hilo, también: lo que se ve de los de antes. Se vuelve a abrir de golpe, para que se
+        // cierre desde entero: cada mensaje trae su instante, que aquí va detrás del de `asentar`.
+        app.reducir = true;
+        let _ = app.update(Message::AbrirHilo(PLAN.into()));
+        let _ = app.update(Message::AbrirHilo(PLAN.into()));
+        app.reducir = false;
+        let entero = mide(&app, &agentes, &hilo);
+        let _ = app.update(Message::AbrirHilo(PLAN.into()));
+        let t0 = app.now;
+        let _ = app.update(Message::Frame(t0 + LENTO / 2));
+        let medio = mide(&app, &agentes, &hilo);
+        let _ = app.update(Message::Frame(t0 + LENTO));
+        let cerrado = mide(&app, &agentes, &hilo);
+        assert!(
+            cerrado < medio && medio < entero,
+            "{cerrado} {medio} {entero}"
+        );
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Los mensajes que mandan los widgets del bloque con los eventos `evs` del mouse en `p`, sin dárselos a la app.
+    fn eventos(app: &App, agentes: &[PlanAgent], p: Point, evs: &[mouse::Event]) -> Vec<Message> {
+        let mut mandados = Vec::new();
+        let renderer = headless();
+        let mut e = el_bloque(app, agentes, &[]);
+        let mut tree = Tree::new(e.as_widget());
+        let limites = Limits::new(Size::ZERO, LIENZO);
+        let node = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+        for ev in evs {
+            let mut shell = Shell::new(&mut mandados);
+            e.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(*ev),
+                Layout::new(&node),
+                mouse::Cursor::Available(p),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(LIENZO),
+            );
+        }
+        mandados
+    }
+
+    /// La tarjeta del plan 7 con el agente del boceto haciendo `doing`, que llega al panel de `mesa`.
+    fn llega_haciendo(app: &mut App, doing: &str) {
+        let mut a = agente();
+        a.doing = doing.into();
+        let mut card = crate::plan_vista::tests::plan_7();
+        card.agents = vec![a];
+        crate::plan_vista::tests::llega(app, 100, Some(card));
+    }
+
+    /// La primera fila de px, desde arriba, con tinta en `r`, y cuántos px con tinta hay ahí.
+    fn tinta_en(pixels: &[u8], r: Rectangle) -> (Option<u32>, usize) {
+        let entintado = |x: u32, y: u32| {
+            px(pixels, ANCHO, x as f32, y as f32)
+                .iter()
+                .any(|&c| c > 60)
+        };
+        let ys = r.y as u32..(r.y + r.height).ceil() as u32;
+        let xs = || r.x as u32..(r.x + r.width).ceil() as u32;
+        let arriba = ys.clone().find(|&y| xs().any(|x| entintado(x, y)));
+        let cuantos = ys
+            .flat_map(|y| xs().map(move |x| (x, y)))
+            .filter(|&(x, y)| entintado(x, y))
+            .count();
+        (arriba, cuantos)
+    }
+
+    #[test]
+    fn a_new_doing_rises_3_px_in_180_ms() {
+        let mut app = app();
+        // El que llega por primera vez, o con lo mismo, no entra: no se sabe qué hacía, o no cambió.
+        llega_haciendo(&mut app, "corre cargo test --workspace");
+        assert_eq!(app.agentes_mov.entra("a1", app.now), 1.0);
+        llega_haciendo(&mut app, "corre cargo test --workspace");
+        assert!(!app.agentes_moving());
+        let agentes = app.plan_a_la_vista().unwrap().agents.clone();
+        let quieto = render(el_bloque(&app, &agentes, &[]), LIENZO);
+        // Cambia: entra en `MEDIO` con `sale`, y luego se queda quieto (el punto no late).
+        llega_haciendo(&mut app, "lee el resultado: 1980 pasan");
+        let t0 = app.now;
+        let agentes = app.plan_a_la_vista().unwrap().agents.clone();
+        assert!(app.agentes_moving());
+        let entra = |app: &App, n| app.agentes_mov.entra("a1", t0 + ms(n));
+        assert_eq!(entra(&app, 0), 0.0);
+        assert!((entra(&app, 90) - sale(0.5)).abs() < 1e-4);
+        assert_eq!(entra(&app, 180), 1.0);
+        // Dibujado: al empezar no se ve; poco después, se ve tenue y más abajo; a los 180 ms, en su lugar.
+        let r = donde(&textos(&app, &agentes, &[]), "lee el resultado: 1980 pasan");
+        let r = Rectangle {
+            height: r.height + SUBE + 1.0,
+            ..r
+        };
+        let (_, al_empezar) = tinta_en(&render(el_bloque(&app, &agentes, &[]), LIENZO), r);
+        assert_eq!(al_empezar, 0);
+        let _ = app.update(Message::Frame(t0 + ms(15)));
+        assert!(SUBE * (1.0 - entra(&app, 15)) >= 1.5);
+        let (abajo, tenue) = tinta_en(&render(el_bloque(&app, &agentes, &[]), LIENZO), r);
+        let _ = app.update(Message::Frame(t0 + ENTRA));
+        assert!(!app.agentes_moving());
+        let (arriba, entera) = tinta_en(&render(el_bloque(&app, &agentes, &[]), LIENZO), r);
+        assert!(tenue > 0 && entera > 0);
+        assert!(abajo.unwrap() > arriba.unwrap(), "{abajo:?} {arriba:?}");
+        // Lo que hacía antes estaba donde está lo nuevo.
+        let antes = donde(
+            &textos(&app, &[agente()], &[]),
+            "corre cargo test --workspace",
+        );
+        assert_eq!(antes.y, r.y);
+        assert!(tinta_en(&quieto, r).1 > 0);
+    }
+
+    #[test]
+    fn hover_colors_ease_in_180_ms() {
+        let (a1, a2) = (llave(PLAN, "a1"), llave(PLAN, "a2"));
+        let t0 = Instant::now();
+        let mut m = AgentesMov::default();
+        m.encima(a1.clone(), true, t0, false);
+        assert!(m.es_el_de_encima(&a1));
+        assert_eq!(m.fondo(&a1, t0), 0.0);
+        assert!((m.fondo(&a1, t0 + ms(90)) - ENCIMA * ease(0.5)).abs() < 1e-5);
+        assert!(m.moving(t0 + ms(179)));
+        assert_eq!(m.fondo(&a1, t0 + MEDIO), ENCIMA);
+        assert!(!m.moving(t0 + MEDIO));
+        // Sube al de arriba en un solo movimiento: la salida del de abajo llega después y no apaga al nuevo.
+        let t1 = t0 + ms(400);
+        m.encima(a2.clone(), true, t1, false);
+        m.encima(a1.clone(), false, t1, false);
+        assert!(m.es_el_de_encima(&a2));
+        assert_eq!(m.fondo(&a2, t1 + MEDIO), ENCIMA);
+        // El que deja se apaga igual, en `MEDIO`.
+        assert!((m.fondo(&a1, t1 + ms(90)) - ENCIMA * (1.0 - ease(0.5))).abs() < 1e-5);
+        assert_eq!(m.fondo(&a1, t1 + MEDIO), 0.0);
+
+        // En el bloque: el renglón avisa al entrar el mouse, una vez, y su fondo se enciende.
+        let mut app = app();
+        let agentes = [agente()];
+        let p = donde(&textos(&app, &agentes, &[]), "construye").center();
+        let mover = [mouse::Event::CursorMoved { position: p }];
+        let mandado = eventos(&app, &agentes, p, &mover);
+        assert!(
+            matches!(&mandado[..], [Message::EncimaDeAgente(l, true)] if *l == a1),
+            "{mandado:?}"
+        );
+        let apagado = render(el_bloque(&app, &agentes, &[]), LIENZO);
+        let _ = app.update(mandado[0].clone());
+        assert!(app.agentes_moving());
+        asentar(&mut app);
+        assert!(eventos(&app, &agentes, p, &mover).is_empty());
+        let encendido = render(el_bloque(&app, &agentes, &[]), LIENZO);
+        // Donde no hay letra, a la izquierda del punto: más claro.
+        let x = SANGRIA + 1.0 + 2.0;
+        let claro = |pixels: &[u8]| {
+            px(pixels, ANCHO, x, p.y)
+                .iter()
+                .map(|&c| u32::from(c))
+                .sum::<u32>()
+        };
+        assert!(claro(&encendido) > claro(&apagado));
+        // Al salir, avisa que sale de ese.
+        let fuera = Point::new(p.x, AGENTE_H + 20.0);
+        let mandado = eventos(
+            &app,
+            &agentes,
+            fuera,
+            &[mouse::Event::CursorMoved { position: fuera }],
+        );
+        assert!(
+            matches!(&mandado[..], [Message::EncimaDeAgente(l, false)] if *l == a1),
+            "{mandado:?}"
+        );
+        // Uno cuyo clic no hace nada no se enciende.
+        let mut s = agente();
+        (s.kind, s.pane) = (AgentKind::Session, None);
+        assert!(eventos(&app, &[s], p, &mover).is_empty());
+    }
+
+    #[test]
+    fn a_press_darkens_for_120_ms() {
+        let a1 = llave(PLAN, "a1");
+        let t0 = Instant::now();
+        let mut m = AgentesMov::default();
+        m.encima(a1.clone(), true, t0, false);
+        let t1 = t0 + MEDIO;
+        m.apretar(a1.clone(), t1, false);
+        assert_eq!(m.fondo(&a1, t1), ENCIMA);
+        let medio = ENCIMA + (APRETADO - ENCIMA) * sale(0.5);
+        assert!((m.fondo(&a1, t1 + ms(60)) - medio).abs() < 1e-5);
+        assert!(m.moving(t1 + ms(119)));
+        assert_eq!(m.fondo(&a1, t1 + RAPIDO), APRETADO);
+        assert!(!m.moving(t1 + RAPIDO));
+        // Apretado se queda mientras no se suelte; al soltar, vuelve a lo de encima en `MEDIO`.
+        assert_eq!(m.fondo(&a1, t1 + ms(900)), APRETADO);
+        let t2 = t1 + ms(1000);
+        m.soltar(t2, false);
+        assert_eq!(m.fondo(&a1, t2 + MEDIO), ENCIMA);
+        assert!(!m.moving(t2 + MEDIO));
+
+        // En el bloque: apretar avisa sin quitarle el clic al botón, y la app lo suelta con el botón del mouse.
+        let mut app = app();
+        let agentes = [agente()];
+        let p = donde(&textos(&app, &agentes, &[]), "construye").center();
+        let clic = [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ];
+        let mandado = eventos(&app, &agentes, p, &clic);
+        assert!(
+            mandado
+                .iter()
+                .any(|m| matches!(m, Message::ApretarAgente(l) if *l == a1)),
+            "{mandado:?}"
+        );
+        assert!(
+            mandado
+                .iter()
+                .any(|m| matches!(m, Message::VerSubagente(_, id) if id == "a1")),
+            "{mandado:?}"
+        );
+        let _ = app.update(Message::ApretarAgente(a1.clone()));
+        let t0 = app.now;
+        assert!((app.agentes_mov.fondo(&a1, t0 + RAPIDO) - APRETADO).abs() < 1e-5);
+        let _ = app.update(Message::Pointer(
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            iced::event::Status::Captured,
+        ));
+        let t1 = app.now;
+        assert_eq!(app.agentes_mov.fondo(&a1, t1 + MEDIO), 0.0);
     }
 }
