@@ -199,8 +199,6 @@ impl Proyectos {
     }
 
     /// Cuántos proyectos tiene `lado`.
-    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-    #[allow(dead_code)]
     pub fn cuantos_en(&self, lado: &LadoId) -> usize {
         self.todos
             .iter()

@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// `(clave, español, inglés)`. `{n}` es un número, `{tema}` el nombre de un tema, `{err}` el motivo de un error,
-/// `{teclas}` un atajo, `{os}` el sistema, `{q}` lo que se buscó y `{viejo}` y `{nuevo}` el nombre de un lado, que pone
-/// quien lo usa.
+/// `{teclas}` un atajo, `{os}` el sistema, `{q}` lo que se buscó, `{viejo}` y `{nuevo}` el nombre de un lado y
+/// `{nombre}` el de un archivo, que pone quien lo usa.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // La ventana de ajustes: su título, el tooltip de la celda del riel y su acción en la paleta.
     ("ajustes", "Ajustes", "Settings"),
@@ -34,6 +34,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("temas", "Temas", "Themes"),
     ("fuente", "Fuente", "Font"),
     ("atajos", "Atajos", "Shortcuts"),
+    ("lados", "Lados", "Sides"),
     ("buscar-ajustes", "Buscar ajustes…", "Search settings…"),
     ("arte", "Arte", "Art"),
     ("calma", "Calma", "Calm"),
@@ -537,6 +538,27 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("lado-quitado", "sin lado", "no side"),
     // El nombre del lado por omisión mientras la persona no le ponga otro.
     ("lado-omision", "Trabajo", "Work"),
+    // Ajustes → Lados (`ajustes/lados.rs`): el rótulo, el subtítulo y lo que dice cada lado. La llave de API es la de
+    // Codex, que no se ve mientras `lados::MOSTRAR_CODEX` sea falso.
+    (
+        "lados-rotulo",
+        "Una cuenta por proyecto",
+        "One account per project",
+    ),
+    (
+        "lados-sub",
+        "Con qué cuenta trabaja cada proyecto.",
+        "Which account each project works with.",
+    ),
+    ("lado-por-omision", "por omisión", "default"),
+    ("lado-proyectos", "Proyectos", "Projects"),
+    ("sin-sesion", "sin sesión", "signed out"),
+    (
+        "lado-roto",
+        "{nombre} dejó de compartirse",
+        "{nombre} is no longer shared",
+    ),
+    ("llave-de-api", "llave de API", "API key"),
     // El lado en la hoja «Nombre y cara»: su rótulo, lo que dice debajo (sin Codex mientras `lados::MOSTRAR_CODEX` sea
     // falso) y el aviso de las terminales que siguen en el lado de antes.
     ("lado-rotulo", "LADO", "SIDE"),
@@ -767,7 +789,7 @@ mod tests {
             // Lo que se llena va en los dos o en ninguno.
             for hueco in [
                 "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
-                "{plan}", "{viejo}", "{nuevo}",
+                "{plan}", "{viejo}", "{nuevo}", "{nombre}",
             ] {
                 assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
             }
@@ -779,7 +801,7 @@ mod tests {
         let es_kanji = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{f900}'..='\u{faff}');
         for &(clave, es, en) in CATALOGO {
             for s in [clave, es, en] {
-                for palabra in ["NEXUS", "LOGOS", "CHROMA", "CLAVIS"] {
+                for palabra in ["NEXUS", "LOGOS", "CHROMA", "CLAVIS", "LIMES"] {
                     assert!(!s.contains(palabra), "{s}");
                 }
                 assert!(!s.chars().any(es_kanji), "{s}");

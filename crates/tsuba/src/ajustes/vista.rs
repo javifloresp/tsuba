@@ -27,7 +27,7 @@ use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade, placa}
 use crate::panel_vista::Fundido;
 use crate::sheet_spec::tone;
 
-use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, nombre, temas};
+use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, lados, nombre, temas};
 
 // --- La columna (`.nav`, `.marca`, `.buscar`, `.grupo`, `.op`, `.bajo`), apretada a los 620 px de la ventana ---
 
@@ -442,6 +442,7 @@ fn cuerpo<'a>(
         temas::ID => (Grabado::Oni, temas::ARTE, temas::ARTE_ALPHA),
         fuente::ID => (Grabado::Ronin, temas::ARTE, temas::ARTE_ALPHA),
         atajos::ID => (Grabado::Samurai, atajos::ARTE, atajos::ARTE_ALPHA),
+        lados::ID => (Grabado::Hoplita, ARTE, ARTE_ALPHA),
         _ => (g, ARTE, ARTE_ALPHA),
     };
     let (iw, ih) = g.tamano();
@@ -457,6 +458,7 @@ fn cuerpo<'a>(
         temas::ID => temas::hoja(&a.temas, propio, pose, responde, caja, avance, lang),
         fuente::ID => fuente::hoja(&a.fuente, propio, pose, responde, caja, avance, lang),
         atajos::ID => atajos::hoja(&a.filtro, propio, pose, responde, caja, avance, lang),
+        lados::ID => lados::hoja(&a.lados, propio, pose, responde, caja, avance, lang),
         _ => hoja(a, i, pose, responde, caja, avance, lang),
     };
     let mut capas = stack![

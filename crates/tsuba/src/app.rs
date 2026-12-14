@@ -26,6 +26,7 @@ use tsuba_term::{
 };
 
 use crate::acomodo::{self, Saver};
+use crate::ajustes::lados::Fila;
 use crate::ajustes::{Ajustes, Carta, Secreto};
 use crate::backend::{Backend, Connected, Terminals};
 use crate::bindings::{Action, Bindings, Os};
@@ -140,6 +141,8 @@ pub enum Message {
     },
     /// Pasó `ajustes::temas::ESPERA` desde el cambio de fuente con este número.
     FuenteQuieta(u64),
+    /// Volvieron los lados de Ajustes → Lados, leídos fuera del hilo de la interfaz (`ajustes::lados::leer`).
+    LadosLeidos(Vec<Fila>),
     /// No se pudo guardar en `tsuba.toml`: por qué.
     NoSeGuardo(String),
     Mouse {
@@ -617,6 +620,8 @@ pub struct App {
     /// Las carpetas de Claude Code y de Codex de siempre, de donde se enlaza lo que se comparte (`lados::origenes`).
     /// Se leen una vez del entorno de la app.
     pub(crate) origenes: (PathBuf, PathBuf),
+    /// Donde está el `.claude.json` del lado por omisión (`ajustes::lados::carpeta_de_cuenta`), del entorno de la app.
+    pub(crate) claude_omision: Option<PathBuf>,
     /// Cambió la lista en este mensaje: `update` la manda a guardar al final (`save_proyectos`).
     pub(crate) proyectos_changed: bool,
     /// El hilo que trama las caras del riel (`caras::Tramador`). Las pruebas no traman nada salvo que pongan el suyo.
@@ -854,6 +859,10 @@ impl App {
                 std::env::var_os("CODEX_HOME").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             ),
+            claude_omision: crate::ajustes::lados::carpeta_de_cuenta(
+                std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
             proyectos_changed: false,
             // Como `proyectos_dir`: las pruebas no arrancan un hilo por cada app; la que lo necesita pone el suyo.
             tramador: (!cfg!(test)).then(Tramador::nuevo),
@@ -1050,6 +1059,7 @@ impl App {
             Message::TemaQuieto(pedido) => return self.tema_quieto(pedido),
             Message::Fuente { family, size } => return self.elegir_fuente(family, size),
             Message::FuenteQuieta(pedido) => return self.fuente_quieta(pedido),
+            Message::LadosLeidos(filas) => self.ajustes.lados = filas,
             Message::NoSeGuardo(err) => self.no_se_guardo(&err),
             Message::Mouse { pane, input } => return self.mouse(pane, input),
             Message::Wheel {

@@ -12,6 +12,7 @@
 
 pub mod atajos;
 pub mod fuente;
+pub mod lados;
 pub mod temas;
 mod vista;
 
@@ -29,6 +30,7 @@ use crate::bindings::{Action, Os, Resolved};
 use crate::hojas::{self, Cambio};
 
 use self::fuente::Fuente;
+use self::lados::Fila;
 use self::temas::Temas;
 pub use self::temas::{Carta, Propio};
 
@@ -37,13 +39,14 @@ pub const SECCIONES: &[(&str, &str, char)] = &[
     ("github", "cuentas", '網'),
     ("claude", "cuentas", '言'),
     ("codex", "cuentas", '符'),
+    (lados::ID, "cuentas", '境'),
     ("agentes", "permisos", '許'),
     (temas::ID, "aspecto", '色'),
     (fuente::ID, "aspecto", '字'),
     (atajos::ID, "teclado", '鍵'),
 ];
 /// Las que son de la app y no de un plugin.
-const NUCLEO: [&str; 3] = [temas::ID, fuente::ID, atajos::ID];
+const NUCLEO: [&str; 4] = [lados::ID, temas::ID, fuente::ID, atajos::ID];
 /// Lo que mide la ventana al abrirse.
 pub const TAMANO: Size = Size::new(900.0, 620.0);
 /// El prefijo de la capa de los clics y del texto de un dossier (R-13).
@@ -96,6 +99,8 @@ pub struct Ajustes {
     pub temas: Temas,
     /// La sección Fuente.
     pub fuente: Fuente,
+    /// La sección Lados: lo de la última lectura (`lados::leer`), vacía hasta la primera.
+    pub lados: Vec<Fila>,
 }
 
 impl Default for Ajustes {
@@ -111,6 +116,7 @@ impl Default for Ajustes {
             filtro: String::new(),
             temas: Temas::default(),
             fuente: Fuente::default(),
+            lados: Vec::new(),
         }
     }
 }
@@ -186,6 +192,9 @@ impl App {
         }
         if id == fuente::ID {
             return self.leer_familias();
+        }
+        if id == lados::ID {
+            return self.leer_lados();
         }
         if !NUCLEO.contains(&id) {
             self.plugins
@@ -955,6 +964,7 @@ pub(crate) mod tests {
                 .map(|s| crate::idioma::t("en", s.1))
                 .collect::<Vec<_>>(),
             [
+                "Accounts",
                 "Accounts",
                 "Accounts",
                 "Accounts",
