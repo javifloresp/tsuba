@@ -583,6 +583,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "entrar a {herramienta}",
         "sign in to {herramienta}",
     ),
+    ("lado-cambiar-cuenta", "Cambiar cuenta", "Switch account"),
     ("lado-editar-md", "Editar CLAUDE.md", "Edit CLAUDE.md"),
     ("lado-quitar", "Quitar lado", "Remove side"),
     (

@@ -182,8 +182,9 @@ pub enum Message {
     LadoQuitar(LadoId),
     /// «Quitar», ya preguntado: sus proyectos pasan al de por omisión y su carpeta se queda.
     LadoQuitarSi(LadoId),
-    /// «Entrar a Claude» (o a Codex): una pestaña del lado con el login de la herramienta.
-    LadoEntrar(LadoId, Herramienta),
+    /// «Entrar a Claude» (o a Codex) o «Cambiar cuenta»: una pestaña del lado con el login de la herramienta; `None`, el
+    /// de por omisión.
+    LadoEntrar(Option<LadoId>, Herramienta),
     /// «Editar CLAUDE.md» del lado; `None`, el de por omisión.
     LadoEditarMd(Option<LadoId>),
     /// «Volver a compartir» lo que dejó de compartirse en la carpeta de esa herramienta del lado.
@@ -1183,7 +1184,7 @@ impl App {
                 self.ajustes.lados.quitar = Some(id);
             }
             Message::LadoQuitarSi(id) => return self.lado_quitar(&id),
-            Message::LadoEntrar(id, h) => return self.lado_entrar(&id, h),
+            Message::LadoEntrar(id, h) => return self.lado_entrar(id, h),
             Message::LadoEditarMd(id) => return self.lado_editar_md(id),
             Message::LadoReenlazar(id, h, nombre) => return self.lado_reenlazar(&id, h, &nombre),
             Message::LadoOmision(nombre) if !self.typed(&self.lados.omision.nombre, &nombre) => {}

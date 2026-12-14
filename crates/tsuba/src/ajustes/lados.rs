@@ -591,14 +591,29 @@ impl App {
         self.escribir_lados(Some(lista), true, || Ok(()))
     }
 
-    /// «Entrar a Claude» (o a Codex): una pestaña de «Sueltas» en el lado `id`, con el login de la herramienta escrito.
-    pub(crate) fn lado_entrar(&mut self, id: &LadoId, h: Herramienta) -> Task<Message> {
-        let Some(lado) = self.lados.buscar(id) else {
-            return Task::none();
+    /// «Entrar a Claude» (o a Codex) o «Cambiar cuenta»: una pestaña de «Sueltas» en el lado `id` (`None`, el de por
+    /// omisión, sin `CLAUDE_CONFIG_DIR`), con el login de la herramienta escrito.
+    pub(crate) fn lado_entrar(&mut self, id: Option<LadoId>, h: Herramienta) -> Task<Message> {
+        let (kanji, nombre) = match &id {
+            None => {
+                let o = &self.lados.omision;
+                let nombre = if o.nombre.is_empty() {
+                    t(self.lang, "lado-omision").to_owned()
+                } else {
+                    o.nombre.clone()
+                };
+                (o.kanji, nombre)
+            }
+            Some(id) => {
+                let Some(lado) = self.lados.buscar(id) else {
+                    return Task::none();
+                };
+                (lado.kanji, lado.nombre.clone())
+            }
         };
         let pestana = t(self.lang, "lado-entrar-pestana").replace("{herramienta}", h.nombre());
-        let name = format!("{} {} · {pestana}", lado.kanji, lado.nombre);
-        self.abrir_en_lado(None, name, Some(id.clone()), login(h))
+        let name = format!("{kanji} {nombre} · {pestana}");
+        self.abrir_en_lado(None, name, id, login(h))
     }
 
     /// «Editar CLAUDE.md»: una pestaña en la carpeta de Claude del lado (la de siempre, el de por omisión) con el editor
@@ -942,18 +957,20 @@ fn lado<'a>(
             .push(row![si, no].spacing(ACTS_GAP))
             .into();
     }
+    // Sin cuenta, «Entrar a Claude», relleno; con cuenta, «Cambiar cuenta», que abre lo mismo.
+    let entrar = |h: Herramienta| {
+        let dice = t(lang, "lado-entrar").replace("{herramienta}", h.nombre());
+        boton(dice, true, Message::LadoEntrar(f.id.clone(), h))
+    };
     let mut acts = Row::new().spacing(ACTS_GAP);
-    if let Some(id) = &f.id {
-        let entrar = |h: Herramienta| {
-            let dice = t(lang, "lado-entrar").replace("{herramienta}", h.nombre());
-            boton(dice, true, Message::LadoEntrar(id.clone(), h))
-        };
-        if f.claude.is_none() {
-            acts = acts.push(entrar(Herramienta::Claude));
-        }
-        if MOSTRAR_CODEX && f.codex.is_none() {
-            acts = acts.push(entrar(Herramienta::Codex));
-        }
+    acts = acts.push(if f.claude.is_none() {
+        entrar(Herramienta::Claude)
+    } else {
+        let clic = Message::LadoEntrar(f.id.clone(), Herramienta::Claude);
+        boton(t(lang, "lado-cambiar-cuenta").to_owned(), false, clic)
+    });
+    if MOSTRAR_CODEX && f.codex.is_none() {
+        acts = acts.push(entrar(Herramienta::Codex));
     }
     let editar = Message::LadoEditarMd(f.id.clone());
     acts = acts.push(boton(t(lang, "lado-editar-md").to_owned(), false, editar));
@@ -1705,38 +1722,79 @@ mod tests {
         let c = casa("entrar");
         let mut app = conectada(&c, dos_lados(), Proyectos::default());
         crate::tab_life::tests::ready(&mut app);
-        let _ = app.update(Message::LadoEntrar(personal(), Herramienta::Codex));
+        let _ = app.update(Message::LadoEntrar(Some(personal()), Herramienta::Codex));
         let tab = app.tabs.last().expect("la pestaña");
         assert_eq!(tab.name.as_deref(), Some("私 Personal · entrar a Codex"));
         assert_eq!(tab.proyecto, ProyectoId::Sueltas);
         assert_eq!(app.panes[&tab.focus].lado, Some(personal()));
         let escrito = &app.por_escribir[&tab.focus].texto;
         assert_eq!(escrito, "codex login");
-        let _ = app.update(Message::LadoEntrar(personal(), Herramienta::Claude));
+        let _ = app.update(Message::LadoEntrar(Some(personal()), Herramienta::Claude));
         let tab = app.tabs.last().unwrap();
         assert_eq!(tab.name.as_deref(), Some("私 Personal · entrar a Claude"));
+        assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
+        // El de por omisión, sin lado: su pestaña abre sin `CLAUDE_CONFIG_DIR`.
+        let _ = app.update(Message::LadoEntrar(None, Herramienta::Claude));
+        let tab = app.tabs.last().unwrap();
+        assert_eq!(tab.name.as_deref(), Some("公 Trabajo · entrar a Claude"));
+        assert_eq!(tab.proyecto, ProyectoId::Sueltas);
+        assert_eq!(app.panes[&tab.focus].lado, None);
         assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
     }
 
     #[test]
-    fn entering_shows_only_without_a_session() {
+    fn entering_or_switching_follows_the_session() {
+        // Sin cuenta, «Entrar a Claude», también en el de por omisión.
         let c = casa("entrar-boton");
-        let mut app = conectada(&c, dos_lados(), Proyectos::default());
-        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
-        en_lados(&mut app, filas);
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        en_lados(
+            &mut app,
+            leer_en(&c, &Lados::default(), &Proyectos::default()),
+        );
+        assert!(!hay(&textos(&app), "Cambiar cuenta"));
         let manda = clic_en(&app, "Entrar a Claude");
         assert!(
-            matches!(manda.as_slice(), [Message::LadoEntrar(l, Herramienta::Claude)] if *l == personal()),
+            matches!(
+                manda.as_slice(),
+                [Message::LadoEntrar(None, Herramienta::Claude)]
+            ),
             "{manda:?}"
         );
+        // Con cuenta, «Cambiar cuenta», que hace lo mismo; el lado sin cuenta sigue con «Entrar a Claude».
+        claude_json(&c.home, "Javier", "claude_team");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let ts = textos(&app);
+        assert_eq!(ts.iter().filter(|(t, _)| t == "Cambiar cuenta").count(), 1);
+        let manda = clic_en(&app, "Cambiar cuenta");
+        assert!(
+            matches!(
+                manda.as_slice(),
+                [Message::LadoEntrar(None, Herramienta::Claude)]
+            ),
+            "{manda:?}"
+        );
+        let manda = clic_en(&app, "Entrar a Claude");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoEntrar(Some(l), Herramienta::Claude)] if *l == personal()),
+            "{manda:?}"
+        );
+        // Con las dos cuentas, ya nadie dice «Entrar a Claude».
         claude_json(
             &carpeta(&c.base, &personal()).join("claude"),
             "Ana",
             "claude_max",
         );
-        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
-        en_lados(&mut app, filas);
-        assert!(!hay(&textos(&app), "Entrar a Claude"));
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let ts = textos(&app);
+        assert!(!hay(&ts, "Entrar a Claude"));
+        let cambiar: Vec<_> = ts.iter().filter(|(t, _)| t == "Cambiar cuenta").collect();
+        assert_eq!(cambiar.len(), 2);
+        let manda = eventos(&app, &[(BAJA, cambiar[1].1.center())]);
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoEntrar(Some(l), Herramienta::Claude)] if *l == personal()),
+            "{manda:?}"
+        );
         // «Volver a leer» vuelve a leer la sección.
         let manda = clic_en(&app, "Volver a leer");
         assert!(
@@ -2096,13 +2154,14 @@ mod tests {
     }
 
     /// `TSUBA_TEMA=aztlan TSUBA_LADOS_PNG=lados.png cargo test -p tsuba paints_the_sides -- --ignored`: la sección con
-    /// dos lados y ese tema.
+    /// dos lados, Trabajo con cuenta y Personal sin ella, y ese tema.
     #[test]
     #[ignore = "escribe un PNG para verlo a ojo"]
     fn paints_the_sides() {
         let _hueso = crate::look::tests::Hueso;
         let out = std::env::var("TSUBA_LADOS_PNG").expect("falta TSUBA_LADOS_PNG");
         let c = casa("pinta");
+        claude_json(&c.home, "Javier", "claude_team");
         let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
         let mut app = app();
         en_lados(&mut app, filas);
