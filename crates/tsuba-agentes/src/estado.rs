@@ -920,6 +920,7 @@ mod tests {
             seven_day: None,
             transcript: None,
             cwd: None,
+            config: None,
             at,
         }
     }

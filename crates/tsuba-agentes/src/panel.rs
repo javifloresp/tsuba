@@ -1055,6 +1055,7 @@ mod tests {
             seven_day: None,
             transcript: Some(transcript.to_path_buf()),
             cwd: Some("/r/notas".into()),
+            config: None,
             at,
         }
     }

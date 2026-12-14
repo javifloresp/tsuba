@@ -86,6 +86,9 @@ const WINDOW: Duration = Duration::from_secs(61 * 86_400);
 const DEPTH: usize = 4;
 /// El formato del índice: otro se rehace. La 2 guarda la carpeta de cada sesión (`cwd`).
 const VERSION: u32 = 2;
+/// La lista de los lados, en la carpeta de estado; la escribe la app (`lados.rs`), en su formato `SIDES_VERSION`.
+const SIDES: &str = "lados.json";
+const SIDES_VERSION: u32 = 1;
 /// Lo más largo de cada celda, en caracteres. La hoja al centro mide lo que la paleta (520 px): las celdas van cortas.
 const CELL_PROJECT: usize = 16;
 const CELL_BRANCH: usize = 16;
@@ -332,7 +335,6 @@ impl Index {
 
     /// El lado de cada sesión de Claude Code, por el nombre de su archivo (el `session_id`); las demás, en el de
     /// omisión. Pisa lo de antes: una captura que ya no está deja su sesión en el de omisión.
-    #[allow(dead_code)]
     pub fn mark_sides(&mut self, sides: &HashMap<String, String>) {
         for (key, e) in &mut self.entries {
             // Codex no cuenta por lado: no da dinero.
@@ -346,7 +348,6 @@ impl Index {
 
 /// El id del lado de una ruta `…/lados/<id>/claude/…`: el componente tras el último `lados`, si el que le sigue es
 /// `claude` y el id es `[a-z0-9-]+` (como los crea Ajustes → Lados).
-#[allow(dead_code)]
 pub(crate) fn side_of(path: &Path) -> Option<String> {
     use std::path::Component;
     let parts: Vec<Component> = path.components().collect();
@@ -369,7 +370,6 @@ pub(crate) fn side_of(path: &Path) -> Option<String> {
 /// `session_id → lado`, de las capturas de la línea de estado en `dir` (`agentes/lineas`). La transcripción es
 /// compartida entre lados, así que solo la captura dice con qué cuenta corrió. Solo las que dicen un lado; lo que no se
 /// lee como captura se salta.
-#[allow(dead_code)]
 pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -387,8 +387,9 @@ pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
         else {
             continue;
         };
-        // Por orden de confianza; por ahora solo la transcripción, que pasa por la carpeta del lado (hipótesis).
-        let side = [c.transcript.as_deref()]
+        // Por orden de confianza: el `.claude.json` es el de la cuenta con que corrió; la transcripción pasa por la
+        // carpeta del lado (hipótesis) y queda para las capturas de antes, que no lo traen.
+        let side = [c.config.as_deref(), c.transcript.as_deref()]
             .into_iter()
             .flatten()
             .find_map(side_of);
@@ -398,6 +399,50 @@ pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Los nombres de los lados, de `<estado>/lados.json` (lo escribe la app): `(None, nombre del de omisión)` y
+/// `(Some(id), nombre)` de cada otro. Sin archivo, roto o de otra versión: solo `(None, "")`. Se lee solo lo que hace
+/// falta (`version`, `omision.nombre`, `otros[].{id,nombre}`): este crate no depende de la app.
+pub(crate) fn side_names(state: &Path) -> Vec<(Option<String>, String)> {
+    #[derive(Deserialize)]
+    struct Sides {
+        version: u32,
+        omision: DefaultSide,
+        otros: Vec<Other>,
+    }
+    #[derive(Deserialize)]
+    struct DefaultSide {
+        nombre: String,
+    }
+    #[derive(Deserialize)]
+    struct Other {
+        id: String,
+        nombre: String,
+    }
+    let Some(sides) = crate::lineas::read_upto(&state.join(SIDES), 64 << 10)
+        .and_then(|b| serde_json::from_slice::<Sides>(&b).ok())
+        .filter(|s| s.version == SIDES_VERSION)
+    else {
+        return vec![(None, String::new())];
+    };
+    // Un id que no es `[a-z0-9-]+` se ignora, como en la app y en `side_of`: un archivo editado a mano no pone nombres
+    // a ids raros.
+    let safe = |id: &str| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    std::iter::once((None, sides.omision.nombre))
+        .chain(
+            sides
+                .otros
+                .into_iter()
+                .filter(|o| safe(&o.id))
+                .map(|o| (Some(o.id), o.nombre)),
+        )
+        .collect()
 }
 
 /// Las sesiones de Claude Code: cada `<carpeta>/<sesión>.jsonl` con sus subagentes.
@@ -1517,7 +1562,6 @@ impl Usage {
     }
 
     /// Los nombres de los lados, `(id, nombre)`; el de omisión va con `None`.
-    #[allow(dead_code)]
     pub fn sides_named(&mut self, names: Vec<(Option<String>, String)>) {
         self.names = names;
     }
@@ -1917,6 +1961,11 @@ mod tests {
 
     /// La captura de la línea de estado de `session`, con su transcripción, en `dir`.
     fn capture(dir: &Path, session: &str, transcript: &str) {
+        capture_with_config(dir, session, transcript, None);
+    }
+
+    /// Lo mismo, con el `.claude.json` de la sesión.
+    fn capture_with_config(dir: &Path, session: &str, transcript: &str, config: Option<&str>) {
         let c = crate::lineas::Capture {
             session: session.into(),
             pane: None,
@@ -1927,9 +1976,69 @@ mod tests {
             seven_day: None,
             transcript: Some(PathBuf::from(transcript)),
             cwd: Some(PathBuf::from("/r/tsuba")),
+            config: config.map(PathBuf::from),
             at: SystemTime::now(),
         };
         assert!(crate::lineas::save(&c, dir).unwrap());
+    }
+
+    #[test]
+    fn the_config_wins_over_the_transcript() {
+        let dir = scratch("consumo-lados-config");
+        let lineas = dir.join(crate::lineas::DIR);
+        let trabajo = "/Users/ana/.local/share/tsuba/lados/trabajo/claude/.claude.json";
+        capture_with_config(
+            &lineas,
+            "s4",
+            "/Users/ana/.claude/projects/-r-tsuba/s4.jsonl",
+            Some(trabajo),
+        );
+        // Aunque la transcripción diga otro lado, manda la cuenta con que corrió.
+        capture_with_config(
+            &lineas,
+            "s5",
+            "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-tsuba/s5.jsonl",
+            Some(trabajo),
+        );
+        assert_eq!(
+            sides(&lineas),
+            HashMap::from([
+                ("s4".to_owned(), "trabajo".to_owned()),
+                ("s5".to_owned(), "trabajo".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn side_names_read_the_list_of_the_app() {
+        let state = scratch("consumo-lados-nombres");
+        let only_default = vec![(None, String::new())];
+        assert_eq!(side_names(&state), only_default, "sin archivo");
+
+        // El id que no cabe en una carpeta se salta, como en la app.
+        let file = state.join("lados.json");
+        fs::write(
+            &file,
+            r#"{"version":1,"omision":{"nombre":"Personal","kanji":"家"},"otros":[
+                {"id":"trabajo","nombre":"Trabajo","kanji":"職"},
+                {"id":"../Mal","nombre":"Raro","kanji":"変"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            side_names(&state),
+            vec![
+                (None, "Personal".to_owned()),
+                (Some("trabajo".to_owned()), "Trabajo".to_owned()),
+            ]
+        );
+
+        for bad in [
+            "{roto",
+            r#"{"version":2,"omision":{"nombre":"Personal","kanji":"家"},"otros":[]}"#,
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert_eq!(side_names(&state), only_default, "{bad}");
+        }
     }
 
     /// Dos sesiones de Claude Code: `s1` del lado «personal» y `s2` del de omisión.

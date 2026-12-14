@@ -344,6 +344,7 @@ mod tests {
             seven_day: limit(seven, 10080),
             transcript: None,
             cwd: None,
+            config: None,
             at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(at),
         }
     }

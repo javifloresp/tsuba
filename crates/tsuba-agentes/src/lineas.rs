@@ -68,6 +68,8 @@ pub struct Capture {
     pub seven_day: Option<Limit>,
     pub transcript: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
+    /// El `.claude.json` de la sesión (`wrap` lo recibe): su carpeta dice el lado, y la transcripción no.
+    pub config: Option<PathBuf>,
     pub at: SystemTime,
 }
 
@@ -127,6 +129,7 @@ pub fn parse(stdin: &[u8]) -> Option<Capture> {
         cwd: text("/workspace/current_dir")
             .or_else(|| text("/cwd"))
             .map(PathBuf::from),
+        config: None,
         at: SystemTime::now(),
     })
 }
@@ -185,15 +188,16 @@ pub fn load(bytes: &[u8], at: SystemTime) -> Option<Capture> {
         seven_day: limit(s.seven_day, SEVEN_DAYS),
         transcript: s.transcript,
         cwd: s.cwd,
+        config: s.config,
         at,
     })
 }
 
-/// El envoltorio: guarda la captura de `stdin` en `state/agentes/lineas`, con el panel `env_pane`; anota los límites de
-/// la cuenta del `.claude.json` de la sesión (`config`) en `state/agentes/cuentas`, y se reemplaza por
-/// `/bin/sh -c '<original>'` con el mismo stdin. Solo vuelve si no hay original (0, Ruling R5) o si el `exec` falló
-/// (127 o 126, como la shell); el original que no existe lo resuelve `sh`, con 127. Lo que falle al guardar o al anotar
-/// se calla: el envoltorio no escribe nada en la salida ni en los errores.
+/// El envoltorio: guarda la captura de `stdin` en `state/agentes/lineas`, con el panel `env_pane` y el `.claude.json`
+/// de la sesión (`config`: su carpeta le dice el lado al consumo); anota los límites de la cuenta de ese `config` en
+/// `state/agentes/cuentas`, y se reemplaza por `/bin/sh -c '<original>'` con el mismo stdin. Solo vuelve si no hay
+/// original (0, Ruling R5) o si el `exec` falló (127 o 126, como la shell); el original que no existe lo resuelve `sh`,
+/// con 127. Lo que falle al guardar o al anotar se calla: el envoltorio no escribe nada en la salida ni en los errores.
 pub fn wrap(
     stdin: &[u8],
     env_pane: Option<&str>,
@@ -208,6 +212,7 @@ pub fn wrap(
     let _ = panic::catch_unwind(|| {
         if let Some(mut c) = parse(stdin) {
             c.pane = env_pane.filter(|p| !p.is_empty()).map(str::to_owned);
+            c.config = config.map(Path::to_path_buf);
             let _ = save(&c, &state.join(DIR));
             if let Some(config) = config {
                 // Cuándo respondió la sesión por última vez: la hora de su transcripción.
@@ -552,6 +557,9 @@ struct Saved {
     seven_day: Option<SavedLimit>,
     transcript: Option<PathBuf>,
     cwd: Option<PathBuf>,
+    /// Las capturas de antes no lo traen.
+    #[serde(default)]
+    config: Option<PathBuf>,
 }
 
 /// `resets_at` en segundos desde 1970, como lo da Claude Code.
@@ -583,6 +591,7 @@ impl From<&Capture> for Saved {
             seven_day: limit(&c.seven_day),
             transcript: c.transcript.clone(),
             cwd: c.cwd.clone(),
+            config: c.config.clone(),
         }
     }
 }
@@ -802,6 +811,30 @@ mod tests {
     }
 
     #[test]
+    fn wrap_keeps_the_config_of_the_session() {
+        // El `.claude.json` de la sesión dice su lado: la transcripción es compartida entre lados.
+        let state = scratch("config");
+        let config = Path::new("/Users/ana/.local/share/tsuba/lados/personal/claude/.claude.json");
+        let code = wrap(
+            stdin("s-1", "Opus", 1.0).as_bytes(),
+            None,
+            &state,
+            Some(config),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let saved = fs::read(state.join(DIR).join("s-1.json")).unwrap();
+        let c = load(&saved, SystemTime::now()).unwrap();
+        assert_eq!(c.config.as_deref(), Some(config));
+
+        // Una captura de antes, sin `config`, se lee igual.
+        let old = br#"{"session":"s-2","pane":null,"model":"Opus","ctx_used":null,"cost_usd":null,"five_hour":null,"seven_day":null,"transcript":null,"cwd":null}"#;
+        let c = load(old, SystemTime::now()).expect("la captura de antes");
+        assert_eq!((c.session.as_str(), c.config), ("s-2", None));
+    }
+
+    #[test]
     fn the_stdin_goes_by_pipe_or_by_file() {
         // Lo de siempre (unos KB) cabe en el tubo.
         let small = stdin("s-1", "Opus", 1.0).into_bytes();
@@ -834,6 +867,7 @@ mod tests {
             seven_day: Some(limit(57.0, 10080, Some(local_at(12, 14, 9, 0)))),
             transcript: None,
             cwd: None,
+            config: None,
             at: viernes(),
         }
     }

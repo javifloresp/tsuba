@@ -430,8 +430,8 @@ enum Input {
     Newest(Vec<Capture>),
     /// Lo que se leyó de la transcripción de Claude Code de un panel.
     Turns(PaneRef, PathBuf, Vec<Turn>),
-    /// Las sesiones de Claude Code y Codex, para el consumo.
-    Usage(Vec<Session>),
+    /// Las sesiones de Claude Code y Codex, para el consumo, con los nombres de los lados (`consumo::side_names`).
+    Usage(Vec<Session>, Vec<(Option<String>, String)>),
     /// «Uso» de un proyecto (`FromPlugin::ProjectSection`) o una sección de los ajustes
     /// (`FromPlugin::SettingsSection`), tal cual se manda.
     Section(FromPlugin),
@@ -555,9 +555,9 @@ fn run(
                 }
                 if let Some((tx, codex, claude)) = usage_tx.take() {
                     let (ask, asks) = mpsc::channel();
-                    let index = state_dir.join(consumo::INDEX);
+                    let state = state_dir.clone();
                     let roots = (claude.unwrap_or_default(), codex.unwrap_or_default());
-                    thread::spawn(move || read_usage(&index, &roots.0, &roots.1, lang, &asks, &tx));
+                    thread::spawn(move || read_usage(&state, &roots.0, &roots.1, lang, &asks, &tx));
                     usage_ask = Some(ask);
                 }
                 if let Some((tx, settings)) = ajustes_tx.take() {
@@ -769,7 +769,8 @@ fn run(
                 panel.claude(&pane, path, turns);
                 Vec::new()
             }
-            Input::Usage(sessions) => {
+            Input::Usage(sessions, names) => {
+                usage.sides_named(names);
                 usage.loaded(sessions);
                 Vec::new()
             }
@@ -863,17 +864,18 @@ fn read_input(mut input: impl BufRead, tx: &Sender<Input>) {
 }
 
 /// Lee las sesiones cada vez que se abre la capa del consumo o el panel de un proyecto (`asks`): solo las que cambiaron
-/// (`Index::refresh`), guarda el índice en `index` y manda todas al bucle del plugin, o «Uso» de cada proyecto
-/// que se pidió, con sus commits. Varios pedidos juntos se leen una vez; los de un mismo proyecto, con sus carpetas más
-/// nuevas.
+/// (`Index::refresh`), guarda el índice en `state` (`consumo::INDEX`) y manda todas al bucle del plugin, con su lado
+/// (de las capturas de la línea de estado) y los nombres de los lados, o «Uso» de cada proyecto que se pidió, con sus
+/// commits. Varios pedidos juntos se leen una vez; los de un mismo proyecto, con sus carpetas más nuevas.
 fn read_usage(
-    index: &Path,
+    state: &Path,
     claude: &Path,
     codex: &Path,
     lang: &str,
     asks: &Receiver<Ask>,
     tx: &Sender<Input>,
 ) {
+    let index = &state.join(consumo::INDEX);
     let mut read: Option<Index> = None;
     let mut commits = hoy::Commits::default();
     while let Ok(first) = asks.recv() {
@@ -893,11 +895,14 @@ fn read_usage(
         if let Err(err) = i.save(index) {
             eprintln!("agentes: no pude guardar {}: {err}", index.display());
         }
+        // Tras cada `refresh`: las sesiones nuevas llegan sin lado, y una captura nueva pudo decir otro.
+        i.mark_sides(&consumo::sides(&state.join(lineas::DIR)));
         let sessions = i.sessions();
         if usage
             && tx
                 .send(Input::Usage(
                     sessions.iter().map(|s| (*s).clone()).collect(),
+                    consumo::side_names(state),
                 ))
                 .is_err()
         {
@@ -1934,6 +1939,7 @@ mod tests {
             seven_day: None,
             transcript: None,
             cwd: None,
+            config: None,
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -1994,6 +2000,7 @@ mod tests {
             seven_day: None,
             transcript: None,
             cwd: None,
+            config: None,
             at: SystemTime::now(),
         };
         // Dos del panel, de antes del arranque (la más nueva gana), y una de otro panel que no se abre.
@@ -2120,6 +2127,7 @@ mod tests {
             seven_day: None,
             transcript: Some(transcript.clone()),
             cwd: Some("/r".into()),
+            config: None,
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -2196,6 +2204,43 @@ mod tests {
                 r#"{"type":"cost-state","totalCostUSD":0.5,"totalLinesAdded":3,"totalLinesRemoved":1}"#.to_owned(),
             ],
         );
+        // Dos de hoy (sin `timestamp`: empiezan a la hora del archivo), una de cada lado.
+        for (session, usd) in [("s2", 0.25), ("s3", 0.75)] {
+            write(
+                &projects.join(format!("-r-tsuba/{session}.jsonl")),
+                &[
+                    r#"{"type":"user","message":{"role":"user","content":"hola"},"cwd":"/r/tsuba"}"#.to_owned(),
+                    r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}"#.to_owned(),
+                    format!(r#"{{"type":"cost-state","totalCostUSD":{usd}}}"#),
+                ],
+            );
+        }
+        let state = dir.join("estado");
+        // `s3` corrió en el lado «trabajo»; los nombres los dice la app.
+        lineas::save(
+            &Capture {
+                session: "s3".into(),
+                pane: None,
+                model: "Opus".into(),
+                ctx_used: None,
+                cost_usd: Some(0.75),
+                five_hour: None,
+                seven_day: None,
+                transcript: Some(projects.join("-r-tsuba/s3.jsonl")),
+                cwd: Some("/r/tsuba".into()),
+                config: Some(
+                    "/Users/ana/.local/share/tsuba/lados/trabajo/claude/.claude.json".into(),
+                ),
+                at: SystemTime::now(),
+            },
+            &state.join(lineas::DIR),
+        )
+        .unwrap();
+        fs::write(
+            state.join("lados.json"),
+            r#"{"version":1,"omision":{"nombre":"Casa","kanji":"家"},"otros":[{"id":"trabajo","nombre":"Trabajo","kanji":"職"}]}"#,
+        )
+        .unwrap();
         let (input, mut app) = io::pipe().unwrap();
         let (out, rx) = mpsc::channel();
         let roots = (dir.join("codex/sessions"), projects);
@@ -2214,7 +2259,6 @@ mod tests {
             pending: Vec::new(),
         };
         let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
-        let state = dir.join("estado");
         send(ToPlugin::Hello {
             version: VERSION,
             state_dir: state.clone(),
@@ -2242,8 +2286,12 @@ mod tests {
         assert!(
             matches!(&sheets[0].rows[..], [tsuba_plugin::Row::Note { text, .. }] if text.starts_with("Leyendo"))
         );
-        // Los rangos van por la hora local: la sesión de la prueba es de 2026-12-10; el Mes la tiene si hoy es de los 30 días
-        // siguientes, y si no, la hoja dice que no hay. Lo que importa aquí es que llegó la segunda hoja.
+        // Hoy: «Por lado» con los dos, con sus nombres de `lados.json`, de más a menos.
+        let ledger = sheets[1].ledger.as_ref().expect("con registro");
+        let sides: Vec<&str> = ledger.sides.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(sides, ["Trabajo", "Casa"]);
+        // Los rangos van por la hora local: `s1` es de 2026-12-10; el Mes la tiene si hoy es de los 30 días
+        // siguientes, y si no, no la cuenta. Lo que importa aquí es que llegó la hoja del Mes.
         send(ToPlugin::Clicked {
             layer: consumo::LAYER.into(),
             button: "rango:mes".into(),
@@ -2262,8 +2310,9 @@ mod tests {
         send(ToPlugin::Bye);
         plugin.join().unwrap().unwrap();
         let index = consumo::Index::load(&state.join(consumo::INDEX));
-        assert_eq!(index.sessions().len(), 1);
-        assert_eq!(index.sessions()[0].tokens, 1520);
+        assert_eq!(index.sessions().len(), 3);
+        // De la más nueva a la más vieja: `s1` es la de 2026-12-10.
+        assert_eq!(index.sessions()[2].tokens, 1520);
     }
 
     #[test]
