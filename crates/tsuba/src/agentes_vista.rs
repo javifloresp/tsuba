@@ -67,10 +67,6 @@ pub(crate) fn quietos(agentes: &[PlanAgent], ahora: u64) -> usize {
 }
 
 /// Cuántos no han terminado.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "hasta que la pastilla cuente los agentes")
-)]
 pub(crate) fn activos(agentes: &[PlanAgent]) -> usize {
     agentes.iter().filter(|a| a.finished.is_none()).count()
 }

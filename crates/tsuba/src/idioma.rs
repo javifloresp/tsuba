@@ -488,6 +488,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "{n} agentes llevan rato quietos.",
         "{n} agents have been idle for a while.",
     ),
+    // La pastilla del tablero (`status.rs`): cuántos agentes trabajan y cuántos están quietos.
+    ("un-agente", "1 agente", "1 agent"),
+    ("n-agentes", "{n} agentes", "{n} agents"),
+    ("un-quieto", "1 quieto", "1 idle"),
+    ("n-quietos", "{n} quietos", "{n} idle"),
     ("encargo", "Encargo", "Brief"),
     ("informe", "Informe", "Report"),
     (
