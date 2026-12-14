@@ -196,6 +196,8 @@ pub struct Pie<'a> {
     pub hora: SystemTime,
     /// El estado con el que volvió el agente, si sigue en él.
     pub al_volver: Option<&'a AlVolver>,
+    /// El kanji y el nombre del lado del panel; `None` en el lado por omisión, que no se anuncia.
+    pub lado: Option<(char, &'a str)>,
     pub lang: &'static str,
     /// El avance de la fuente de la interfaz.
     pub advance: f32,
@@ -337,6 +339,8 @@ enum Pieza<'a> {
     Aviso(String, NoticeKind),
     Evento(Evento<'a>),
     Pastilla(Pastilla),
+    /// El kanji y el nombre del lado, ya juntos: «私 Personal».
+    Lado(String),
     Reloj(&'a str),
 }
 
@@ -352,6 +356,7 @@ impl<'a> Pieza<'a> {
                 let letras = text_width(cells(&p.dice), advance * PLAN_LETRA / UI_SIZE);
                 2.0 * PILL_PAD + p.lado + PLAN_KANJI + 2.0 * PLAN_GAP + letras
             }
+            Pieza::Lado(s) => 2.0 * PILL_PAD + width(s),
             Pieza::Reloj(s) => width(s),
         }
     }
@@ -373,6 +378,7 @@ impl<'a> Pieza<'a> {
             Pieza::Aviso(s, kind) => label(s, kind.color(), advance),
             Pieza::Evento(e) => e.vista(advance),
             Pieza::Pastilla(p) => p.vista(w),
+            Pieza::Lado(s) => pastilla(label(s, look::tinta(), advance)),
             Pieza::Reloj(s) => label(s, look::apagado(), advance),
         }
     }
@@ -444,9 +450,10 @@ fn ancho_de(field: &Field, advance: f32) -> f32 {
 /// izquierda, y el aviso, llevan `ITEM_GAP` detrás.
 ///
 /// Primero el agente, que nunca se corta (solo si él solo no cabe), o el reloj. Luego el aviso, cortado a lo que
-/// quede; luego la pastilla, entera y pegada al agente o al reloj; luego, sin agente, los eventos de los demás plugins,
-/// también cortados. De lo de la izquierda, la rama es lo último que se va, y antes se corta; lo demás se queda por
-/// su `keep`, el mayor primero y, si son iguales, el que va antes, hasta el primero que no cabe.
+/// quede; luego la ficha del lado, entera y pegada al agente o al reloj; luego la pastilla, entera y pegada a la ficha,
+/// o al agente o al reloj; luego, sin agente, los eventos de los demás plugins, también cortados. De lo de la
+/// izquierda, la rama es lo último que se va, y antes se corta; lo demás se queda por su `keep`, el mayor primero y,
+/// si son iguales, el que va antes, hasta el primero que no cabe.
 fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pieza<'a>>; 2] {
     let a = pie.advance;
     let mut derecha = Vec::new();
@@ -470,6 +477,13 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     {
         derecha.push(Pieza::Aviso(s, kind));
         libre -= derecha[0].ancho(a) + ITEM_GAP;
+    }
+    let lado = pie
+        .lado
+        .map(|(kanji, nombre)| Pieza::Lado(format!("{kanji} {}", field_text(nombre))))
+        .filter(|l| l.ancho(a) + ITEM_GAP <= libre);
+    if let Some(l) = &lado {
+        libre -= l.ancho(a) + ITEM_GAP;
     }
     // Nunca las dos: con un tablero en la pestaña no hay plan (`plan_a_la_vista`).
     let tablero = pie
@@ -497,6 +511,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
         }
     }
     derecha.extend(pastilla);
+    derecha.extend(lado);
     derecha.push(ultimo);
 
     let nombre = |s: &str, room: f32| en(&field_text(s), (room - ICON - GAP).min(NOMBRE_MAX), a);
@@ -1008,6 +1023,7 @@ mod tests {
             clock: "21:40",
             hora: a_las(HORA),
             al_volver: None,
+            lado: None,
             lang: "es",
             advance: ui_advance(),
         }
@@ -1663,6 +1679,73 @@ mod tests {
             },
         );
         assert_eq!(dicen(&textos), ["main", aviso, "21:40"]);
+    }
+
+    /// `fields` en el lado «私 Personal».
+    fn en_personal(fields: &[Field]) -> Pie<'_> {
+        Pie {
+            lado: Some(('私', "Personal")),
+            ..pie(fields)
+        }
+    }
+
+    #[test]
+    fn a_side_shows_in_the_footer() {
+        space_mono();
+        let fields = [ci(), github()];
+        let textos = en_barra(1200.0, en_personal(&fields));
+        let n = textos.len();
+        assert_eq!(dicen(&textos)[n - 2..], ["私 Personal", "21:40"]);
+        // Con agente, junto a él.
+        let fields = claude(pide());
+        let textos = en_barra(1200.0, en_personal(&fields));
+        let n = textos.len();
+        assert_eq!(
+            dicen(&textos)[n - 3..],
+            ["私 Personal", "Pide permiso", "hace 2 min"]
+        );
+    }
+
+    #[test]
+    fn the_default_side_shows_nothing() {
+        space_mono();
+        let fields = [ci(), github()];
+        let con = en_barra(1200.0, en_personal(&fields));
+        let sin = en_barra(1200.0, pie(&fields));
+        assert!(!sin.iter().any(|(s, _)| s.contains("Personal")), "{sin:?}");
+        assert_eq!(sin.len() + 1, con.len());
+        // Lo que dibuja es una pastilla: lleva fondo.
+        let fondo = fondo_de("私 Personal", en_personal(&fields), en_personal(&fields));
+        let barra = fondo_de("21:40", pie(&fields), pie(&fields));
+        assert_ne!(fondo, barra);
+    }
+
+    #[test]
+    fn the_side_gives_way_before_the_clock() {
+        space_mono();
+        let fields = [ci(), github()];
+        let mut vistas = [0; 2];
+        // Desde el ancho en que cabe el reloj.
+        for barra in 70..1300 {
+            let textos = en_barra(barra as f32, en_personal(&fields));
+            let (ultimo, r) = &textos[textos.len() - 1];
+            assert_eq!(ultimo, "21:40", "{barra}: {textos:?}");
+            let sobra = RAIL + barra as f32 - PAD - (r.x + r.width);
+            assert!((0.0..1.0).contains(&sobra), "{barra}: {textos:?}");
+            for par in textos.windows(2) {
+                let (a, b) = (par[0].1, par[1].1);
+                assert!(a.x + a.width < b.x, "{barra}: {textos:?}");
+            }
+            assert!(textos[0].1.x >= RAIL + PAD, "{barra}: {textos:?}");
+            let cabe = |s: &str| hay(&textos, s);
+            let lado = cabe("私 Personal");
+            vistas[usize::from(lado)] += 1;
+            // Entera o nada, y lo demás cede antes que ella: solo la rama, cortada, cabe donde ya no cupo.
+            let evento = textos.iter().any(|(s, _)| s.starts_with("PR #"));
+            let otros = cabe("tsuba") || cabe("CI pasa") || evento;
+            assert!(lado || !otros, "{barra}: {textos:?}");
+        }
+        assert!(vistas[0] > 10 && vistas[1] > 500, "{vistas:?}");
     }
 
     #[test]

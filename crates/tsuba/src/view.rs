@@ -250,6 +250,11 @@ impl App {
             clock: &self.clock,
             hora: self.hora,
             al_volver: self.focused.and_then(|id| self.al_volver.get(&id)),
+            lado: self
+                .focused
+                .and_then(|id| self.panes.get(&id)?.lado.as_ref())
+                .and_then(|id| self.lados.buscar(id))
+                .map(|l| (l.kanji, l.nombre.as_str())),
             lang: self.lang,
             advance: self.ui_advance,
         }

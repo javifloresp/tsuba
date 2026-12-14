@@ -1168,6 +1168,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_footer_names_the_focused_panes_side() {
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        std::fs::create_dir_all(base.join("personal")).unwrap();
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        let size = app.grid_size(app.body());
+        let out = t.dir.join("pie");
+        app.spawn(900, size, None, Some(cuentas(&out)), Some(lado("personal")))
+            .unwrap();
+        app.spawn(901, size, None, Some(cuentas(&out)), None)
+            .unwrap();
+        app.focused = Some(900);
+        assert_eq!(app.pie().lado, Some(('私', "Personal")));
+        app.focused = Some(901);
+        assert_eq!(app.pie().lado, None);
+        app.focused = None;
+        assert_eq!(app.pie().lado, None);
+    }
+
+    #[test]
     fn an_unknown_side_falls_back() {
         // Un lado que ya no está en `lados.json` (o un valor escrito a mano) es el de por omisión.
         let t = Fixture::new();
