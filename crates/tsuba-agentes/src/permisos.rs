@@ -127,9 +127,10 @@ fn o_vacio<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Re
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
-/// Lo más que el hook espera la respuesta: el `[avisos] esperar` que usa la app, más `MARGEN`. Primero el que la app
-/// le puso al panel (`env`, `tsuba_plugin::ESPERAR_ENV`); sin él, el del texto de `tsuba.toml` (`config`); y si ninguno
-/// sirve (no está, no es un número o no está en `tsuba_plugin::ESPERAR_RANGO`), el de fábrica.
+/// Lo más que el hook espera la respuesta: el `[avisos] esperar` que usa la app, más `MARGEN`. Es el mayor entre el que
+/// la app le puso al panel (`env`, `tsuba_plugin::ESPERAR_ENV`) y el del texto de `tsuba.toml` (`config`), o el de
+/// fábrica si el archivo no sirve (no está, no es un número o no está en `tsuba_plugin::ESPERAR_RANGO`): un panel que
+/// sobrevivió a un reinicio de la app guarda el de antes, y esperar de más no daña, porque la app suelta con `vence`.
 pub fn espera(env: Option<&str>, config: Option<&str>) -> Duration {
     let sirve = |s: &f32| tsuba_plugin::ESPERAR_RANGO.contains(s);
     let del_panel = env.and_then(|v| v.trim().parse::<f32>().ok()).filter(sirve);
@@ -142,9 +143,9 @@ pub fn espera(env: Option<&str>, config: Option<&str>) -> Duration {
         }
         .filter(sirve)
     };
-    let esperar = del_panel
-        .or_else(del_archivo)
-        .unwrap_or(tsuba_plugin::ESPERAR);
+    let esperar = del_archivo()
+        .unwrap_or(tsuba_plugin::ESPERAR)
+        .max(del_panel.unwrap_or(0.0));
     Duration::from_secs_f32(esperar) + MARGEN
 }
 
@@ -1323,10 +1324,14 @@ mod tests {
 
     #[test]
     fn the_hook_waits_what_the_app_says() {
-        // Lo que la app le puso al panel gana al archivo; uno que no sirve no cuenta.
+        // El mayor entre lo que la app le puso al panel y el archivo: un panel de antes de reiniciar la app guarda el de
+        // entonces. Uno que no sirve no cuenta.
         let noventa = Some("[avisos]\nesperar = 90");
-        assert_eq!(espera(Some("45"), noventa), Duration::from_secs(55));
-        assert_eq!(espera(Some("12.5"), None), Duration::from_millis(22_500));
+        assert_eq!(espera(Some("200"), noventa), Duration::from_secs(210));
+        assert_eq!(espera(Some("45"), noventa), Duration::from_secs(100));
+        // Sin archivo, la app usa el de fábrica: tampoco menos que eso.
+        assert_eq!(espera(Some("12.5"), None), Duration::from_secs(70));
+        assert_eq!(espera(Some("75.5"), None), Duration::from_millis(85_500));
         for malo in ["5", "301", "x", ""] {
             assert_eq!(
                 espera(Some(malo), noventa),

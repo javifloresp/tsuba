@@ -503,6 +503,39 @@ mod tests {
         assert_eq!(app.avisos_despierta, None);
     }
 
+    #[test]
+    fn the_timer_moves_to_the_next_that_waits() {
+        let mut app = with_tabs(&["a"], 0);
+        app.avisos_cfg.mostrar = false;
+        app.avisos_cfg.esperar = 10.0;
+        let primero = que_vence(&app);
+        let mut segundo = aviso(&app, Clase::Pregunta, 0, None);
+        segundo.vence = Some("pregunta:soltar:8".into());
+        llegan(&mut app, vec![primero.clone()]);
+        let uno = app.avisos_despierta.expect("pidió despertar");
+        std::thread::sleep(Duration::from_millis(5));
+        llegan(&mut app, vec![primero, segundo.clone()]);
+        // El que llega después vence después: sigue el del primero.
+        assert_eq!(app.avisos_despierta, Some(uno));
+        // El primero vence y se suelta: el temporizador pasa al segundo.
+        app.now = uno;
+        let _ = app.mover_avisos();
+        let dos = app.avisos_despierta.expect("pidió despertar otra vez");
+        assert!(dos > uno, "{dos:?} {uno:?}");
+        assert_eq!(soltadas(&app).len(), 1);
+        // Se contesta el segundo y el plugin ya no lo manda: nada que esperar.
+        llegan(&mut app, Vec::new());
+        assert_eq!(app.avisos_despierta, None);
+        // Y si el primero se contesta antes de vencer, también pasa al segundo.
+        let primero = que_vence(&app);
+        llegan(&mut app, vec![primero.clone()]);
+        let uno = app.avisos_despierta.expect("pidió despertar");
+        std::thread::sleep(Duration::from_millis(5));
+        llegan(&mut app, vec![primero, segundo.clone()]);
+        llegan(&mut app, vec![segundo]);
+        assert!(app.avisos_despierta.is_some_and(|dos| dos > uno));
+    }
+
     /// Lo que mandan los widgets de la pila con un clic en `p`.
     #[cfg(target_os = "macos")]
     fn clic_en_la_pila(app: &App, p: Point) -> Vec<Message> {
