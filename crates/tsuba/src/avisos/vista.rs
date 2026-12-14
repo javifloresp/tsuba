@@ -39,7 +39,7 @@ use crate::tinte::{Forma, Tenida};
 /// El borde y lo que va por dentro a los lados.
 const BORDE: f32 = 1.0;
 const PAD: f32 = 14.0;
-/// El ancho de los textos: sin el borde ni los márgenes.
+/// El ancho de lo de adentro, sin el borde ni los márgenes: el de los botones. Los textos acaban antes (`texto`).
 const ADENTRO: f32 = ANCHO - 2.0 * (BORDE + PAD);
 /// La cabeza (`.cabeza`): lo de arriba y su renglón, el del control, que mide 22 px con 5 de margen negativo arriba y
 /// abajo.
@@ -85,10 +85,8 @@ const TIEMPO_H: f32 = 2.0;
 const MAS_Y: f32 = 6.0;
 const MAS_X: f32 = 10.0;
 const MAS_H: f32 = DATO + 2.0 * (MAS_Y + BORDE);
-/// El grabado (`.arte`): su alto, lo que lo separa del borde derecho, lo que se sale por arriba y su opacidad.
-const ARTE_H: f32 = 190.0;
+/// El grabado (`.arte`): lo que lo separa del borde derecho y su opacidad.
 const ARTE_DERECHA: f32 = 28.0;
-const ARTE_TOP: f32 = -8.0;
 const ARTE_ALPHA: f32 = 0.42;
 /// Los grabados que rotan, en su orden.
 const ROTAN: [Grabado; 3] = [Grabado::Kabuto, Grabado::Estoico, Grabado::Hoplita];
@@ -124,15 +122,49 @@ fn partir(texto: &str, cols: usize) -> Vec<String> {
     renglones
 }
 
-/// Cuántas celdas de `celda` px caben a lo ancho, al menos una.
-fn columnas(celda: f32) -> usize {
-    ((ADENTRO / celda).floor() as usize).max(1)
+/// Cuántas celdas de `celda` px caben en el texto de un aviso de `clase`, al menos una.
+fn columnas(celda: f32, clase: Clase) -> usize {
+    ((texto(clase) / celda).floor() as usize).max(1)
+}
+
+/// Lo ancho del texto de un aviso de `clase`: acaba donde empezaría el más ancho de `ROTAN`, así no depende de cuál
+/// le tocó. Los botones no: van a todo `ADENTRO`, abajo, donde el grabado se desvanece; con menos, las opciones no
+/// cabrían.
+fn texto(clase: Clase) -> f32 {
+    let alto = arte_alto(clase);
+    let mas_ancho = ROTAN
+        .iter()
+        .map(|g| ancho_del_grabado(*g, alto))
+        .fold(0.0, f32::max);
+    ANCHO - 2.0 * BORDE - ARTE_DERECHA - mas_ancho - PAD
+}
+
+/// Lo que mide de ancho `g` a `alto`.
+fn ancho_del_grabado(g: Grabado, alto: f32) -> f32 {
+    let (iw, ih) = g.tamano();
+    alto * iw / ih
+}
+
+/// El alto del grabado de un aviso de `clase`: el de su placa sin el borde, el detalle ni la nota. Así entra entero en
+/// cualquiera de esa clase, y lo ancho del texto no depende de cuántos renglones parte.
+fn arte_alto(clase: Clase) -> f32 {
+    fijo(clase) - 2.0 * BORDE
+}
+
+/// Dónde va el grabado `g` en la placa de un aviso de `clase`, sin el borde: arriba y a la derecha.
+fn lugar_del_grabado(g: Grabado, clase: Clase) -> Rectangle {
+    let alto = arte_alto(clase);
+    let ancho = ancho_del_grabado(g, alto);
+    Rectangle::new(
+        Point::new(ANCHO - 2.0 * BORDE - ARTE_DERECHA - ancho, 0.0),
+        Size::new(ancho, alto),
+    )
 }
 
 /// Todos los renglones del detalle de `aviso`, con `› ` delante y el cambio («+14 −3») al final de su primera línea,
 /// con celdas de `celda` px. Cada línea del detalle empieza renglón.
 fn renglones(aviso: &Aviso, celda: f32) -> Vec<String> {
-    let cols = columnas(celda);
+    let cols = columnas(celda, aviso.clase);
     let mut salen = Vec::new();
     for (i, linea) in aviso.detalle.iter().enumerate() {
         let linea = match (i, aviso.cambio) {
@@ -161,7 +193,7 @@ fn notas(aviso: &Aviso, celda: f32) -> Vec<String> {
     let Some(nota) = aviso.nota.as_deref().filter(|n| !n.trim().is_empty()) else {
         return Vec::new();
     };
-    let cols = columnas(celda * NOTA / DETALLE);
+    let cols = columnas(celda * NOTA / DETALLE, aviso.clase);
     con_tope(partir(nota, cols), NOTAS, cols)
 }
 
@@ -208,7 +240,7 @@ pub(crate) fn alto(fila: &Fila, celda: f32) -> f32 {
 
 /// Lo que mide `aviso`: sus botones no cambian su alto, porque «Ir ›» siempre va.
 fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
-    let mut h = 2.0 * BORDE + CABEZA_TOP + CABEZA_H + DONDE_TOP + DATO + TITULO_TOP + TITULO_H;
+    let mut h = fijo(aviso.clase);
     let detalle = renglones(aviso, celda).len().min(RENGLONES);
     if detalle > 0 {
         h += DETALLE_TOP + detalle as f32 * DETALLE_H;
@@ -218,10 +250,19 @@ fn alto_del_aviso(aviso: &Aviso, celda: f32) -> f32 {
         if nota > 0 {
             h += NOTA_TOP + nota as f32 * NOTA_H;
         }
-    } else {
-        h += BOTONES_TOP + BOTON_H;
     }
-    h + PIE
+    h
+}
+
+/// Lo que mide un aviso de `clase` sin detalle ni nota: la cabeza, «donde», el título, los botones si no es un
+/// Terminó, y lo de abajo.
+fn fijo(clase: Clase) -> f32 {
+    let h = 2.0 * BORDE + CABEZA_TOP + CABEZA_H + DONDE_TOP + DATO + TITULO_TOP + TITULO_H + PIE;
+    if clase == Clase::Termino {
+        h
+    } else {
+        h + BOTONES_TOP + BOTON_H
+    }
 }
 
 /// «kiosko-api · Corte de caja · hace 3 min»: el proyecto; el plan o, si no hay y el agente no es Claude, «Codex»; y
@@ -283,11 +324,11 @@ impl Turnos {
     }
 }
 
-/// La `mask` de `.arte` del aviso en `(fx, fy)`, en fracciones del grabado: entero hasta el 55 % de su alto y nada al
-/// 92 %; a la izquierda, de nada a entero al 40 % de su ancho. Arriba no se desvanece, a diferencia del de las hojas
-/// (`dossier::mascara`).
+/// La `mask` de `.arte` del aviso en `(fx, fy)`, en fracciones del grabado: entero hasta el 70 % de su alto y nada en
+/// el borde de abajo, que es el de la placa; a la izquierda, de nada a entero al 40 % de su ancho. Arriba no se
+/// desvanece, a diferencia del de las hojas (`dossier::mascara`).
 fn mascara(fx: f32, fy: f32) -> f32 {
-    let vertical = ((0.92 - fy) / (0.92 - 0.55)).clamp(0.0, 1.0);
+    let vertical = ((1.0 - fy) / (1.0 - 0.70)).clamp(0.0, 1.0);
     (vertical * (fx / 0.40).min(1.0)).clamp(0.0, 1.0)
 }
 
@@ -432,12 +473,7 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     .height(CTL)
     .on_press(Message::EnAviso(toque));
 
-    let (iw, ih) = d.grabado.tamano();
-    let aw = ARTE_H * iw / ih;
-    let lugar = Rectangle::new(
-        Point::new(dentro.width - ARTE_DERECHA - aw, ARTE_TOP),
-        Size::new(aw, ARTE_H),
-    );
+    let lugar = lugar_del_grabado(d.grabado, aviso.clase);
     let mut capas = stack![
         space().width(dentro.width).height(dentro.height),
         lamina_de(grabado(d.grabado, look::tinta()), lugar, ARTE_ALPHA),
@@ -480,7 +516,7 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
         .padding(Padding::from([0.0, PAD]).top(CABEZA_TOP))
         .height(CABEZA_TOP + CABEZA_H),
         container(dato(
-            cortar(&d.donde, d.advance, ADENTRO),
+            cortar(&d.donde, d.advance, texto(aviso.clase)),
             UI_FONT,
             DATO,
             DATO,
@@ -489,7 +525,7 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
         .padding(Padding::from([0.0, PAD]).top(DONDE_TOP))
         .height(DONDE_TOP + DATO),
         container(con_halo_fuerte(
-            cortado(&aviso.titulo, TITULO, ADENTRO),
+            cortado(&aviso.titulo, TITULO, texto(aviso.clase)),
             DISPLAY_FONT,
             TITULO,
             TITULO_H,
@@ -500,7 +536,7 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
         .height(TITULO_TOP + TITULO_H),
     ];
 
-    let cols = columnas(d.celda);
+    let cols = columnas(d.celda, aviso.clase);
     let detalle = con_tope(renglones(aviso, d.celda), RENGLONES, cols);
     if !detalle.is_empty() {
         let mut renglones = Column::new().padding(Padding::from([0.0, PAD]).top(DETALLE_TOP));
@@ -801,10 +837,12 @@ mod tests {
 
     #[test]
     fn a_long_command_does_not_fit() {
-        // 330 px a 7.5 por celda son 44 celdas por renglón, 132 en tres: con `› `, caben 130 letras.
+        // Lo que deja el grabado, 232 px, a 7.5 por celda son 30 celdas por renglón, 90 en tres: con `› `, caben 88
+        // letras.
+        assert_eq!(columnas(7.5, Clase::Permiso), 30);
         assert!(cabe(&permiso(&"x".repeat(40)), 7.5));
-        assert!(cabe(&permiso(&"x".repeat(130)), 7.5));
-        assert!(!cabe(&permiso(&"x".repeat(131)), 7.5));
+        assert!(cabe(&permiso(&"x".repeat(88)), 7.5));
+        assert!(!cabe(&permiso(&"x".repeat(89)), 7.5));
         assert!(!cabe(&permiso(&"x".repeat(140)), 7.5));
         // Cada línea del detalle empieza renglón: cuatro cortas no caben.
         let mut cuatro = permiso("cd kiosko-api");
@@ -815,7 +853,7 @@ mod tests {
         cuatro.detalle.pop();
         assert!(cabe(&cuatro, 7.5));
         // El cambio va al final del primer renglón, y cuenta.
-        let mut ruta = permiso(&"x".repeat(128));
+        let mut ruta = permiso(&"x".repeat(86));
         assert!(cabe(&ruta, 7.5));
         ruta.cambio = Some((14, 3));
         assert!(!cabe(&ruta, 7.5));
@@ -1065,6 +1103,83 @@ mod tests {
     }
 
     #[test]
+    fn the_engraving_is_whole_and_the_text_stops_before_it() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, pregunta, termino] = del_boceto(&app.pane_ref(100));
+        let largo = "Correr las pruebas de kiosko-api y luego las de la caja".to_owned();
+        let corto = Aviso {
+            titulo: largo.clone(),
+            nota: None,
+            ..termino.clone()
+        };
+        let con_nota = Aviso {
+            titulo: largo.clone(),
+            nota: Some("y".repeat(300)),
+            ..termino
+        };
+        let pregunta = Aviso {
+            titulo: largo.clone(),
+            ..pregunta
+        };
+        let permiso = Aviso {
+            titulo: largo,
+            detalle: vec!["x".repeat(300)],
+            ..permiso
+        };
+        let (celda, advance) = (7.5, app.ui_advance);
+        let donde = "kiosko-api · Corte de caja de la semana entera · hace 3 min";
+        for aviso in [&corto, &con_nota, &pregunta, &permiso] {
+            let h = alto_del_aviso(aviso, celda);
+            let dentro = Size::new(ANCHO - 2.0 * BORDE, h - 2.0 * BORDE);
+            let ancho = texto(aviso.clase);
+            for g in ROTAN {
+                let lugar = lugar_del_grabado(g, aviso.clase);
+                let quien = format!("{} con {g:?}: {lugar:?} en {dentro:?}", aviso.id);
+                // Entero: ni arriba ni abajo se sale de la placa, y va a la derecha.
+                assert!(lugar.y >= 0.0, "{quien}");
+                assert!(lugar.y + lugar.height <= dentro.height, "{quien}");
+                assert_eq!(
+                    lugar.x + lugar.width,
+                    dentro.width - ARTE_DERECHA,
+                    "{quien}"
+                );
+                // El texto acaba antes de que empiece.
+                assert!(PAD + ancho <= lugar.x, "{quien}: el texto mide {ancho}");
+            }
+            // Lo que se escribe cabe en ese ancho: el título y «donde» cortados, el detalle y la nota partidos.
+            let titulo = cortado(&aviso.titulo, TITULO, ancho);
+            assert!(titulo.ends_with('…'), "{titulo}");
+            assert!(
+                crate::font::ancho(&titulo, DISPLAY_FONT, TITULO) <= ancho,
+                "{titulo}"
+            );
+            assert!(text_width(cells(&cortar(donde, advance, ancho)), advance) <= ancho);
+            let cols = columnas(celda, aviso.clase);
+            for r in con_tope(renglones(aviso, celda), RENGLONES, cols) {
+                assert!(text_width(cells(&r), celda) <= ancho, "{r}");
+            }
+            for r in notas(aviso, celda) {
+                assert!(
+                    text_width(cells(&r), celda * NOTA / DETALLE) <= ancho,
+                    "{r}"
+                );
+            }
+        }
+        // Donde no hay más que lo fijo, el grabado toma todo el alto de la placa: el más grande que cabe entero.
+        for aviso in [&corto, &pregunta] {
+            let dentro = alto_del_aviso(aviso, celda) - 2.0 * BORDE;
+            assert_eq!(
+                lugar_del_grabado(Grabado::Estoico, aviso.clase).height,
+                dentro,
+                "{}",
+                aviso.id
+            );
+        }
+    }
+
+    #[test]
     fn the_rows_read_like_the_mockup() {
         let app = with_tabs(&["a"], 0);
         let [permiso, pregunta, termino] = del_boceto(&app.pane_ref(100));
@@ -1091,9 +1206,9 @@ mod tests {
             },
             7.5,
         );
-        let cortados = con_tope(largo, RENGLONES, 44);
+        let cortados = con_tope(largo, RENGLONES, 30);
         assert_eq!(cortados.len(), 3);
-        assert_eq!(cortados[2], format!("{}…", "x".repeat(43)));
+        assert_eq!(cortados[2], format!("{}…", "x".repeat(29)));
     }
 
     #[test]
@@ -1315,7 +1430,8 @@ mod tests {
 
     /// La pila del boceto (un permiso, una pregunta y «+1 terminó»), a 2x, en el tema de `TSUBA_TEMA` (sumi si no se
     /// dice): `TSUBA_AVISOS_PNG=pila-sumi.png cargo test -p tsuba paints_the_stack -- --ignored`. Con
-    /// `TSUBA_AVISOS_CASO=termino` va también el Terminó.
+    /// `TSUBA_AVISOS_CASO=termino` va también el Terminó; con `TSUBA_AVISOS_CASO=busto`, un Terminó corto, la pregunta
+    /// y un permiso de detalle largo, cada uno con uno de los tres grabados.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
     fn paints_the_stack() {
@@ -1352,8 +1468,32 @@ mod tests {
             aviso: Box::new(aviso),
             queda,
         };
-        app.avisos_filas = vec![fila(permiso, None), fila(pregunta, None)];
-        if std::env::var("TSUBA_AVISOS_CASO").as_deref() == Ok("termino") {
+        let caso = std::env::var("TSUBA_AVISOS_CASO");
+        app.avisos_filas = vec![fila(permiso.clone(), None), fila(pregunta.clone(), None)];
+        if caso.as_deref() == Ok("busto") {
+            // Los de la Mac de Javier: un Terminó sin nota, el más bajo, con el kabuto; la pregunta con el estoico; y
+            // un permiso con su detalle largo, con el hoplita.
+            app.tabs[1].proyecto = repo("tsuba");
+            app.planes.get_mut(&101).expect("su plan").1.name = "Busto y nacen en".into();
+            let termino = Aviso {
+                pane: app.pane_ref(101),
+                titulo: "Busto y nacen en".into(),
+                nota: None,
+                ..termino
+            };
+            let permiso = Aviso {
+                detalle: vec![
+                    "cargo test --workspace --no-fail-fast -- --test-threads=1 avisos::vista"
+                        .into(),
+                ],
+                ..permiso
+            };
+            app.avisos_filas = vec![
+                fila(termino, Some(0.62)),
+                fila(pregunta, None),
+                fila(permiso, None),
+            ];
+        } else if caso.as_deref() == Ok("termino") {
             app.avisos_filas.push(fila(termino, Some(0.62)));
         } else {
             app.avisos_filas.push(Fila::Mas {
