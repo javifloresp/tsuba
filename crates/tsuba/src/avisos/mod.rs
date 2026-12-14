@@ -1,12 +1,10 @@
-//! La pila de avisos flotantes: qué se ve, en qué orden y cuándo cuenta un clic. Pura: la ventana, el dibujo y el
-//! sonido son de otras partes; aquí solo la lista del plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "la ventana, el dibujo, el sonido y Kandy usan la pila en las tareas que siguen"
-    )
-)]
+//! La pila de avisos flotantes: qué se ve, en qué orden y cuándo cuenta un clic. Esto es puro: aquí solo la lista del
+//! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
+//! AppKit, en `nativa.rs`); el dibujo y el sonido son de otras partes.
+
+#[cfg(target_os = "macos")]
+mod nativa;
+pub(crate) mod ventana;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -15,6 +13,13 @@ use tsuba_plugin::{Aviso, BotonAviso, ButtonId, Clase, PaneRef};
 
 /// Un clic no cuenta hasta `GUARDA` después de que el aviso apareció o se movió: así no se aprueba el que subió justo
 /// bajo el cursor.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "el candado de los clics: lo usa el dibujo del aviso"
+    )
+)]
 pub const GUARDA: Duration = Duration::from_millis(400);
 /// Cuánto se ve un Terminó desde que apareció.
 pub const VIVE_TERMINO: Duration = Duration::from_secs(8);
@@ -30,12 +35,12 @@ pub struct Mirando {
     pub panel: Option<PaneRef>,
 }
 
-/// Una fila de la pila.
+/// Una fila de la pila, con lo suyo: la app guarda las últimas para dibujarlas y medir la ventana.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Fila<'a> {
+pub enum Fila {
     Aviso {
-        aviso: &'a Aviso,
-        botones: Vec<&'a BotonAviso>,
+        aviso: Box<Aviso>,
+        botones: Vec<BotonAviso>,
         /// En un Terminó, cuánto le queda: de 1 a 0.
         queda: Option<f32>,
     },
@@ -115,7 +120,7 @@ impl Pila {
         mirando: &Mirando,
         cabe: impl Fn(&Aviso) -> bool,
         now: Instant,
-    ) -> Vec<Fila<'_>> {
+    ) -> Vec<Fila> {
         let mut visibles: Vec<&Aviso> = Vec::new();
         for aviso in &self.avisos {
             if self.escondidos.contains(&aviso.id) || self.cerrados.contains(&aviso.id) {
@@ -167,11 +172,12 @@ impl Pila {
             let queda = (aviso.clase == Clase::Termino)
                 .then(|| 1.0 - self.vivido(aviso, now).as_secs_f32() / VIVE_TERMINO.as_secs_f32());
             salen.push(Fila::Aviso {
-                aviso,
+                aviso: Box::new((*aviso).clone()),
                 botones: aviso
                     .botones
                     .iter()
                     .filter(|b| todo || !b.aprueba)
+                    .cloned()
                     .collect(),
                 queda,
             });
@@ -219,6 +225,7 @@ impl Pila {
 
     /// `Some(button)` si el clic cuenta: el aviso está en las filas, el botón es suyo y se vio, y ya pasó `GUARDA`
     /// desde que apareció y desde que se movió.
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usan los botones del aviso"))]
     pub fn clic(&self, id: &str, button: &str, now: Instant) -> Option<ButtonId> {
         if !self.orden.iter().any(|o| o == id) {
             return None;
@@ -240,21 +247,25 @@ impl Pila {
     }
 
     /// «–»: deja de verse, pero sigue esperando (y contando para Kandy).
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «–» del aviso"))]
     pub fn esconder(&mut self, id: &str) {
         self.escondidos.insert(id.to_owned());
     }
 
     /// «×»: deja de verse y de contar.
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «×» del aviso"))]
     pub fn cerrar(&mut self, id: &str) {
         self.cerrados.insert(id.to_owned());
     }
 
     /// «+N»: se ven todas, hasta que vuelvan a caber bajo `TOPE`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «+N» del aviso"))]
     pub fn desplegar(&mut self) {
         self.desplegada = true;
     }
 
     /// Cuántos permisos y preguntas esperan, también los escondidos, y la clase más urgente de ellos.
+    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa el anuncio a Kandy"))]
     pub fn esperan(&self) -> (usize, Option<Clase>) {
         let esperan = self
             .avisos

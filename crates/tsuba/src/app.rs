@@ -106,6 +106,9 @@ pub enum Message {
     Ventana(window::Id, Box<Message>),
     /// Se cerró la ventana `id`.
     VentanaCerrada(window::Id),
+    /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
+    /// (`avisos/ventana.rs`).
+    AvisosLista(window::Id, Option<Rect>),
     /// Cmd+, o la celda de ajustes del riel: abre la ventana de ajustes o le da el foco (`ajustes.rs`).
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
@@ -711,6 +714,16 @@ pub struct App {
     pub(crate) avisos: Pila,
     /// El plugin que mandó la lista de `avisos`: se vacía cuando ese plugin se apaga o se reinicia.
     pub(crate) avisos_de: Option<String>,
+    /// Las filas de la pila de la última vuelta (`App::mover_avisos`): las que se dibujan y miden la ventana.
+    pub(crate) avisos_filas: Vec<crate::avisos::Fila>,
+    /// La ventana de la pila, abierta (`avisos/ventana.rs`).
+    pub(crate) avisos_ventana: Option<window::Id>,
+    /// La pantalla donde cuelga la ventana de la pila y el alto que se le pidió; `None` mientras se prepara.
+    pub(crate) avisos_lugar: Option<(Rect, f32)>,
+    /// `[avisos]` de la configuración.
+    pub(crate) avisos_cfg: config::AvisosConfig,
+    /// La ventana de la pila no se pudo hacer flotante: los avisos quedan apagados hasta reiniciar.
+    pub(crate) avisos_rota: bool,
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
@@ -932,6 +945,11 @@ impl App {
             taishos: HashMap::new(),
             avisos: Pila::default(),
             avisos_de: None,
+            avisos_filas: Vec::new(),
+            avisos_ventana: None,
+            avisos_lugar: None,
+            avisos_cfg: cfg.avisos.clone(),
+            avisos_rota: false,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),
@@ -1041,7 +1059,8 @@ impl App {
         let pagina = self.acomodar_pagina();
         let read = self.track_branch();
         let caras = self.pedir_caras();
-        Task::batch([task, panel, scroll, read, caras, pagina])
+        let avisos = self.mover_avisos();
+        Task::batch([task, panel, scroll, read, caras, pagina, avisos])
     }
 
     /// La rama del pie sigue a la carpeta del panel con foco de la pestaña activa, la misma de su ficha: cambia con
@@ -1076,9 +1095,16 @@ impl App {
             Message::Ventana(id, m) if self.ajustes.ventana == Some(id) => {
                 return self.en_ajustes(id, *m);
             }
+            Message::Ventana(id, m) if self.avisos_ventana == Some(id) => {
+                return self.en_avisos(*m);
+            }
             // De una ventana que ya no está.
             Message::Ventana(..) => {}
-            Message::VentanaCerrada(id) => return self.ajustes_cerrada(id),
+            Message::VentanaCerrada(id) => {
+                self.avisos_cerrada(id);
+                return self.ajustes_cerrada(id);
+            }
+            Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
@@ -1379,7 +1405,12 @@ impl App {
         if self.refreshes() {
             subs.push(time::every(REFRESH_EVERY).map(|_| Message::Refresh));
         }
-        if self.notice.is_some() || self.info.is_some() || self.aviso_abierto() {
+        // Con filas en la pila, también: un Terminó se va a los 8 s.
+        if self.notice.is_some()
+            || self.info.is_some()
+            || self.aviso_abierto()
+            || !self.avisos_filas.is_empty()
+        {
             subs.push(time::every(EXPIRE_EVERY).map(|_| Message::Expire));
         }
         subs.push(time::every(CLOCK_EVERY).map(|_| Message::Clock(SystemTime::now())));
