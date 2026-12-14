@@ -376,8 +376,9 @@ pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
             .into_iter()
             .flatten()
             .find_map(side_of);
-        if let Some(side) = side {
-            out.insert(c.session, side);
+        // El `session_id` como nombre de archivo, como `Watcher`: la captura pudo escribirla otro.
+        if let (Some(side), Some(id)) = (side, crate::lineas::file_name(&c.session)) {
+            out.insert(id.to_owned(), side);
         }
     }
     out
@@ -1036,7 +1037,8 @@ fn buckets(chosen: &[&Session], range: Range, now: SystemTime, groups: &[String]
         let current = local(now).map_or(23, |tm| tm.tm_hour);
         (0..24)
             .map(|h| {
-                // Cada hora por `mktime`, no sumando 3600: el día del cambio de horario no tiene 24 h.
+                // Horas de reloj a propósito, cada una por `mktime`: el día que se adelanta, la hora que no existe
+                // queda vacía; el que se atrasa, la repetida se junta en una. El promedio de Hoy cuenta las mismas.
                 let start = local(first)
                     .and_then(|mut tm| {
                         tm.tm_hour = h;
@@ -1058,6 +1060,10 @@ fn buckets(chosen: &[&Session], range: Range, now: SystemTime, groups: &[String]
         let (Some(usd), Some(tm)) = (s.cost_usd, local(s.started)) else {
             continue;
         };
+        // Un reloj desfasado no pinta el futuro: `totals` también corta en `now`.
+        if s.started >= now {
+            continue;
+        }
         // El día de la sesión por su hora local, como `Range::start`; en Hoy, además, su hora.
         let day = midnight(s.started, 0);
         let at = if range == Range::Today {
@@ -1605,6 +1611,58 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_is_not_a_file_name_has_no_side() {
+        let dir = scratch("consumo-lados-nombre");
+        let lineas = dir.join(crate::lineas::DIR);
+        capture(
+            &lineas,
+            "s3",
+            "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-tsuba/s3.jsonl",
+        );
+        // `save` no escribe un `session_id` así; otro programa sí podría.
+        let good = fs::read_to_string(lineas.join("s3.json")).unwrap();
+        let bad = good.replace(r#""session":"s3""#, r#""session":"../s3""#);
+        assert_ne!(good, bad);
+        fs::write(lineas.join("malo.json"), bad).unwrap();
+        fs::remove_file(lineas.join("s3.json")).unwrap();
+        assert!(sides(&lineas).is_empty());
+    }
+
+    #[test]
+    fn codex_has_no_side_even_with_a_capture_of_its_name() {
+        let dir = scratch("consumo-lados-codex");
+        let (claude, codex, lineas) = two_sides(&dir);
+        let rollout = "rollout-2026-12-10T09-00-00-x";
+        capture(
+            &lineas,
+            rollout,
+            "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-notas/x.jsonl",
+        );
+        let found = sides(&lineas);
+        assert_eq!(found.get(rollout).map(String::as_str), Some("personal"));
+        let mut index = Index::default();
+        index.refresh(&claude, &codex);
+        index.mark_sides(&found);
+        let key = codex.join(format!("2026/12/10/{rollout}.jsonl"));
+        assert_eq!(index.entries[&key].session.agent, Agent::Codex);
+        assert_eq!(side_by_key(&index, &key), None);
+    }
+
+    #[test]
+    fn a_side_goes_away_with_its_capture() {
+        let dir = scratch("consumo-lados-quitado");
+        let (claude, codex, lineas) = two_sides(&dir);
+        let mut index = Index::default();
+        index.refresh(&claude, &codex);
+        index.mark_sides(&sides(&lineas));
+        let s1 = claude.join("-r-tsuba/s1.jsonl");
+        assert_eq!(side_by_key(&index, &s1), Some("personal".into()));
+        fs::remove_file(lineas.join("s1.json")).unwrap();
+        index.mark_sides(&sides(&lineas));
+        assert_eq!(side_by_key(&index, &s1), None);
+    }
+
+    #[test]
     fn the_index_does_not_keep_sides() {
         let dir = scratch("consumo-lados-indice");
         let (claude, codex, lineas) = two_sides(&dir);
@@ -1850,6 +1908,24 @@ mod tests {
     }
 
     #[test]
+    fn days_before_keeps_the_hour_of_the_clock() {
+        let now = noon();
+        let at = local(now).unwrap();
+        for n in [1, 7, 30] {
+            let back = days_before(now, n);
+            let tm = local(back).unwrap();
+            assert_eq!(
+                (tm.tm_hour, tm.tm_min, tm.tm_sec),
+                (at.tm_hour, at.tm_min, at.tm_sec),
+                "{n}"
+            );
+            // El día de hace `n`, no uno más ni uno menos.
+            assert!(back >= midnight(now, n).unwrap(), "{n}");
+            assert!(back < midnight(now, n - 1).unwrap(), "{n}");
+        }
+    }
+
+    #[test]
     fn change_rounds_and_refuses_zero() {
         assert_eq!(change(121.0, 100.0), Some(21));
         assert_eq!(change(94.0, 100.0), Some(-6));
@@ -1986,6 +2062,19 @@ mod tests {
         assert_eq!(hours[9].parts, vec![1.5, 0.0]);
         assert_eq!(hours[0].parts, vec![0.0, 0.5]);
         assert_eq!(peak(&hours), Some(9));
+    }
+
+    #[test]
+    fn what_starts_after_now_is_not_drawn() {
+        let now = today_at(9, 30);
+        // Un reloj desfasado: la sesión dice empezar a las 15:00.
+        let all = [spent("kiosko-api", today_at(15, 0), Some(2.0))];
+        let refs: Vec<&Session> = all.iter().collect();
+        let hours = buckets(&refs, Range::Today, now, &[]);
+        assert!(hours.iter().all(|b| b.usd() == 0.0));
+        assert!(hours.iter().filter(|b| b.future).all(|b| b.usd() == 0.0));
+        // Cuadra con `totals`, que corta en `now`.
+        assert_eq!(totals(&refs, Range::Today.start(now), now).usd, 0.0);
     }
 
     #[test]
