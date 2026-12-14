@@ -20,6 +20,7 @@ use tsuba_plugin::{AVISOS, Aviso, BotonAviso, ButtonId, Clase, ToPlugin};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::kandy::{self, Pide};
 use super::ventana::{ANCHO, SEPARACION};
 use super::{Cabe, Fila, sin_los_que_aprueban};
 use crate::app::{App, Message};
@@ -674,8 +675,35 @@ impl App {
         Task::none()
     }
 
-    /// «Ir ›» o un clic en el cuerpo, ya pasado el candado: suelta la pregunta a la terminal si lo trae, va al panel y
-    /// trae Tsuba al frente, con la ventana principal enfocada.
+    /// Lo que pide Kandy. No es un clic bajo el puntero: no espera el candado.
+    pub(crate) fn en_kandy(&mut self, pide: Pide) -> Task<Message> {
+        match pide {
+            Pide::Estado => {
+                let estado = kandy::estado(self.avisos.esperan());
+                kandy::anunciar(estado);
+                self.kandy_dicho = Some(estado);
+                Task::none()
+            }
+            Pide::Ir => {
+                let Some(aviso) = self.avisos.primero_que_espera() else {
+                    return Task::none();
+                };
+                let (pane, soltar) = (aviso.pane.clone(), aviso.soltar.clone());
+                self.llevar_al_panel(&pane, soltar)
+            }
+        }
+    }
+
+    /// Le dice a Kandy cuántos esperan y el tono, si cambió desde la última vez.
+    pub(crate) fn anunciar_a_kandy(&mut self) {
+        let estado = kandy::estado(self.avisos.esperan());
+        if self.kandy_dicho != Some(estado) {
+            kandy::anunciar(estado);
+            self.kandy_dicho = Some(estado);
+        }
+    }
+
+    /// «Ir ›» o un clic en el cuerpo, ya pasado el candado.
     fn ir_al_aviso(&mut self, id: &str) -> Task<Message> {
         let Some(aviso) = self.avisos_filas.iter().find_map(|f| match f {
             Fila::Aviso { aviso, .. } if aviso.id == id => Some(aviso.clone()),
@@ -683,12 +711,20 @@ impl App {
         }) else {
             return Task::none();
         };
-        if let Some(soltar) = &aviso.soltar
-            && let Some(button) = self.avisos.clic(id, soltar, self.now)
-        {
+        let soltar = aviso
+            .soltar
+            .as_ref()
+            .and_then(|soltar| self.avisos.clic(id, soltar, self.now));
+        self.llevar_al_panel(&aviso.pane, soltar)
+    }
+
+    /// Suelta la pregunta a la terminal con `soltar`, si lo hay, va al panel y trae Tsuba al frente, con la ventana
+    /// principal enfocada.
+    fn llevar_al_panel(&mut self, pane: &str, soltar: Option<ButtonId>) -> Task<Message> {
+        if let Some(button) = soltar {
             self.al_plugin_de_avisos(button);
         }
-        self.ir_al_agente(&aviso.pane);
+        self.ir_al_agente(pane);
         #[cfg(target_os = "macos")]
         super::nativa::traer_al_frente();
         self.window_id.map_or_else(Task::none, window::gain_focus)
@@ -1216,6 +1252,64 @@ mod tests {
             assert_eq!(vistas(&app), [&ids[1], &ids[2]].map(String::clone));
             // Escondido sigue esperando; cerrado, no.
             assert_eq!(app.avisos.esperan(), (3, Some(Clase::Permiso)));
+        }
+
+        #[test]
+        fn kandy_goes_to_the_first_that_waits_without_the_guard() {
+            use crate::avisos::kandy::Pide;
+
+            let mut app = with_tabs(&["a", "b", "c"], 0);
+            let _ = app.update(Message::Window(window::Event::Unfocused));
+            let [_, pregunta, termino] = del_boceto(&app.pane_ref(101));
+            let [permiso, ..] = del_boceto(&app.pane_ref(102));
+            let permiso_id = permiso.id.clone();
+            poner(&mut app, vec![termino.clone(), pregunta, permiso]);
+            // Escondido sigue esperando, y el permiso va antes que la pregunta. Recién llegado: no espera el candado.
+            app.avisos.esconder(&permiso_id);
+            let hechas = acciones(app.update(Message::Kandy(Pide::Ir)));
+            assert_eq!(app.active, 2);
+            assert_eq!(app.tabs[2].focus, 102);
+            assert!(enfoca(&app, &hechas), "{hechas:?}");
+            // Cerrado, ya no espera: sigue la pregunta, que se suelta a la terminal.
+            app.avisos.cerrar(&permiso_id);
+            let hechas = acciones(app.update(Message::Kandy(Pide::Ir)));
+            assert_eq!(clics(&app), ["pregunta:soltar:1797001200"]);
+            assert_eq!(app.active, 1);
+            assert_eq!(app.tabs[1].focus, 101);
+            assert!(enfoca(&app, &hechas), "{hechas:?}");
+            // Con solo un Terminó, nadie espera: no se va a ningún lado.
+            poner(&mut app, vec![termino]);
+            app.go_to(100);
+            let hechas = acciones(app.update(Message::Kandy(Pide::Ir)));
+            assert_eq!(app.active, 0);
+            assert!(!enfoca(&app, &hechas), "{hechas:?}");
+        }
+
+        #[test]
+        fn kandy_hears_only_changes_and_when_asked() {
+            use crate::avisos::kandy::{Pide, anunciados};
+
+            let mut app = with_tabs(&["a"], 0);
+            let _ = app.update(Message::Window(window::Event::Unfocused));
+            assert_eq!(anunciados(), [(0, "nada")]);
+            let [permiso, pregunta, _] = del_boceto(&app.pane_ref(100));
+            poner(&mut app, vec![pregunta.clone()]);
+            poner(&mut app, vec![pregunta.clone(), permiso]);
+            // Sin cambios, nada.
+            let _ = app.update(Message::Expire);
+            poner(&mut app, vec![pregunta]);
+            // Si pregunta, aunque no haya cambiado.
+            let _ = app.update(Message::Kandy(Pide::Estado));
+            assert_eq!(
+                anunciados(),
+                [
+                    (0, "nada"),
+                    (1, "pregunta"),
+                    (2, "permiso"),
+                    (1, "pregunta"),
+                    (1, "pregunta")
+                ]
+            );
         }
     }
 

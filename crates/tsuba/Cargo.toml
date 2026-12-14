@@ -60,6 +60,10 @@ harness = false
 name = "avisos_ventana"
 harness = false
 
+[[test]]
+name = "avisos_kandy"
+harness = false
+
 [features]
 # Medición de cuadros, solo para desarrollo: `TSUBA_MEDIR=40:4` (ver `medir.rs`).
 medir = ["tsuba-term/medir"]
@@ -72,7 +76,7 @@ medir = ["tsuba-term/medir"]
 block2 = "0.5"
 objc2 = "0.5.2"
 objc2-app-kit = { version = "0.2.2", features = ["block2", "NSApplication", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSScreen", "NSSound", "NSToolbar", "NSView", "NSWindow", "objc2-quartz-core"] }
-objc2-foundation = { version = "0.2.2", features = ["block2", "NSArray", "NSBundle", "NSData", "NSError", "NSDictionary", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSThread", "NSURL", "NSURLError", "NSURLRequest"] }
+objc2-foundation = { version = "0.2.2", features = ["block2", "NSArray", "NSBundle", "NSData", "NSError", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSGeometry", "NSKeyValueObserving", "NSNotification", "NSOperation", "NSProcessInfo", "NSRunLoop", "NSString", "NSThread", "NSURL", "NSURLError", "NSURLRequest", "NSValue"] }
 objc2-quartz-core = { version = "0.2.2", features = ["CALayer"] }
 # La página de una pestaña (`pagina/nativa.rs`): el único crate nuevo del lock. WebKit es del sistema.
 objc2-web-kit = { version = "0.2.2", features = ["block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }

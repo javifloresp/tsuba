@@ -111,6 +111,12 @@ pub enum Message {
     AvisosLista(window::Id, Option<Rect>),
     /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
     EnAviso(crate::avisos::vista::Toque),
+    /// Lo que pide Kandy, la app de la barra de menús (`avisos/kandy.rs`).
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "en Linux no hay Kandy")
+    )]
+    Kandy(crate::avisos::kandy::Pide),
     /// Cmd+, o la celda de ajustes del riel: abre la ventana de ajustes o le da el foco (`ajustes.rs`).
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
@@ -728,6 +734,8 @@ pub struct App {
     pub(crate) avisos_cfg: config::AvisosConfig,
     /// La ventana de la pila no se pudo hacer flotante: los avisos quedan apagados hasta reiniciar.
     pub(crate) avisos_rota: bool,
+    /// Lo último que se le dijo a Kandy (`avisos/kandy.rs`): sin cambios no se repite.
+    pub(crate) kandy_dicho: Option<(u64, &'static str)>,
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
@@ -955,6 +963,7 @@ impl App {
             avisos_lugar: None,
             avisos_cfg: cfg.avisos.clone(),
             avisos_rota: false,
+            kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),
@@ -993,6 +1002,9 @@ impl App {
             Err(fallo) => app.tema_fallido = Some(fallo),
         }
         app.vestir_prompt();
+        // Lo que pide Kandy llega por el bucle del hilo principal, y `new` corre en él.
+        #[cfg(all(target_os = "macos", not(test)))]
+        crate::avisos::kandy::mac::escuchar(crate::avisos::kandy::BASE);
         // Las caras genéricas se traman al arrancar, fuera de este hilo: son las que se ven mientras llega la de cada
         // proyecto.
         let genericas = app.tramador.as_ref().map_or_else(Task::none, |t| {
@@ -1065,6 +1077,7 @@ impl App {
         let read = self.track_branch();
         let caras = self.pedir_caras();
         let avisos = self.mover_avisos();
+        self.anunciar_a_kandy();
         Task::batch([task, panel, scroll, read, caras, pagina, avisos])
     }
 
@@ -1111,6 +1124,7 @@ impl App {
             }
             Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
             Message::EnAviso(toque) => return self.en_aviso(toque),
+            Message::Kandy(pide) => return self.en_kandy(pide),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
@@ -1403,6 +1417,8 @@ impl App {
             event::listen_with(por_ventana),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::input::menu_quits),
+            #[cfg(target_os = "macos")]
+            Subscription::run(crate::avisos::kandy::pedidos).map(Message::Kandy),
         ];
         if self.blinks() {
             subs.push(time::every(BLINK).map(|_| Message::BlinkTick));

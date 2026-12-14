@@ -2,6 +2,7 @@
 //! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
 //! AppKit, en `nativa.rs`), su dibujo, en `vista.rs`, y su sonido, en `sonido.rs`.
 
+pub(crate) mod kandy;
 #[cfg(target_os = "macos")]
 mod nativa;
 pub(crate) mod sonido;
@@ -332,15 +333,24 @@ impl Pila {
         self.desplegada = true;
     }
 
-    /// Cuántos permisos y preguntas esperan, también los escondidos, y la clase más urgente de ellos.
-    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa el anuncio a Kandy"))]
-    pub fn esperan(&self) -> (usize, Option<Clase>) {
-        let esperan = self
-            .avisos
+    /// Los permisos y preguntas que esperan, también los escondidos.
+    fn que_esperan(&self) -> impl Iterator<Item = &Aviso> + Clone {
+        self.avisos
             .iter()
-            .filter(|a| a.clase != Clase::Termino && !self.cerrados.contains(&a.id));
+            .filter(|a| a.clase != Clase::Termino && !self.cerrados.contains(&a.id))
+    }
+
+    /// Cuántos permisos y preguntas esperan, también los escondidos, y la clase más urgente de ellos.
+    pub fn esperan(&self) -> (usize, Option<Clase>) {
+        let esperan = self.que_esperan();
         let n = esperan.clone().count();
         (n, esperan.map(|a| a.clase).min_by_key(|&c| urgencia(c)))
+    }
+
+    /// El primero que espera en el orden de la pila, también si está escondido.
+    pub fn primero_que_espera(&self) -> Option<&Aviso> {
+        self.que_esperan()
+            .min_by_key(|a| (urgencia(a.clase), a.desde))
     }
 }
 
@@ -676,6 +686,31 @@ mod tests {
         // Cerrado con «×», ya no.
         pila.cerrar("4127-3:permiso:100");
         assert_eq!(pila.esperan(), (0, None));
+    }
+
+    #[test]
+    fn the_first_that_waits_follows_the_stack_hidden_too() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        assert!(pila.primero_que_espera().is_none());
+        pila.poner(
+            vec![
+                aviso("4127-7", Clase::Termino, 50),
+                aviso("4127-5", Clase::Pregunta, 100),
+                aviso("4127-3", Clase::Permiso, 300),
+                aviso("4127-4", Clase::Permiso, 200),
+            ],
+            t0,
+        );
+        let primero = |pila: &Pila| pila.primero_que_espera().map(|a| a.id.clone());
+        assert_eq!(primero(&pila).as_deref(), Some("4127-4:permiso:200"));
+        pila.esconder("4127-4:permiso:200");
+        assert_eq!(primero(&pila).as_deref(), Some("4127-4:permiso:200"));
+        pila.cerrar("4127-4:permiso:200");
+        pila.cerrar("4127-3:permiso:300");
+        assert_eq!(primero(&pila).as_deref(), Some("4127-5:pregunta:100"));
+        pila.cerrar("4127-5:pregunta:100");
+        assert!(primero(&pila).is_none());
     }
 
     #[test]
