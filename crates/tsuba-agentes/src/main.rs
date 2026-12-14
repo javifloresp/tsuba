@@ -2924,10 +2924,27 @@ mod tests {
     #[test]
     fn an_aviso_answers_its_permission() {
         // De punta a punta: el hook pide permiso, sale su aviso, y el clic en «Sí» del aviso llega al hook como su
-        // decisión, sin abrir el panel del agente. El aviso se va.
+        // decisión, sin abrir el panel del agente. El aviso se va, aunque Claude todavía diga que pide permiso.
         let dir = PathBuf::from(format!("/tmp/tsa-{}-aviso-p", std::process::id()));
         let pane = "4127-3";
         let (mut app, mut heard, plugin, sock) = con_panel(&dir, pane, permisos::SOCK);
+        let pide = ToPlugin::ProgramStatus {
+            pane: pane.into(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state: RunState::Blocked,
+            kind: tsuba_plugin::BlockedKind::Permission,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        };
+        app.write_all(encode(&pide).as_bytes()).unwrap();
+        // Antes de la tarjeta, el aviso del 7501, sin botones.
+        let (avisos, _) = avisos_de(&mut heard);
+        assert!(
+            matches!(&avisos[..], [a] if a.botones.is_empty()),
+            "{avisos:?}"
+        );
         let stdin = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash",
             "tool_input":{"command":"npm test","description":"Corre las pruebas"}}"#;
         let hook = thread::spawn(move || permisos::ask(stdin.as_bytes(), Some(pane), &sock, PLAZO));

@@ -57,6 +57,8 @@ fn aviso(
         pregunta(&mut a, p, lang);
     } else {
         (a.clase, a.titulo) = match (run, kind) {
+            // Ya se contestó desde Tsuba y Claude todavía no lo dice: no es otro permiso.
+            (RunState::Blocked, BlockedKind::Permission) if asks.contestada(pane) => return None,
             (RunState::Blocked, BlockedKind::Permission) => {
                 (Clase::Permiso, titulo("pide-permiso"))
             }
@@ -217,6 +219,8 @@ mod tests {
         panes: Panes,
         asks: Asks,
         preguntas: Preguntas,
+        /// El otro lado de la conexión de cada tarjeta, como el hook que espera su respuesta.
+        hooks: Vec<UnixStream>,
     }
 
     impl Mundo {
@@ -233,6 +237,7 @@ mod tests {
                 panes,
                 asks: Asks::default(),
                 preguntas: Preguntas::default(),
+                hooks: Vec::new(),
             }
         }
 
@@ -245,24 +250,29 @@ mod tests {
             title: &str,
             secs: u64,
         ) {
-            self.panes.apply(
-                &ToPlugin::ProgramStatus {
-                    pane: P.into(),
-                    id: "s1".into(),
-                    app: app.into(),
-                    state,
-                    kind,
-                    progress: None,
-                    title: title.into(),
-                    message: "Las pruebas de kiosko-api pasan.".into(),
-                },
-                at(secs),
-            );
+            let msg = ToPlugin::ProgramStatus {
+                pane: P.into(),
+                id: "s1".into(),
+                app: app.into(),
+                state,
+                kind,
+                progress: None,
+                title: title.into(),
+                message: "Las pruebas de kiosko-api pasan.".into(),
+            };
+            self.panes.apply(&msg, at(secs));
+            // Como main.rs: la tarjeta sigue al estado de su panel.
+            if let Some(pane) = self.asks.apply(&msg, |p| self.panes.run(p)) {
+                self.panes.asking(&pane, self.asks.waiting(&pane), at(secs));
+            }
         }
 
         /// Una tarjeta de permiso que espera, como la pone main.rs.
         fn pide(&mut self, ask: Ask) {
-            let pane = self.asks.asked(ask, conn(), false, false, at(5));
+            let (conn, hook) = UnixStream::pair().unwrap();
+            self.hooks.push(hook);
+            let blocked = self.panes.run(P) == Some(RunState::Blocked);
+            let pane = self.asks.asked(ask, Conn(conn), false, blocked, at(5));
             self.panes.asking(&pane, self.asks.waiting(&pane), at(5));
         }
 
@@ -589,6 +599,40 @@ mod tests {
         m.pide(ask("Bash", &["npm test"], "", false));
         let a = m.uno();
         assert_eq!((a.clase, a.titulo.as_str()), (Clase::Permiso, "npm test"));
+    }
+
+    #[test]
+    fn an_answered_permission_leaves_no_aviso_behind() {
+        let mut m = Mundo::new();
+        m.status(
+            "claude-code",
+            RunState::Blocked,
+            BlockedKind::Permission,
+            "",
+            1,
+        );
+        m.pide(ask("Bash", &["npm test"], "", false));
+        assert_eq!(m.uno().clase, Clase::Permiso);
+        // Contestada desde el aviso; el 7501 sigue diciendo que pide permiso.
+        let pane = m.asks.responder_aviso("permiso:si:7").unwrap();
+        m.panes.asking(&pane, m.asks.waiting(&pane), at(7));
+        assert!(m.asks.contestada(P));
+        assert_eq!(m.lista("es"), Vec::new());
+        m.status("claude-code", RunState::Working, BlockedKind::None, "", 8);
+        assert_eq!(m.lista("es"), Vec::new());
+        // El turno termina y la tarjeta se retira: lo que sigue sí avisa.
+        m.status("claude-code", RunState::Done, BlockedKind::None, "", 9);
+        assert!(!m.asks.contestada(P));
+        assert_eq!(m.uno().clase, Clase::Termino);
+        // Otro permiso por 7501, sin tarjeta, vuelve a avisar.
+        m.status(
+            "claude-code",
+            RunState::Blocked,
+            BlockedKind::Permission,
+            "",
+            10,
+        );
+        assert_eq!(m.uno().titulo, "Pide permiso");
     }
 
     #[test]

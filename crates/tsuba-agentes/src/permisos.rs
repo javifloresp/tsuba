@@ -736,6 +736,11 @@ impl Asks {
         Some(&c.ask)
     }
 
+    /// Si la tarjeta de `pane` ya se contestó desde Tsuba y sigue ahí («Permitido» o «Negado»).
+    pub fn contestada(&self, pane: &str) -> bool {
+        self.cards.get(pane).is_some_and(|c| c.said.is_some())
+    }
+
     /// Lo que dice el pie de `pane` mientras su pregunta espera.
     pub fn waiting(&self, pane: &str) -> Option<Waiting> {
         let c = self.cards.get(pane).filter(|c| c.said.is_none())?;
