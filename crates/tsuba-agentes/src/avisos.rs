@@ -51,10 +51,14 @@ fn aviso(
         botones: Vec::new(),
         soltar: None,
     };
+    // Lo que viene de un hook lleva el número de su pregunta: otra en el mismo segundo es otro aviso.
+    let mut n = None;
     if let Some(ask) = asks.tarjeta(pane) {
         permiso(&mut a, ask, lang);
+        n = Some(ask.id);
     } else if let Some((p, _)) = preguntas.de(pane) {
         pregunta(&mut a, p, lang);
+        n = Some(p.id);
     } else {
         (a.clase, a.titulo) = match (run, kind) {
             // Ya se contestó desde Tsuba y Claude todavía no lo dice: no es otro permiso.
@@ -84,6 +88,9 @@ fn aviso(
         }
     }
     a.id = format!("{pane}:{}:{desde}", nombre(a.clase));
+    if let Some(n) = n {
+        a.id = format!("{}:{n}", a.id);
+    }
     Some(a)
 }
 
@@ -544,7 +551,13 @@ mod tests {
                 Clase::Pregunta => "pregunta",
                 Clase::Termino => "termino",
             };
-            assert_eq!(a.id, format!("{P}:{nombre}:{desde}"), "{caso}");
+            // Lo que viene de un hook (lo que tiene botones) lleva el número de su pregunta.
+            let n = match (clase, a.botones.is_empty()) {
+                (_, true) => String::new(),
+                (Clase::Permiso, false) => ":7".into(),
+                _ => ":8".into(),
+            };
+            assert_eq!(a.id, format!("{P}:{nombre}:{desde}{n}"), "{caso}");
             // Solo una pregunta del hook se suelta a la terminal.
             let del_hook = clase == Clase::Pregunta && !a.botones.is_empty();
             assert_eq!(
@@ -633,6 +646,69 @@ mod tests {
             10,
         );
         assert_eq!(m.uno().titulo, "Pide permiso");
+    }
+
+    #[test]
+    fn after_an_answer_another_permission_still_warns() {
+        // Contestada desde el aviso, Claude siguió y en el mismo turno pide otro permiso que no tiene tarjeta (una
+        // herramienta que el hook no muestra): ese sí avisa, sin botones.
+        let mut m = Mundo::new();
+        m.status(
+            "claude-code",
+            RunState::Blocked,
+            BlockedKind::Permission,
+            "",
+            1,
+        );
+        m.pide(ask("Bash", &["npm test"], "", false));
+        let pane = m.asks.responder_aviso("permiso:si:7").unwrap();
+        m.panes.asking(&pane, m.asks.waiting(&pane), at(7));
+        m.status("claude-code", RunState::Working, BlockedKind::None, "", 8);
+        assert!(!m.asks.contestada(P));
+        m.status(
+            "claude-code",
+            RunState::Blocked,
+            BlockedKind::Permission,
+            "WebFetch",
+            9,
+        );
+        let a = m.uno();
+        assert_eq!((a.clase, a.titulo.as_str()), (Clase::Permiso, "WebFetch"));
+        assert_eq!(a.botones, Vec::new());
+    }
+
+    #[test]
+    fn a_new_question_in_the_same_second_is_a_new_aviso() {
+        // Otra tarjeta que reemplaza a la de antes en el mismo segundo.
+        let mut m = Mundo::new();
+        m.status("claude-code", RunState::Working, BlockedKind::None, "", 1);
+        m.pide(ask("Bash", &["npm test"], "", false));
+        let primera = m.uno();
+        let mut otra = ask("Bash", &["npm run build"], "", false);
+        otra.id = 9;
+        m.pide(otra);
+        let segunda = m.uno();
+        assert_eq!(primera.desde, segunda.desde);
+        assert_ne!(primera.id, segunda.id);
+        assert!(segunda.id.ends_with(":9"), "{}", segunda.id);
+        // El aviso del 7501, sin botones, y la tarjeta que llega en ese mismo segundo.
+        let mut m = Mundo::new();
+        m.status(
+            "claude-code",
+            RunState::Blocked,
+            BlockedKind::Permission,
+            "",
+            5,
+        );
+        let del_7501 = m.uno();
+        m.pide(ask("Bash", &["npm test"], "", false));
+        let tarjeta = m.uno();
+        assert_eq!(del_7501.desde, tarjeta.desde);
+        assert_ne!(del_7501.id, tarjeta.id);
+        // Y una pregunta del hook también lleva su número.
+        let mut m = Mundo::new();
+        m.pregunta(pregunta("ExitPlanMode", "", &[], None));
+        assert_eq!(m.uno().id, format!("{P}:pregunta:{}:8", DESDE + 6));
     }
 
     #[test]

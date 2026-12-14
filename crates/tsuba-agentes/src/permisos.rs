@@ -556,6 +556,8 @@ struct Card {
     /// Ya se vio su panel en `blocked`.
     blocked: bool,
     said: Option<Answer>,
+    /// Contestada aquí, ya se vio su panel en `working`: un `blocked` de después es otro permiso.
+    siguio: bool,
 }
 
 impl Asks {
@@ -577,6 +579,7 @@ impl Asks {
             since: Instant::now(),
             blocked,
             said: None,
+            siguio: false,
         };
         // La de antes se suelta aquí, y con ella su conexión.
         self.cards.insert(pane.clone(), card);
@@ -611,8 +614,12 @@ impl Asks {
                 card.blocked = true;
                 false
             }
-            // Siguió sin que se contestara aquí: se contestó en la terminal.
-            Some(RunState::Working) => card.said.is_none() && card.blocked,
+            // Siguió sin que se contestara aquí: se contestó en la terminal. Contestada aquí, se queda hasta que el turno
+            // termina, pero lo que espere después ya no es suyo.
+            Some(RunState::Working) => {
+                card.siguio |= card.said.is_some();
+                card.said.is_none() && card.blocked
+            }
             Some(RunState::Done | RunState::Idle | RunState::Error) | None => true,
         };
         if !over {
@@ -736,9 +743,12 @@ impl Asks {
         Some(&c.ask)
     }
 
-    /// Si la tarjeta de `pane` ya se contestó desde Tsuba y sigue ahí («Permitido» o «Negado»).
+    /// Si la tarjeta de `pane` ya se contestó desde Tsuba y su panel todavía no siguió (`working`): el `blocked` que
+    /// dura mientras tanto es el de esa respuesta.
     pub fn contestada(&self, pane: &str) -> bool {
-        self.cards.get(pane).is_some_and(|c| c.said.is_some())
+        self.cards
+            .get(pane)
+            .is_some_and(|c| c.said.is_some() && !c.siguio)
     }
 
     /// Lo que dice el pie de `pane` mientras su pregunta espera.

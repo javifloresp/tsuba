@@ -271,7 +271,8 @@ pub enum Clase {
 /// Un aviso flotante: un agente que pide permiso, que pregunta o que terminó.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aviso {
-    /// Estable mientras sea el mismo: `"<pane>:<clase>:<desde>"`.
+    /// Estable mientras sea el mismo: `"<pane>:<clase>:<desde>"`, y `":<n>"` al final si espera la respuesta a la
+    /// pregunta `n`.
     pub id: String,
     pub pane: PaneRef,
     pub clase: Clase,

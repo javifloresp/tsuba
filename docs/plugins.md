@@ -616,7 +616,9 @@ Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `
 **`avisos`.** La lista entera de avisos flotantes del plugin: un agente que pide permiso, que pregunta o que terminó.
 Otra `avisos` reemplaza a la anterior entera: un aviso que ya no viene se va, y una lista vacía los quita todos. La app
 decide cuáles se ven y cuándo. Cada aviso lleva:
-- `id`: el mismo mientras sea el mismo aviso, `"<pane>:<clase>:<desde>"`;
+- `id`: el mismo mientras sea el mismo aviso, `"<pane>:<clase>:<desde>"`; el de un permiso o una pregunta que espera
+  una respuesta le suma el número de su pregunta, `"<pane>:<clase>:<desde>:<n>"`, y así otra pregunta en el mismo
+  segundo es otro aviso;
 - `pane`, el panel del agente, y `clase`, de qué es (`Clase`: `permiso`, `pregunta` o `termino`);
 - `titulo`, y `detalle`: lo que «Sí» aprueba, entero, un renglón por elemento;
 - `cambio`: las líneas que agrega y las que quita, `[14,3]` para «+14 −3», o `null`;
@@ -635,7 +637,7 @@ de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`
 `soltar`, `pregunta:soltar:<n>` en una pregunta. Se pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `aprueba` y `relleno`.
 
 ```json
-{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null},{"id":"4127-5:pregunta:1797001400","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
+{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380:7","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null},{"id":"4127-5:pregunta:1797001400:8","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
 {"t":"avisos","avisos":[]}
 ```
 
