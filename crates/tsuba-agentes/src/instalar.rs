@@ -4,7 +4,9 @@
 //! **Instalar** envuelve `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, agrega al
 //! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), al final de
 //! `hooks.PreToolUse` uno `<me> pregunta` para `AskUserQuestion` y `ExitPlanMode`, y al final de `hooks.PostToolUse`
-//! uno `<me> contestada` para las mismas, con el mismo `timeout`.
+//! uno `<me> contestada` para las mismas, con el mismo `timeout`. Al final de `PreToolUse`, `PostToolUse`,
+//! `SubagentStart` y `SubagentStop` agrega el de por dentro, `<me> dentro` (lo que hace cada sesión), sin matcher, en
+//! segundo plano (`"async": true`, `"timeout": 10`) y con una guarda: fuera de un panel de Tsuba no arranca el binario.
 //! **Desinstalar** devuelve el original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo los hooks
 //! de Tsuba. Los dos reconocen a Tsuba en cualquier ruta: si el binario se movió, instalar lo dice en vez de agregar
 //! otro, y desinstalar lo quita.
@@ -34,6 +36,12 @@ pub const TIMEOUT: u64 = 600;
 /// Las herramientas que contesta el hook de las preguntas, una pregunta o aprobar un plan, y de las que el de las
 /// respuestas avisa que ya se contestaron.
 const QUESTIONS: &str = "AskUserQuestion|ExitPlanMode";
+
+/// Los eventos que lleva el hook de por dentro (`tsuba-agentes dentro`): lo que hace cada sesión y sus subagentes.
+const DENTRO: [&str; 4] = ["PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop"];
+
+/// Lo que Claude Code espera al hook de por dentro. Corre en segundo plano (`"async": true`): no detiene a nadie.
+pub const DENTRO_TIMEOUT: u64 = 10;
 
 /// Las copias que guarda `apply`, en la carpeta de estado.
 pub const BACKUPS: &str = "agentes/respaldos";
@@ -181,7 +189,19 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
             ("timeout", J::Num(TIMEOUT)),
         ])])
     };
-    // El de permisos y el de las preguntas: cada uno al final de su lista, si no está ya.
+    let dentro = || {
+        J::Obj(vec![(
+            "hooks",
+            J::Arr(vec![J::Obj(vec![
+                ("type", J::Str("command".into())),
+                ("command", J::Str(dentro_command(me))),
+                ("async", J::Bool(true)),
+                ("timeout", J::Num(DENTRO_TIMEOUT)),
+            ])]),
+        )])
+    };
+    // El de permisos, el de las preguntas, el de las respuestas y los de por dentro: cada uno al final de su lista, si
+    // no está ya.
     let hooks = [
         (
             "PermissionRequest",
@@ -207,7 +227,16 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
                 ("hooks", hook("contestada")),
             ]),
         ),
-    ];
+    ]
+    .into_iter()
+    .chain(DENTRO.map(|event| {
+        (
+            event,
+            "dentro",
+            "hook de lo que hacen los agentes",
+            dentro(),
+        )
+    }));
     for (event, sub, what, entry) in hooks {
         match doc.value.get("hooks").cloned() {
             None => doc.append(
@@ -218,11 +247,7 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
             Some(Value::Object(hooks)) => match hooks.get(event) {
                 None => doc.append(&[Seg::K("hooks")], Some(event), &J::Arr(vec![entry]))?,
                 Some(Value::Array(asks)) => {
-                    match asks
-                        .iter()
-                        .flat_map(commands)
-                        .find_map(|c| tsuba_word(c, sub))
-                    {
+                    match asks.iter().flat_map(commands).find_map(|c| ours(c, sub)) {
                         None => {
                             doc.append(&[Seg::K("hooks"), Seg::K(event)], None, &entry)?;
                             // Ruling R7: con los dos hooks, la misma pregunta puede salir en Raccoon y en Tsuba; uno
@@ -243,23 +268,22 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
                         Some(path) if path == me => {
                             already.push(format!("El {what} de Tsuba ya está."))
                         }
-                        Some(path) => doc.notes.push(moved(&format!("El {what}"), &path)),
+                        Some(path) => doc.note(moved(&format!("El {what}"), &path)),
                     }
                 }
-                Some(_) => doc.notes.push(format!(
+                Some(_) => doc.note(format!(
                     "`hooks.{event}` no es una lista: no agrego el {what}."
                 )),
             },
-            Some(_) => doc
-                .notes
-                .push(format!("`hooks` no es un objeto: no agrego el {what}.")),
+            Some(_) => doc.note(format!("`hooks` no es un objeto: no agrego el {what}.")),
         }
     }
 
-    if already.len() == 4 {
+    // La línea, los tres hooks de antes y los de por dentro.
+    if already.len() == 4 + DENTRO.len() {
         doc.notes.insert(0, "Ya está instalado.".into());
     } else {
-        doc.notes.extend(already);
+        already.into_iter().for_each(|n| doc.note(n));
     }
     doc.finish(before)
 }
@@ -288,11 +312,12 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
         Some(_) => doc.notes.push(NOT_OURS.into()),
     }
 
-    for (event, sub) in [
+    let subs = [
         ("PermissionRequest", "pide"),
         ("PreToolUse", "pregunta"),
         ("PostToolUse", "contestada"),
-    ] {
+    ];
+    for (event, sub) in subs.into_iter().chain(DENTRO.map(|e| (e, "dentro"))) {
         let asks = doc
             .value
             .pointer(&format!("/hooks/{event}"))
@@ -310,7 +335,7 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
                     hooks[j]
                         .get("command")
                         .and_then(Value::as_str)
-                        .and_then(|c| tsuba_word(c, sub))
+                        .and_then(|c| ours(c, sub))
                         .is_some()
                 })
                 .collect();
@@ -569,10 +594,18 @@ fn is_tsuba(path: &str) -> bool {
 }
 
 /// La ruta de tsuba-agentes si `cmd` es `<tsuba-agentes> <sub> …`, escrito como sea.
-fn tsuba_word(cmd: &str, sub: &str) -> Option<String> {
+pub(crate) fn tsuba_word(cmd: &str, sub: &str) -> Option<String> {
     let (path, rest) = first_word(cmd)?;
     let rest = rest.trim_start();
     (is_tsuba(&path) && (rest == sub || rest.starts_with(&format!("{sub} ")))).then_some(path)
+}
+
+/// La ruta de tsuba-agentes si `cmd` es su hook `sub`; el de por dentro, solo como lo escribe `dentro_command`.
+fn ours(cmd: &str, sub: &str) -> Option<String> {
+    match sub {
+        "dentro" => parse_dentro(cmd),
+        _ => tsuba_word(cmd, sub),
+    }
 }
 
 /// La ruta y el original si `cmd` es exactamente lo que escribe `line_command`.
@@ -591,15 +624,41 @@ fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
     (line_command(&path, original.as_deref()) == cmd).then_some((path, original))
 }
 
-/// Si `command` se salta Tsuba: empieza con la guarda `if [ -n "${TSUBA_PANE-}" ]` (o `"$TSUBA_PANE"`), así que dentro
-/// de un panel de Tsuba no hace nada.
+/// Lo que el instalador escribe en el hook de por dentro: `<me> dentro` solo en un panel de Tsuba. Fuera, `cat` se traga
+/// el JSON del evento y sale con 0, sin arrancar el binario.
+pub fn dentro_command(me: &str) -> String {
+    format!(
+        r#"if [ -n "${{TSUBA_PANE-}}" ]; then exec {} dentro; else cat >/dev/null; fi"#,
+        word(me)
+    )
+}
+
+/// La ruta si `cmd` es exactamente lo que escribe `dentro_command`.
+fn parse_dentro(cmd: &str) -> Option<String> {
+    let rest = cmd.strip_prefix(r#"if [ -n "${TSUBA_PANE-}" ]; then exec "#)?;
+    let (path, _) = first_word(rest)?;
+    (is_tsuba(&path) && dentro_command(&path) == cmd).then_some(path)
+}
+
+/// Los eventos de `DENTRO` que ya tienen el hook de Tsuba, desde cualquier ruta.
+pub fn dentro_present(settings: &Value) -> Vec<&'static str> {
+    let tiene = |event: &str| {
+        let list = settings.pointer(&format!("/hooks/{event}"));
+        let mut list = list.and_then(Value::as_array).into_iter().flatten();
+        list.any(|entry| commands(entry).any(|c| parse_dentro(c).is_some()))
+    };
+    DENTRO.into_iter().filter(|e| tiene(e)).collect()
+}
+
+/// Si `command` empieza con la guarda `if [ -n "${TSUBA_PANE-}" ]` (o `"$TSUBA_PANE"`): hace una cosa dentro de un panel
+/// de Tsuba y otra fuera. El `mask agent-ask` envuelto así no hace nada dentro; el de `dentro_command`, solo dentro.
 pub(crate) fn salta_tsuba(command: &str) -> bool {
     let c = command.trim_start();
     c.starts_with(r#"if [ -n "${TSUBA_PANE-}" ]"#) || c.starts_with(r#"if [ -n "$TSUBA_PANE" ]"#)
 }
 
 /// Los `command` de una entrada de `hooks.<evento>`.
-fn commands(entry: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn commands(entry: &Value) -> impl Iterator<Item = &str> {
     entry
         .get("hooks")
         .and_then(Value::as_array)
@@ -612,6 +671,7 @@ fn commands(entry: &Value) -> impl Iterator<Item = &str> {
 enum J {
     Str(String),
     Num(u64),
+    Bool(bool),
     Obj(Vec<(&'static str, J)>),
     Arr(Vec<J>),
 }
@@ -621,6 +681,7 @@ impl J {
         match self {
             J::Str(s) => Value::from(s.as_str()),
             J::Num(n) => Value::from(*n),
+            J::Bool(b) => Value::from(*b),
             J::Obj(members) => Value::Object(
                 members
                     .iter()
@@ -637,6 +698,7 @@ impl J {
         let (open, close, items): (char, char, Vec<String>) = match self {
             J::Str(s) => return quoted(s),
             J::Num(n) => return n.to_string(),
+            J::Bool(b) => return b.to_string(),
             J::Obj(members) => (
                 '{',
                 '}',
@@ -753,6 +815,13 @@ impl Doc {
             changes: Vec::new(),
             notes: Vec::new(),
         })
+    }
+
+    /// Anota `note` si no está ya: los cuatro hooks de por dentro dicen lo mismo.
+    fn note(&mut self, note: String) {
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
     }
 
     fn root(&self) -> Result<Node, String> {
@@ -1292,9 +1361,9 @@ mod tests {
                 r#"{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}"#
             )
         );
-        // El de las preguntas, al final de `PreToolUse`; el que ya estaba queda igual.
+        // El de las preguntas, al final de `PreToolUse` (luego va el de por dentro); el que ya estaba queda igual.
         let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2);
+        assert_eq!(pre.len(), 3);
         assert_eq!(pre[0], json(SAMPLE)["hooks"]["PreToolUse"][0]);
         assert_eq!(
             pre[1],
@@ -1355,8 +1424,10 @@ mod tests {
             assert_eq!(after["statusLine"]["type"], "command");
             let asks = after["hooks"]["PermissionRequest"].as_array().unwrap();
             assert_eq!(asks.last().unwrap()["hooks"][0]["timeout"], 600);
+            // El de las preguntas, y después el de por dentro.
             let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
-            assert_eq!(pre.last().unwrap()["matcher"], QUESTIONS);
+            assert_eq!(pre[pre.len() - 2]["matcher"], QUESTIONS);
+            assert_eq!(dentro_present(&after), DENTRO);
             assert_eq!(uninstall(&plan.text).text, original, "{}", plan.text);
         }
 
@@ -1498,15 +1569,15 @@ mod tests {
     #[test]
     fn install_adds_the_answered_hook() {
         // Lo que dejaba un Tsuba de antes de las respuestas: la línea, el de permisos y el de las preguntas. «Instalar»
-        // agrega solo el de las respuestas, al final de `PostToolUse`, y desinstalar lo quita.
+        // agrega el de las respuestas, al final de `PostToolUse`, y los cuatro de por dentro; desinstalar lo quita.
         let antes = pre_tool_use(Some(&[OURS]));
         let plan = install(&antes);
-        assert_eq!(plan.changes.len(), 1, "{}", show(&plan));
+        assert_eq!(plan.changes.len(), 1 + DENTRO.len(), "{}", show(&plan));
         assert_eq!(plan.changes[0].key, "hooks.PostToolUse");
         assert_eq!(
-            plan.after["hooks"]["PostToolUse"],
+            plan.after["hooks"]["PostToolUse"][0],
             json(
-                r#"[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes contestada","timeout":600}]}]"#
+                r#"{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes contestada","timeout":600}]}"#
             )
         );
         assert_eq!(present(&plan.before).3, None);
@@ -1535,17 +1606,17 @@ mod tests {
             (None, Some(&[OURS][..]), "hooks.PreToolUse"),
         ] {
             let plan = install(&pre_tool_use(before));
-            // El de las respuestas también falta; sin él, el texto es el de `after`, tal cual.
+            // El de las respuestas y los de por dentro también faltan; sin ellos, el texto es el de `after`, tal cual.
             let sin_el = install(&pre_tool_use(after));
             assert_eq!(plan.text, sin_el.text, "{}", plan.text);
             assert_eq!(plan.after, json(&plan.text));
-            assert_eq!(plan.changes.len(), 2, "{}", show(&plan));
+            assert_eq!(plan.changes.len(), 2 + DENTRO.len(), "{}", show(&plan));
             assert_eq!(plan.changes[0].key, key);
             assert_eq!(plan.changes[1].key, "hooks.PostToolUse");
-            assert_eq!(sin_el.changes.len(), 1, "{}", show(&sin_el));
+            assert_eq!(sin_el.changes.len(), 1 + DENTRO.len(), "{}", show(&sin_el));
             let pre = plan.after["hooks"]["PreToolUse"].as_array().unwrap();
             assert_eq!(
-                pre.last().unwrap(),
+                &pre[pre.len() - 2],
                 &json(
                     r#"{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}"#
                 )
@@ -1646,14 +1717,23 @@ mod tests {
         // Sin archivo: uno mínimo, solo con lo de Tsuba, con fin de línea.
         let plan = plan_install(None, me()).unwrap();
         assert_eq!(plan.before, Value::Null);
+        let tsuba = |sub: &str| serde_json::json!({"type": "command", "command": format!("{ME} {sub}"), "timeout": 600});
+        let pregunta = |sub: &str| serde_json::json!({"matcher": QUESTIONS, "hooks": [tsuba(sub)]});
+        let dentro = serde_json::json!({"hooks": [
+            {"type": "command", "command": dentro_command(ME), "async": true, "timeout": 10}
+        ]});
         assert_eq!(
             json(&plan.text),
-            json(
-                r#"{"statusLine":{"type":"command","command":"/Users/ana/bin/tsuba-agentes linea"},
-                   "hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}],
-                            "PreToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}],
-                            "PostToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes contestada","timeout":600}]}]}}"#
-            )
+            serde_json::json!({
+                "statusLine": {"type": "command", "command": format!("{ME} linea")},
+                "hooks": {
+                    "PermissionRequest": [{"hooks": [tsuba("pide")]}],
+                    "PreToolUse": [pregunta("pregunta"), dentro],
+                    "PostToolUse": [pregunta("contestada"), dentro],
+                    "SubagentStart": [dentro],
+                    "SubagentStop": [dentro],
+                },
+            })
         );
         assert!(plan.text.ends_with("}\n"));
         assert!(
@@ -1674,11 +1754,11 @@ mod tests {
         // Lo que no es un objeto tampoco se toca.
         assert!(plan_install(Some("[1]"), me()).is_err());
         // Una forma que Tsuba no espera (statusLine sin comando, hooks que no es objeto): esa parte no se toca, y se
-        // dice, una vez por hook.
+        // dice, una vez por hook; los cuatro de por dentro, una vez entre todos.
         let odd = r#"{"statusLine":{"type":"command"},"hooks":[]}"#;
         let plan = plan_install(Some(odd), me()).unwrap();
         assert_eq!(plan.text, odd);
-        assert_eq!(plan.notes.len(), 4, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 5, "{:?}", plan.notes);
         // Un `PreToolUse` que no es una lista: el de permisos sí se pone.
         let plan = plan_install(Some(r#"{"hooks":{"PreToolUse":{}}}"#), me()).unwrap();
         assert_eq!(present(&plan.after).1.as_deref(), Some(ME));
@@ -1721,6 +1801,240 @@ mod tests {
         assert!(!salta_tsuba(
             r#"mask agent-ask; if [ -n "${TSUBA_PANE-}" ]; then :; fi"#
         ));
+    }
+
+    /// La entrada de `hooks.<ev>` que lleva el hook de por dentro.
+    fn de_dentro(after: &Value, ev: &str) -> Value {
+        let lista = after["hooks"][ev].as_array().unwrap();
+        let es = |e: &&Value| commands(e).any(|c| parse_dentro(c).is_some());
+        lista.iter().find(es).cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn install_adds_the_inside_hooks_async_and_guarded() {
+        let plan = install("{}");
+        for ev in DENTRO {
+            let lista = plan.after["hooks"][ev].as_array().unwrap();
+            let entrada = lista.last().unwrap();
+            // Sin matcher: todas las herramientas y todos los subagentes.
+            assert_eq!(
+                entrada,
+                &serde_json::json!({"hooks": [{
+                    "type": "command",
+                    "command": dentro_command(ME),
+                    "async": true,
+                    "timeout": 10,
+                }]}),
+                "{ev}"
+            );
+        }
+        assert_eq!(
+            plan.after["hooks"]["PreToolUse"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(
+            plan.after["hooks"]["PostToolUse"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(dentro_present(&plan.before), Vec::<&str>::new());
+        assert_eq!(dentro_present(&plan.after), DENTRO);
+        // Con otros hooks en la lista, va al final, después del de las preguntas; lo demás queda igual.
+        let plan = install(SAMPLE);
+        let pre = plan.after["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 3);
+        assert_eq!(pre[0], json(SAMPLE)["hooks"]["PreToolUse"][0]);
+        assert_eq!(pre[2], de_dentro(&plan.after, "PreToolUse"));
+        assert!(plan.text.contains(r#""async": true,"#), "{}", plan.text);
+        // Se dice en el cambio.
+        let dice = show(&plan);
+        for key in [
+            "hooks.PreToolUse[2]",
+            "hooks.PostToolUse",
+            "hooks.SubagentStart",
+            "hooks.SubagentStop",
+        ] {
+            assert!(dice.contains(key), "{key}:\n{dice}");
+        }
+        assert!(dice.contains("tsuba-agentes dentro"), "{dice}");
+    }
+
+    #[test]
+    fn the_guard_does_nothing_outside_tsuba() {
+        use std::process::{Command, Stdio};
+        let c = dentro_command("/no-existe/tsuba-agentes");
+        let corre = |pane: Option<&str>| {
+            let mut sh = Command::new("/bin/sh");
+            sh.arg("-c")
+                .arg(&c)
+                .env_remove("TSUBA_PANE")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(pane) = pane {
+                sh.env("TSUBA_PANE", pane);
+            }
+            let mut child = sh.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(br#"{"hook_event_name":"PreToolUse"}"#)
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        // Fuera de Tsuba (sin la variable, o vacía): se traga el JSON y sale bien, sin decir nada.
+        for fuera in [corre(None), corre(Some(""))] {
+            assert!(fuera.status.success(), "{fuera:?}");
+            assert!(
+                fuera.stdout.is_empty() && fuera.stderr.is_empty(),
+                "{fuera:?}"
+            );
+        }
+        // Dentro, toma el `exec`: con un programa que no existe, la shell sale con 127 (126 en el bash 3.2 de la Mac) y
+        // dice cuál.
+        let dentro = corre(Some("4127-3"));
+        assert!(
+            matches!(dentro.status.code(), Some(126 | 127)),
+            "{dentro:?}"
+        );
+        let dijo = String::from_utf8_lossy(&dentro.stderr);
+        assert!(dijo.contains("/no-existe/tsuba-agentes"), "{dijo}");
+    }
+
+    #[test]
+    fn uninstall_removes_the_inside_hooks() {
+        // Sin nada más, `hooks` se va y el archivo queda como estaba.
+        for original in ["{}", "{\n  \"model\": \"opus\"\n}\n", SAMPLE] {
+            let back = uninstall(&install(original).text);
+            assert_eq!(back.text, original);
+            assert!(!back.text.contains("dentro"), "{}", back.text);
+        }
+        // Uno ajeno en `SubagentStop` se queda, y su lista también.
+        let ajeno =
+            r#"{"hooks":{"SubagentStop":[{"hooks":[{"type":"command","command":"mio"}]}]}}"#;
+        let plan = install(ajeno);
+        let stop = plan.after["hooks"]["SubagentStop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2);
+        assert_eq!(stop[1], de_dentro(&plan.after, "SubagentStop"));
+        let back = uninstall(&plan.text);
+        assert_eq!(back.text, ajeno);
+        assert_eq!(dentro_present(&back.after), Vec::<&str>::new());
+        // De otra ruta también es de Tsuba.
+        let movido = install("{}").text.replace(
+            &format!("exec {ME} dentro"),
+            "exec /opt/tsuba/tsuba-agentes dentro",
+        );
+        assert_eq!(dentro_present(&json(&movido)), DENTRO);
+        assert_eq!(uninstall(&movido).text, "{}");
+    }
+
+    #[test]
+    fn a_moved_binary_is_noted_for_inside_hooks() {
+        // Los de por dentro apuntan a otro tsuba-agentes; lo demás, a este.
+        let movido = install(SAMPLE).text.replace(
+            &format!("exec {ME} dentro"),
+            "exec /opt/tsuba/tsuba-agentes dentro",
+        );
+        let plan = install(&movido);
+        assert!(plan.changes.is_empty(), "{}", show(&plan));
+        assert_eq!(plan.text, movido);
+        let de_dentro: Vec<_> = plan
+            .notes
+            .iter()
+            .filter(|n| n.contains("lo que hacen los agentes"))
+            .collect();
+        // Una nota, no una por evento.
+        assert_eq!(de_dentro.len(), 1, "{:?}", plan.notes);
+        assert!(
+            de_dentro[0].contains("/opt/tsuba/tsuba-agentes"),
+            "{}",
+            de_dentro[0]
+        );
+        assert!(de_dentro[0].contains("desinstalar"), "{}", de_dentro[0]);
+        assert!(
+            !show(&plan).contains("Ya está instalado"),
+            "{}",
+            show(&plan)
+        );
+    }
+
+    #[test]
+    fn an_old_install_is_not_installed() {
+        // Lo que dejaba un Tsuba de antes de los hooks de por dentro: la línea y los tres hooks. Ya no dice «Ya está
+        // instalado»: agrega los cuatro que faltan, y dice lo que ya estaba.
+        let mut viejo = install(SAMPLE).after;
+        for ev in DENTRO {
+            let lista = viejo["hooks"][ev].as_array_mut().unwrap();
+            lista.retain(|e| !commands(e).any(|c| parse_dentro(c).is_some()));
+            if lista.is_empty() {
+                viejo["hooks"].as_object_mut().unwrap().remove(ev);
+            }
+        }
+        let plan = install(&serde_json::to_string_pretty(&viejo).unwrap());
+        assert_eq!(plan.changes.len(), DENTRO.len(), "{}", show(&plan));
+        assert_eq!(dentro_present(&plan.after), DENTRO);
+        let dice = show(&plan);
+        assert!(!dice.contains("Ya está instalado"), "{dice}");
+        assert!(
+            dice.contains("El hook de las preguntas de Tsuba ya está."),
+            "{dice}"
+        );
+        // Y ya completo, sí.
+        assert!(show(&install(&plan.text)).contains("Ya está instalado"));
+    }
+
+    #[test]
+    fn parse_dentro_reads_what_it_writes() {
+        for me in [
+            ME,
+            "/Users/ana/Mis cosas/tsuba-agentes",
+            "/Users/ana/it's/tsuba-agentes",
+            "/Users/ana/$HOME \"x\"/tsuba-agentes",
+        ] {
+            let cmd = dentro_command(me);
+            assert_eq!(parse_dentro(&cmd).as_deref(), Some(me), "{cmd}");
+        }
+        assert_eq!(
+            dentro_command(ME),
+            r#"if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi"#
+        );
+        // Lo que no es exactamente lo que escribe, no.
+        for otro in [
+            format!("{ME} dentro"),
+            format!("{ME} pregunta"),
+            dentro_command(ME).replace(" dentro;", " dentro --mas;"),
+            dentro_command(ME).replace("cat >/dev/null", "rm -rf ~"),
+            format!(" {}", dentro_command(ME)),
+            dentro_command("/Users/ana/bin/otro"),
+            String::new(),
+        ] {
+            assert_eq!(parse_dentro(&otro), None, "{otro}");
+        }
+        // Y los demás hooks de Tsuba no la confunden con los suyos.
+        assert_eq!(tsuba_word(&dentro_command(ME), "dentro"), None);
+    }
+
+    #[test]
+    fn our_guard_is_not_raccoon_s() {
+        // La guarda de los hooks de por dentro empieza igual que la del `mask agent-ask` envuelto: `salta_tsuba` la
+        // reconoce. Pero no es Raccoon: un settings.json con todo lo de Tsuba, y sin Raccoon, no pregunta dos veces.
+        assert!(salta_tsuba(&dentro_command(ME)));
+        let instalado = install("{}");
+        assert_eq!(dentro_present(&instalado.after), DENTRO);
+        assert!(!crate::permisos::raccoon_asks(&instalado.text));
+        assert!(
+            !instalado
+                .notes
+                .iter()
+                .any(|n| n.contains("también contesta permisos"))
+        );
+        // Aun puesta donde Raccoon escribe el suyo.
+        let en_permisos = serde_json::json!({"hooks": {"PermissionRequest": [{"hooks": [
+            {"type": "command", "command": dentro_command(ME)}
+        ]}]}});
+        assert!(!crate::permisos::raccoon_asks(&en_permisos.to_string()));
+        // Con Raccoon de verdad, sí.
+        assert!(crate::permisos::raccoon_asks(SAMPLE));
     }
 
     #[test]
