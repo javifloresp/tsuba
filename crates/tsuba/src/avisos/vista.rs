@@ -528,6 +528,8 @@ struct Datos<'a> {
     /// Lo que mide una celda de Space Mono a `UI_SIZE` (`App::ui_advance`).
     advance: f32,
     lang: &'a str,
+    /// Ya se soltó a la terminal (`Pila::soltado`): solo lo recuerda.
+    soltado: bool,
 }
 
 /// Un aviso entero: la placa con su grabado, sus textos, su control y, en un Terminó, la línea de lo que le queda. Un
@@ -542,8 +544,8 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     let dentro = Size::new(ANCHO - 2.0 * BORDE, h - 2.0 * BORDE);
     let c = cuerpo(d);
 
-    // «–» esconde lo que espera; «×» cierra lo que solo informa.
-    let (signo, toque) = if aviso.clase == Clase::Termino {
+    // «–» esconde lo que espera; «×» cierra lo que solo informa, también lo que ya se soltó a la terminal.
+    let (signo, toque) = if aviso.clase == Clase::Termino || d.soltado {
         ("×", Toque::Cerrar(aviso.id.clone()))
     } else {
         ("–", Toque::Esconder(aviso.id.clone()))
@@ -810,6 +812,7 @@ impl App {
                     celda,
                     advance: self.ui_advance,
                     lang: self.lang,
+                    soltado: self.avisos.soltado(&aviso.id),
                 }),
                 Fila::Mas { n, clase } => mas(*n, *clase, self.lang),
             });
@@ -925,6 +928,7 @@ mod tests {
             desde: 1797001380,
             botones: Vec::new(),
             soltar: None,
+            vence: None,
         }
     }
 
@@ -1377,6 +1381,7 @@ mod tests {
                 celda,
                 advance: app.ui_advance,
                 lang: "es",
+                soltado: false,
             };
             // Lo de adentro mide lo que la placa, y la placa lo que dice `alto`.
             let h = alto(fila, celda);

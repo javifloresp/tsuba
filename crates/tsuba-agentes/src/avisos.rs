@@ -50,14 +50,15 @@ fn aviso(
         desde,
         botones: Vec::new(),
         soltar: None,
+        vence: None,
     };
     // Lo que viene de un hook lleva el número de su pregunta: otra en el mismo segundo es otro aviso.
     let mut n = None;
     if let Some(ask) = asks.tarjeta(pane) {
-        permiso(&mut a, ask, lang);
+        permiso(&mut a, ask, lang, asks.suelta(pane));
         n = Some(ask.id);
     } else if let Some((p, _)) = preguntas.de(pane) {
-        pregunta(&mut a, p, lang);
+        pregunta(&mut a, p, lang, preguntas.suelta(pane));
         n = Some(p.id);
     } else {
         (a.clase, a.titulo) = match (run, kind) {
@@ -94,8 +95,9 @@ fn aviso(
     Some(a)
 }
 
-/// Una tarjeta de permiso que no se ha contestado: lo que pide, lo que «Sí» aprueba y sus botones.
-fn permiso(a: &mut Aviso, ask: &Ask, lang: &str) {
+/// Una tarjeta de permiso que no se ha contestado: lo que pide, lo que «Sí» aprueba, sus botones y el que la suelta a
+/// la terminal al vencer. `suelta`, ya se soltó: sin botones, solo lo recuerda.
+fn permiso(a: &mut Aviso, ask: &Ask, lang: &str, suelta: bool) {
     let primera = ask.lines.first().map_or("", |l| l.trim());
     a.clase = Clase::Permiso;
     a.titulo = match ask.tool.as_str() {
@@ -107,6 +109,9 @@ fn permiso(a: &mut Aviso, ask: &Ask, lang: &str) {
     };
     a.detalle.clone_from(&ask.lines);
     a.cambio = ask.cambio;
+    if suelta {
+        return;
+    }
     let id = ask.id;
     a.botones
         .push(boton(t(lang, "si"), format!("permiso:si:{id}"), true, true));
@@ -121,17 +126,22 @@ fn permiso(a: &mut Aviso, ask: &Ask, lang: &str) {
         false,
         false,
     ));
+    a.vence = Some(format!("permiso:soltar:{id}"));
 }
 
 /// Una pregunta que espera en el hook: sus opciones, o aprobar el plan; y el botón que la suelta a la terminal.
-fn pregunta(a: &mut Aviso, p: &Pregunta, lang: &str) {
+/// `suelta`, ya se soltó: sin botones, solo la recuerda.
+fn pregunta(a: &mut Aviso, p: &Pregunta, lang: &str, suelta: bool) {
     let id = p.id;
     a.clase = Clase::Pregunta;
     a.titulo.clone_from(&p.texto);
+    if p.tool == preguntas::PLAN && a.titulo.is_empty() {
+        a.titulo = t(lang, "aprobar-plan").into();
+    }
+    if suelta {
+        return;
+    }
     if p.tool == preguntas::PLAN {
-        if a.titulo.is_empty() {
-            a.titulo = t(lang, "aprobar-plan").into();
-        }
         a.botones = vec![
             boton(
                 t(lang, "aprobar"),
@@ -163,6 +173,7 @@ fn pregunta(a: &mut Aviso, p: &Pregunta, lang: &str) {
             .collect();
     }
     a.soltar = Some(format!("pregunta:soltar:{id}"));
+    a.vence.clone_from(&a.soltar);
 }
 
 /// La opción sin el «(Recommended)» con que Claude marca la recomendada: ese ya lo dice el relleno.
@@ -558,14 +569,58 @@ mod tests {
                 _ => ":8".into(),
             };
             assert_eq!(a.id, format!("{P}:{nombre}:{desde}{n}"), "{caso}");
-            // Solo una pregunta del hook se suelta a la terminal.
+            // Una pregunta del hook se suelta a la terminal con «Ir ›», al verla, al vencer o con «–»; un permiso del
+            // hook, solo al vencer o con «–».
             let del_hook = clase == Clase::Pregunta && !a.botones.is_empty();
             assert_eq!(
                 a.soltar,
                 del_hook.then(|| "pregunta:soltar:8".into()),
                 "{caso}"
             );
+            let vence = match (clase, a.botones.is_empty()) {
+                (_, true) => None,
+                (Clase::Permiso, false) => Some("permiso:soltar:7".to_owned()),
+                _ => Some("pregunta:soltar:8".to_owned()),
+            };
+            assert_eq!(a.vence, vence, "{caso}");
         }
+    }
+
+    #[test]
+    fn a_question_or_permission_let_go_stays_without_buttons() {
+        let mut m = Mundo::new();
+        m.pregunta(pregunta(
+            "AskUserQuestion",
+            "¿El corte lleva las propinas?",
+            &["Aparte", "Dentro"],
+            None,
+        ));
+        let antes = m.uno();
+        assert_eq!(m.preguntas.click("pregunta:soltar:8"), Some(P.into()));
+        let despues = m.uno();
+        assert_eq!(
+            (despues.id.as_str(), despues.clase, despues.titulo.as_str()),
+            (antes.id.as_str(), Clase::Pregunta, antes.titulo.as_str())
+        );
+        assert_eq!(
+            (despues.botones, despues.soltar, despues.vence),
+            (Vec::new(), None, None)
+        );
+
+        let mut m = Mundo::new();
+        m.pide(ask("Bash", &["npm test"], "Corre las pruebas", true));
+        let antes = m.uno();
+        assert_eq!(m.asks.responder_aviso("permiso:soltar:7"), Some(P.into()));
+        let despues = m.uno();
+        assert_eq!(
+            (despues.id.as_str(), despues.clase, despues.titulo.as_str()),
+            (antes.id.as_str(), Clase::Permiso, "Corre las pruebas")
+        );
+        assert_eq!(despues.detalle, antes.detalle);
+        assert_eq!(
+            (despues.botones, despues.soltar, despues.vence),
+            (Vec::new(), None, None)
+        );
     }
 
     #[test]

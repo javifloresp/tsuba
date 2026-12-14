@@ -1065,6 +1065,38 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn every_pane_knows_how_long_avisos_wait() {
+        // El hook espera lo que de verdad usa la app, no lo que diga el archivo.
+        let t = Fixture::new();
+        let script = |out: &Path| tsuba_term::CommandSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    r#"printf %s "${}" > '{}'"#,
+                    tsuba_plugin::ESPERAR_ENV,
+                    out.display()
+                ),
+            ],
+        };
+        for (name, result, esperar, want) in [
+            ("local", Err(ConnectError::NoBinary), 45.0, "45"),
+            ("remoto", Ok(t.session()), 12.5, "12.5"),
+        ] {
+            let mut app = connected(result);
+            app.avisos_cfg.esperar = esperar;
+            let out = t.dir.join(format!("espera-{name}"));
+            let size = app.grid_size(app.body());
+            app.spawn(900, size, None, Some(script(&out)), None)
+                .unwrap();
+            assert!(
+                eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                "{name}"
+            );
+        }
+    }
+
     /// El proyecto de las pruebas de los lados.
     fn proyecto_a() -> ProyectoId {
         ProyectoId::Repo(PathBuf::from("/x/a"))

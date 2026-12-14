@@ -181,7 +181,7 @@ impl Permisos {
             Err(_) => (EstadoHook::Ajeno, String::new()),
         };
         let dice: Value = serde_json::from_str(&text).unwrap_or_default();
-        let (linea, hook, preguntas) = instalar::present(&dice);
+        let (linea, hook, preguntas, _) = instalar::present(&dice);
         // Apaga también la línea de estado y el hook de Raccoon.
         let apagados = dice.get("disableAllHooks") == Some(&Value::Bool(true));
         // El programa del hook; uno que la shell busca en el PATH no se revisa.
@@ -454,16 +454,27 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
         let fin = format!("    \"timeout\": {} }} ]", instalar::TIMEOUT);
         abajo.push((fin, Tone::Green));
     }
-    // El de las preguntas, en un solo renglón para que la línea de estado quepa como antes. Si no cabe, se corta el
-    // principio de la ruta, que ya se lee en el de permisos: lo que importa es `pregunta`.
-    let pre = "/hooks/PreToolUse";
-    if instalar::present(&plan.before).2.is_none() && instalar::present(&plan.after).2.is_some() {
-        let van = plan.after.pointer(pre).and_then(Value::as_array);
+    // El de las preguntas y el de las respuestas, cada uno en un solo renglón para que la línea de estado quepa. Si no
+    // cabe, se corta el principio de la ruta, que ya se lee en el de permisos: lo que importa es `pregunta` o
+    // `contestada`.
+    let (antes, despues) = (
+        instalar::present(&plan.before),
+        instalar::present(&plan.after),
+    );
+    for (evento, nuevo) in [
+        ("PreToolUse", antes.2.is_none() && despues.2.is_some()),
+        ("PostToolUse", antes.3.is_none() && despues.3.is_some()),
+    ] {
+        if !nuevo {
+            continue;
+        }
+        let lista = format!("/hooks/{evento}");
+        let van = plan.after.pointer(&lista).and_then(Value::as_array);
         let ultimo = van.map_or(0, Vec::len).saturating_sub(1);
-        let comando = dice(&plan.after, &format!("{pre}/{ultimo}/hooks/0/command"));
+        let comando = dice(&plan.after, &format!("{lista}/{ultimo}/hooks/0/command"));
         let comando = comando.unwrap_or_default();
         let otros = if ultimo > 0 { " …," } else { "" };
-        let antes = format!("\"PreToolUse\": [{otros} {{ … ");
+        let antes = format!("\"{evento}\": [{otros} {{ … ");
         let cabe = LETRAS - antes.chars().count() - " } ]".len();
         let n = comando.chars().count();
         let comando = if n > cabe {
@@ -484,7 +495,7 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
     let linea = "/statusLine/command";
     let (antes, despues) = (dice(&plan.before, linea), dice(&plan.after, linea));
     if antes != despues {
-        // Quedan al menos cuatro renglones para las dos.
+        // Quedan al menos tres renglones para las dos.
         let quedan = RENGLONES - 2 - abajo.iter().map(|(l, _)| ocupa(l)).sum::<usize>();
         let quedan = quedan.min(PARA_LINEA);
         code.push(("\"statusLine\" → \"command\":".into(), Tone::Ink));
@@ -761,6 +772,10 @@ mod tests {
                 (r#"    "timeout": 600 } ]"#, &Tone::Green),
                 (
                     r#""PreToolUse": [ { … "…tsuba-agentes pregunta" } ]"#,
+                    &Tone::Green
+                ),
+                (
+                    r#""PostToolUse": [ { … "…ba-agentes contestada" } ]"#,
                     &Tone::Green
                 ),
                 ("// lo demás queda igual, byte por byte", &Tone::Dim),
@@ -1491,11 +1506,23 @@ mod tests {
                 .map(|(l, _)| ocupa(l.strip_prefix("- ").unwrap_or(l)))
                 .sum();
             assert!(total <= RENGLONES, "{:?}", dossier.code);
-            for (l, _) in dossier.code.iter().filter(|(l, _)| l.ends_with('…')) {
+            // Lo que se corta es solo la línea de estado, la de antes o la nueva, y con su principio: los hooks no.
+            let linea = dossier
+                .code
+                .iter()
+                .position(|(l, _)| l.starts_with("\"statusLine\""));
+            for (i, (l, _)) in dossier.code.iter().enumerate() {
+                if !l.ends_with('…') {
+                    continue;
+                }
                 cortadas += 1;
+                let de_la_linea = linea.is_some_and(|at| i == at + 1 || i == at + 2);
                 assert!(
-                    l.contains(" linea -- 'bash -c ") || l.starts_with("-   \"bash -c 'printf"),
-                    "{l}"
+                    de_la_linea
+                        && (l.starts_with("-   \"bash -c 'printf")
+                            || l.contains("/tsuba-agentes li")),
+                    "{l}\n{:?}",
+                    dossier.code
                 );
             }
         }

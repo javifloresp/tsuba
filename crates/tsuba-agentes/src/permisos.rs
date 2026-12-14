@@ -4,7 +4,7 @@
 //! **El hook** (`tsuba-agentes pide`, el `PermissionRequest` que pone instalar.rs) lee el JSON de Claude Code por stdin.
 //! Fuera de Tsuba (sin `TSUBA_PANE`) pasa al instante, sin conectarse. Dentro, se conecta a `agentes/pide.sock` de la
 //! carpeta de estado en a lo más `CONNECT`, manda la pregunta (una línea JSON: un `Ask`) y espera la respuesta (otra:
-//! `"yes"`, `"always"` o `"no"`) hasta `WAIT`, un poco menos que los 600 s del `timeout` de la instalación. Sin socket,
+//! `"yes"`, `"always"` o `"no"`) hasta el `[avisos] esperar` de la app más `MARGEN` (`espera`). Sin socket,
 //! con la conexión cerrada por el plugin o sin respuesta a tiempo, sale 0 sin imprimir nada: pasa, y la pregunta queda en
 //! la terminal. Con respuesta imprime la decisión (`decision`). Nunca sale con otro código ni imprime otra cosa: exit 2
 //! no es una decisión en `PermissionRequest`, y una salida rota confundiría a Claude Code.
@@ -24,6 +24,9 @@
 //!   antes que el OSC 7501.
 //! - Una pregunta nueva en el mismo panel reemplaza a la anterior, que pasa: su hook sale sin decidir y esa pregunta
 //!   sigue en la terminal. Contestar una nunca toca la de otro panel.
+//! - Soltada desde el aviso (`permiso:soltar:<id>`: venció `[avisos] esperar` o se escondió con «–»): su conexión se
+//!   cierra, el hook pasa y Claude Code pregunta en la terminal. La tarjeta se queda suelta, sin botones ni fila en el
+//!   panel del agente, para que el aviso la recuerde; se retira como una contestada en la terminal.
 //! - Si el hook se va (Claude Code lo mató), su tarjeta se retira. Si el plugin se va, todas las conexiones se cierran.
 //! - La pregunta de un panel que el plugin no conoce pasa al instante.
 //!
@@ -59,8 +62,10 @@ use crate::transcripcion::cut;
 
 /// Lo más que el hook espera a conectarse y a mandar su pregunta (y el plugin a recibirla): sin Tsuba, pasa ya.
 pub const CONNECT: Duration = Duration::from_millis(1500);
-/// Lo más que el hook espera la respuesta: un poco menos que los 600 s del `timeout` de la instalación (Ruling R6).
-pub const WAIT: Duration = Duration::from_secs(590);
+/// Lo que el hook espera después de `[avisos] esperar`: a esos segundos la app suelta la pregunta y el aviso la
+/// recuerda; si no pudo (se colgó), el hook pasa solo poco después. Con `tsuba_plugin::ESPERAR_RANGO`, nunca llega a
+/// los 600 s del `timeout` de la instalación (Ruling R6).
+pub const MARGEN: Duration = Duration::from_secs(10);
 /// El socket, en la carpeta de estado. Fijo (no por arranque): un Claude Code de antes le pregunta al Tsuba de ahora.
 pub const SOCK: &str = "agentes/pide.sock";
 
@@ -82,6 +87,8 @@ const MAX_LINES: usize = 12;
 pub const GUARD: Duration = Duration::from_millis(400);
 /// Los botones de la tarjeta: `permiso:si:<id>`, `permiso:siempre:<id>` y `permiso:no:<id>`.
 const BUTTON: &str = "permiso:";
+/// El del aviso que la suelta a la terminal: `permiso:soltar:<id>`.
+const SOLTAR: &str = "permiso:soltar:";
 /// Lo que lleva el comando del hook de Raccoon (investigacion-mercado.md B.1).
 const RACCOON: &str = "mask agent-ask";
 /// El `message` de un «No»: Claude lo lee como la razón.
@@ -118,6 +125,28 @@ pub struct Ask {
 /// El valor si es de su tipo; si no, vacío.
 fn o_vacio<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// Lo más que el hook espera la respuesta: el `[avisos] esperar` que usa la app, más `MARGEN`. Es el mayor entre el que
+/// la app le puso al panel (`env`, `tsuba_plugin::ESPERAR_ENV`) y el del texto de `tsuba.toml` (`config`), o el de
+/// fábrica si el archivo no sirve (no está, no es un número o no está en `tsuba_plugin::ESPERAR_RANGO`): un panel que
+/// sobrevivió a un reinicio de la app guarda el de antes, y esperar de más no daña, porque la app suelta con `vence`.
+pub fn espera(env: Option<&str>, config: Option<&str>) -> Duration {
+    let sirve = |s: &f32| tsuba_plugin::ESPERAR_RANGO.contains(s);
+    let del_panel = env.and_then(|v| v.trim().parse::<f32>().ok()).filter(sirve);
+    let del_archivo = || {
+        let t = config?.parse::<toml::Table>().ok()?;
+        match t.get("avisos")?.get("esperar")? {
+            toml::Value::Integer(i) => Some(*i as f32),
+            toml::Value::Float(f) => Some(*f as f32),
+            _ => None,
+        }
+        .filter(sirve)
+    };
+    let esperar = del_archivo()
+        .unwrap_or(tsuba_plugin::ESPERAR)
+        .max(del_panel.unwrap_or(0.0));
+    Duration::from_secs_f32(esperar) + MARGEN
 }
 
 /// La respuesta. En el socket: `"yes"`, `"always"` o `"no"`.
@@ -547,7 +576,7 @@ pub struct Asks {
 #[derive(Debug)]
 struct Card {
     ask: Ask,
-    /// La conexión del hook, mientras no se contesta. Se cierra con la tarjeta.
+    /// La conexión del hook, mientras no se contesta ni se suelta. Se cierra con la tarjeta.
     stream: Option<Conn>,
     raccoon: bool,
     at: SystemTime,
@@ -645,10 +674,25 @@ impl Asks {
     }
 
     /// Un clic en un botón de un aviso flotante. Devuelve el panel cuya tarjeta cambió. La app ya revisó que el aviso se
-    /// viera y que llevara `GUARD` a la vista: aquí no se revisa la capa ni el tiempo.
+    /// viera y que llevara `GUARD` a la vista: aquí no se revisa la capa ni el tiempo. `permiso:soltar:<id>` la suelta
+    /// a la terminal.
     pub fn responder_aviso(&mut self, button: &str) -> Option<PaneRef> {
+        if let Some(id) = button.strip_prefix(SOLTAR) {
+            return self.soltar(id.parse().ok()?);
+        }
         let (answer, id) = boton(button)?;
         self.answer(answer, id)
+    }
+
+    /// Suelta la pregunta `id` que espera: su conexión se cierra y el hook pasa. La tarjeta se queda, suelta, hasta que
+    /// se contesta en la terminal. Devuelve su panel.
+    fn soltar(&mut self, id: u64) -> Option<PaneRef> {
+        let (pane, card) = self
+            .cards
+            .iter_mut()
+            .find(|(_, c)| c.ask.id == id && c.said.is_none())?;
+        card.stream.take()?;
+        Some(pane.clone())
     }
 
     /// Contesta la tarjeta de la pregunta `id` que no se ha contestado. «Siempre» solo cuenta si se ofreció. Devuelve su
@@ -688,12 +732,13 @@ impl Asks {
         }
     }
 
-    /// El hook de la pregunta `id` se fue. Devuelve el panel cuya tarjeta se retiró; una ya contestada se queda.
+    /// El hook de la pregunta `id` se fue. Devuelve el panel cuya tarjeta se retiró; una ya contestada o soltada se
+    /// queda.
     pub fn gone(&mut self, id: u64) -> Option<PaneRef> {
         let pane = self
             .cards
             .iter()
-            .find(|(_, c)| c.ask.id == id && c.said.is_none())
+            .find(|(_, c)| c.ask.id == id && c.stream.is_some())
             .map(|(pane, _)| pane.clone())?;
         self.cards.remove(&pane);
         Some(pane)
@@ -704,6 +749,9 @@ impl Asks {
         let Some(c) = self.cards.get(pane) else {
             return Vec::new();
         };
+        if self.suelta(pane) {
+            return Vec::new();
+        }
         if let Some(said) = c.said {
             let done = if said == Answer::No {
                 "Negado"
@@ -735,6 +783,13 @@ impl Asks {
             done: None,
             detail,
         }]
+    }
+
+    /// Si la tarjeta de `pane` se soltó a la terminal y espera que se conteste ahí.
+    pub fn suelta(&self, pane: &str) -> bool {
+        self.cards
+            .get(pane)
+            .is_some_and(|c| c.said.is_none() && c.stream.is_none())
     }
 
     /// La pregunta de la tarjeta de `pane` que no se ha contestado.
@@ -939,8 +994,8 @@ mod tests {
         let listener = bind(&sock).unwrap();
         listener.set_nonblocking(true).unwrap();
         let t = Instant::now();
-        assert_eq!(ask(BASH.as_bytes(), None, &sock, WAIT), None);
-        assert_eq!(ask(BASH.as_bytes(), Some(""), &sock, WAIT), None);
+        assert_eq!(ask(BASH.as_bytes(), None, &sock, LONG), None);
+        assert_eq!(ask(BASH.as_bytes(), Some(""), &sock, LONG), None);
         assert!(
             t.elapsed() < Duration::from_millis(500),
             "{:?}",
@@ -959,11 +1014,11 @@ mod tests {
         let sock = tmp.join(SOCK);
         let t = Instant::now();
         // Sin socket.
-        assert_eq!(ask(BASH.as_bytes(), Some("p1"), &sock, WAIT), None);
+        assert_eq!(ask(BASH.as_bytes(), Some("p1"), &sock, LONG), None);
         // Un socket viejo: el archivo está y nadie escucha.
         drop(bind(&sock).unwrap());
         assert!(sock.exists());
-        assert_eq!(ask(BASH.as_bytes(), Some("p1"), &sock, WAIT), None);
+        assert_eq!(ask(BASH.as_bytes(), Some("p1"), &sock, LONG), None);
         assert!(t.elapsed() <= CONNECT, "{:?}", t.elapsed());
         // Un stdin que no es una pregunta pasa sin conectarse.
         let listener = rebind(&sock);
@@ -975,7 +1030,7 @@ mod tests {
             r#"{"tool_name":""}"#,
             r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#,
         ] {
-            assert_eq!(ask(bad.as_bytes(), Some("p1"), &sock, WAIT), None, "{bad}");
+            assert_eq!(ask(bad.as_bytes(), Some("p1"), &sock, LONG), None, "{bad}");
         }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -1215,6 +1270,94 @@ mod tests {
         assert_eq!(asks.apply(&other, &blocked), None);
         // Si el plugin se va, el hook pasa.
         drop(asks);
+    }
+
+    #[test]
+    fn letting_go_keeps_the_card_as_a_reminder() {
+        // Un aviso que no se contestó a tiempo, o que se escondió: el hook pasa y Claude Code pregunta en la terminal.
+        let p = plugin("suelta", None);
+        let mut asks = Asks::default();
+        let hook = p.hook("p1", BASH);
+        let ask = p.take(&mut asks, false);
+        let id = ask.id;
+        let t = Instant::now();
+        assert_eq!(
+            asks.responder_aviso(&format!("permiso:soltar:{id}")),
+            Some("p1".into())
+        );
+        assert_eq!(hook.join().unwrap(), None);
+        assert!(t.elapsed() < LONG, "{:?}", t.elapsed());
+        // La tarjeta se queda, suelta: el aviso la recuerda y el pie sigue diciendo que pide permiso, pero en el panel
+        // del agente ya no se contesta.
+        assert!(asks.suelta("p1"));
+        assert_eq!(asks.tarjeta("p1").map(|a| a.id), Some(id));
+        assert!(asks.waiting("p1").is_some());
+        assert_eq!(asks.rows("p1"), Vec::new());
+        // Que su hook se vaya, un «Sí» que ya venía o soltarla otra vez no hacen nada.
+        assert!(matches!(p.rx.recv_timeout(LONG), Ok(Event::Gone(g)) if g == id));
+        assert_eq!(asks.gone(id), None);
+        assert_eq!(asks.responder_aviso(&format!("permiso:si:{id}")), None);
+        assert_eq!(click(&mut asks, &format!("permiso:si:{id}"), "p1"), None);
+        assert_eq!(asks.responder_aviso(&format!("permiso:soltar:{id}")), None);
+        assert!(asks.suelta("p1"));
+        // Se contesta en la terminal: Claude Code la muestra y sigue.
+        let working = run_is(Some(RunState::Working));
+        assert_eq!(asks.apply(&status("p1", RunState::Working), &working), None);
+        let blocked = run_is(Some(RunState::Blocked));
+        assert_eq!(asks.apply(&status("p1", RunState::Blocked), &blocked), None);
+        assert_eq!(
+            asks.apply(&status("p1", RunState::Working), &working),
+            Some("p1".into())
+        );
+        assert!(asks.tarjeta("p1").is_none());
+        assert!(!asks.suelta("p1"));
+        assert!(asks.waiting("p1").is_none());
+        // Una que espera no se suelta con el botón de otra.
+        let _hook = p.hook("p1", BASH);
+        let otra = p.take(&mut asks, false);
+        assert_eq!(
+            asks.responder_aviso(&format!("permiso:soltar:{}", otra.id + 1)),
+            None
+        );
+        assert!(!asks.suelta("p1"));
+    }
+
+    #[test]
+    fn the_hook_waits_what_the_app_says() {
+        // El mayor entre lo que la app le puso al panel y el archivo: un panel de antes de reiniciar la app guarda el de
+        // entonces. Uno que no sirve no cuenta.
+        let noventa = Some("[avisos]\nesperar = 90");
+        assert_eq!(espera(Some("200"), noventa), Duration::from_secs(210));
+        assert_eq!(espera(Some("45"), noventa), Duration::from_secs(100));
+        // Sin archivo, la app usa el de fábrica: tampoco menos que eso.
+        assert_eq!(espera(Some("12.5"), None), Duration::from_secs(70));
+        assert_eq!(espera(Some("75.5"), None), Duration::from_millis(85_500));
+        for malo in ["5", "301", "x", ""] {
+            assert_eq!(
+                espera(Some(malo), noventa),
+                Duration::from_secs(100),
+                "{malo}"
+            );
+        }
+        let espera = |texto: &str| espera(None, Some(texto));
+        assert_eq!(espera("[avisos]\nesperar = 90"), Duration::from_secs(100));
+        assert_eq!(
+            espera("[avisos]\nesperar = 10.5"),
+            Duration::from_millis(20_500)
+        );
+        // Sin él, sin archivo, o con uno que no sirve: 60 s, y el margen.
+        let fabrica = Duration::from_secs(70);
+        assert_eq!(espera("[avisos]\nsonido = false"), fabrica);
+        assert_eq!(super::espera(None, None), fabrica);
+        for malo in [
+            "[avisos]\nesperar = 5",
+            "[avisos]\nesperar = 301",
+            "[avisos]\nesperar = \"mucho\"",
+            "[avisos\nesperar = 90",
+            "avisos = 3",
+        ] {
+            assert_eq!(espera(malo), fabrica, "{malo}");
+        }
     }
 
     #[test]
@@ -1566,7 +1709,7 @@ mod tests {
         let listener = bind(&sock).unwrap();
         listener.set_nonblocking(true).unwrap();
         let stdin = serde_json::to_vec(&bash(&too_many)).unwrap();
-        assert_eq!(ask(&stdin, Some("p1"), &sock, WAIT), None);
+        assert_eq!(ask(&stdin, Some("p1"), &sock, LONG), None);
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock

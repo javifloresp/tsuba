@@ -32,6 +32,15 @@ pub type ButtonId = String;
 /// `layer`.
 pub const AVISOS: &str = "avisos";
 
+/// `[avisos] esperar` de fábrica, en segundos: lo que un permiso o una pregunta esperan en su aviso antes de soltarse a
+/// la terminal (`Aviso::vence`). Lo usa la app, que se lo pasa a cada panel en `ESPERAR_ENV`, y el hook de
+/// `tsuba-agentes` no espera mucho más.
+pub const ESPERAR: f32 = 60.0;
+/// Los `[avisos] esperar` aceptados; fuera de aquí vale `ESPERAR`. Menos de 10 s no da para leer el aviso.
+pub const ESPERAR_RANGO: std::ops::RangeInclusive<f32> = 10.0..=300.0;
+/// La variable con el `[avisos] esperar` que usa la app, en el entorno de cada panel: el hook la prefiere al archivo.
+pub const ESPERAR_ENV: &str = "TSUBA_AVISOS_ESPERAR";
+
 /// El estado de un programa en un panel (OSC 7501). En JSON: `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -296,6 +305,10 @@ pub struct Aviso {
     /// El botón que suelta la pregunta a la terminal («Ir ›», o que la persona pase a verla).
     #[serde(default)]
     pub soltar: Option<ButtonId>,
+    /// El botón que la suelta a la terminal si no se contesta desde el aviso: a los `[avisos] esperar` segundos de
+    /// llegar, o con «–».
+    #[serde(default)]
+    pub vence: Option<ButtonId>,
 }
 
 /// Un botón de un aviso.
@@ -1573,6 +1586,7 @@ mod tests {
                     },
                 ],
                 soltar: Some("aviso:ir".into()),
+                vence: Some("aviso:vence".into()),
             },
             Aviso {
                 id: "4127-5:pregunta:1797001400".into(),
@@ -1591,6 +1605,7 @@ mod tests {
                     relleno: true,
                 }],
                 soltar: Some("aviso:ir-5".into()),
+                vence: Some("aviso:ir-5".into()),
             },
             Aviso {
                 id: "4127-7:termino:1797001500".into(),
@@ -1604,6 +1619,7 @@ mod tests {
                 desde: 1_797_001_500,
                 botones: Vec::new(),
                 soltar: None,
+                vence: None,
             },
         ];
         let seen: BTreeSet<usize> = all
@@ -2395,6 +2411,7 @@ mod tests {
                 desde: 1_797_001_500,
                 botones: Vec::new(),
                 soltar: None,
+                vence: None,
             }]
         );
         // Una lista vacía es «ninguno», y los clics vuelven por la capa `avisos`.

@@ -15,3 +15,6 @@ serde_json.workspace = true
 # `localtime_r` para la hora del evento del pie (como el reloj de la app, status.rs) y `fcntl` para darle al original
 # su stdin por un tubo sin bloquear (lineas.rs). Ya está en el lock por tsuba-term y tsuba.
 libc.workspace = true
+# `[avisos] esperar` del `tsuba.toml` de la app, para que los hooks no esperen más que eso (permisos::espera). Ya está
+# en el lock por tsuba.
+toml = "1"

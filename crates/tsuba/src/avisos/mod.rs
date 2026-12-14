@@ -75,20 +75,11 @@ pub enum Fila {
     Mas { n: usize, clase: Clase },
 }
 
-/// Por qué se suelta una pregunta a la terminal. Cada una se manda una vez por aviso, no en cada vuelta.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Razon {
-    /// Javier ve su panel.
-    Mirando,
-    /// Los avisos no se pueden mostrar.
-    Apagados,
-}
-
 /// La lista del plugin y lo que Javier hizo con ella. Lo de un aviso se olvida cuando deja de venir en la lista.
 #[derive(Debug, Default)]
 pub struct Pila {
     avisos: Vec<Aviso>,
-    /// Los escondidos con «–»: no se ven, pero siguen esperando.
+    /// Los escondidos con «–»: no se ven, pero siguen contando para Kandy.
     escondidos: HashSet<String>,
     /// Los cerrados con «×».
     cerrados: HashSet<String>,
@@ -106,8 +97,9 @@ pub struct Pila {
     sin_botones: HashSet<String>,
     /// Desde cuándo está «+N» donde está: apareció o cambió lo que tiene arriba.
     mas_desde: Option<Instant>,
-    /// Los `soltar` ya mandados, por aviso y razón.
-    soltados: HashSet<(String, Razon)>,
+    /// Los que ya se soltaron a la terminal, con `soltar` o con `vence`: cada uno una vez. Ya no se contestan desde el
+    /// aviso.
+    soltados: HashSet<String>,
     /// «+N» se pulsó: se ven todas.
     desplegada: bool,
     /// Los que ya salieron en las filas, doblados en «+N» también: no vuelven a sonar.
@@ -145,7 +137,7 @@ impl Pila {
         self.movio.retain(|id, _| ids.contains(id.as_str()));
         self.sin_aprueba.retain(|id| ids.contains(id.as_str()));
         self.sin_botones.retain(|id| ids.contains(id.as_str()));
-        self.soltados.retain(|(id, _)| ids.contains(id.as_str()));
+        self.soltados.retain(|id| ids.contains(id.as_str()));
         self.salieron.retain(|id| ids.contains(id.as_str()));
         for aviso in &avisos {
             self.aparecio.entry(aviso.id.clone()).or_insert(now);
@@ -238,7 +230,7 @@ impl Pila {
                 .then(|| 1.0 - self.vivido(aviso, now).as_secs_f32() / VIVE_TERMINO.as_secs_f32());
             salen.push(Fila::Aviso {
                 aviso: Box::new((*aviso).clone()),
-                botones: if cabe.botones {
+                botones: if cabe.botones && !self.soltados.contains(&aviso.id) {
                     sin_los_que_aprueban(aviso, cabe.detalle).cloned().collect()
                 } else {
                     Vec::new()
@@ -271,31 +263,51 @@ impl Pila {
             })
     }
 
-    /// Los `soltar` que hay que mandar: preguntas cuyo panel Javier ve, o todas si los avisos no se pueden mostrar
-    /// (`activos` falso). Cada uno, una vez por razón.
-    pub fn a_soltar(&mut self, mirando: &Mirando, activos: bool) -> Vec<ButtonId> {
+    /// Los botones que sueltan preguntas a la terminal, cada uno una vez por aviso: `soltar` si Javier ve su panel o si
+    /// los avisos no se pueden mostrar (`activos` falso), y `vence` si lleva `esperar` en la lista o se escondió con
+    /// «–». Un permiso solo trae `vence`: mientras tanto, su tarjeta del panel del agente también lo contesta.
+    pub fn a_soltar(
+        &mut self,
+        mirando: &Mirando,
+        activos: bool,
+        esperar: Duration,
+        now: Instant,
+    ) -> Vec<ButtonId> {
         let mut salen = Vec::new();
         for aviso in &self.avisos {
-            let Some(soltar) = &aviso.soltar else {
+            if self.soltados.contains(&aviso.id) {
                 continue;
-            };
-            let razones = [
-                (!activos).then_some(Razon::Apagados),
-                mirando.ve(&aviso.pane).then_some(Razon::Mirando),
-            ];
-            let mut nueva = false;
-            for razon in razones.into_iter().flatten() {
-                nueva |= self.soltados.insert((aviso.id.clone(), razon));
             }
-            if nueva {
-                salen.push(soltar.clone());
+            let ya = !activos || mirando.ve(&aviso.pane);
+            let vencio = self.vivido(aviso, now) >= esperar || self.escondidos.contains(&aviso.id);
+            let boton = [(ya, &aviso.soltar), (vencio, &aviso.vence)]
+                .into_iter()
+                .find_map(|(toca, boton)| boton.as_ref().filter(|_| toca));
+            if let Some(boton) = boton {
+                self.soltados.insert(aviso.id.clone());
+                salen.push(boton.clone());
             }
         }
         salen
     }
 
-    /// `Some(button)` si el clic cuenta: el botón es suyo y se vio, y el aviso está `quieto`.
+    /// Cuándo vence el primero que espera su `vence`, con `esperar`: a esa hora hay que volver a mirar, se vea o no.
+    pub fn vence_primero(&self, esperar: Duration) -> Option<Instant> {
+        let espera = |a: &&Aviso| a.vence.is_some() && !self.soltados.contains(&a.id);
+        let vence = |a: &Aviso| Some(*self.aparecio.get(&a.id)? + esperar);
+        self.avisos.iter().filter(espera).filter_map(vence).min()
+    }
+
+    /// Si el aviso `id` ya se soltó a la terminal: solo lo recuerda, y se cierra con «×».
+    pub fn soltado(&self, id: &str) -> bool {
+        self.soltados.contains(id)
+    }
+
+    /// `Some(button)` si el clic cuenta: el botón es suyo y se vio, el aviso no se ha soltado y está `quieto`.
     pub fn clic(&self, id: &str, button: &str, now: Instant) -> Option<ButtonId> {
+        if self.soltados.contains(id) {
+            return None;
+        }
         let aviso = self.avisos.iter().find(|a| a.id == id)?;
         let se_vio = |b: &BotonAviso| {
             !self.sin_botones.contains(id) && !(b.aprueba && self.sin_aprueba.contains(id))
@@ -335,7 +347,7 @@ impl Pila {
         }
     }
 
-    /// «–»: deja de verse, pero sigue esperando (y contando para Kandy).
+    /// «–»: deja de verse, y la que espera se suelta a la terminal (`a_soltar`); sigue contando para Kandy.
     pub fn esconder(&mut self, id: &str) {
         self.escondidos.insert(id.to_owned());
     }
@@ -376,6 +388,8 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+    /// `[avisos] esperar` de fábrica.
+    const ESPERA: Duration = Duration::from_secs(60);
 
     fn boton(texto: &str, id: &str, aprueba: bool) -> BotonAviso {
         BotonAviso {
@@ -393,7 +407,7 @@ mod tests {
             Clase::Pregunta => "pregunta",
             Clase::Termino => "termino",
         };
-        let (botones, soltar) = match clase {
+        let (botones, soltar, vence) = match clase {
             Clase::Permiso => (
                 vec![
                     boton("Sí", &format!("permiso:si:{desde}"), true),
@@ -401,6 +415,7 @@ mod tests {
                     boton("No", &format!("permiso:no:{desde}"), false),
                 ],
                 None,
+                Some(format!("permiso:soltar:{desde}")),
             ),
             Clase::Pregunta => (
                 vec![
@@ -408,8 +423,9 @@ mod tests {
                     boton("Postgres", &format!("pregunta:1:{desde}"), false),
                 ],
                 Some(format!("pregunta:soltar:{desde}")),
+                Some(format!("pregunta:soltar:{desde}")),
             ),
-            Clase::Termino => (Vec::new(), None),
+            Clase::Termino => (Vec::new(), None, None),
         };
         Aviso {
             id: format!("{pane}:{nombre}:{desde}"),
@@ -423,6 +439,7 @@ mod tests {
             desde,
             botones,
             soltar,
+            vence,
         }
     }
 
@@ -677,14 +694,150 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_question_is_not_let_go_while_avisos_are_shown() {
+    fn hiding_lets_it_go_at_once() {
         let t0 = Instant::now();
         let mut pila = Pila::default();
-        pila.poner(vec![aviso("4127-5", Clase::Pregunta, 200)], t0);
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 100),
+                aviso("4127-5", Clase::Pregunta, 200),
+            ],
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        pila.esconder("4127-3:permiso:100");
         pila.esconder("4127-5:pregunta:200");
-        // Escondida con «–» sigue esperando en el aviso, no en la terminal.
-        assert!(pila.a_soltar(&nadie(), true).is_empty());
-        assert_eq!(pila.esperan(), (1, Some(Clase::Pregunta)));
+        // Escondida con «–» ya no espera en el aviso: vuelve a la terminal, y sigue contando para Kandy.
+        assert_eq!(
+            pila.a_soltar(&nadie(), true, ESPERA, t0),
+            ["permiso:soltar:100", "pregunta:soltar:200"]
+        );
+        assert!(pila.a_soltar(&nadie(), true, ESPERA, t0).is_empty());
+        assert_eq!(pila.esperan(), (2, Some(Clase::Permiso)));
+    }
+
+    #[test]
+    fn what_is_not_answered_lets_go_after_the_wait() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 100),
+                aviso("4127-5", Clase::Pregunta, 200),
+                aviso("4127-7", Clase::Termino, 300),
+            ],
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        // Cuenta desde que llegó: uno que llega después, vence después.
+        let t1 = t0 + Duration::from_secs(20);
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 100),
+                aviso("4127-5", Clase::Pregunta, 200),
+                aviso("4127-6", Clase::Pregunta, 400),
+            ],
+            t1,
+        );
+        assert!(
+            pila.a_soltar(&nadie(), true, ESPERA, t0 + ESPERA - MS)
+                .is_empty()
+        );
+        assert_eq!(
+            pila.a_soltar(&nadie(), true, ESPERA, t0 + ESPERA),
+            ["permiso:soltar:100", "pregunta:soltar:200"]
+        );
+        assert!(
+            pila.a_soltar(&nadie(), true, ESPERA, t1 + ESPERA - MS)
+                .is_empty()
+        );
+        assert_eq!(
+            pila.a_soltar(&nadie(), true, ESPERA, t1 + ESPERA),
+            ["pregunta:soltar:400"]
+        );
+        // Cada uno, una vez.
+        assert!(
+            pila.a_soltar(&nadie(), true, ESPERA, t1 + 2 * ESPERA)
+                .is_empty()
+        );
+        // Otra espera, de `[avisos] esperar`.
+        let mut corta = Pila::default();
+        corta.poner(vec![aviso("4127-5", Clase::Pregunta, 200)], t0);
+        let diez = Duration::from_secs(10);
+        assert!(
+            corta
+                .a_soltar(&nadie(), true, diez, t0 + diez - MS)
+                .is_empty()
+        );
+        assert_eq!(
+            corta.a_soltar(&nadie(), true, diez, t0 + diez),
+            ["pregunta:soltar:200"]
+        );
+    }
+
+    #[test]
+    fn a_permission_waits_in_its_card_while_you_look_or_without_avisos() {
+        // Un permiso también se contesta en la tarjeta del panel del agente: no se suelta porque Javier vea su panel o
+        // porque los avisos no se puedan mostrar, solo al vencer o con «–».
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 100)], t0);
+        assert!(
+            pila.a_soltar(&mirando("4127-3"), false, ESPERA, t0)
+                .is_empty()
+        );
+        assert_eq!(
+            pila.a_soltar(&mirando("4127-3"), false, ESPERA, t0 + ESPERA),
+            ["permiso:soltar:100"]
+        );
+    }
+
+    #[test]
+    fn a_let_go_aviso_stays_without_options_and_only_go() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let pregunta = aviso("4127-5", Clase::Pregunta, 200);
+        let permiso = aviso("4127-3", Clase::Permiso, 100);
+        pila.poner(vec![permiso.clone(), pregunta.clone()], t0);
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(pila.recien_vistos().len(), 2);
+        let t1 = t0 + ESPERA;
+        assert_eq!(pila.a_soltar(&nadie(), true, ESPERA, t1).len(), 2);
+        // Se queda, sin opciones: solo «Ir ›», que la vista pone en todo lo que espera.
+        let filas = pila.filas(&nadie(), siempre, t1);
+        assert_eq!(ids(&filas), [permiso.id.as_str(), pregunta.id.as_str()]);
+        for fila in &filas {
+            let Fila::Aviso { botones, .. } = fila else {
+                panic!("{fila:?}");
+            };
+            assert_eq!(botones, &Vec::new());
+        }
+        // Un clic que ya venía no contesta, ni vuelve a soltar.
+        for (id, boton) in [
+            (&permiso.id, "permiso:si:100"),
+            (&permiso.id, "permiso:soltar:100"),
+            (&pregunta.id, "pregunta:0:200"),
+            (&pregunta.id, "pregunta:soltar:200"),
+        ] {
+            assert_eq!(pila.clic(id, boton, t1 + GUARDA), None, "{boton}");
+        }
+        // El plugin lo manda ya sin botones: sigue siendo el mismo aviso, no vuelve a sonar y sigue esperando.
+        let suelto = |a: &Aviso| Aviso {
+            botones: Vec::new(),
+            soltar: None,
+            vence: None,
+            ..a.clone()
+        };
+        pila.poner(vec![suelto(&permiso), suelto(&pregunta)], t1);
+        let filas = pila.filas(&nadie(), siempre, t1);
+        assert_eq!(ids(&filas), [permiso.id.as_str(), pregunta.id.as_str()]);
+        assert!(pila.recien_vistos().is_empty());
+        assert_eq!(pila.esperan(), (2, Some(Clase::Permiso)));
+        // Hasta que se contesta en la terminal y el plugin ya no lo manda; o se cierra con «×».
+        pila.poner(vec![suelto(&pregunta)], t1);
+        pila.cerrar(&pregunta.id);
+        assert!(pila.filas(&nadie(), siempre, t1).is_empty());
+        assert_eq!(pila.esperan(), (0, None));
     }
 
     #[test]
@@ -770,10 +923,10 @@ mod tests {
             t0,
         );
         assert_eq!(
-            pila.a_soltar(&nadie(), false),
+            pila.a_soltar(&nadie(), false, ESPERA, t0),
             ["pregunta:soltar:200", "pregunta:soltar:300"]
         );
-        assert!(pila.a_soltar(&nadie(), false).is_empty());
+        assert!(pila.a_soltar(&nadie(), false, ESPERA, t0).is_empty());
     }
 
     #[test]
@@ -787,12 +940,15 @@ mod tests {
             ],
             t0,
         );
-        assert!(pila.a_soltar(&nadie(), true).is_empty());
+        assert!(pila.a_soltar(&nadie(), true, ESPERA, t0).is_empty());
         assert_eq!(
-            pila.a_soltar(&mirando("4127-5"), true),
+            pila.a_soltar(&mirando("4127-5"), true, ESPERA, t0),
             ["pregunta:soltar:200"]
         );
-        assert!(pila.a_soltar(&mirando("4127-5"), true).is_empty());
+        assert!(
+            pila.a_soltar(&mirando("4127-5"), true, ESPERA, t0)
+                .is_empty()
+        );
     }
 
     #[test]

@@ -65,6 +65,8 @@ cada panel:
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
+- **`TSUBA_AVISOS_ESPERAR`** también la lleva cada panel: el `[avisos] esperar` que usa la app, en segundos. Los hooks
+  `pide` y `pregunta` esperan eso y 10 s más; sin ella, leen el de `tsuba.toml`.
 
 ## Qué plugins arrancan
 
@@ -647,15 +649,23 @@ mandara `avisos`, la suya reemplazaría a la de `agentes` entera, y los clics ir
 - `soltar`: el id que suelta la pregunta a la terminal, o `null`. La app lo manda como `clicked` con `layer: "avisos"`
   cuando se pulsa «Ir ›», cuando la persona se pone a ver ese panel (la ventana y el panel con el foco) y cuando no puede
   mostrar los avisos (apagados en `tsuba.toml`, en Linux o sin la ventana flotante). El plugin entonces deja que la
-  pregunta vuelva a la terminal.
+  pregunta vuelva a la terminal;
+- `vence`: el id que la suelta a la terminal si no se contesta desde el aviso, o `null`. La app lo manda igual cuando
+  el aviso lleva `[avisos] esperar` segundos en su lista (60 de fábrica, de 10 a 300 en `tsuba.toml`), lo vea o no, y
+  cuando se esconde con «–». Cada aviso se suelta una vez, por `soltar` o por `vence`, y desde ahí la app ya no muestra
+  sus botones y lo cierra con «×». Un aviso soltado puede seguir en la lista, sin botones, `soltar` ni `vence`, como
+  recordatorio hasta que se contesta en la terminal: `tsuba-agentes` lo retira con su hook `contestada` (un
+  `PostToolUse`), o cuando Claude Code sale de `blocked` o termina el turno.
 
 El clic en un botón llega como `clicked` con `layer: "avisos"` y solo el `id` del botón: ese `id`, solo, le dice al plugin
-de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`): `permiso:si:<n>`, `permiso:siempre:<n>` y
-`permiso:no:<n>` en un permiso; `pregunta:<i>:<n>` (la opción `i`), `pregunta:aprobar:<n>`, `pregunta:seguir:<n>` y, de
-`soltar`, `pregunta:soltar:<n>` en una pregunta. Se pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `aprueba` y `relleno`.
+de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`): `permiso:si:<n>`,
+`permiso:siempre:<n>`, `permiso:no:<n>` y, de `vence`, `permiso:soltar:<n>` en un permiso (sin `soltar`: mientras
+espera, su tarjeta del panel del agente también lo contesta); `pregunta:<i>:<n>` (la opción `i`),
+`pregunta:aprobar:<n>`, `pregunta:seguir:<n>` y, de `soltar` y `vence`, `pregunta:soltar:<n>` en una pregunta. Se
+pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `vence`, `aprueba` y `relleno`.
 
 ```json
-{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380:7","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null},{"id":"4127-5:pregunta:1797001400:8","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
+{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380:7","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null,"vence":"permiso:soltar:7"},{"id":"4127-5:pregunta:1797001400:8","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8","vence":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null,"vence":null}]}
 {"t":"avisos","avisos":[]}
 ```
 
