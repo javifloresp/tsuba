@@ -544,6 +544,7 @@ fn run(
                 estado.clone_from(&state_dir);
                 let lang = idioma::del_hello(&lang);
                 panes.lang = lang;
+                usage.set_lang(lang);
                 if let Some(tx) = captures_tx.take() {
                     let watcher = Watcher::new(state_dir.join(lineas::DIR), started);
                     let (again, retries) = mpsc::channel();

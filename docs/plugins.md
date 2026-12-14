@@ -348,6 +348,7 @@ La capa (`sheet`) tiene:
     `null`). `rest` junta los que no caben: `text` («+2 más»), `names` («notas, cartas»), `value` y `pct`, o `null`.
   - Como en `card`, todo se puede omitir y va vacío: un registro incompleto no tira la capa. Una hoja sin `ledger` se
     lee como sin registro.
+  - `height`, `parts` y `ratio` tienen que ser finitos: un `null` descarta la capa entera.
 
 Una capa con `card` es la del agente, partida: la ficha a la izquierda y, a la derecha, los filtros, la línea de tiempo
 y los renglones.
