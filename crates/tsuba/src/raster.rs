@@ -1,11 +1,16 @@
 //! Rasterizar un glifo a un bitmap del tamaño de su caja, listo para el atlas.
 
-use std::sync::PoisonError;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
-use cosmic_text::{Attrs, Buffer, FamilyOwned, Shaping, Style, SwashContent, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Family, FamilyOwned, Shaping, Style, SwashContent, Weight, fontdb,
+};
+use ttf_parser::Tag;
+use unicode_width::UnicodeWidthChar;
 
 use crate::atlas::GlyphKey;
-use crate::font::{FONTS, Fonts};
+use crate::font::{FONTS, Fonts, nombre};
 use crate::metrics::Metrics;
 
 /// Un glifo rasterizado: `w × h` píxeles RGBA8 sin premultiplicar, fila por fila.
@@ -18,8 +23,9 @@ pub struct Bitmap {
 
 /// El cluster de `key` en una caja de `span·cell_w × cell_h`, con su origen sobre la línea base de `m`; lo que se
 /// sale de la caja se recorta. El tamaño de la fuente sale de la llave, para que la llave decida todo el dibujo.
-/// Si la familia no tiene el glifo, cosmic-text busca otra fuente que sí. `None` si no queda tinta (un espacio). Los
-/// bloques no salen de la fuente (`bloque`).
+/// Si la familia no tiene el glifo, cosmic-text busca otra fuente que sí; si la que encuentra lo trae en color y el
+/// carácter es de texto (`de_texto`), se dibuja con una sin color que lo tenga (`monocroma`), si deja tinta. `None` si
+/// no queda tinta (un espacio). Los bloques no salen de la fuente (`bloque`).
 pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bitmap> {
     let w = m.cell_w * u32::from(key.span.max(1));
     let h = m.cell_h;
@@ -41,10 +47,112 @@ pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bi
     }
 
     // Un pánico en otro hilo no deja inservibles las fuentes: el FontSystem no queda a medias por eso.
-    let mut guard = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Fonts { system, swash } = &mut *guard;
+    let mut fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut rgba, mut colored) = dibujar(&mut fonts, &key.text, &attrs, px, w, m);
+    // Si la familia no trae un carácter de texto como «⏺», cosmic-text lo puede tomar de la fuente de emoji, que lo
+    // trae en color (Javier, 14-dic, en los pasos de Claude Code con MesloLGS Nerd Font Mono).
+    if colored && de_texto(&key.text) {
+        let mut guardadas = MONOCROMAS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(name) = monocroma(fonts.system.db(), &mut guardadas, &key.text) {
+            let attrs = attrs.clone().family(Family::Name(&name));
+            let (mono, sigue_color) = dibujar(&mut fonts, &key.text, &attrs, px, w, m);
+            // Si la monocroma no deja tinta, mejor el de color que la celda en blanco.
+            if con_tinta(&mono) {
+                (rgba, colored) = (mono, sigue_color);
+            }
+        }
+    }
+    drop(fonts);
+
+    con_tinta(&rgba).then_some(Bitmap {
+        w,
+        h,
+        rgba,
+        colored,
+    })
+}
+
+/// Si alguno de los píxeles RGBA de `rgba` tiene tinta.
+fn con_tinta(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).any(|t| t[3] > 0)
+}
+
+/// Si `text` se dibuja como texto: su primer carácter no es de presentación emoji, y no trae un VS16 (U+FE0F) ni un
+/// tono de piel (U+1F3FB a U+1F3FF), que piden el emoji. Unicode les da ancho 2 a todos los de presentación emoji
+/// (UAX #11), menos a las letras de las banderas, que miden una celda cada una. Al revés no siempre: 〰 〽 ㊗ ㊙ 🈂 🈷
+/// son de texto y miden 2, así que si caen en la fuente de emoji siguen en color.
+fn de_texto(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|c| c.width() == Some(1) && !('\u{1F1E6}'..='\u{1F1FF}').contains(&c))
+        && !text
+            .chars()
+            .any(|c| c == '\u{FE0F}' || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c))
+}
+
+/// Lo que ya encontró `monocroma` para cada cluster, también si no encontró nada: recorrer las caras tarda decenas de
+/// ms, y cada tamaño, negrita o cursiva vuelve a dibujar el mismo cluster.
+static MONOCROMAS: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Mutex::default);
+
+/// Las de terminal van antes que el resto, que va en el orden de la base: así «●» sale de Menlo y no de una con
+/// serifas.
+const PRIMERO: [&str; 2] = ["Menlo", "Arial Unicode MS"];
+
+/// La familia de la primera fuente sin color que trae todos los caracteres de `text`, primero las de `PRIMERO`; lo
+/// guarda en `guardadas` y, si ya estaba ahí, no la busca. «.LastResort» los trae todos, como cajitas.
+fn monocroma(
+    db: &fontdb::Database,
+    guardadas: &mut HashMap<String, Option<String>>,
+    text: &str,
+) -> Option<String> {
+    if let Some(name) = guardadas.get(text) {
+        return name.clone();
+    }
+    let de = |face: &fontdb::FaceInfo, name: &str| nombre(face).as_deref() == Some(name);
+    let preferidas = PRIMERO
+        .iter()
+        .flat_map(|&name| db.faces().filter(move |face| de(face, name)));
+    let name = preferidas
+        .chain(db.faces())
+        .filter(|face| !de(face, ".LastResort"))
+        .find(|face| {
+            db.with_face_data(face.id, |data, index| sin_color(data, index, text)) == Some(true)
+        })
+        .and_then(nombre);
+    guardadas.insert(text.to_owned(), name.clone());
+    name
+}
+
+/// Si la cara no tiene imágenes de color (`sbix`, `CBDT`, `COLR`) y trae los caracteres de `text`, menos el VS15
+/// (U+FE0E), que solo pide la presentación de texto.
+fn sin_color(data: &[u8], index: u32, text: &str) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    let color = [b"sbix", b"CBDT", b"COLR"]
+        .into_iter()
+        .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some());
+    !color
+        && text
+            .chars()
+            .filter(|&c| c != '\u{FE0E}')
+            .all(|c| face.glyph_index(c).is_some())
+}
+
+/// `text` en `attrs` a `px`, en una caja de `w × cell_h` con el origen sobre la línea base de `m`: los píxeles RGBA y si
+/// alguno salió en color.
+fn dibujar(
+    fonts: &mut Fonts,
+    text: &str,
+    attrs: &Attrs,
+    px: f32,
+    w: u32,
+    m: &Metrics,
+) -> (Vec<u8>, bool) {
+    let Fonts { system, swash } = fonts;
+    let h = m.cell_h;
     let mut buffer = Buffer::new(system, cosmic_text::Metrics::new(px, h as f32));
-    buffer.set_text(system, &key.text, &attrs, Shaping::Advanced, None);
+    buffer.set_text(system, text, attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(system, false);
     let glyphs: Vec<_> = buffer
         .layout_runs()
@@ -92,14 +200,7 @@ pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bi
             }
         }
     }
-    drop(guard);
-
-    rgba.chunks_exact(4).any(|t| t[3] > 0).then_some(Bitmap {
-        w,
-        h,
-        rgba,
-        colored,
-    })
+    (rgba, colored)
 }
 
 /// Los bloques (U+2580 a U+259F), dibujados a la medida de la celda: el glifo de una fuente mide lo que su diseño dice,
@@ -156,6 +257,8 @@ fn bloque(text: &str, w: u32, h: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn metrics() -> Metrics {
@@ -301,5 +404,92 @@ mod tests {
                 "aviso: el sistema no tiene fuente de emoji; emoji_is_colored no comprobó nada"
             ),
         }
+    }
+
+    /// Si el sistema dibuja los emoji en color; en un Linux sin fuente de emoji, no.
+    fn hay_emoji() -> bool {
+        let m = metrics();
+        let emoji = rasterize(&key("😀", 2, &m), &m, &FamilyOwned::Monospace);
+        let hay = emoji.is_some_and(|b| b.colored);
+        if !hay {
+            eprintln!(
+                "aviso: el sistema no tiene fuente de emoji en color; la prueba no comprobó nada"
+            );
+        }
+        hay
+    }
+
+    #[test]
+    fn text_presentation_is_not_colored() {
+        if !hay_emoji() {
+            return;
+        }
+        // Space Mono no trae «⏺» (U+23FA), con el que Claude Code marca cada paso. Es de presentación de texto: sin
+        // VS16 sale de una fuente sin color y se tiñe como el resto; con VS16 sale en color.
+        let family = FamilyOwned::Name(crate::look::UI_FONT_NAME.into());
+        let m = Metrics::new(&family, 13.5, 2.0);
+        let texto = rasterize(&key("⏺", 1, &m), &m, &family).expect("«⏺» tiene tinta");
+        assert!(!texto.colored, "«⏺» sale como texto");
+        let emoji = rasterize(&key("⏺\u{FE0F}", 2, &m), &m, &family).expect("«⏺️» tiene tinta");
+        assert!(emoji.colored, "«⏺️» sale en color");
+        // Las letras de una bandera son de presentación emoji, aunque una sola mida una celda.
+        let bandera = rasterize(&key("🇲🇽", 2, &m), &m, &family).expect("la bandera tiene tinta");
+        assert!(bandera.colored, "la bandera sale en color");
+    }
+
+    #[test]
+    fn text_without_a_monochrome_font_stays_colored() {
+        if !hay_emoji() {
+            return;
+        }
+        // «🖥» (U+1F5A5) es de presentación de texto, pero solo la fuente de emoji lo trae: mejor en color que nada.
+        let family = FamilyOwned::Name(crate::look::UI_FONT_NAME.into());
+        let m = Metrics::new(&family, 13.5, 2.0);
+        let b = rasterize(&key("🖥", 1, &m), &m, &family).expect("«🖥» tiene tinta");
+        assert!(b.colored, "«🖥» sale en color");
+    }
+
+    #[test]
+    fn skin_tones_are_emoji() {
+        assert!(de_texto("⏺") && de_texto("⏺\u{FE0E}"));
+        assert!(!de_texto("⏺\u{FE0F}") && !de_texto("🇲🇽") && !de_texto("😀"));
+        // «☝» es de texto, pero con un tono de piel (U+1F3FB a U+1F3FF) es la mano en color.
+        for tono in '\u{1F3FB}'..='\u{1F3FF}' {
+            assert!(
+                !de_texto(&format!("☝{tono}")),
+                "☝ con U+{:X}",
+                u32::from(tono)
+            );
+        }
+    }
+
+    #[test]
+    fn the_monochrome_search_runs_once_per_cluster() {
+        let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = fonts.system.db();
+        let mut guardadas = HashMap::new();
+        // Se guarda también lo que no encontró.
+        let primera = monocroma(db, &mut guardadas, "🖥");
+        assert_eq!(guardadas.get("🖥"), Some(&primera));
+        // Con lo guardado ya no busca: devuelve lo que haya, aunque no sea una fuente.
+        guardadas.insert("🖥".into(), Some("No Existe".into()));
+        assert_eq!(
+            monocroma(db, &mut guardadas, "🖥").as_deref(),
+            Some("No Existe")
+        );
+    }
+
+    #[test]
+    fn terminal_fonts_go_first() {
+        let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = fonts.system.db();
+        let tiene = |name: &str| db.faces().any(|face| nombre(face).as_deref() == Some(name));
+        if !tiene("Menlo") {
+            eprintln!("aviso: el sistema no tiene Menlo; terminal_fonts_go_first no comprobó nada");
+            return;
+        }
+        // Otras fuentes de la base también traen «●», pero Menlo va primero.
+        let mut guardadas = HashMap::new();
+        assert_eq!(monocroma(db, &mut guardadas, "●").as_deref(), Some("Menlo"));
     }
 }
