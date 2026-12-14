@@ -69,8 +69,8 @@ const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta 
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
-  instalar: envuelve la línea de estado y agrega el hook de permisos en settings.json; muestra el cambio y pregunta
-  desinstalar: devuelve la línea de estado y quita el hook; muestra el cambio y pregunta";
+  instalar: envuelve la línea de estado y agrega los hooks de permisos y preguntas; muestra el cambio y pregunta
+  desinstalar: devuelve la línea de estado y quita los dos hooks; muestra el cambio y pregunta";
 
 fn main() {
     let mut args = env::args_os().skip(1);

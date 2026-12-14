@@ -219,6 +219,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("al-instante", "pasa al instante", "passes right through"),
     ("permisos", "Permisos", "Permissions"),
     ("en-terminal", "en la terminal", "in the terminal"),
+    ("preguntas", "Preguntas", "Questions"),
+    ("en-tsuba", "en Tsuba", "in Tsuba"),
     (
         "cambio-respalda",
         "// {f} · se respalda antes",
