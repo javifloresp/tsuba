@@ -40,7 +40,7 @@ thread_local! {
 }
 
 /// Los que tocó este hilo.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub fn tocados() -> Vec<Clase> {
     TOCADOS.with_borrow(Clone::clone)
 }

@@ -293,7 +293,7 @@ pub struct Aviso {
     pub desde: u64,
     #[serde(default)]
     pub botones: Vec<BotonAviso>,
-    /// El botón que suelta la pregunta a la terminal («Ir ›», o que Javier pase a verla).
+    /// El botón que suelta la pregunta a la terminal («Ir ›», o que la persona pase a verla).
     #[serde(default)]
     pub soltar: Option<ButtonId>,
 }

@@ -20,6 +20,9 @@
 //! - El panel se cierra, su comando termina o la shell vuelve al primer plano: la pregunta se suelta.
 //!
 //! Nada de esto se registra.
+//!
+//! Cualquier proceso del mismo usuario puede conectarse a `pregunta.sock` y mandar una pregunta. Lo más que logra es
+//! reemplazar la que espera en ese panel (la de verdad vuelve a la terminal): no aprueba nada.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};

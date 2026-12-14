@@ -109,7 +109,9 @@ pub mod mac {
         *PEDIDOS.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
     }
 
-    /// Lo pasa a la app. Si todavía no escucha, se pierde: Kandy vuelve a preguntar.
+    /// Lo pasa a la app. Si todavía no escucha, se pierde, como lo que llega antes de `escuchar`: un `.estado.pide` no
+    /// hace falta, porque Tsuba dice su estado en su primera vuelta y un Kandy que escucha lo oye; un `.ir` tan temprano
+    /// no se cumple.
     fn pedir(pide: Pide) {
         if let Some(tx) = PEDIDOS
             .lock()

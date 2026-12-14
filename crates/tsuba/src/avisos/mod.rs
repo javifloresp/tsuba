@@ -318,6 +318,17 @@ impl Pila {
             .is_some_and(|desde| now.saturating_duration_since(desde) >= GUARDA)
     }
 
+    /// La ventana se puso al frente en `now`: lo que se calculó antes no se veía, así que el candado de cada fila y el
+    /// de «+N» cuentan desde aquí.
+    pub fn a_la_vista(&mut self, now: Instant) {
+        for id in &self.orden {
+            self.movio.insert(id.clone(), now);
+        }
+        if self.mas_desde.is_some() {
+            self.mas_desde = Some(now);
+        }
+    }
+
     /// «–»: deja de verse, pero sigue esperando (y contando para Kandy).
     pub fn esconder(&mut self, id: &str) {
         self.escondidos.insert(id.to_owned());
@@ -549,6 +560,32 @@ mod tests {
         let filas = pila.filas(&nadie(), siempre, t0);
         assert_eq!(filas.len(), 5);
         assert!(filas.iter().all(|fila| matches!(fila, Fila::Aviso { .. })));
+    }
+
+    #[test]
+    fn the_guard_starts_again_when_the_window_shows() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let avisos: Vec<Aviso> = (1..=4)
+            .map(|i| aviso(&format!("4127-{i}"), Clase::Permiso, i * 100))
+            .collect();
+        pila.poner(avisos.clone(), t0);
+        pila.filas(&nadie(), siempre, t0);
+        // La ventana se ve 300 ms después de las filas.
+        let vista = t0 + 300 * MS;
+        pila.a_la_vista(vista);
+        for aviso in &avisos[..TOPE] {
+            assert!(!pila.quieto(&aviso.id, vista + 399 * MS), "{}", aviso.id);
+            assert!(pila.quieto(&aviso.id, vista + GUARDA), "{}", aviso.id);
+        }
+        assert!(!pila.mas_quieto(vista + 399 * MS));
+        assert!(pila.mas_quieto(vista + GUARDA));
+        // Sin «+N» no hay candado de «+N» que reiniciar.
+        let mut corta = Pila::default();
+        corta.poner(avisos[..1].to_vec(), t0);
+        corta.filas(&nadie(), siempre, t0);
+        corta.a_la_vista(vista);
+        assert!(!corta.mas_quieto(vista + GUARDA));
     }
 
     #[test]

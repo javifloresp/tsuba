@@ -615,7 +615,8 @@ Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `
 
 **`avisos`.** La lista entera de avisos flotantes del plugin: un agente que pide permiso, que pregunta o que terminó.
 Otra `avisos` reemplaza a la anterior entera: un aviso que ya no viene se va, y una lista vacía los quita todos. La app
-decide cuáles se ven y cuándo. Cada aviso lleva:
+decide cuáles se ven y cuándo. La app guarda una sola lista, y hoy solo la manda el plugin `agentes`: si otro plugin
+mandara `avisos`, la suya reemplazaría a la de `agentes` entera, y los clics irían a él. Cada aviso lleva:
 - `id`: el mismo mientras sea el mismo aviso, `"<pane>:<clase>:<desde>"`; el de un permiso o una pregunta que espera
   una respuesta le suma el número de su pregunta, `"<pane>:<clase>:<desde>:<n>"`, y así otra pregunta en el mismo
   segundo es otro aviso;

@@ -109,6 +109,8 @@ pub enum Message {
     /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
     /// (`avisos/ventana.rs`).
     AvisosLista(window::Id, Option<Rect>),
+    /// La ventana de la pila `id` ya se puso al frente: el candado de los clics cuenta desde aquí (`avisos/ventana.rs`).
+    AvisosVista(window::Id),
     /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
     EnAviso(crate::avisos::vista::Toque),
     /// Lo que pide Kandy, la app de la barra de menús (`avisos/kandy.rs`).
@@ -1123,6 +1125,7 @@ impl App {
                 return self.ajustes_cerrada(id);
             }
             Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
+            Message::AvisosVista(id) => self.avisos_vista(id),
             Message::EnAviso(toque) => return self.en_aviso(toque),
             Message::Kandy(pide) => return self.en_kandy(pide),
             Message::AbrirAjustes => return self.abrir_ajustes(),

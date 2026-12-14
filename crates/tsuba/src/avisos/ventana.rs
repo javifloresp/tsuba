@@ -70,8 +70,9 @@ fn preparar(id: window::Id) -> Task<Option<Rect>> {
     }
 }
 
-/// La pone al frente, sin activar la app.
-fn mostrar<T: Send + 'static>(id: window::Id) -> Task<T> {
+/// La pone al frente, sin activar la app, y luego avisa con `Message::AvisosVista`: el candado de los clics cuenta desde
+/// ahí, no desde que se calcularon las filas.
+fn mostrar(id: window::Id) -> Task<Message> {
     #[cfg(target_os = "macos")]
     {
         window::run(id, |w| {
@@ -79,12 +80,11 @@ fn mostrar<T: Send + 'static>(id: window::Id) -> Task<T> {
                 super::nativa::mostrar(&w);
             }
         })
-        .discard()
+        .map(move |()| Message::AvisosVista(id))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = id;
-        Task::none()
+        Task::done(Message::AvisosVista(id))
     }
 }
 
@@ -183,12 +183,22 @@ impl App {
         }
         // La vuelta que sigue a este mensaje la cierra.
         let Some(pantalla) = pantalla else {
+            eprintln!(
+                "tsuba: la ventana de los avisos no pudo flotar; en esta corrida no hay avisos y las preguntas vuelven a la terminal"
+            );
             self.avisos_rota = true;
             return Task::none();
         };
         let alto = alto_de_la_pila(&self.avisos_filas, self.celda_de_avisos());
         self.avisos_lugar = Some((pantalla, alto));
         acomodar(id, pantalla, alto).chain(mostrar(id))
+    }
+
+    /// La ventana `id` ya se ve: lo que tiene cuenta su candado desde ahora (`Pila::a_la_vista`).
+    pub(crate) fn avisos_vista(&mut self, id: window::Id) {
+        if self.avisos_ventana == Some(id) {
+            self.avisos.a_la_vista(self.now);
+        }
     }
 
     /// Un evento de la ventana de la pila (`Message::Ventana`). Nunca tiene el foco, y cerrarla no cierra la app: la
@@ -209,6 +219,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use iced_runtime::Action as Hace;
+    #[cfg(target_os = "macos")]
     use iced_runtime::window::Action as Accion;
     use tsuba_plugin::{AVISOS, Aviso, BotonAviso, Clase, FromPlugin, ToPlugin};
 
@@ -311,6 +322,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_first_row_opens_the_window_and_an_empty_stack_closes_it() {
         let mut app = with_tabs(&["a"], 0);
@@ -349,6 +361,7 @@ mod tests {
         assert_eq!(app.avisos_ventana, None);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn closing_the_floating_window_does_not_close_the_app() {
         let mut app = with_tabs(&["a"], 0);
@@ -364,6 +377,7 @@ mod tests {
         assert_ne!(otra, id);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_window_that_cannot_float_gives_questions_back_to_the_terminal() {
         let mut app = with_tabs(&["a"], 0);
@@ -405,6 +419,36 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_guard_counts_from_when_the_window_shows() {
+        use std::time::{Duration, Instant};
+
+        use crate::avisos::vista::Toque;
+
+        let ms = Duration::from_millis;
+        let mut app = with_tabs(&["a"], 0);
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let permiso = aviso(&app, Clase::Permiso, 0, None);
+        let (aviso, boton) = (permiso.id.clone(), permiso.botones[0].id.clone());
+        let _ = poner(&mut app, vec![permiso]);
+        // Las filas ya están; la ventana tarda en abrirse, acomodarse y ponerse al frente.
+        let t0 = Instant::now();
+        let ventana = app.avisos_ventana.expect("se abrió");
+        app.now = t0 + ms(300);
+        app.avisos_vista(ventana);
+        let tocar = |app: &mut App, at| {
+            app.now = at;
+            let _ = app.en_aviso(Toque::Boton(aviso.clone(), boton.clone()));
+        };
+        // A 150 ms de verse no cuenta, aunque las filas lleven 450.
+        tocar(&mut app, t0 + ms(450));
+        assert!(soltadas(&app).is_empty());
+        tocar(&mut app, t0 + ms(700));
+        assert_eq!(soltadas(&app), [(Some("agentes".to_owned()), boton)]);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_new_aviso_rings_once_and_never_without_sound() {
         let mut app = with_tabs(&["a"], 0);
