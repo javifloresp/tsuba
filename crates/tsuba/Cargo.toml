@@ -60,9 +60,19 @@ harness = false
 name = "avisos_ventana"
 harness = false
 
+# Una ventana de winit de verdad que se suelta: si aborta, lo hace en un proceso hijo que sale sin el reporte de fallas.
+[[test]]
+name = "avisos_cierre"
+harness = false
+
 [[test]]
 name = "avisos_kandy"
 harness = false
+
+# La que ya trae iced 0.14: la prueba de `avisos_cierre` abre una ventana suya, con los observadores que les ponen winit y
+# AppKit. No entra ningún crate nuevo al lock.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+winit = "=0.30.13"
 
 [features]
 # Medición de cuadros, solo para desarrollo: `TSUBA_MEDIR=40:4` (ver `medir.rs`).

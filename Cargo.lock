@@ -3865,6 +3865,7 @@ dependencies = [
  "ttf-parser",
  "unicode-segmentation",
  "unicode-width",
+ "winit",
 ]
 
 [[package]]
