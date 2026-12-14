@@ -408,8 +408,13 @@ mod tests {
             // La tecla «/», y ⇧7 en un teclado latinoamericano.
             for barra in [pulsa("/", "/", cmd(os), "/"), pulsa("7", "/", shift, "/")] {
                 let mut app = de(os, "es");
-                // Cerrada: la abre ahí, sin pasar por la sección de antes.
-                let hechas = acciones(app.update(Message::Key(barra.clone())));
+                // Cerrada: la abre ahí, sin pasar por la sección de antes. En Linux, tras saber el monitor de la
+                // principal.
+                let mut hechas = acciones(app.update(Message::Key(barra.clone())));
+                if os == Os::Linux {
+                    assert_eq!(app.ajustes.ventana, None);
+                    hechas = acciones(app.update(Message::AjustesPantalla(None)));
+                }
                 let id = app.ajustes.ventana.expect("se abrió");
                 assert!(hechas.iter().any(|h| matches!(
                     h,

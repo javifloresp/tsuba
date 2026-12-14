@@ -123,6 +123,8 @@ pub enum Message {
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
     AjustesElegir(usize),
+    /// En Linux, lo que mide el monitor de la principal, que se preguntó antes de abrir la de ajustes: se abre con eso.
+    AjustesPantalla(Option<Size>),
     /// Lo que mide el monitor de la ventana de ajustes `id`, recién abierta, en Linux (`ajustes::MARGEN_LINUX`).
     AjustesMonitor(window::Id, Option<Size>),
     /// Un clic en un botón del dossier de la sección que se ve: va a su plugin.
@@ -1140,6 +1142,7 @@ impl App {
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesMonitor(id, monitor) => return self.ajustes_en_monitor(id, monitor),
+            Message::AjustesPantalla(monitor) => return self.ajustes_en_pantalla(monitor),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
             Message::AjustesToken(texto)
                 if !self.typed(

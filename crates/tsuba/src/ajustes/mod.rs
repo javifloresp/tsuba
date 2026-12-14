@@ -159,7 +159,7 @@ fn pantalla_visible() -> Option<Size> {
     Some(Size::new(f.size.width as f32, f.size.height as f32))
 }
 
-/// En Linux winit no da el área visible ni el monitor antes de abrir: se acota al abrirse (`App::ajustes_en_monitor`).
+/// En Linux winit no da el área visible: se pregunta por el monitor de la principal (`App::abrir_ajustes`).
 #[cfg(not(target_os = "macos"))]
 fn pantalla_visible() -> Option<Size> {
     None
@@ -168,6 +168,14 @@ fn pantalla_visible() -> Option<Size> {
 /// En Linux, lo que se le quita al monitor para no pasar de lo que se ve: la barra (Waybar, de unos 26 a 32 px) y los
 /// huecos de Hyprland arriba y abajo. A ojo [H]: no se midió en una pantalla de verdad.
 pub const MARGEN_LINUX: Size = Size::new(40.0, 72.0);
+
+/// Lo que se ve de un monitor de Linux: sin `MARGEN_LINUX`.
+fn sin_margen(monitor: Size) -> Size {
+    Size::new(
+        monitor.width - MARGEN_LINUX.width,
+        monitor.height - MARGEN_LINUX.height,
+    )
+}
 
 /// La ventana: la de la principal (transparente, con desenfoque y el cierre por la app) en `tamano`.
 pub fn ventana(tamano: Size) -> window::Settings {
@@ -199,7 +207,24 @@ impl App {
         if let Some(id) = self.ajustes.ventana {
             return window::gain_focus(id);
         }
-        let tamano = al_abrir(pantalla_visible());
+        // En Linux, primero el monitor de la principal, que ya se ve: Hyprland la centra con el tamaño con que nace.
+        if let Some(principal) = self.window_id.filter(|_| self.os == Os::Linux) {
+            return window::monitor_size(principal).map(Message::AjustesPantalla);
+        }
+        self.abrir_ajustes_de(al_abrir(pantalla_visible()))
+    }
+
+    /// En Linux, lo que mide el monitor de la principal (`abrir_ajustes`): la abre sin pasar de él, menos
+    /// `MARGEN_LINUX`. Si ya se abrió, por otro Cmd+, que preguntó mientras tanto, nada.
+    pub(crate) fn ajustes_en_pantalla(&mut self, monitor: Option<Size>) -> Task<Message> {
+        if self.ajustes.ventana.is_some() {
+            return Task::none();
+        }
+        self.abrir_ajustes_de(al_abrir(monitor.map(sin_margen)))
+    }
+
+    /// Abre la ventana de ajustes de `tamano`.
+    fn abrir_ajustes_de(&mut self, tamano: Size) -> Task<Message> {
         let (id, abierta) = window::open(ventana(tamano));
         self.ajustes.ventana = Some(id);
         self.ajustes.cambio = None;
@@ -207,8 +232,8 @@ impl App {
         Task::batch([abierta.discard(), self.mostrar_seccion()])
     }
 
-    /// En Linux, lo que mide el monitor de la ventana de ajustes `id`, recién abierta: si no cabe en él, menos
-    /// `MARGEN_LINUX`, se achica hasta caber.
+    /// En Linux, de respaldo, lo que mide el monitor de la ventana de ajustes `id`, recién abierta: si no cabe en él,
+    /// menos `MARGEN_LINUX`, se achica hasta caber. Sin saberlo (en Wayland puede no saberse todavía), nada.
     pub(crate) fn ajustes_en_monitor(
         &mut self,
         id: window::Id,
@@ -217,8 +242,7 @@ impl App {
         let Some(m) = monitor.filter(|_| self.ajustes.ventana == Some(id)) else {
             return Task::none();
         };
-        let visible = Size::new(m.width - MARGEN_LINUX.width, m.height - MARGEN_LINUX.height);
-        let cabe = al_abrir(Some(visible));
+        let cabe = al_abrir(Some(sin_margen(m)));
         let ahora = self.ajustes.tamano;
         if cabe.width >= ahora.width && cabe.height >= ahora.height {
             return Task::none();
@@ -592,10 +616,30 @@ pub(crate) mod tests {
     /// Lo que medía antes al abrirse, como en una pantalla chica: ahí las listas se corren.
     pub(crate) const CHICA: Size = Size::new(900.0, 620.0);
 
-    /// Una app con la ventana de ajustes abierta: su id.
+    /// Una app con la ventana de ajustes abierta: su id. En Linux, sin saber el monitor de la principal.
     pub(crate) fn abierta(app: &mut App) -> window::Id {
         let _ = app.update(Message::AbrirAjustes);
+        if app.ajustes.ventana.is_none() {
+            let _ = app.update(Message::AjustesPantalla(None));
+        }
         app.ajustes.ventana.expect("abierta")
+    }
+
+    /// Las ventanas que abren `hace`, con su tamaño.
+    fn abren(hace: &[Hace<Message>]) -> Vec<(window::Id, Size)> {
+        hace.iter()
+            .filter_map(|a| match a {
+                Hace::Window(iced_runtime::window::Action::Open(i, s, _)) => Some((*i, s.size)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Si `hace` pregunta por el monitor de la ventana `id`.
+    fn pide_monitor(hace: &[Hace<Message>], id: window::Id) -> bool {
+        hace.iter().any(|a| {
+            matches!(a, Hace::Window(iced_runtime::window::Action::GetMonitorSize(i, _)) if *i == id)
+        })
     }
 
     /// En la ventana de ajustes.
@@ -764,16 +808,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn on_linux_it_opens_within_the_main_windows_monitor() {
+        let mut app = app();
+        app.os = Os::Linux;
+        let principal = app.window_id.expect("la principal");
+        // Antes de abrir se pregunta por el monitor de la principal: así Hyprland la centra ya con su tamaño.
+        let hace = acciones(app.update(Message::AbrirAjustes));
+        assert!(pide_monitor(&hace, principal), "{hace:?}");
+        assert!(abren(&hace).is_empty());
+        assert_eq!(app.ajustes.ventana, None);
+        // Una laptop de 1920 × 1080 a 1.25 mide 1536 × 864: sin pasar de él, menos la barra.
+        let chico = Size::new(1536.0, 864.0);
+        let hace = acciones(app.update(Message::AjustesPantalla(Some(chico))));
+        let id = app.ajustes.ventana.expect("abierta");
+        let cabe = Size::new(1080.0, 864.0 - MARGEN_LINUX.height);
+        assert_eq!(abren(&hace), vec![(id, cabe)]);
+        assert_eq!(app.ajustes.tamano, cabe);
+        // Otra respuesta, de un Cmd+, que preguntó mientras tanto, no abre otra.
+        let otra = acciones(app.update(Message::AjustesPantalla(Some(chico))));
+        assert!(abren(&otra).is_empty());
+        assert_eq!(app.ajustes.ventana, Some(id));
+        // Sin saber el monitor, el tamaño entero.
+        let mut sin = crate::app::tests::app();
+        sin.os = Os::Linux;
+        let _ = sin.update(Message::AbrirAjustes);
+        let hace = acciones(sin.update(Message::AjustesPantalla(None)));
+        let id = sin.ajustes.ventana.expect("abierta");
+        assert_eq!(abren(&hace), vec![(id, TAMANO)]);
+    }
+
+    #[test]
     fn on_linux_it_shrinks_to_its_monitor() {
         let resize = |hace: &[Hace<Message>]| {
             hace.iter().find_map(|a| match a {
                 Hace::Window(iced_runtime::window::Action::Resize(i, s)) => Some((*i, *s)),
                 _ => None,
-            })
-        };
-        let pide_monitor = |hace: &[Hace<Message>], id: window::Id| {
-            hace.iter().any(|a| {
-                matches!(a, Hace::Window(iced_runtime::window::Action::GetMonitorSize(i, _)) if *i == id)
             })
         };
         let abre = |app: &mut App, id: window::Id| {
@@ -788,7 +857,7 @@ pub(crate) mod tests {
         mac.os = Os::Mac;
         let id = abierta(&mut mac);
         assert!(!pide_monitor(&abre(&mut mac, id), id));
-        // En Linux se pregunta por el monitor al abrirse.
+        // En Linux, de respaldo, se pregunta otra vez por el monitor al abrirse (`on_linux_it_opens_within_the_main_windows_monitor`).
         let mut app = app();
         app.os = Os::Linux;
         let id = abierta(&mut app);
