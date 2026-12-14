@@ -2,11 +2,9 @@
 //! puntero bajo la barra de Kandy, cambia de tamaño con la pila y se cierra cuando la pila queda vacía. En la Mac flota
 //! sobre cualquier app sin activar Tsuba ni recibir el teclado (`nativa.rs`); en Linux no se abre.
 
-use iced::widget::container;
-use iced::{Element, Point, Size, Task, window};
-use tsuba_plugin::{AVISOS, Clase, ToPlugin};
+use iced::{Point, Size, Task, window};
 
-use super::{Fila, Mirando};
+use super::{Fila, Mirando, vista};
 use crate::app::{App, Message};
 use crate::layout::Rect;
 
@@ -17,18 +15,9 @@ const ORILLA: f32 = 14.0;
 /// El alto de la barra de Kandy, la de fábrica (`StageTests.swift:9` del repo de Kandy).
 const KANDY: f32 = 40.0;
 /// Entre una fila y la siguiente.
-const SEPARACION: f32 = 10.0;
+pub const SEPARACION: f32 = 10.0;
 /// El título de la ventana: no es el de la principal (`view::TITULO`), que decide en la Mac qué clics arrastran.
 pub const TITULO: &str = "tsuba-avisos";
-
-/// Mientras el dibujo no mida sus filas, lo que mide cada una: un Terminó con su título y su nota, un permiso o una
-/// pregunta además con sus botones, cada renglón de detalle aparte, y «+N».
-const TERMINO_H: f32 = 96.0;
-const BOTONES_H: f32 = 36.0;
-const RENGLON_H: f32 = 18.0;
-const MAS_H: f32 = 34.0;
-/// El tope de renglones del detalle.
-const RENGLONES: usize = 3;
 
 /// La esquina superior izquierda de la pila de `alto` en `pantalla`: a `ORILLA` de la orilla derecha y bajo la barra de
 /// Kandy (`kandy`). Una pila que no cabe sube hasta que su pie quede en la pantalla, sin pasar de su borde de arriba.
@@ -41,15 +30,10 @@ pub fn sitio(pantalla: Rect, kandy: f32, alto: f32) -> Point {
     )
 }
 
-/// El alto de la pila de `filas`, con `SEPARACION` entre una y otra.
-pub fn alto_de_la_pila(filas: &[Fila]) -> f32 {
-    let alto = filas.iter().map(|fila| match fila {
-        Fila::Aviso { aviso, .. } if aviso.clase == Clase::Termino => TERMINO_H,
-        Fila::Aviso { aviso, .. } => {
-            TERMINO_H + BOTONES_H + aviso.detalle.len().min(RENGLONES) as f32 * RENGLON_H
-        }
-        Fila::Mas { .. } => MAS_H,
-    });
+/// El alto de la pila de `filas`, con `SEPARACION` entre una y otra: lo que mide su dibujo (`vista::alto`), con celdas
+/// de la letra de la terminal de `celda` px.
+pub fn alto_de_la_pila(filas: &[Fila], celda: f32) -> f32 {
+    let alto = filas.iter().map(|fila| vista::alto(fila, celda));
     alto.sum::<f32>() + filas.len().saturating_sub(1) as f32 * SEPARACION
 }
 
@@ -130,28 +114,25 @@ impl App {
     pub(crate) fn mover_avisos(&mut self) -> Task<Message> {
         let mirando = self.mirando();
         let activos = self.avisos_activos();
-        let sueltas = self.avisos.a_soltar(&mirando, activos);
-        if let Some(plugin) = &self.avisos_de {
-            for button in sueltas {
-                let layer = AVISOS.to_owned();
-                self.plugins
-                    .send_to(plugin, &ToPlugin::Clicked { layer, button });
-            }
+        for button in self.avisos.a_soltar(&mirando, activos) {
+            self.al_plugin_de_avisos(button);
         }
         // Las filas salen de la misma llamada que apunta dónde quedó cada aviso: lo que se dibuja es lo que el candado
         // de los clics cree que se ve.
         self.avisos_filas = if activos {
-            // Todo cabe mientras el dibujo no mida el detalle.
-            self.avisos.filas(&mirando, |_| true, self.now)
+            let celda = self.celda_de_avisos();
+            self.avisos
+                .filas(&mirando, |aviso| vista::cabe(aviso, celda), self.now)
         } else {
             Vec::new()
         };
+        self.avisos_grabados.repartir(&self.avisos_filas, self.hora);
         self.acomodar_avisos()
     }
 
     /// Abre la ventana con la primera fila, la cierra con la pila vacía y, entre tanto, la acomoda a su alto.
     fn acomodar_avisos(&mut self) -> Task<Message> {
-        let alto = alto_de_la_pila(&self.avisos_filas);
+        let alto = alto_de_la_pila(&self.avisos_filas, self.celda_de_avisos());
         match self.avisos_ventana {
             None if self.avisos_filas.is_empty() => Task::none(),
             None => {
@@ -189,7 +170,7 @@ impl App {
             self.avisos_rota = true;
             return Task::none();
         };
-        let alto = alto_de_la_pila(&self.avisos_filas);
+        let alto = alto_de_la_pila(&self.avisos_filas, self.celda_de_avisos());
         self.avisos_lugar = Some((pantalla, alto));
         acomodar(id, pantalla, alto).chain(mostrar(id))
     }
@@ -207,18 +188,13 @@ impl App {
             self.avisos_lugar = None;
         }
     }
-
-    /// Lo que se dibuja en la ventana de la pila.
-    pub(crate) fn vista_de_avisos(&self) -> Element<'_, Message> {
-        container(iced::widget::space()).into()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use iced_runtime::Action as Hace;
     use iced_runtime::window::Action as Accion;
-    use tsuba_plugin::{Aviso, BotonAviso, FromPlugin};
+    use tsuba_plugin::{AVISOS, Aviso, BotonAviso, Clase, FromPlugin, ToPlugin};
 
     use super::*;
     use crate::ajustes::tests::{acciones, mandado};
@@ -309,11 +285,14 @@ mod tests {
             n: 2,
             clase: Clase::Permiso,
         };
-        let uno = |fila: &Fila| alto_de_la_pila(std::slice::from_ref(fila));
+        let uno = |fila: &Fila| alto_de_la_pila(std::slice::from_ref(fila), 7.5);
         assert!(uno(&permiso) > uno(&termino));
-        assert_eq!(alto_de_la_pila(&[]), 0.0);
+        assert_eq!(alto_de_la_pila(&[], 7.5), 0.0);
         let suma = uno(&permiso) + uno(&termino) + uno(&mas);
-        assert_eq!(alto_de_la_pila(&[permiso, termino, mas]), suma + 2.0 * 10.0);
+        assert_eq!(
+            alto_de_la_pila(&[permiso, termino, mas], 7.5),
+            suma + 2.0 * 10.0
+        );
     }
 
     #[test]
@@ -335,7 +314,10 @@ mod tests {
             abre,
             [(
                 id,
-                Size::new(ANCHO, alto_de_la_pila(&app.avisos_filas)),
+                Size::new(
+                    ANCHO,
+                    alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos())
+                ),
                 false
             )]
         );

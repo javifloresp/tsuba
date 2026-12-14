@@ -117,7 +117,6 @@ fn contiene(f: &NSRect, p: NSPoint) -> bool {
 }
 
 /// Trae Tsuba al frente, aunque otra app esté activa.
-#[expect(dead_code, reason = "lo usa «Ir ›» del aviso")]
 pub(crate) fn traer_al_frente() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;

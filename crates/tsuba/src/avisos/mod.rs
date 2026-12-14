@@ -1,10 +1,11 @@
 //! La pila de avisos flotantes: qué se ve, en qué orden y cuándo cuenta un clic. Esto es puro: aquí solo la lista del
 //! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
-//! AppKit, en `nativa.rs`); el dibujo y el sonido son de otras partes.
+//! AppKit, en `nativa.rs`) y su dibujo, en `vista.rs`; el sonido es de otra parte.
 
 #[cfg(target_os = "macos")]
 mod nativa;
 pub(crate) mod ventana;
+pub(crate) mod vista;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -13,13 +14,6 @@ use tsuba_plugin::{Aviso, BotonAviso, ButtonId, Clase, PaneRef};
 
 /// Un clic no cuenta hasta `GUARDA` después de que el aviso apareció o se movió: así no se aprueba el que subió justo
 /// bajo el cursor.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "el candado de los clics: lo usa el dibujo del aviso"
-    )
-)]
 pub const GUARDA: Duration = Duration::from_millis(400);
 /// Cuánto se ve un Terminó desde que apareció.
 pub const VIVE_TERMINO: Duration = Duration::from_secs(8);
@@ -225,7 +219,6 @@ impl Pila {
 
     /// `Some(button)` si el clic cuenta: el aviso está en las filas, el botón es suyo y se vio, y ya pasó `GUARDA`
     /// desde que apareció y desde que se movió.
-    #[cfg_attr(not(test), expect(dead_code, reason = "lo usan los botones del aviso"))]
     pub fn clic(&self, id: &str, button: &str, now: Instant) -> Option<ButtonId> {
         if !self.orden.iter().any(|o| o == id) {
             return None;
@@ -247,19 +240,16 @@ impl Pila {
     }
 
     /// «–»: deja de verse, pero sigue esperando (y contando para Kandy).
-    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «–» del aviso"))]
     pub fn esconder(&mut self, id: &str) {
         self.escondidos.insert(id.to_owned());
     }
 
     /// «×»: deja de verse y de contar.
-    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «×» del aviso"))]
     pub fn cerrar(&mut self, id: &str) {
         self.cerrados.insert(id.to_owned());
     }
 
     /// «+N»: se ven todas, hasta que vuelvan a caber bajo `TOPE`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "lo usa «+N» del aviso"))]
     pub fn desplegar(&mut self) {
         self.desplegada = true;
     }

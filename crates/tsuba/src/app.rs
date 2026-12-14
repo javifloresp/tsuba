@@ -109,6 +109,8 @@ pub enum Message {
     /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
     /// (`avisos/ventana.rs`).
     AvisosLista(window::Id, Option<Rect>),
+    /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
+    EnAviso(crate::avisos::vista::Toque),
     /// Cmd+, o la celda de ajustes del riel: abre la ventana de ajustes o le da el foco (`ajustes.rs`).
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
@@ -716,6 +718,8 @@ pub struct App {
     pub(crate) avisos_de: Option<String>,
     /// Las filas de la pila de la última vuelta (`App::mover_avisos`): las que se dibujan y miden la ventana.
     pub(crate) avisos_filas: Vec<crate::avisos::Fila>,
+    /// El grabado de cada aviso de `avisos_filas`.
+    pub(crate) avisos_grabados: crate::avisos::vista::Turnos,
     /// La ventana de la pila, abierta (`avisos/ventana.rs`).
     pub(crate) avisos_ventana: Option<window::Id>,
     /// La pantalla donde cuelga la ventana de la pila y el alto que se le pidió; `None` mientras se prepara.
@@ -946,6 +950,7 @@ impl App {
             avisos: Pila::default(),
             avisos_de: None,
             avisos_filas: Vec::new(),
+            avisos_grabados: Default::default(),
             avisos_ventana: None,
             avisos_lugar: None,
             avisos_cfg: cfg.avisos.clone(),
@@ -1105,6 +1110,7 @@ impl App {
                 return self.ajustes_cerrada(id);
             }
             Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
+            Message::EnAviso(toque) => return self.en_aviso(toque),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
