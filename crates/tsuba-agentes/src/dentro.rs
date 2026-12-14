@@ -20,8 +20,10 @@
 //!   plano, el modo por omisión, el resultado de `Agent` llega al lanzarlo (`LANZADO`) y no lo cierra; en primer plano
 //!   llega al terminar y sí lo cierra.
 //!
-//! Se guarda: el verbo y su argumento, de hasta `MAX_ARG` caracteres; el encargo y el informe, de hasta `MAX_DETALLE`
-//! bytes; cada mensaje del hilo, de hasta `MAX_MENSAJE` bytes. Los tres topes incluyen el «…» del corte.
+//! Se guarda: el verbo y su argumento, de hasta `MAX_ARG` caracteres; el tipo, el nombre y la descripción de un encargo,
+//! y el destino de un mensaje, de hasta `MAX_ARG` bytes; el encargo y el informe, de hasta `MAX_DETALLE` bytes; cada
+//! mensaje del hilo, de hasta `MAX_MENSAJE` bytes. Los topes incluyen el «…» del corte. Así ninguna sesión pasa de
+//! `MAX_FILE` por un campo enorme.
 //!
 //! El hook (`tsuba-agentes dentro`) guarda cada sesión en `<carpeta de estado>/DIR/<sesión>.json` (`registrar`), y el
 //! plugin lo lee (`Lector`). Los hooks `async` llegan a la vez, cada uno en su proceso: con la carpeta bloqueada van
@@ -445,9 +447,9 @@ impl Sesion {
                 }
                 self.encargos.push(Encargo {
                     tool_use_id: id.to_string(),
-                    tipo: input.subagent_type.clone().unwrap_or_default(),
-                    nombre: input.name.clone().unwrap_or_default(),
-                    description: input.description.clone().unwrap_or_default(),
+                    tipo: linea(&input.subagent_type),
+                    nombre: linea(&input.name),
+                    description: linea(&input.description),
                     prompt,
                     at: ahora,
                     agente: None,
@@ -462,12 +464,15 @@ impl Sesion {
                 }
             }
             ("SendMessage", _) => {
-                let to = sin_ref(input.to.as_deref().unwrap_or(""));
+                // Cortado como el `nombre` del encargo, con el que se compara.
+                let to = cortar(sin_ref(input.to.as_deref().unwrap_or("")), MAX_ARG);
                 // «main» es como un subagente llama a la sesión que lo lanzó.
                 let para = if to == "main" {
                     String::new()
                 } else {
-                    self.quien(to).map_or(to, |s| s.id.as_str()).to_string()
+                    self.quien(&to)
+                        .map_or(to.as_str(), |s| s.id.as_str())
+                        .to_string()
                 };
                 if let Some(texto) = input.message.as_deref().filter(|m| !m.trim().is_empty()) {
                     self.mensaje(agente.unwrap_or(""), &para, texto, ahora);
@@ -677,7 +682,7 @@ impl Sesion {
         };
         let s = &mut self.subagentes[i];
         if s.tipo.is_empty() {
-            s.tipo = tipo.to_string();
+            s.tipo = cortar(tipo, MAX_ARG);
         }
         s
     }
@@ -699,7 +704,7 @@ impl Sesion {
             seq: self.seq,
             at: ahora,
             de: de.to_string(),
-            para: para.to_string(),
+            para: cortar(para, MAX_ARG),
             texto: cortar(texto, MAX_MENSAJE),
         });
     }
@@ -732,6 +737,12 @@ impl Sesion {
         podar(&mut self.encargos, MAX_ENCARGOS);
         podar(&mut self.vistos, MAX_VISTOS);
     }
+}
+
+/// Un campo corto que escribe el modelo (un nombre, un tipo, una descripción), de hasta `MAX_ARG` bytes: uno enorme no
+/// lleva la sesión más allá de `MAX_FILE`.
+fn linea(campo: &Option<String>) -> String {
+    cortar(campo.as_deref().unwrap_or(""), MAX_ARG)
 }
 
 /// El `toolUseId` de `<transcript sin .jsonl>/subagents/agent-<agente>.meta.json`: el `Agent` que lanzó a `agente`.
@@ -890,7 +901,7 @@ fn sesion_de(bytes: &[u8], path: &Path) -> Option<Sesion> {
     (path.file_stem()?.to_str()? == s.session).then_some(s)
 }
 
-/// Borra los de más de LIMPIA. Cuántos.
+/// Borra los de más de LIMPIA, también los `.tmp` que dejó un hook que murió a media escritura. Cuántos.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "el plugin lo lee desde la Task 8")
@@ -904,10 +915,18 @@ pub fn limpiar(state_dir: &Path, ahora: SystemTime) -> usize {
     if candado.lock().is_err() {
         return 0;
     }
-    archivos(&dir)
-        .into_iter()
-        .filter(|(_, (at, _))| ahora.duration_since(*at).is_ok_and(|hace| hace > LIMPIA))
-        .filter(|(path, _)| fs::remove_file(path).is_ok())
+    let Ok(dentro) = fs::read_dir(&dir) else {
+        return 0;
+    };
+    dentro
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|x| x == "json" || x == "tmp"))
+        .filter(|path| {
+            let m = fs::metadata(path).ok().filter(|m| m.is_file());
+            let at = m.and_then(|m| m.modified().ok());
+            at.is_some_and(|at| ahora.duration_since(at).is_ok_and(|hace| hace > LIMPIA))
+        })
+        .filter(|path| fs::remove_file(path).is_ok())
         .count()
 }
 
@@ -2012,5 +2031,58 @@ mod tests {
         assert!(estado.join(DIR).join("s-2.json").exists());
         // Sin carpeta, nada.
         assert_eq!(limpiar(&estado.join("no-hay"), SystemTime::now()), 0);
+    }
+
+    #[test]
+    fn a_huge_field_does_not_freeze_the_session() {
+        let estado = scratch("campo-enorme");
+        let ahora = SystemTime::now();
+        let enorme = "d".repeat(2 << 20);
+        let lanza = json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "tool_name": "Agent",
+            "tool_use_id": "t1", "tool_input": {"description": enorme, "name": enorme,
+            "subagent_type": enorme, "prompt": "Uno"}});
+        registrar(lanza.to_string().as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        let manda = json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "tool_name": "SendMessage",
+            "tool_use_id": "m1", "tool_input": {"to": enorme, "message": "hola"}});
+        registrar(manda.to_string().as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        registrar(&bash("s-1", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        let path = estado.join(DIR).join("s-1.json");
+        assert!(fs::metadata(&path).unwrap().len() < 64 << 10);
+        let s = &Lector::new(&estado).vivas(ahora)["s-1"];
+        // El archivo sigue al día: el último evento llegó.
+        assert_eq!(s.hace.as_ref().unwrap().arg, "cargo test");
+        let e = &s.encargos[0];
+        for campo in [
+            &e.description,
+            &e.nombre,
+            &e.tipo,
+            &s.hilo.last().unwrap().para,
+        ] {
+            assert!(
+                campo.len() <= MAX_ARG && campo.ends_with('…'),
+                "{}",
+                campo.len()
+            );
+        }
+    }
+
+    #[test]
+    fn an_orphan_tmp_is_cleaned_too() {
+        let estado = scratch("tmp");
+        registrar(
+            &bash("s-1", None, "u1"),
+            Some("4127-3"),
+            &estado,
+            SystemTime::now(),
+        )
+        .unwrap();
+        let dir = estado.join(DIR);
+        let (viejo, nuevo) = (dir.join(".s-2.999.tmp"), dir.join(".s-3.998.tmp"));
+        fs::write(&viejo, b"{a medias").unwrap();
+        fs::write(&nuevo, b"{a medias").unwrap();
+        atras(&viejo, 8 * DIA);
+        assert_eq!(limpiar(&estado, SystemTime::now()), 1);
+        assert!(!viejo.exists());
+        assert!(nuevo.exists() && dir.join("s-1.json").exists());
     }
 }
