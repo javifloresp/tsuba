@@ -4,8 +4,8 @@
 //! un grabado: la placa y el grabado se quedan quietos y la sección es una hoja que entra por la izquierda (`hojas.rs`).
 //!
 //! Las secciones las llena el plugin de cada cosa con `SettingsSection` (el de GitHub, la suya); una que no llegó dice
-//! «Llega más adelante». Temas (`temas.rs`), Fuente (`fuente.rs`) y Atajos (`atajos.rs`) son de la app: ningún plugin
-//! las llena ni se entera de que se ven.
+//! «Llega más adelante». Lados (`lados.rs`), Temas (`temas.rs`), Fuente (`fuente.rs`) y Atajos (`atajos.rs`) son de la
+//! app: ningún plugin las llena ni se entera de que se ven.
 //! Al mostrar una de las demás se les avisa con `SettingsOpened`, y con la de Agentes a la vista, también al volver a
 //! la ventana; los clics de su dossier van a su plugin como `Clicked { layer: "settings:<id>" }` y el token de «Usar un
 //! token», al confirmarlo con Enter, como `Typed` (R-13). El token es lo que pega la persona: no va a ningún registro.
@@ -30,7 +30,7 @@ use crate::bindings::{Action, Os, Resolved};
 use crate::hojas::{self, Cambio};
 
 use self::fuente::Fuente;
-use self::lados::Fila;
+use self::lados::Seccion;
 use self::temas::Temas;
 pub use self::temas::{Carta, Propio};
 
@@ -99,8 +99,8 @@ pub struct Ajustes {
     pub temas: Temas,
     /// La sección Fuente.
     pub fuente: Fuente,
-    /// La sección Lados: lo de la última lectura (`lados::leer`), vacía hasta la primera.
-    pub lados: Vec<Fila>,
+    /// La sección Lados: lo de la última lectura (`lados::leer`) y lo que se está haciendo.
+    pub lados: Seccion,
 }
 
 impl Default for Ajustes {
@@ -116,7 +116,7 @@ impl Default for Ajustes {
             filtro: String::new(),
             temas: Temas::default(),
             fuente: Fuente::default(),
-            lados: Vec::new(),
+            lados: Seccion::default(),
         }
     }
 }
@@ -238,6 +238,7 @@ impl App {
         a.elegida = i;
         a.token = None;
         a.filtro.clear();
+        a.lados.olvidar();
         self.mostrar_seccion()
     }
 
@@ -289,6 +290,7 @@ impl App {
         self.ajustes.enfocada = false;
         self.ajustes.token = None;
         self.ajustes.filtro.clear();
+        self.ajustes.lados.olvidar();
         Task::batch([self.asentar_aspecto(), window::close(id)])
     }
 
@@ -301,6 +303,7 @@ impl App {
         self.ajustes.enfocada = false;
         self.ajustes.token = None;
         self.ajustes.filtro.clear();
+        self.ajustes.lados.olvidar();
         self.asentar_aspecto()
     }
 
@@ -365,12 +368,17 @@ impl App {
     }
 
     /// Esc en la ventana de ajustes, igual en la Mac y en Linux (R-35): cierra el campo del token si está abierto,
-    /// tenga o no el foco; si no, borra el filtro de los atajos, que se queda con el foco, y sin nada que borrar,
-    /// cierra la ventana. Llega como `Message::Escape` si se lo quedó el campo y como tecla si no. No es la segunda tecla
-    /// de un prefijo que llegó desde la principal: lo suelta, como cualquier otra tecla aquí.
+    /// tenga o no el foco, o el lado nuevo o la pregunta de quitar uno; si no, borra el filtro de los atajos, que se
+    /// queda con el foco, y sin nada que borrar, cierra la ventana. Llega como `Message::Escape` si se lo quedó el campo
+    /// y como tecla si no. No es la segunda tecla de un prefijo que llegó desde la principal: lo suelta, como cualquier
+    /// otra tecla aquí.
     fn esc_ajustes(&mut self) -> Task<Message> {
         self.bindings.let_go();
         if self.ajustes.token.take().is_some() {
+            return Task::none();
+        }
+        if self.ajustes.lados.abierta() {
+            self.ajustes.lados.olvidar();
             return Task::none();
         }
         if !self.ajustes.filtro.is_empty() {
@@ -942,7 +950,7 @@ pub(crate) mod tests {
         crate::palette::tests::space_mono();
         let mut app = app();
         let id = abierta(&mut app);
-        let _ = app.update(Message::AjustesElegir(3));
+        let _ = app.update(Message::AjustesElegir(temas::tests::lugar("agentes")));
         let _ = app.update(Message::Frame(app.now + crate::look::SWAP * 2));
         assert_eq!(app.titulo(id), "Ajustes");
         let espanol = render(vista_de(&app), TAMANO);

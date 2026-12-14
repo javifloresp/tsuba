@@ -43,7 +43,7 @@ use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::Leaving;
 use crate::input::{ctrl_v, por_ventana, shortcut};
-use crate::lados::{self, LadoId, Lados};
+use crate::lados::{self, Herramienta, LadoId, Lados};
 use crate::layers::{Layer, Layers, PreviewId};
 use crate::layout::{Dir, Divider, Rect, halves_fit};
 use crate::look;
@@ -141,8 +141,40 @@ pub enum Message {
     },
     /// Pasó `ajustes::temas::ESPERA` desde el cambio de fuente con este número.
     FuenteQuieta(u64),
-    /// Volvieron los lados de Ajustes → Lados, leídos fuera del hilo de la interfaz (`ajustes::lados::leer`).
-    LadosLeidos(Vec<Fila>),
+    /// Volvieron los lados de Ajustes → Lados, leídos fuera del hilo de la interfaz (`ajustes::lados::leer`), con el
+    /// número de su pedido: una lectura de un pedido anterior se descarta.
+    LadosLeidos(u64, Vec<Fila>),
+    /// «Volver a leer» de Ajustes → Lados.
+    LadosReleer,
+    /// Terminó lo que se escribió para Ajustes → Lados, fuera del hilo de la interfaz: el error, si hubo, y si hay que
+    /// volver a leer la sección.
+    LadosEscritos(Option<String>, bool),
+    /// «+ Nuevo lado»: abre en la sección el campo del nombre y los kanji.
+    LadoNuevo,
+    /// Lo escrito en el nombre del lado nuevo.
+    LadoNombre(String),
+    /// Lo pegado ahí: no pasa por el filtro de ⌘ (`App::typed`).
+    LadoNombrePegado(String),
+    /// Un clic en uno de los kanji del lado nuevo.
+    LadoKanji(char),
+    /// «Crear»: el lado con este nombre y este kanji.
+    LadoCrear(String, char),
+    /// «Cancelar»: cierra el lado nuevo o la pregunta de quitar uno.
+    LadoCancelar,
+    /// «Quitar lado»: pregunta en la sección.
+    LadoQuitar(LadoId),
+    /// «Quitar», ya preguntado: sus proyectos pasan al de por omisión y su carpeta se queda.
+    LadoQuitarSi(LadoId),
+    /// «Entrar a Claude» (o a Codex): una pestaña del lado con el login de la herramienta.
+    LadoEntrar(LadoId, Herramienta),
+    /// «Editar CLAUDE.md» del lado; `None`, el de por omisión.
+    LadoEditarMd(Option<LadoId>),
+    /// «Volver a compartir» lo que dejó de compartirse en la carpeta de esa herramienta del lado.
+    LadoReenlazar(LadoId, Herramienta, String),
+    /// Lo escrito en el nombre del lado por omisión.
+    LadoOmision(String),
+    /// Lo pegado ahí: no pasa por el filtro de ⌘.
+    LadoOmisionPegada(String),
     /// No se pudo guardar en `tsuba.toml`: por qué.
     NoSeGuardo(String),
     Mouse {
@@ -622,6 +654,9 @@ pub struct App {
     pub(crate) origenes: (PathBuf, PathBuf),
     /// Donde está el `.claude.json` del lado por omisión (`ajustes::lados::carpeta_de_cuenta`), del entorno de la app.
     pub(crate) claude_omision: Option<PathBuf>,
+    /// Con qué se edita el `CLAUDE.md` de un lado (Ajustes → Lados): `$EDITOR` o, sin él, `nvim`. Se lee una vez del
+    /// entorno de la app.
+    pub(crate) editor: String,
     /// Cambió la lista en este mensaje: `update` la manda a guardar al final (`save_proyectos`).
     pub(crate) proyectos_changed: bool,
     /// El hilo que trama las caras del riel (`caras::Tramador`). Las pruebas no traman nada salvo que pongan el suyo.
@@ -863,6 +898,10 @@ impl App {
                 std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             ),
+            editor: std::env::var("EDITOR")
+                .ok()
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| "nvim".to_owned()),
             proyectos_changed: false,
             // Como `proyectos_dir`: las pruebas no arrancan un hilo por cada app; la que lo necesita pone el suyo.
             tramador: (!cfg!(test)).then(Tramador::nuevo),
@@ -1059,7 +1098,36 @@ impl App {
             Message::TemaQuieto(pedido) => return self.tema_quieto(pedido),
             Message::Fuente { family, size } => return self.elegir_fuente(family, size),
             Message::FuenteQuieta(pedido) => return self.fuente_quieta(pedido),
-            Message::LadosLeidos(filas) => self.ajustes.lados = filas,
+            Message::LadosLeidos(pedido, filas) => self.lados_leidos(pedido, filas),
+            Message::LadosReleer => return self.leer_lados(),
+            Message::LadosEscritos(err, releer) => return self.lados_escritos(err, releer),
+            Message::LadoNuevo => return self.lado_nuevo(),
+            Message::LadoNombre(nombre)
+                if !self.typed(self.ajustes.lados.nombre_nuevo(), &nombre) => {}
+            Message::LadoNombre(nombre) | Message::LadoNombrePegado(nombre) => {
+                if let Some((escrito, _)) = &mut self.ajustes.lados.nuevo {
+                    *escrito = nombre;
+                }
+            }
+            Message::LadoKanji(kanji) => {
+                if let Some((_, elegido)) = &mut self.ajustes.lados.nuevo {
+                    *elegido = kanji;
+                }
+            }
+            Message::LadoCrear(nombre, kanji) => return self.lado_crear(&nombre, kanji),
+            Message::LadoCancelar => self.ajustes.lados.olvidar(),
+            Message::LadoQuitar(id) => {
+                self.ajustes.lados.nuevo = None;
+                self.ajustes.lados.quitar = Some(id);
+            }
+            Message::LadoQuitarSi(id) => return self.lado_quitar(&id),
+            Message::LadoEntrar(id, h) => return self.lado_entrar(&id, h),
+            Message::LadoEditarMd(id) => return self.lado_editar_md(id),
+            Message::LadoReenlazar(id, h, nombre) => return self.lado_reenlazar(&id, h, &nombre),
+            Message::LadoOmision(nombre) if !self.typed(&self.lados.omision.nombre, &nombre) => {}
+            Message::LadoOmision(nombre) | Message::LadoOmisionPegada(nombre) => {
+                return self.renombrar_omision(nombre);
+            }
             Message::NoSeGuardo(err) => self.no_se_guardo(&err),
             Message::Mouse { pane, input } => return self.mouse(pane, input),
             Message::Wheel {

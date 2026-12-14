@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// `(clave, español, inglés)`. `{n}` es un número, `{tema}` el nombre de un tema, `{err}` el motivo de un error,
-/// `{teclas}` un atajo, `{os}` el sistema, `{q}` lo que se buscó, `{viejo}` y `{nuevo}` el nombre de un lado y
-/// `{nombre}` el de un archivo, que pone quien lo usa.
+/// `{teclas}` un atajo, `{os}` el sistema, `{q}` lo que se buscó, `{viejo}` y `{nuevo}` el nombre de un lado,
+/// `{nombre}` el de un archivo y `{herramienta}` el de Claude o Codex, que pone quien lo usa.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // La ventana de ajustes: su título, el tooltip de la celda del riel y su acción en la paleta.
     ("ajustes", "Ajustes", "Settings"),
@@ -559,6 +559,38 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "{nombre} is no longer shared",
     ),
     ("llave-de-api", "llave de API", "API key"),
+    // Lo que se hace en Ajustes → Lados: los botones, la pregunta de quitar un lado (`{viejo}` es el que se quita y
+    // `{nuevo}` el de por omisión), el lado nuevo, el nombre de la pestaña de entrar (tras el kanji y el nombre del
+    // lado) y lo que se dice si no se pudo escribir.
+    (
+        "lado-entrar",
+        "Entrar a {herramienta}",
+        "Sign in to {herramienta}",
+    ),
+    (
+        "lado-entrar-pestana",
+        "entrar a {herramienta}",
+        "sign in to {herramienta}",
+    ),
+    ("lado-editar-md", "Editar CLAUDE.md", "Edit CLAUDE.md"),
+    ("lado-quitar", "Quitar lado", "Remove side"),
+    (
+        "lado-quitar-pregunta",
+        "¿Quitar {viejo}? {n} proyectos pasan a {nuevo}. Su carpeta se queda.",
+        "Remove {viejo}? {n} projects move to {nuevo}. Its folder stays.",
+    ),
+    ("quitar", "Quitar", "Remove"),
+    ("cancelar", "Cancelar", "Cancel"),
+    ("lado-nuevo", "+ Nuevo lado", "+ New side"),
+    ("lado-nombre", "Nombre", "Name"),
+    ("crear", "Crear", "Create"),
+    ("volver-a-leer", "Volver a leer", "Read again"),
+    ("lado-reenlazar", "Volver a compartir", "Share again"),
+    (
+        "lado-no-se-guardo",
+        "no se pudo cambiar los lados: {err}",
+        "couldn't change the sides: {err}",
+    ),
     // El lado en la hoja «Nombre y cara»: su rótulo, lo que dice debajo (sin Codex mientras `lados::MOSTRAR_CODEX` sea
     // falso) y el aviso de las terminales que siguen en el lado de antes.
     ("lado-rotulo", "LADO", "SIDE"),

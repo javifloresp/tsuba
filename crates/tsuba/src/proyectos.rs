@@ -207,8 +207,6 @@ impl Proyectos {
     }
 
     /// Se quitó `lado`: sus proyectos vuelven al de por omisión.
-    // Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-    #[allow(dead_code)]
     pub fn sacar_de(&mut self, lado: &LadoId) {
         for p in &mut self.todos {
             if p.lado.as_ref() == Some(lado) {

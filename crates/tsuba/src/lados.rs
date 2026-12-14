@@ -22,6 +22,39 @@ pub const VERSION: u32 = 1;
 /// El archivo, en la carpeta de estado.
 pub const FILE: &str = "lados.json";
 
+/// Una de las herramientas con carpeta propia en cada lado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Herramienta {
+    Claude,
+    Codex,
+}
+
+impl Herramienta {
+    /// Su carpeta dentro de la de un lado (`entorno`) y de sus respaldos.
+    pub fn sub(self) -> &'static str {
+        match self {
+            Herramienta::Claude => "claude",
+            Herramienta::Codex => "codex",
+        }
+    }
+
+    /// Su nombre, que no se traduce.
+    pub fn nombre(self) -> &'static str {
+        match self {
+            Herramienta::Claude => "Claude",
+            Herramienta::Codex => "Codex",
+        }
+    }
+
+    /// Lo que comparte con su carpeta de siempre.
+    pub fn comparte(self) -> &'static [&'static str] {
+        match self {
+            Herramienta::Claude => &COMPARTE_CLAUDE,
+            Herramienta::Codex => &COMPARTE_CODEX,
+        }
+    }
+}
+
 /// El nombre de la carpeta de un lado, dentro de `base`: minúsculas ASCII y guiones (`nuevo_id`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -119,8 +152,6 @@ pub fn leer(state: &Path) -> Lados {
 
 /// Escribe `<state>/lados.json` como `proyectos::escribir`: un temporal propio (pid y cuenta) con permisos 0600, bajado
 /// al disco y luego renombrado, así quien lea nunca ve medio archivo. La carpeta de estado se crea si falta.
-// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-#[allow(dead_code)]
 pub fn guardar(state: &Path, lados: &Lados) -> io::Result<()> {
     static CUENTA: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(state)?;
@@ -174,8 +205,6 @@ pub fn entorno(base: &Path, lado: Option<&Lado>) -> Vec<(String, String)> {
 
 /// El id de un lado nuevo que se llama `nombre`: sus letras y números ASCII en minúsculas, y un guion por cada tramo
 /// de lo demás. Un nombre sin nada de eso (como «私») da «lado». Si ya hay uno con ese id: `-2`, `-3`…
-// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-#[allow(dead_code)]
 pub fn nuevo_id(nombre: &str, lados: &Lados) -> LadoId {
     let palabras: Vec<String> = nombre
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -246,8 +275,9 @@ fn crear_privada(dir: &Path) -> io::Result<()> {
 /// Enlaza en `destino` cada uno de `nombres` que haya en `origen`: crea `destino` (0700) si falta y, si un nombre no
 /// está en él, el enlace a `origen/<nombre>`. Lo que ya está, enlace o no, se deja: nunca borra ni reemplaza nada.
 /// Devuelve los nombres que en `destino` son un archivo o carpeta de verdad (los que dejaron de compartirse; ver
-/// `reenlazar`). Mira con `symlink_metadata`, sin seguir los enlaces. Un `destino` que es un enlace, o que lleva a
-/// `origen`, es un error: se enlazaría dentro de otra carpeta. Lee el disco: nunca en el hilo de la interfaz.
+/// `reenlazar`). Primero intenta el enlace y, si ya hay algo, mira con `symlink_metadata`, sin seguir los enlaces: así
+/// dos lecturas a la vez no chocan. Un `destino` que es un enlace, o que lleva a `origen`, es un error: se enlazaría
+/// dentro de otra carpeta. Lee el disco: nunca en el hilo de la interfaz.
 pub fn enlazar(origen: &Path, destino: &Path, nombres: &[&str]) -> io::Result<Vec<String>> {
     crear_privada(destino)?;
     if !std::fs::symlink_metadata(destino)?.is_dir() {
@@ -273,11 +303,13 @@ pub fn enlazar(origen: &Path, destino: &Path, nombres: &[&str]) -> io::Result<Ve
             Err(err) => return Err(err),
         }
         let enlace = destino.join(nombre);
-        match std::fs::symlink_metadata(&enlace) {
-            Ok(meta) if meta.file_type().is_symlink() => {}
-            Ok(_) => rotos.push(nombre.to_owned()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                std::os::unix::fs::symlink(&fuente, &enlace)?
+        match std::os::unix::fs::symlink(&fuente, &enlace) {
+            Ok(()) => {}
+            // Ya había algo: un enlace, aunque lo acabe de hacer otra lectura, se deja; lo demás dejó de compartirse.
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(&enlace)?.file_type().is_symlink() {
+                    rotos.push(nombre.to_owned());
+                }
             }
             Err(err) => return Err(err),
         }
@@ -333,8 +365,6 @@ pub fn leer_y_preparar(
 /// ya hay uno con ese nombre, para no pisarlo) y deja en su lugar el enlace a `origen/<nombre>`. Si no había nada,
 /// solo enlaza. `respaldos` se crea (0700) si falta. Un `nombre` que no está en `COMPARTE_CLAUDE` ni en
 /// `COMPARTE_CODEX` (como `.claude.json` o `auth.json`) es un error y no se mueve nada: las cuentas no se comparten.
-// Sin uso aún fuera de las pruebas: las tareas siguientes de «Lados» lo conectan.
-#[allow(dead_code)]
 pub fn reenlazar(origen: &Path, destino: &Path, nombre: &str, respaldos: &Path) -> io::Result<()> {
     if !COMPARTE_CLAUDE.contains(&nombre) && !COMPARTE_CODEX.contains(&nombre) {
         return Err(io::Error::new(
@@ -606,6 +636,39 @@ mod tests {
             .modified()
             .unwrap();
         assert_eq!(antes, despues);
+    }
+
+    #[test]
+    fn a_link_made_meanwhile_counts_as_linked() {
+        // Dos lecturas de la sección a la vez (o la de conectar y la de Ajustes) enlazan la misma carpeta: el enlace que
+        // hizo la otra no es un error ni deja de compartirse.
+        let dir = scratch("enlace-a-la-vez");
+        let nombres = COMPARTE_CLAUDE.map(|n| {
+            if n.contains('.') {
+                n.to_owned()
+            } else {
+                format!("{n}/")
+            }
+        });
+        let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
+        let origen = origen(&dir, &nombres);
+        for vuelta in 0..40 {
+            let destino = dir.join(format!("lado-{vuelta}/claude"));
+            let salida = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                let hilos: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            salida.wait();
+                            enlazar(&origen, &destino, &COMPARTE_CLAUDE)
+                        })
+                    })
+                    .collect();
+                for hilo in hilos {
+                    assert_eq!(hilo.join().unwrap().unwrap(), Vec::<String>::new());
+                }
+            });
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
 use crate::header::{Growth, Layout, Leaving, ficha_width};
+use crate::lados::LadoId;
 use crate::layers::Layer;
 use crate::layout::Toward;
 use crate::motion::{Desvio, Grow, Slide};
@@ -270,6 +271,20 @@ impl App {
         name: Option<String>,
         origin: Option<String>,
     ) -> Result<Option<usize>, String> {
+        let lado = self.lado_de(&proyecto);
+        self.abrir_arbol_en(arbol, proyecto, rama, name, origin, lado)
+    }
+
+    /// `abrir_arbol` con los paneles en `lado`, sea o no el del proyecto.
+    fn abrir_arbol_en(
+        &mut self,
+        arbol: &NodoGuardado<Option<PathBuf>>,
+        proyecto: ProyectoId,
+        rama: Option<String>,
+        name: Option<String>,
+        origin: Option<String>,
+        lado: Option<LadoId>,
+    ) -> Result<Option<usize>, String> {
         if !self.terminals_known() {
             return Ok(None);
         }
@@ -283,7 +298,6 @@ impl App {
         let root = prune(&ids, &todos, &mut HashSet::new()).ok_or("un árbol sin paneles")?;
         let (body, scale) = (self.body(), self.metrics.scale);
         let rects = root.rects(body, self.min_cell());
-        let lado = self.lado_de(&proyecto);
         for (k, (id, cwd)) in hojas.iter().enumerate() {
             let r = rects
                 .iter()
@@ -315,6 +329,30 @@ impl App {
         let t = self.tabs.len() - 1;
         self.activar(t);
         Ok(Some(t))
+    }
+
+    /// Una pestaña de «Sueltas» llamada `name`, en `cwd` (sin carpeta, en la casa) y en `lado` aunque «Sueltas» no
+    /// tenga, con `texto` escrito sin Enter (P8): la que abre Ajustes → Lados para entrar a una cuenta o editar un
+    /// `CLAUDE.md`. Con los ajustes al frente no se vería: la principal pasa al frente, como con la de un plugin.
+    pub(crate) fn abrir_en_lado(
+        &mut self,
+        cwd: Option<PathBuf>,
+        name: String,
+        lado: Option<LadoId>,
+        texto: &str,
+    ) -> Task<Message> {
+        let arbol = NodoGuardado::Leaf(cwd);
+        match self.abrir_arbol_en(&arbol, ProyectoId::Sueltas, None, Some(name), None, lado) {
+            Ok(Some(t)) => {
+                self.escribir_sin_enter(self.tabs[t].focus, texto);
+                match self.window_id.filter(|_| self.ajustes.enfocada) {
+                    Some(principal) => iced::window::gain_focus(principal),
+                    None => Task::none(),
+                }
+            }
+            Ok(None) => Task::none(),
+            Err(err) => self.no_se_abrio(&err),
+        }
     }
 
     /// No se pudo abrir la shell de una pestaña nueva: el aviso en el pie o, si no hay ninguna pestaña, salir.

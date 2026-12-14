@@ -8,24 +8,32 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::alignment::Vertical;
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{Column, column, container, row, scrollable, space};
-use iced::{Color, Element, Fill, Size, Task};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Column, Row, column, container, row, scrollable, space, stack, text, text_input,
+};
+use iced::{Color, Element, Fill, Padding, Size, Task, mouse};
 use serde::Deserialize;
 use serde_json::Value;
+use tsuba_plugin::Button;
 
 use super::temas::{HOJA, Propio, con_fondo};
-use super::vista::{TITULO, VERSION};
-use crate::app::{App, Message};
+use super::vista::{BOTON_H, TITULO, VERSION, borde, boton_que};
+use crate::app::{App, CONFIG_NOTICE, Message, one_line};
+use crate::cajon::campo_estilo;
 use crate::dossier::{cortados, desvanece, fila, linea, raya, rotulo};
 use crate::header::cortar;
 use crate::hojas::Pose;
 use crate::idioma::t;
-use crate::lados::{self, LadoId, Lados, MOSTRAR_CODEX, carpeta, preparar};
+use crate::lados::{
+    self, Herramienta, Lado, LadoId, Lados, MOSTRAR_CODEX, carpeta, nuevo_id, preparar, reenlazar,
+};
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::preview::tilde;
 use crate::proyectos::Proyectos;
@@ -66,6 +74,30 @@ const DATO: [f32; 2] = [11.0, 13.0];
 const VALOR: [f32; 2] = [12.5, 13.0];
 /// Lo que dejó de compartirse.
 const ROTO: [f32; 2] = [11.0, 16.0];
+/// Los botones de un lado (`.acts`): el espacio arriba y entre ellos.
+const ACTS_ARRIBA: f32 = 10.0;
+const ACTS_GAP: f32 = 8.0;
+/// La pregunta de quitar un lado y el nombre del lado nuevo: `[tamaño, alto]`.
+const PREGUNTA: [f32; 2] = [11.5, 16.0];
+/// Un kanji del lado nuevo: el lado de su caja y su letra.
+const KANJI_CAJA: f32 = 30.0;
+const KANJI_LETRA: f32 = 16.0;
+/// «Volver a leer» y «+ Nuevo lado» (`.pie`): a cuánto del borde derecho y del de abajo.
+const PIE: Padding = Padding {
+    top: 0.0,
+    right: 22.0,
+    bottom: 20.0,
+    left: 0.0,
+};
+/// Lo que la lista deja libre abajo para que el pie no la tape: el pie y su aire, menos el de la hoja.
+const PIE_LIBRE: f32 = PIE.bottom + BOTON_H + ACTS_GAP - HOJA.bottom;
+const RADIO: f32 = 6.0;
+
+/// Los kanji para elegir al crear un lado.
+pub const KANJI_NUEVO: [char; 5] = ['私', '家', '学', '友', '外'];
+/// El `text_input` del nombre del lado nuevo y el `scrollable` de los lados, que se corre hasta él.
+const NOMBRE_ID: &str = "lados-nombre";
+const LISTA_ID: &str = "lados-lista";
 
 /// Un lado como se ve en la sección. `id: None` es el lado por omisión, y su `nombre` vacío es el del catálogo
 /// (`lado-omision`); `claude` o `codex` en `None` es «sin sesión».
@@ -80,9 +112,60 @@ pub struct Fila {
     pub claude: Option<String>,
     /// Siempre `None` mientras `MOSTRAR_CODEX` sea falso (`cuenta_codex_si_se_ve`).
     pub codex: Option<String>,
-    /// Lo que en la carpeta del lado es un archivo de verdad en vez de un enlace (`lados::preparar`): los de Claude y,
-    /// solo si `MOSTRAR_CODEX`, también los de Codex.
-    pub rotos: Vec<String>,
+    /// Lo que en la carpeta del lado es un archivo de verdad en vez de un enlace (`lados::preparar`), con la herramienta
+    /// de cuya carpeta es: los de Claude y, solo si `MOSTRAR_CODEX`, también los de Codex.
+    pub rotos: Vec<(Herramienta, String)>,
+}
+
+/// La sección: lo de la última lectura y lo que se está haciendo en ella.
+#[derive(Debug, Default)]
+pub struct Seccion {
+    /// Lo de la última lectura (`leer`), vacía hasta la primera.
+    pub filas: Vec<Fila>,
+    /// El número de la última lectura que se pidió: una que vuelve de un pedido anterior se descarta.
+    pub pedido: u64,
+    /// El lado nuevo mientras se crea: lo escrito en su nombre y el kanji elegido.
+    pub nuevo: Option<(String, char)>,
+    /// El lado cuya quita se pregunta.
+    pub quitar: Option<LadoId>,
+    /// El número de la última escritura de `lados.json` que se pidió y, compartido con los hilos que escriben, el de
+    /// la última que se escribió: una que llega tarde, después de otra más nueva, ya no se escribe.
+    escrituras: u64,
+    escrita: Arc<Mutex<u64>>,
+}
+
+impl Seccion {
+    /// Lo escrito en el nombre del lado nuevo.
+    pub fn nombre_nuevo(&self) -> &str {
+        self.nuevo.as_ref().map_or("", |(nombre, _)| nombre)
+    }
+
+    /// Si está abierto el lado nuevo o la pregunta de quitar uno: Esc los cierra antes que la ventana.
+    pub fn abierta(&self) -> bool {
+        self.nuevo.is_some() || self.quitar.is_some()
+    }
+
+    /// El nombre del lado por omisión como se ve: el de la primera fila o, sin él, el del catálogo.
+    fn nombre_omision(&self, lang: &'static str) -> String {
+        match self.filas.first().filter(|f| f.id.is_none()) {
+            Some(f) if !f.nombre.is_empty() => f.nombre.clone(),
+            _ => t(lang, "lado-omision").to_owned(),
+        }
+    }
+
+    /// Cierra el lado nuevo y la pregunta de quitar uno.
+    pub fn olvidar(&mut self) {
+        self.nuevo = None;
+        self.quitar = None;
+    }
+}
+
+/// Lo que se escribe en la terminal para entrar con `h`.
+fn login(h: Herramienta) -> &'static str {
+    match h {
+        Herramienta::Claude => "claude auth login",
+        Herramienta::Codex => "codex login",
+    }
 }
 
 /// La carpeta con el `.claude.json` del lado por omisión, como la busca Claude Code (`cuentas::claude_json` de
@@ -268,8 +351,14 @@ pub fn leer(
     }];
     for lado in &lados.otros {
         let rotos = match preparar(base, &lado.id, claude, codex) {
-            Ok(rotos) if MOSTRAR_CODEX => [rotos.claude, rotos.codex].concat(),
-            Ok(rotos) => rotos.claude,
+            Ok(rotos) => {
+                let de = |h, nombres: Vec<String>| nombres.into_iter().map(move |n| (h, n));
+                let mut todos: Vec<_> = de(Herramienta::Claude, rotos.claude).collect();
+                if MOSTRAR_CODEX {
+                    todos.extend(de(Herramienta::Codex, rotos.codex));
+                }
+                todos
+            }
             Err(err) => {
                 eprintln!(
                     "tsuba: no se pudo preparar la carpeta del lado {:?}: {err}",
@@ -295,7 +384,9 @@ pub fn leer(
 
 impl App {
     /// Vuelve a leer los lados en otro hilo (`leer`). Mientras tanto se ve lo de antes.
-    pub(super) fn leer_lados(&self) -> Task<Message> {
+    pub(crate) fn leer_lados(&mut self) -> Task<Message> {
+        self.ajustes.lados.pedido += 1;
+        let pedido = self.ajustes.lados.pedido;
         let (lista, proyectos) = (self.lados.clone(), self.proyectos.clone());
         let (base, origenes) = (self.lados_base.clone(), self.origenes.clone());
         let (home, cuenta) = (self.home.clone(), self.claude_omision.clone());
@@ -309,25 +400,239 @@ impl App {
                 cuenta.as_deref(),
             )
         };
-        Task::future(async move { tokio::task::spawn_blocking(leidos).await }).then(|leidas| {
-            leidas.map_or_else(|_| Task::none(), |f| Task::done(Message::LadosLeidos(f)))
+        Task::future(async move { tokio::task::spawn_blocking(leidos).await }).then(move |leidas| {
+            leidas.map_or_else(
+                |_| Task::none(),
+                |f| Task::done(Message::LadosLeidos(pedido, f)),
+            )
         })
+    }
+
+    /// Volvió una lectura: se ve solo si es la del último pedido.
+    pub(crate) fn lados_leidos(&mut self, pedido: u64, filas: Vec<Fila>) {
+        if pedido == self.ajustes.lados.pedido {
+            self.ajustes.lados.filas = filas;
+        }
+    }
+
+    /// Si ya llegaron las listas que se leyeron al conectarse (`App::connected`): las dos llegan juntas, y solo si hay
+    /// carpeta de estado, como el `Guardador` de los proyectos. Antes no se cambia `lados.json`: la lista que llega
+    /// pisaría lo cambiado y, al quitar un lado, `Proyectos::juntar` le devolvería sus proyectos.
+    fn listas_leidas(&self) -> bool {
+        self.guardador.is_some()
+    }
+
+    /// Escribe en otro hilo: primero `obra` y luego, si hay, `lista` en `lados.json` (`lados::guardar`), en el orden en
+    /// que se pidieron (`Seccion::escrita`). Al terminar, `Message::LadosEscritos` con `releer`. Sin carpeta de estado,
+    /// nada.
+    fn escribir_lados(
+        &mut self,
+        lista: Option<Lados>,
+        releer: bool,
+        obra: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> Task<Message> {
+        let Some(state) = self.proyectos_dir.clone() else {
+            return Task::none();
+        };
+        let s = &mut self.ajustes.lados;
+        s.escrituras += 1;
+        let (n, escrita) = (s.escrituras, s.escrita.clone());
+        let escribe = move || {
+            let hecho = obra();
+            if let Some(lista) = lista {
+                let mut ultima = escrita.lock().unwrap_or_else(PoisonError::into_inner);
+                if n > *ultima {
+                    *ultima = n;
+                    lados::guardar(&state, &lista)?;
+                }
+            }
+            hecho
+        };
+        Task::future(async move { tokio::task::spawn_blocking(escribe).await }).map(move |hecho| {
+            let err = match hecho {
+                Ok(Ok(())) => None,
+                Ok(Err(err)) => Some(err.to_string()),
+                Err(err) => Some(err.to_string()),
+            };
+            Message::LadosEscritos(err, releer)
+        })
+    }
+
+    /// Terminó lo que se escribió: si falló, lo dice el pie; con `releer`, vuelve a leer la sección si se ve.
+    pub(crate) fn lados_escritos(&mut self, err: Option<String>, releer: bool) -> Task<Message> {
+        if let Some(err) = err {
+            eprintln!("tsuba: no se pudo cambiar los lados: {err}");
+            let aviso = t(self.lang, "lado-no-se-guardo").replace("{err}", &one_line(&err));
+            self.inform(aviso, CONFIG_NOTICE);
+        }
+        if releer && self.ajustes.ventana.is_some() && self.ajustes.seccion() == ID {
+            return self.leer_lados();
+        }
+        Task::none()
+    }
+
+    /// «+ Nuevo lado»: el campo del nombre al final de la lista, que se corre hasta él, con el foco, y el primer kanji
+    /// elegido.
+    pub(crate) fn lado_nuevo(&mut self) -> Task<Message> {
+        let s = &mut self.ajustes.lados;
+        s.quitar = None;
+        s.nuevo
+            .get_or_insert_with(|| (String::new(), KANJI_NUEVO[0]));
+        Task::batch([
+            iced::widget::operation::snap_to_end(LISTA_ID),
+            iced::widget::operation::focus(NOMBRE_ID),
+        ])
+    }
+
+    /// «Crear»: el lado entra a la lista y, en otro hilo, se preparan sus carpetas y se guarda. Sin nombre, o antes de
+    /// leer las listas (`listas_leidas`), nada.
+    pub(crate) fn lado_crear(&mut self, nombre: &str, kanji: char) -> Task<Message> {
+        let nombre = nombre.trim();
+        if nombre.is_empty() || !self.listas_leidas() {
+            return Task::none();
+        }
+        let id = nuevo_id(nombre, &self.lados);
+        self.lados.otros.push(Lado {
+            id: id.clone(),
+            nombre: nombre.to_owned(),
+            kanji,
+        });
+        self.ajustes.lados.nuevo = None;
+        let base = self.lados_base.clone();
+        let (claude, codex) = self.origenes.clone();
+        let lista = self.lados.clone();
+        self.escribir_lados(Some(lista), true, move || {
+            preparar(&base, &id, &claude, &codex).map(drop)
+        })
+    }
+
+    /// «Quitar», ya preguntado: sus proyectos pasan al de por omisión (los guarda el `Guardador`) y la lista sin él se
+    /// guarda en otro hilo. Su carpeta se queda. Antes de leer las listas (`listas_leidas`) no hace nada: la pregunta
+    /// sigue abierta y nada se rompe.
+    pub(crate) fn lado_quitar(&mut self, id: &LadoId) -> Task<Message> {
+        if !self.listas_leidas() || self.lados.buscar(id).is_none() {
+            return Task::none();
+        }
+        self.ajustes.lados.quitar = None;
+        self.lados.otros.retain(|l| &l.id != id);
+        self.proyectos.sacar_de(id);
+        self.proyectos_changed = true;
+        let lista = self.lados.clone();
+        self.escribir_lados(Some(lista), true, || Ok(()))
+    }
+
+    /// «Entrar a Claude» (o a Codex): una pestaña de «Sueltas» en el lado `id`, con el login de la herramienta escrito.
+    pub(crate) fn lado_entrar(&mut self, id: &LadoId, h: Herramienta) -> Task<Message> {
+        let Some(lado) = self.lados.buscar(id) else {
+            return Task::none();
+        };
+        let pestana = t(self.lang, "lado-entrar-pestana").replace("{herramienta}", h.nombre());
+        let name = format!("{} {} · {pestana}", lado.kanji, lado.nombre);
+        self.abrir_en_lado(None, name, Some(id.clone()), login(h))
+    }
+
+    /// «Editar CLAUDE.md»: una pestaña en la carpeta de Claude del lado (la de siempre, el de por omisión) con el editor
+    /// (`App::editor`) escrito.
+    pub(crate) fn lado_editar_md(&mut self, id: Option<LadoId>) -> Task<Message> {
+        let (kanji, nombre, dir) = match &id {
+            None => {
+                let o = &self.lados.omision;
+                let nombre = if o.nombre.is_empty() {
+                    t(self.lang, "lado-omision").to_owned()
+                } else {
+                    o.nombre.clone()
+                };
+                (o.kanji, nombre, self.origenes.0.clone())
+            }
+            Some(id) => {
+                let Some(lado) = self.lados.buscar(id) else {
+                    return Task::none();
+                };
+                let dir = carpeta(&self.lados_base, id).join(Herramienta::Claude.sub());
+                (lado.kanji, lado.nombre.clone(), dir)
+            }
+        };
+        let texto = format!("{} CLAUDE.md", self.editor);
+        self.abrir_en_lado(
+            Some(dir),
+            format!("{kanji} {nombre} · CLAUDE.md"),
+            id,
+            &texto,
+        )
+    }
+
+    /// «Volver a compartir» `nombre` en la carpeta de `h` del lado `id` (`lados::reenlazar`), en otro hilo: lo que había
+    /// va a `<estado>/agentes/respaldos/lados/<id>/<herramienta>`. Solo lo que `h` comparte.
+    pub(crate) fn lado_reenlazar(
+        &mut self,
+        id: &LadoId,
+        h: Herramienta,
+        nombre: &str,
+    ) -> Task<Message> {
+        let Some(state) = self.proyectos_dir.as_deref() else {
+            return Task::none();
+        };
+        if self.lados.buscar(id).is_none() || !h.comparte().contains(&nombre) {
+            return Task::none();
+        }
+        let respaldos = state
+            .join("agentes/respaldos/lados")
+            .join(&id.0)
+            .join(h.sub());
+        let origen = match h {
+            Herramienta::Claude => self.origenes.0.clone(),
+            Herramienta::Codex => self.origenes.1.clone(),
+        };
+        let destino = carpeta(&self.lados_base, id).join(h.sub());
+        let nombre = nombre.to_owned();
+        self.escribir_lados(None, true, move || {
+            reenlazar(&origen, &destino, &nombre, &respaldos)
+        })
+    }
+
+    /// Lo escrito en el nombre del lado por omisión: se ve ya y se guarda en otro hilo, sin volver a leer. Antes de leer
+    /// las listas, nada: la que llega lo pisaría.
+    pub(crate) fn renombrar_omision(&mut self, nombre: String) -> Task<Message> {
+        if !self.listas_leidas() {
+            return Task::none();
+        }
+        if let Some(f) = self
+            .ajustes
+            .lados
+            .filas
+            .first_mut()
+            .filter(|f| f.id.is_none())
+        {
+            f.nombre.clone_from(&nombre);
+        }
+        self.lados.omision.nombre = nombre;
+        let lista = self.lados.clone();
+        self.escribir_lados(Some(lista), false, || Ok(()))
     }
 }
 
-/// La hoja de la sección en `pose`, de `caja`.
+/// La hoja de la sección en `pose`, de `caja`: los lados, el nuevo mientras se crea y, abajo a la derecha, «Volver a
+/// leer» y «+ Nuevo lado».
 pub(super) fn hoja<'a>(
-    filas: &'a [Fila],
+    s: &'a Seccion,
     _propio: Propio,
     pose: Pose,
-    _responde: bool,
+    responde: bool,
     caja: Size,
     avance: f32,
     lang: &'static str,
 ) -> Element<'a, Message> {
     let al = pose.alpha;
-    let lista = Column::with_children(filas.iter().map(|f| lado(f, al, avance, lang))).width(IZQ);
+    let lados = s
+        .filas
+        .iter()
+        .map(|f| lado(f, s, al, avance, responde, lang));
+    let mut lista = Column::with_children(lados).width(IZQ);
+    if let Some((nombre, kanji)) = &s.nuevo {
+        lista = lista.push(nuevo(nombre, *kanji, al, avance, responde, lang));
+    }
     let lista = scrollable(lista)
+        .id(LISTA_ID)
         .direction(Direction::Vertical(Scrollbar::hidden()))
         .width(IZQ)
         .height(Fill);
@@ -352,12 +657,25 @@ pub(super) fn hoja<'a>(
             al
         ),
         desvanece(lista, fade(look::alzado(), al)),
+        space().height(PIE_LIBRE),
     ]
     .width(IZQ)
     .height(Fill);
+    let boton = |clave, clic| boton(t(lang, clave).to_owned(), false, al, avance, responde, clic);
+    let pie = row![
+        boton("volver-a-leer", Message::LadosReleer),
+        boton("lado-nuevo", Message::LadoNuevo),
+    ]
+    .spacing(ACTS_GAP);
+    let pie = container(pie)
+        .padding(PIE)
+        .width(Fill)
+        .height(caja.height)
+        .align_right(Fill)
+        .align_bottom(caja.height);
     let meta = [VERSION, t(lang, "cuentas"), t(lang, ID), lados::FILE].join(" · ");
     con_fondo(
-        container(izq).padding(HOJA).height(caja.height).into(),
+        stack![container(izq).padding(HOJA).height(caja.height), pie].into(),
         PALABRA,
         KANJI,
         meta,
@@ -366,33 +684,91 @@ pub(super) fn hoja<'a>(
     )
 }
 
-/// Un lado (`.lado`): la raya, su nombre con su kanji, su carpeta y sus renglones.
-fn lado<'a>(f: &Fila, al: f32, avance: f32, lang: &'static str) -> Element<'a, Message> {
+/// Un botón de la sección, como los del dossier (`vista::boton`), que manda `clic`.
+fn boton<'a>(
+    texto: String,
+    principal: bool,
+    al: f32,
+    avance: f32,
+    responde: bool,
+    clic: Message,
+) -> Element<'a, Message> {
+    let b = Button {
+        text: texto,
+        icon: String::new(),
+        button: String::new(),
+        primary: principal,
+        off: None,
+        menu: Vec::new(),
+    };
+    boton_que(&b, al, avance, responde, clic)
+}
+
+/// Un texto de la sección que se parte en renglones.
+fn parrafo<'a>(dice: String, color: Color, al: f32) -> Element<'a, Message> {
+    text(dice)
+        .font(UI_FONT)
+        .size(PREGUNTA[0])
+        .line_height(iced::widget::text::LineHeight::Absolute(PREGUNTA[1].into()))
+        .wrapping(Wrapping::Word)
+        .width(IZQ)
+        .color(fade(color, al))
+        .into()
+}
+
+/// Un lado (`.lado`): la raya, su nombre con su kanji (el del de por omisión, un campo), su carpeta, sus renglones, lo
+/// que dejó de compartirse con «Volver a compartir» y sus botones o, si se pregunta, la pregunta de quitarlo.
+fn lado<'a>(
+    f: &Fila,
+    s: &Seccion,
+    al: f32,
+    avance: f32,
+    responde: bool,
+    lang: &'static str,
+) -> Element<'a, Message> {
+    let omision = t(lang, "lado-omision");
     let nombre = if f.nombre.is_empty() {
-        t(lang, "lado-omision").to_owned()
+        omision.to_owned()
     } else {
         f.nombre.clone()
     };
-    let mut cabeza = row![
-        container(linea(
-            nombre,
-            DISPLAY_FONT,
-            NOMBRE[0],
-            NOMBRE[1],
-            look::tinta(),
-            al
-        ))
-        .clip(true),
-        linea(
-            f.kanji.to_string(),
-            GHOST_FONT,
-            NOMBRE_KANJI,
-            NOMBRE_KANJI,
-            look::apagado(),
-            al
-        ),
-        space().width(Fill),
-    ]
+    let kanji = linea(
+        f.kanji.to_string(),
+        GHOST_FONT,
+        NOMBRE_KANJI,
+        NOMBRE_KANJI,
+        look::apagado(),
+        al,
+    );
+    let mut cabeza = if f.id.is_none() && responde {
+        // El nombre del lado por omisión se escribe aquí mismo; vacío, se ve el del catálogo.
+        let campo = text_input(omision, &f.nombre)
+            .on_input(Message::LadoOmision)
+            .on_paste(Message::LadoOmisionPegada)
+            .font(DISPLAY_FONT)
+            .size(NOMBRE[0])
+            .padding(0)
+            .width(Fill)
+            .style(move |_, _| text_input::Style {
+                placeholder: fade(look::tinta(), al),
+                ..campo_estilo(al)
+            });
+        row![campo, kanji]
+    } else {
+        row![
+            container(linea(
+                nombre.clone(),
+                DISPLAY_FONT,
+                NOMBRE[0],
+                NOMBRE[1],
+                look::tinta(),
+                al
+            ))
+            .clip(true),
+            kanji,
+            space().width(Fill),
+        ]
+    }
     .spacing(CABEZA_GAP)
     .align_y(Vertical::Bottom)
     .width(IZQ);
@@ -432,12 +808,142 @@ fn lado<'a>(f: &Fila, al: f32, avance: f32, lang: &'static str) -> Element<'a, M
     if MOSTRAR_CODEX {
         todo = todo.push(renglon("Codex", sesion(&f.codex), al, avance));
     }
-    for roto in &f.rotos {
+    let boton =
+        |texto: String, principal, clic| boton(texto, principal, al, avance, responde, clic);
+    for (h, roto) in &f.rotos {
         let dice = t(lang, "lado-roto").replace("{nombre}", roto);
         let dice = cortar(&dice, avance * ROTO[0] / UI_SIZE, IZQ);
         todo = todo.push(linea(dice, UI_FONT, ROTO[0], ROTO[1], look::oxido(), al));
+        if let Some(id) = &f.id {
+            let clic = Message::LadoReenlazar(id.clone(), *h, roto.clone());
+            todo = todo.push(boton(t(lang, "lado-reenlazar").to_owned(), false, clic));
+        }
     }
-    todo.into()
+    todo = todo.push(space().height(ACTS_ARRIBA));
+    if let Some(id) = f.id.as_ref().filter(|id| s.quitar.as_ref() == Some(id)) {
+        let pregunta = t(lang, "lado-quitar-pregunta")
+            .replace("{viejo}", &nombre)
+            .replace("{n}", &f.proyectos.to_string())
+            .replace("{nuevo}", &s.nombre_omision(lang));
+        let si = boton(
+            t(lang, "quitar").to_owned(),
+            true,
+            Message::LadoQuitarSi(id.clone()),
+        );
+        let no = boton(t(lang, "cancelar").to_owned(), false, Message::LadoCancelar);
+        return todo
+            .push(parrafo(pregunta, look::tinta(), al))
+            .push(space().height(ACTS_GAP))
+            .push(row![si, no].spacing(ACTS_GAP))
+            .into();
+    }
+    let mut acts = Row::new().spacing(ACTS_GAP);
+    if let Some(id) = &f.id {
+        let entrar = |h: Herramienta| {
+            let dice = t(lang, "lado-entrar").replace("{herramienta}", h.nombre());
+            boton(dice, true, Message::LadoEntrar(id.clone(), h))
+        };
+        if f.claude.is_none() {
+            acts = acts.push(entrar(Herramienta::Claude));
+        }
+        if MOSTRAR_CODEX && f.codex.is_none() {
+            acts = acts.push(entrar(Herramienta::Codex));
+        }
+    }
+    let editar = Message::LadoEditarMd(f.id.clone());
+    acts = acts.push(boton(t(lang, "lado-editar-md").to_owned(), false, editar));
+    if let Some(id) = &f.id {
+        let quitar = Message::LadoQuitar(id.clone());
+        acts = acts.push(boton(t(lang, "lado-quitar").to_owned(), false, quitar));
+    }
+    todo.push(acts.wrap().vertical_spacing(ACTS_GAP)).into()
+}
+
+/// El lado nuevo: su nombre, los cinco kanji para elegir, «Crear» y «Cancelar». Enter en el nombre también crea.
+fn nuevo<'a>(
+    nombre: &str,
+    elegido: char,
+    al: f32,
+    avance: f32,
+    responde: bool,
+    lang: &'static str,
+) -> Element<'a, Message> {
+    let crear = Message::LadoCrear(nombre.to_owned(), elegido);
+    let campo: Element<'a, Message> = if responde {
+        text_input(t(lang, "lado-nombre"), nombre)
+            .id(NOMBRE_ID)
+            .on_input(Message::LadoNombre)
+            .on_paste(Message::LadoNombrePegado)
+            .on_submit(crear.clone())
+            .font(DISPLAY_FONT)
+            .size(NOMBRE[0])
+            .padding(0)
+            .style(move |_, _| campo_estilo(al))
+            .into()
+    } else {
+        linea(
+            nombre.to_owned(),
+            DISPLAY_FONT,
+            NOMBRE[0],
+            NOMBRE[1],
+            look::tinta(),
+            al,
+        )
+    };
+    let kanjis = KANJI_NUEVO.map(|k| {
+        let on = k == elegido;
+        let tinta = if on { look::tinta() } else { look::apagado() };
+        let linea_k = fade(if on { look::tinta() } else { look::borde() }, al);
+        let caja = container(linea(
+            k.to_string(),
+            GHOST_FONT,
+            KANJI_LETRA,
+            KANJI_LETRA,
+            tinta,
+            al,
+        ))
+        .center(KANJI_CAJA)
+        .style(move |_| container::Style::default().border(borde(linea_k, RADIO)));
+        if responde {
+            iced::widget::mouse_area(caja)
+                .on_press(Message::LadoKanji(k))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
+        } else {
+            caja.into()
+        }
+    });
+    let acts = row![
+        boton(
+            t(lang, "crear").to_owned(),
+            true,
+            al,
+            avance,
+            responde,
+            crear
+        ),
+        boton(
+            t(lang, "cancelar").to_owned(),
+            false,
+            al,
+            avance,
+            responde,
+            Message::LadoCancelar
+        ),
+    ]
+    .spacing(ACTS_GAP);
+    column![
+        space().height(LADO_ARRIBA),
+        raya(Fill, 1.0, fade(look::linea_suave(), al)),
+        space().height(LADO_RAYA),
+        campo,
+        space().height(DONDE_ARRIBA),
+        Row::from_iter(kanjis).spacing(ACTS_GAP),
+        space().height(ACTS_ARRIBA),
+        acts,
+    ]
+    .width(IZQ)
+    .into()
 }
 
 /// «ETIQUETA ─── valor» (`.data`), con el valor en `color`.
@@ -462,14 +968,14 @@ mod tests {
     use std::fs;
 
     use super::super::SECCIONES;
-    use super::super::temas::tests::{lugar, primer_mensaje, textos};
+    use super::super::temas::tests::{BAJA, eventos, lugar, primer_mensaje, textos};
     use super::super::tests::abierta;
     use super::*;
     use crate::app::App;
     use crate::app::tests::app;
-    use crate::lados::{Lado, MOSTRAR_CODEX, carpeta};
+    use crate::lados::{Herramienta, Lado, MOSTRAR_CODEX, carpeta};
     use crate::palette::tests::{fraunces, space_mono};
-    use crate::panel_proyecto::tests::hay;
+    use crate::panel_proyecto::tests::{donde, hay};
     use crate::proyecto::ProyectoId;
 
     /// Una carpeta temporal propia de la prueba `name`, vacía.
@@ -552,8 +1058,41 @@ mod tests {
         fraunces();
         let _ = abierta(app);
         let _ = app.update(Message::AjustesElegir(lugar(ID)));
-        let _ = app.update(Message::LadosLeidos(filas));
+        let pedido = app.ajustes.lados.pedido;
+        let _ = app.update(Message::LadosLeidos(pedido, filas));
         app.ajustes.cambio = None;
+    }
+
+    /// Lo que se ve en los campos de la ventana: lo escrito o, sin nada, lo que dicen vacíos.
+    fn campos(app: &App) -> Vec<String> {
+        use iced::advanced::widget::{Id, Operation, Tree, operation};
+        use iced::advanced::{Layout, layout::Limits};
+        struct Campos(Vec<String>);
+        impl Operation for Campos {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text_input(
+                &mut self,
+                _: Option<&Id>,
+                _: iced::Rectangle,
+                state: &mut dyn operation::TextInput,
+            ) {
+                self.0.push(state.text().to_owned());
+            }
+        }
+        let renderer = crate::header::tests::headless();
+        let mut element = super::super::tests::vista_de(app);
+        let mut tree = Tree::new(element.as_widget());
+        let limits = Limits::new(Size::ZERO, super::super::TAMANO);
+        let node = element
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &limits);
+        let mut campos = Campos(Vec::new());
+        element
+            .as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut campos);
+        campos.0
     }
 
     /// Los textos de la hoja, sin los de la columna de la izquierda.
@@ -659,7 +1198,8 @@ mod tests {
         let mut app = app();
         en_lados(&mut app, filas);
         let ts = textos(&app);
-        assert!(hay(&ts, "Trabajo"), "{:?}", de_la_hoja(&app));
+        // Su nombre es un campo: vacío, dice el del catálogo.
+        assert_eq!(campos(&app), ["Trabajo"], "{:?}", de_la_hoja(&app));
         assert!(hay(&ts, "POR OMISIÓN"));
         assert!(hay(&ts, "Javier · Team"));
         assert!(hay(&ts, "Ana · Max"));
@@ -722,7 +1262,10 @@ mod tests {
         fs::create_dir_all(&claude).unwrap();
         fs::write(claude.join("settings.json"), "{}").unwrap();
         let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
-        assert_eq!(filas[1].rotos, ["settings.json"]);
+        assert_eq!(
+            filas[1].rotos,
+            [(Herramienta::Claude, "settings.json".to_owned())]
+        );
         // Lo demás quedó enlazado.
         assert!(
             fs::symlink_metadata(claude.join("history.jsonl"))
@@ -781,15 +1324,315 @@ mod tests {
         let _ = abierta(&mut app);
         let task = app.update(Message::AjustesElegir(lugar(ID)));
         // Nada se leyó todavía: la lectura va en la `Task`.
-        assert!(app.ajustes.lados.is_empty());
+        assert!(app.ajustes.lados.filas.is_empty());
         assert!(!c.base.exists());
         let leido = primer_mensaje(task).expect("lo leído");
-        let Message::LadosLeidos(filas) = &leido else {
+        let Message::LadosLeidos(_, filas) = &leido else {
             panic!("{leido:?}");
         };
         assert_eq!(filas.len(), 2);
         assert_eq!(filas[0].claude.as_deref(), Some("Javier · Team"));
         let _ = app.update(leido);
-        assert_eq!(app.ajustes.lados.len(), 2);
+        assert_eq!(app.ajustes.lados.filas.len(), 2);
+    }
+
+    /// Una app con la casa `c`, la carpeta de estado `<home>/estado` y las listas ya leídas: `proyectos` y los lados
+    /// `lados`, como al conectarse.
+    fn conectada(c: &Casa, lados: Lados, proyectos: Proyectos) -> App {
+        let mut app = app();
+        app.lados = lados;
+        app.lados_base.clone_from(&c.base);
+        app.origenes.clone_from(&c.origenes);
+        app.home = Some(c.home.clone());
+        app.claude_omision = Some(c.home.clone());
+        app.proyectos_dir = Some(c.home.join("estado"));
+        app.proyectos_leidos(proyectos);
+        app
+    }
+
+    /// Corre `task`, que escribe, y lo que pide al terminar, hasta la lectura de la sección; deja lo leído en `app`.
+    fn hasta_leer(app: &mut App, task: Task<Message>) {
+        let mut task = task;
+        for _ in 0..4 {
+            let Some(m) = primer_mensaje(task) else {
+                return;
+            };
+            let leidos = matches!(m, Message::LadosLeidos(..));
+            task = app.update(m);
+            if leidos {
+                return;
+            }
+        }
+        panic!("la sección no se volvió a leer");
+    }
+
+    /// Lo que mandan los widgets de la ventana con un clic en el texto `t`.
+    fn clic_en(app: &App, t: &str) -> Vec<Message> {
+        let r = donde(&textos(app), t);
+        eventos(app, &[(BAJA, r.center())])
+    }
+
+    fn es_enlace(p: &Path) -> bool {
+        fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    #[test]
+    fn creating_a_side_prepares_it() {
+        let c = casa("crear");
+        fs::write(c.origenes.0.join("settings.json"), "{}").unwrap();
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        en_lados(&mut app, Vec::new());
+        // «+ Nuevo lado» abre el campo y los cinco kanji.
+        let manda = clic_en(&app, "+ Nuevo lado");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoNuevo]),
+            "{manda:?}"
+        );
+        let _ = app.update(Message::LadoNuevo);
+        let ts = textos(&app);
+        for k in KANJI_NUEVO {
+            assert!(hay(&ts, &k.to_string()), "{k}");
+        }
+        let task = app.update(Message::LadoCrear("Personal".into(), '私'));
+        // Nada se escribió todavía: va en la `Task`.
+        assert!(!c.home.join("estado").join(lados::FILE).exists());
+        hasta_leer(&mut app, task);
+        let guardados = lados::leer(&c.home.join("estado"));
+        assert_eq!(
+            guardados.otros,
+            [Lado {
+                id: personal(),
+                nombre: "Personal".into(),
+                kanji: '私',
+            }]
+        );
+        assert!(es_enlace(
+            &carpeta(&c.base, &personal()).join("claude/settings.json")
+        ));
+        assert_eq!(app.lados, guardados);
+        // La sección ya lo muestra, y el campo se cerró.
+        assert_eq!(app.ajustes.lados.filas.len(), 2);
+        assert_eq!(app.ajustes.lados.nuevo, None);
+        // Otro con el mismo nombre no pisa al primero.
+        let task = app.update(Message::LadoCrear("Personal".into(), '家'));
+        hasta_leer(&mut app, task);
+        let ids: Vec<_> = lados::leer(&c.home.join("estado"))
+            .otros
+            .into_iter()
+            .map(|l| l.id.0)
+            .collect();
+        assert_eq!(ids, ["personal", "personal-2"]);
+    }
+
+    #[test]
+    fn removing_a_side_keeps_its_folder() {
+        let c = casa("quitar");
+        let mut proyectos = Proyectos::default();
+        proyectos.cambiar(&repo("a"), None, None, None, None, Some(personal()));
+        let mut app = conectada(&c, dos_lados(), proyectos);
+        lados::guardar(&c.home.join("estado"), &dos_lados()).unwrap();
+        let filas = leer_en(&c, &dos_lados(), &app.proyectos);
+        en_lados(&mut app, filas);
+        // «Quitar lado» pregunta en la misma sección.
+        let manda = clic_en(&app, "Quitar lado");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoQuitar(l)] if *l == personal()),
+            "{manda:?}"
+        );
+        let _ = app.update(Message::LadoQuitar(personal()));
+        assert!(
+            hay(
+                &textos(&app),
+                "¿Quitar Personal? 1 proyectos pasan a Trabajo. Su carpeta se queda."
+            ),
+            "{:?}",
+            de_la_hoja(&app)
+        );
+        let manda = clic_en(&app, "Quitar");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoQuitarSi(l)] if *l == personal()),
+            "{manda:?}"
+        );
+        let task = app.update(Message::LadoQuitarSi(personal()));
+        assert_eq!(app.proyectos.lado(&repo("a")), None);
+        hasta_leer(&mut app, task);
+        assert!(lados::leer(&c.home.join("estado")).otros.is_empty());
+        assert!(carpeta(&c.base, &personal()).join("claude").is_dir());
+        assert_eq!(app.ajustes.lados.filas.len(), 1);
+        assert_eq!(app.ajustes.lados.quitar, None);
+    }
+
+    #[test]
+    fn removing_waits_for_the_projects() {
+        // Antes de leer `proyectos.json`, quitar no hace nada: al llegar, `juntar` devolvería sus proyectos al lado.
+        let c = casa("quitar-antes");
+        let mut app = app();
+        app.lados = dos_lados();
+        app.proyectos_dir = Some(c.home.join("estado"));
+        let task = app.update(Message::LadoQuitarSi(personal()));
+        assert_eq!(primer_mensaje(task).map(|m| format!("{m:?}")), None);
+        assert_eq!(app.lados, dos_lados());
+        // Crear tampoco: la lista que llega pisaría la de la app.
+        let _ = app.update(Message::LadoCrear("Casa".into(), '家'));
+        assert_eq!(app.lados, dos_lados());
+    }
+
+    #[test]
+    fn the_default_side_cannot_be_removed() {
+        let c = casa("omision-se-queda");
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        let filas = leer_en(&c, &Lados::default(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        let ts = textos(&app);
+        assert!(hay(&ts, "Editar CLAUDE.md"), "{:?}", de_la_hoja(&app));
+        assert!(!hay(&ts, "Quitar lado"));
+    }
+
+    #[test]
+    fn entering_opens_a_tab_in_the_side() {
+        let c = casa("entrar");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        crate::tab_life::tests::ready(&mut app);
+        let _ = app.update(Message::LadoEntrar(personal(), Herramienta::Codex));
+        let tab = app.tabs.last().expect("la pestaña");
+        assert_eq!(tab.name.as_deref(), Some("私 Personal · entrar a Codex"));
+        assert_eq!(tab.proyecto, ProyectoId::Sueltas);
+        assert_eq!(app.panes[&tab.focus].lado, Some(personal()));
+        let escrito = &app.por_escribir[&tab.focus].texto;
+        assert_eq!(escrito, "codex login");
+        let _ = app.update(Message::LadoEntrar(personal(), Herramienta::Claude));
+        let tab = app.tabs.last().unwrap();
+        assert_eq!(tab.name.as_deref(), Some("私 Personal · entrar a Claude"));
+        assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
+    }
+
+    #[test]
+    fn entering_shows_only_without_a_session() {
+        let c = casa("entrar-boton");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        let manda = clic_en(&app, "Entrar a Claude");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoEntrar(l, Herramienta::Claude)] if *l == personal()),
+            "{manda:?}"
+        );
+        claude_json(
+            &carpeta(&c.base, &personal()).join("claude"),
+            "Ana",
+            "claude_max",
+        );
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        assert!(!hay(&textos(&app), "Entrar a Claude"));
+        // «Volver a leer» vuelve a leer la sección.
+        let manda = clic_en(&app, "Volver a leer");
+        assert!(
+            matches!(manda.as_slice(), [Message::LadosReleer]),
+            "{manda:?}"
+        );
+    }
+
+    #[test]
+    fn editing_claude_md_opens_the_side_folder() {
+        let c = casa("editar");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        app.editor = "vi".into();
+        crate::tab_life::tests::ready(&mut app);
+        let _ = leer_en(&c, &dos_lados(), &Proyectos::default());
+        let _ = app.update(Message::LadoEditarMd(Some(personal())));
+        let tab = app.tabs.last().expect("la pestaña");
+        let claude = carpeta(&c.base, &personal()).join("claude");
+        let en = |app: &App, pane| app.cwd_of(pane).and_then(|d| fs::canonicalize(d).ok());
+        assert_eq!(en(&app, tab.focus), fs::canonicalize(&claude).ok());
+        assert_eq!(app.panes[&tab.focus].lado, Some(personal()));
+        assert_eq!(app.por_escribir[&tab.focus].texto, "vi CLAUDE.md");
+        // El de por omisión, en la carpeta de Claude de siempre y sin lado.
+        let _ = app.update(Message::LadoEditarMd(None));
+        let tab = app.tabs.last().unwrap();
+        assert_eq!(en(&app, tab.focus), fs::canonicalize(&c.origenes.0).ok());
+        assert_eq!(app.panes[&tab.focus].lado, None);
+    }
+
+    #[test]
+    fn relinking_backs_up() {
+        let c = casa("reenlazar");
+        fs::write(c.origenes.0.join("settings.json"), "{}").unwrap();
+        let claude = carpeta(&c.base, &personal()).join("claude");
+        fs::create_dir_all(&claude).unwrap();
+        fs::write(claude.join("settings.json"), "propio").unwrap();
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        assert_eq!(
+            filas[1].rotos,
+            [(Herramienta::Claude, "settings.json".to_owned())]
+        );
+        en_lados(&mut app, filas);
+        let manda = clic_en(&app, "Volver a compartir");
+        assert!(
+            matches!(
+                manda.as_slice(),
+                [Message::LadoReenlazar(l, Herramienta::Claude, n)] if *l == personal() && n == "settings.json"
+            ),
+            "{manda:?}"
+        );
+        let task = app.update(Message::LadoReenlazar(
+            personal(),
+            Herramienta::Claude,
+            "settings.json".into(),
+        ));
+        hasta_leer(&mut app, task);
+        assert!(es_enlace(&claude.join("settings.json")));
+        let respaldos = c
+            .home
+            .join("estado/agentes/respaldos/lados/personal/claude");
+        let guardado: Vec<_> = fs::read_dir(&respaldos).unwrap().flatten().collect();
+        assert_eq!(guardado.len(), 1);
+        assert_eq!(fs::read_to_string(guardado[0].path()).unwrap(), "propio");
+        assert!(app.ajustes.lados.filas[1].rotos.is_empty());
+        // Una cuenta no se comparte, ni algo de Codex desde la carpeta de Claude.
+        for nombre in [".claude.json", "config.toml"] {
+            let task = app.update(Message::LadoReenlazar(
+                personal(),
+                Herramienta::Claude,
+                nombre.into(),
+            ));
+            assert_eq!(primer_mensaje(task).map(|m| format!("{m:?}")), None);
+            assert!(fs::symlink_metadata(claude.join(nombre)).is_err());
+        }
+    }
+
+    #[test]
+    fn renaming_the_default_side() {
+        let c = casa("renombrar");
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        let filas = leer_en(&c, &Lados::default(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        let task = app.update(Message::LadoOmision("Oficina".into()));
+        assert_eq!(app.lados.omision.nombre, "Oficina");
+        assert_eq!(app.ajustes.lados.filas[0].nombre, "Oficina");
+        let _ = primer_mensaje(task);
+        assert_eq!(
+            lados::leer(&c.home.join("estado")).omision.nombre,
+            "Oficina"
+        );
+    }
+
+    #[test]
+    fn an_older_read_never_overwrites_a_newer_one() {
+        let c = casa("lecturas");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        let _ = abierta(&mut app);
+        let primera = app.update(Message::AjustesElegir(lugar(ID)));
+        let segunda = app.update(Message::LadosReleer);
+        let nueva = primer_mensaje(segunda).expect("la segunda");
+        let vieja = primer_mensaje(primera).expect("la primera");
+        let _ = app.update(nueva);
+        assert_eq!(app.ajustes.lados.filas.len(), 2);
+        let pedido = app.ajustes.lados.pedido;
+        let _ = app.update(Message::LadosLeidos(pedido - 1, Vec::new()));
+        assert_eq!(app.ajustes.lados.filas.len(), 2);
+        let _ = app.update(vieja);
+        assert_eq!(app.ajustes.lados.filas.len(), 2);
     }
 }
