@@ -387,12 +387,12 @@ pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
         else {
             continue;
         };
-        // Por orden de confianza: el `.claude.json` es el de la cuenta con que corrió; la transcripción pasa por la
-        // carpeta del lado (hipótesis) y queda para las capturas de antes, que no lo traen.
-        let side = [c.config.as_deref(), c.transcript.as_deref()]
-            .into_iter()
-            .flatten()
-            .find_map(side_of);
+        // El `.claude.json` es el de la cuenta con que corrió: si está, decide, y fuera de `lados/` es el de omisión.
+        // La transcripción pasa por la carpeta del lado (hipótesis) y solo sirve a las capturas de antes, sin él.
+        let side = match c.config.as_deref() {
+            Some(config) => side_of(config),
+            None => c.transcript.as_deref().and_then(side_of),
+        };
         // El `session_id` como nombre de archivo, como `Watcher`: la captura pudo escribirla otro.
         if let (Some(side), Some(id)) = (side, crate::lineas::file_name(&c.session)) {
             out.insert(id.to_owned(), side);
@@ -1999,6 +1999,13 @@ mod tests {
             "s5",
             "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-tsuba/s5.jsonl",
             Some(trabajo),
+        );
+        // El `.claude.json` de siempre es el lado de omisión: decide aunque la transcripción pase por un lado.
+        capture_with_config(
+            &lineas,
+            "s6",
+            "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-tsuba/s6.jsonl",
+            Some("/Users/ana/.claude.json"),
         );
         assert_eq!(
             sides(&lineas),
