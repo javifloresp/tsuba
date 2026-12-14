@@ -1647,12 +1647,8 @@ impl Usage {
         self.sessions = Some(sessions);
     }
 
-    /// La hoja, si la capa está abierta y cambió desde la última que se mandó.
-    pub fn refresh(&mut self) -> Option<FromPlugin> {
-        self.refresh_at(SystemTime::now())
-    }
-
-    fn refresh_at(&mut self, now: SystemTime) -> Option<FromPlugin> {
+    /// La hoja vista en `now`, si la capa está abierta y cambió desde la última que se mandó.
+    pub fn refresh_at(&mut self, now: SystemTime) -> Option<FromPlugin> {
         if !self.open {
             return None;
         }
@@ -1697,9 +1693,13 @@ mod tests {
     const DAY: Duration = Duration::from_secs(86_400);
     const HOUR: Duration = Duration::from_secs(3_600);
 
-    /// Hoy a mediodía local: las pruebas no dependen de la hora a la que corren.
+    /// El jueves 10 de diciembre de 2026 a mediodía local: las pruebas no dependen del día ni de la hora a la que
+    /// corren, y ninguna puede fallar cerca de la medianoche.
     fn noon() -> SystemTime {
-        midnight(SystemTime::now(), 0).unwrap() + 12 * HOUR
+        let mut tm = local(UNIX_EPOCH).unwrap();
+        (tm.tm_year, tm.tm_mon, tm.tm_mday) = (126, 11, 10);
+        (tm.tm_hour, tm.tm_min, tm.tm_sec) = (12, 0, 0);
+        from_local(tm).unwrap()
     }
 
     /// Las claves imitan las de un transcript real (investigacion-mercado.md, «Tablero de consumo por sesión» y §0.2;
@@ -1901,7 +1901,7 @@ mod tests {
             fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let s = es(&index.sessions(), Range::Month, SystemTime::now());
+        let s = es(&index.sessions(), Range::Month, noon());
         assert!(!format!("{s:?}").contains("SECRETO"));
     }
 
@@ -2218,7 +2218,7 @@ mod tests {
 
     #[test]
     fn ranges_and_total() {
-        let now = SystemTime::now();
+        let now = noon();
         let all = [
             // Un segundo antes: los totales cuentan lo que empezó antes de `now`.
             session(
@@ -2347,24 +2347,28 @@ mod tests {
         let shortcut = ToPlugin::Shortcut {
             name: SHORTCUT.into(),
         };
+        let now = noon();
         let mut u = Usage::default();
         // Cerrada no manda nada, aunque lleguen sesiones.
-        assert_eq!(u.refresh(), None);
+        assert_eq!(u.refresh_at(now), None);
         // ⌘⇧U: se piden las sesiones y, mientras llegan, «Leyendo…» al centro.
         assert_eq!(u.apply(&shortcut), (Vec::new(), true));
-        let Some(FromPlugin::Layer { id, anchor, sheet }) = u.refresh() else {
+        let Some(FromPlugin::Layer { id, anchor, sheet }) = u.refresh_at(now) else {
             panic!("sin hoja");
         };
         assert_eq!((id.as_str(), anchor), (LAYER, Anchor::Center));
         assert_eq!(notes(&sheet), [t("es", "consumo-leyendo")]);
-        assert_eq!(u.refresh(), None, "una hoja igual no se vuelve a mandar");
+        assert_eq!(
+            u.refresh_at(now),
+            None,
+            "una hoja igual no se vuelve a mandar"
+        );
         // Un segundo antes: la hoja cuenta lo que empezó antes de su `now`.
-        let now = SystemTime::now() - Duration::from_secs(1);
         u.loaded(vec![
-            session(Agent::Claude, now, 1_000, None),
+            session(Agent::Claude, now - Duration::from_secs(1), 1_000, None),
             session(Agent::Claude, now - 3 * DAY, 1_000, None),
         ]);
-        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh() else {
+        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh_at(now) else {
             panic!("sin hoja");
         };
         assert_eq!(cells(&sheet).len(), 2);
@@ -2374,7 +2378,7 @@ mod tests {
             button: button.into(),
         };
         assert_eq!(u.apply(&click("rango:semana")), (Vec::new(), false));
-        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh() else {
+        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh_at(now) else {
             panic!("sin hoja");
         };
         assert_eq!(cells(&sheet).len(), 3);
@@ -2383,11 +2387,11 @@ mod tests {
             layer: LAYER.into(),
         });
         u.loaded(Vec::new());
-        assert_eq!(u.refresh(), None);
+        assert_eq!(u.refresh_at(now), None);
         let _ = u.apply(&click("rango:mes"));
         // Se vuelve a abrir con lo que ya se leyó (y se lee otra vez); ⌘⇧U con ella abierta la cierra.
         assert_eq!(u.apply(&shortcut), (Vec::new(), true));
-        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh() else {
+        let Some(FromPlugin::Layer { sheet, .. }) = u.refresh_at(now) else {
             panic!("sin hoja");
         };
         assert_eq!(notes(&sheet), ["Ninguna sesión en este rango."]);
@@ -2399,7 +2403,7 @@ mod tests {
             u.apply(&shortcut),
             (vec![FromPlugin::CloseLayer { id: LAYER.into() }], false)
         );
-        assert_eq!(u.refresh(), None);
+        assert_eq!(u.refresh_at(now), None);
     }
 
     #[test]

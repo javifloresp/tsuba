@@ -809,7 +809,7 @@ fn run(
             .chain(mudanzas)
             .chain(avisa)
             .chain(panel.refresh(&panes, now))
-            .chain(usage.refresh());
+            .chain(usage.refresh_at(now));
         for reply in replies {
             out.write_all(encode(&reply).as_bytes())?;
         }
@@ -2201,10 +2201,11 @@ mod tests {
             &[
                 format!(r#"{{"type":"user","message":{{"role":"user","content":"hola"}},"timestamp":"{now}","cwd":"/r/tsuba"}}"#),
                 r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1500,"output_tokens":20}}}"#.to_owned(),
-                r#"{"type":"cost-state","totalCostUSD":0.5,"totalLinesAdded":3,"totalLinesRemoved":1}"#.to_owned(),
+                // Poco: en la semana, «Casa» (con esta) sigue gastando menos que «Trabajo», sea el día que sea.
+                r#"{"type":"cost-state","totalCostUSD":0.05,"totalLinesAdded":3,"totalLinesRemoved":1}"#.to_owned(),
             ],
         );
-        // Dos de hoy (sin `timestamp`: empiezan a la hora del archivo), una de cada lado.
+        // Dos de ahora (sin `timestamp`: empiezan a la hora del archivo), una de cada lado.
         for (session, usd) in [("s2", 0.25), ("s3", 0.75)] {
             write(
                 &projects.join(format!("-r-tsuba/{session}.jsonl")),
@@ -2286,20 +2287,19 @@ mod tests {
         assert!(
             matches!(&sheets[0].rows[..], [tsuba_plugin::Row::Note { text, .. }] if text.starts_with("Leyendo"))
         );
-        // Hoy: «Por lado» con los dos, con sus nombres de `lados.json`, de más a menos.
-        let ledger = sheets[1].ledger.as_ref().expect("con registro");
-        let sides: Vec<&str> = ledger.sides.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(sides, ["Trabajo", "Casa"]);
-        // Los rangos van por la hora local: `s1` es de 2026-12-10; el Mes la tiene si hoy es de los 30 días
-        // siguientes, y si no, no la cuenta. Lo que importa aquí es que llegó la hoja del Mes.
+        // La Semana, no Hoy: lo que empezó hace segundos cae en ella aunque en medio den las 0:00. Ahí, «Por lado»
+        // con los dos, con sus nombres de `lados.json`, de más a menos.
         send(ToPlugin::Clicked {
             layer: consumo::LAYER.into(),
-            button: "rango:mes".into(),
+            button: "rango:semana".into(),
         });
         let Some(FromPlugin::Layer { sheet, .. }) = heard.next(wait) else {
-            panic!("la hoja del mes");
+            panic!("la hoja de la semana");
         };
-        assert!(sheet.chips.iter().any(|c| c.pressed && c.text == "Mes"));
+        assert!(sheet.chips.iter().any(|c| c.pressed && c.text == "Semana"));
+        let ledger = sheet.ledger.as_ref().expect("con registro");
+        let sides: Vec<&str> = ledger.sides.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(sides, ["Trabajo", "Casa"]);
         send(shortcut);
         assert_eq!(
             heard.next(wait),
