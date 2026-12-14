@@ -369,8 +369,13 @@ pub(crate) fn side_of(path: &Path) -> Option<String> {
 
 /// `session_id → lado`, de las capturas de la línea de estado en `dir` (`agentes/lineas`). La transcripción es
 /// compartida entre lados, así que solo la captura dice con qué cuenta corrió. Solo las que dicen un lado; lo que no se
-/// lee como captura se salta.
+/// lee como captura se salta, y las escritas antes de `now − WINDOW` también.
 pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
+    sides_at(dir, SystemTime::now())
+}
+
+fn sides_at(dir: &Path, now: SystemTime) -> HashMap<String, String> {
+    let since = now.checked_sub(WINDOW).unwrap_or(UNIX_EPOCH);
     let mut out = HashMap::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
@@ -380,6 +385,13 @@ pub(crate) fn sides(dir: &Path) -> HashMap<String, String> {
         let n = name.to_string_lossy();
         // Los temporales del envoltorio (`.…tmp`) y lo que no es `.json`, como `Watcher`.
         if n.starts_with('.') || !n.ends_with(".json") {
+            continue;
+        }
+        // Una sesión del rango escribe su captura dentro de `WINDOW`: las de antes no se releen en cada refresco.
+        if e.metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at < since)
+        {
             continue;
         }
         let Some(c) = crate::lineas::read_upto(&e.path(), 64 << 10)
@@ -2023,6 +2035,27 @@ mod tests {
                 ("s4".to_owned(), "trabajo".to_owned()),
                 ("s5".to_owned(), "trabajo".to_owned()),
             ])
+        );
+    }
+
+    #[test]
+    fn old_captures_are_not_read() {
+        // Una captura escrita antes de `WINDOW` no puede ser de una sesión del rango: ni se lee.
+        let dir = scratch("consumo-lados-viejas");
+        let lineas = dir.join(crate::lineas::DIR);
+        let personal = "/Users/ana/.local/share/tsuba/lados/personal/claude/projects/-r-kandy";
+        capture(&lineas, "s7", &format!("{personal}/s7.jsonl"));
+        capture(&lineas, "s8", &format!("{personal}/s8.jsonl"));
+        let now = SystemTime::now();
+        File::options()
+            .write(true)
+            .open(lineas.join("s8.json"))
+            .unwrap()
+            .set_modified(now - WINDOW - DAY)
+            .unwrap();
+        assert_eq!(
+            sides_at(&lineas, now),
+            HashMap::from([("s7".to_owned(), "personal".to_owned())])
         );
     }
 
