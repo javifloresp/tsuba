@@ -7,8 +7,9 @@
 //! (avance.rs), y a quien dirige varios, su tablero (taisho.rs).
 //! `tsuba-agentes linea -- '<comando>'` envuelve la línea de estado de Claude Code (lineas.rs). `tsuba-agentes pide` es
 //! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
-//! `tsuba-agentes pregunta` es el hook de las preguntas y los planes de Claude Code que el aviso puede contestar
-//! (preguntas.rs). Los avisos flotantes, de un permiso, una pregunta o un turno que terminó, salen de avisos.rs.
+//! `tsuba-agentes pregunta` es el hook de las preguntas y los planes de Claude Code que el aviso puede contestar, y
+//! `tsuba-agentes contestada`, el que avisa que una ya se contestó (preguntas.rs). Los avisos flotantes, de un permiso,
+//! una pregunta o un turno que terminó, salen de avisos.rs.
 //! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
 //! varios y a quién le pasa el mando (mando.rs).
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
@@ -69,11 +70,12 @@ const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta 
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
+  contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
   instalar: envuelve la línea de estado y agrega los hooks de permisos y preguntas; muestra el cambio y pregunta
-  desinstalar: devuelve la línea de estado y quita los dos hooks; muestra el cambio y pregunta";
+  desinstalar: devuelve la línea de estado y quita esos hooks; muestra el cambio y pregunta";
 
 fn main() {
     let mut args = env::args_os().skip(1);
@@ -82,6 +84,7 @@ fn main() {
         Some(cmd) if cmd == "linea" => linea(args),
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "pregunta" => pregunta(),
+        Some(cmd) if cmd == "contestada" => contestada(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
@@ -167,6 +170,23 @@ fn pregunta() -> ! {
         let _ = out.write_all(b"\n");
         let _ = out.flush();
     }
+    std::process::exit(0)
+}
+
+/// `tsuba-agentes contestada`: el hook `PostToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Le dice al
+/// plugin que la pregunta de su panel ya se contestó, y no espera nada. Como `pregunta`: sale siempre con 0, no imprime
+/// nada, y un pánico se atrapa y se calla.
+fn contestada() -> ! {
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let _ = panic::catch_unwind(|| {
+        let mut stdin = Vec::new();
+        let _ = io::stdin().lock().read_to_end(&mut stdin);
+        let pane = env::var("TSUBA_PANE").ok();
+        let sock = pane_state_dir().join(preguntas::SOCK);
+        preguntas::contestada(&stdin, pane.as_deref(), &sock)
+    });
+    panic::set_hook(hook);
     std::process::exit(0)
 }
 
@@ -393,10 +413,15 @@ fn plugin() {
 /// La carpeta de estado de `linea`, `pide`, `avance` y `taisho`, que corren en un panel: la que la app puso en su
 /// `TSUBA_STATE_DIR`, si es una ruta absoluta, y si no `state_dir`. Así una build de desarrollo, que usa `tsuba-dev`,
 /// y su plugin se encuentran.
-/// Lo que un hook espera la respuesta, según el `tsuba.toml` de la app (`permisos::espera`).
+/// Lo que un hook espera la respuesta: lo que la app le puso al panel o, sin eso, lo de su `tsuba.toml`
+/// (`permisos::espera`).
 fn espera() -> Duration {
+    let del_panel = env::var(tsuba_plugin::ESPERAR_ENV).ok();
     let path = config_path(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"));
-    permisos::espera(std::fs::read_to_string(path).ok().as_deref())
+    permisos::espera(
+        del_panel.as_deref(),
+        std::fs::read_to_string(path).ok().as_deref(),
+    )
 }
 
 /// El `tsuba.toml` de la app: `$XDG_CONFIG_HOME/tsuba/tsuba.toml`, o `~/.config/tsuba/tsuba.toml` si la variable no
@@ -753,6 +778,13 @@ fn run(
                     panes.preguntando(&pane, Some(now), now)
                 } else {
                     Vec::new()
+                }
+            }
+            // Se contestó en la terminal: el recordatorio se va y la ficha deja de esperar.
+            Input::Pregunta(preguntas::Event::Contestada(pane)) => {
+                match preguntas.contestada(&pane) {
+                    Some(pane) => panes.preguntando(&pane, None, now),
+                    None => Vec::new(),
                 }
             }
             Input::Pregunta(preguntas::Event::Gone(id)) => match preguntas.gone(id) {
@@ -3124,9 +3156,12 @@ mod tests {
         let stdin = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[
             {"question":"¿El corte lleva las propinas?","multiSelect":false,
             "options":[{"label":"Aparte"},{"label":"Dentro"}]}]}}"#;
-        let hook = thread::spawn(move || {
-            preguntas::preguntar(stdin.as_bytes(), Some(pane), &sock, PLAZO, "es")
-        });
+        let hook = {
+            let sock = sock.clone();
+            thread::spawn(move || {
+                preguntas::preguntar(stdin.as_bytes(), Some(pane), &sock, PLAZO, "es")
+            })
+        };
         let (avisos, _) = avisos_de(&mut heard);
         let [aviso] = &avisos[..] else {
             panic!("{avisos:?}");
@@ -3169,6 +3204,33 @@ mod tests {
             }
             assert_eq!(avisos[0].id, aviso.id);
         }
+        // Y la señal firme: el hook `contestada` lo retira sin esperar al 7501.
+        let hook = {
+            let sock = sock.clone();
+            thread::spawn(move || {
+                preguntas::preguntar(stdin.as_bytes(), Some(pane), &sock, PLAZO, "es")
+            })
+        };
+        let (avisos, _) = avisos_de(&mut heard);
+        let vence = avisos[0].vence.clone().expect("se suelta al vencer");
+        let clic = ToPlugin::Clicked {
+            layer: AVISOS.into(),
+            button: vence,
+        };
+        app.write_all(encode(&clic).as_bytes()).unwrap();
+        assert_eq!(hook.join().unwrap(), None);
+        assert_eq!(avisos_de(&mut heard).0.len(), 1);
+        let post = stdin.replace("PreToolUse", "PostToolUse");
+        assert_eq!(
+            preguntas::contestada(post.as_bytes(), Some(pane), &sock),
+            Some(())
+        );
+        let (avisos, antes) = avisos_de(&mut heard);
+        assert_eq!(avisos, Vec::new());
+        assert!(antes.contains(&FromPlugin::Badge {
+            pane: pane.into(),
+            state: Some(RunState::Working),
+        }));
         app.write_all(encode(&ToPlugin::Bye).as_bytes()).unwrap();
         plugin.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);

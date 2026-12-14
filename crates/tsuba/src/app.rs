@@ -740,6 +740,8 @@ pub struct App {
     pub(crate) avisos_cfg: config::AvisosConfig,
     /// La ventana de la pila no se pudo hacer flotante: los avisos quedan apagados hasta reiniciar.
     pub(crate) avisos_rota: bool,
+    /// Cuándo despierta la app para soltar el primero que vence (`Pila::vence_primero`), si ya lo pidió.
+    pub(crate) avisos_despierta: Option<Instant>,
     /// Lo último que se le dijo a Kandy (`avisos/kandy.rs`): sin cambios no se repite.
     pub(crate) kandy_dicho: Option<(u64, &'static str)>,
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
@@ -970,6 +972,7 @@ impl App {
             avisos_lugar: None,
             avisos_cfg: cfg.avisos.clone(),
             avisos_rota: false,
+            avisos_despierta: None,
             kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
@@ -1436,13 +1439,11 @@ impl App {
         if self.refreshes() {
             subs.push(time::every(REFRESH_EVERY).map(|_| Message::Refresh));
         }
-        // Con filas en la pila, también: un Terminó se va a los 8 s. Y mientras algo espera su `[avisos] esperar`,
-        // aunque no se vea: se suelta a tiempo.
+        // Con filas en la pila, también: un Terminó se va a los 8 s.
         if self.notice.is_some()
             || self.info.is_some()
             || self.aviso_abierto()
             || !self.avisos_filas.is_empty()
-            || self.avisos.por_vencer()
         {
             subs.push(time::every(EXPIRE_EVERY).map(|_| Message::Expire));
         }
@@ -1663,10 +1664,17 @@ impl App {
         // Sin carpeta, la shell arranca en la casa (`portable-pty`, cmdbuilder.rs:501-507).
         let proc_cwd = cwd.clone().or_else(|| self.home.clone());
         let lado = lado.and_then(|l| self.lados.buscar(&l));
-        let mut env = vec![(
-            STATE_ENV.to_owned(),
-            config::state_dir().to_string_lossy().into_owned(),
-        )];
+        // El `[avisos] esperar` que de verdad usa la app: el hook espera eso y un poco más (permisos.rs).
+        let mut env = vec![
+            (
+                STATE_ENV.to_owned(),
+                config::state_dir().to_string_lossy().into_owned(),
+            ),
+            (
+                tsuba_plugin::ESPERAR_ENV.to_owned(),
+                self.avisos_cfg.esperar.to_string(),
+            ),
+        ];
         env.extend(lados::entorno(&self.lados_base, lado));
         let lado = lado.map(|l| l.id.clone());
         let pane = match &self.terminals {

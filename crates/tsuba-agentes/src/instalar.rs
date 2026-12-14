@@ -2,8 +2,9 @@
 //! A.3 y B.1-B.7).
 //!
 //! **Instalar** envuelve `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, agrega al
-//! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), y al final de
-//! `hooks.PreToolUse` uno `<me> pregunta` para `AskUserQuestion` y `ExitPlanMode`, con el mismo `timeout`.
+//! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), al final de
+//! `hooks.PreToolUse` uno `<me> pregunta` para `AskUserQuestion` y `ExitPlanMode`, y al final de `hooks.PostToolUse`
+//! uno `<me> contestada` para las mismas, con el mismo `timeout`.
 //! **Desinstalar** devuelve el original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo los hooks
 //! de Tsuba. Los dos reconocen a Tsuba en cualquier ruta: si el binario se movió, instalar lo dice en vez de agregar
 //! otro, y desinstalar lo quita.
@@ -26,10 +27,12 @@ use serde_json::{Map, Value};
 
 use crate::estado;
 
-/// Lo que tiene que esperar Claude Code al hook antes de matarlo: el hook espera hasta 590 s (Ruling R6).
+/// Lo que tiene que esperar Claude Code al hook antes de matarlo (Ruling R6): el hook espera a lo más el
+/// `[avisos] esperar` de la app y `permisos::MARGEN`, 310 s.
 pub const TIMEOUT: u64 = 600;
 
-/// Las herramientas que contesta el hook de las preguntas: una pregunta, o aprobar un plan.
+/// Las herramientas que contesta el hook de las preguntas, una pregunta o aprobar un plan, y de las que el de las
+/// respuestas avisa que ya se contestaron.
 const QUESTIONS: &str = "AskUserQuestion|ExitPlanMode";
 
 /// Las copias que guarda `apply`, en la carpeta de estado.
@@ -83,9 +86,16 @@ fn dangling(path: &Path) -> Option<PathBuf> {
     broken.then(|| fs::read_link(path).ok()).flatten()
 }
 
-/// Las rutas de tsuba-agentes en la línea de estado, en el hook de permisos y en el de las preguntas de `settings`, si
-/// ya pasan por él.
-pub fn present(settings: &Value) -> (Option<String>, Option<String>, Option<String>) {
+/// Las rutas de tsuba-agentes en la línea de estado, en el hook de permisos, en el de las preguntas y en el de las
+/// respuestas de `settings`, si ya pasan por él.
+pub fn present(
+    settings: &Value,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let line = settings.pointer("/statusLine/command");
     let line = line
         .and_then(Value::as_str)
@@ -99,6 +109,7 @@ pub fn present(settings: &Value) -> (Option<String>, Option<String>, Option<Stri
         line,
         hook("PermissionRequest", "pide"),
         hook("PreToolUse", "pregunta"),
+        hook("PostToolUse", "contestada"),
     )
 }
 
@@ -187,6 +198,15 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
                 ("hooks", hook("pregunta")),
             ]),
         ),
+        (
+            "PostToolUse",
+            "contestada",
+            "hook de las respuestas",
+            J::Obj(vec![
+                ("matcher", J::Str(QUESTIONS.into())),
+                ("hooks", hook("contestada")),
+            ]),
+        ),
     ];
     for (event, sub, what, entry) in hooks {
         match doc.value.get("hooks").cloned() {
@@ -236,7 +256,7 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
         }
     }
 
-    if already.len() == 3 {
+    if already.len() == 4 {
         doc.notes.insert(0, "Ya está instalado.".into());
     } else {
         doc.notes.extend(already);
@@ -268,7 +288,11 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
         Some(_) => doc.notes.push(NOT_OURS.into()),
     }
 
-    for (event, sub) in [("PermissionRequest", "pide"), ("PreToolUse", "pregunta")] {
+    for (event, sub) in [
+        ("PermissionRequest", "pide"),
+        ("PreToolUse", "pregunta"),
+        ("PostToolUse", "contestada"),
+    ] {
         let asks = doc
             .value
             .pointer(&format!("/hooks/{event}"))
@@ -1472,6 +1496,33 @@ mod tests {
     }
 
     #[test]
+    fn install_adds_the_answered_hook() {
+        // Lo que dejaba un Tsuba de antes de las respuestas: la línea, el de permisos y el de las preguntas. «Instalar»
+        // agrega solo el de las respuestas, al final de `PostToolUse`, y desinstalar lo quita.
+        let antes = pre_tool_use(Some(&[OURS]));
+        let plan = install(&antes);
+        assert_eq!(plan.changes.len(), 1, "{}", show(&plan));
+        assert_eq!(plan.changes[0].key, "hooks.PostToolUse");
+        assert_eq!(
+            plan.after["hooks"]["PostToolUse"],
+            json(
+                r#"[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes contestada","timeout":600}]}]"#
+            )
+        );
+        assert_eq!(present(&plan.before).3, None);
+        assert_eq!(present(&plan.after).3.as_deref(), Some(ME));
+        assert!(
+            show(&plan).contains("tsuba-agentes contestada"),
+            "{}",
+            show(&plan)
+        );
+        assert!(install(&plan.text).changes.is_empty());
+        let back = uninstall(&plan.text);
+        assert_eq!(present(&back.after).3, None);
+        assert!(!back.text.contains("contestada"), "{}", back.text);
+    }
+
+    #[test]
     fn install_adds_the_question_hook() {
         // Con otra entrada en `PreToolUse`, la de Tsuba va al final; sin la lista, se crea. Un solo cambio, y lo demás
         // queda byte por byte.
@@ -1484,10 +1535,14 @@ mod tests {
             (None, Some(&[OURS][..]), "hooks.PreToolUse"),
         ] {
             let plan = install(&pre_tool_use(before));
-            assert_eq!(plan.text, pre_tool_use(after), "{}", plan.text);
+            // El de las respuestas también falta; sin él, el texto es el de `after`, tal cual.
+            let sin_el = install(&pre_tool_use(after));
+            assert_eq!(plan.text, sin_el.text, "{}", plan.text);
             assert_eq!(plan.after, json(&plan.text));
-            assert_eq!(plan.changes.len(), 1, "{}", show(&plan));
+            assert_eq!(plan.changes.len(), 2, "{}", show(&plan));
             assert_eq!(plan.changes[0].key, key);
+            assert_eq!(plan.changes[1].key, "hooks.PostToolUse");
+            assert_eq!(sin_el.changes.len(), 1, "{}", show(&sin_el));
             let pre = plan.after["hooks"]["PreToolUse"].as_array().unwrap();
             assert_eq!(
                 pre.last().unwrap(),
@@ -1498,6 +1553,7 @@ mod tests {
             assert_eq!(
                 present(&plan.after),
                 (
+                    Some(ME.to_owned()),
                     Some(ME.to_owned()),
                     Some(ME.to_owned()),
                     Some(ME.to_owned())
@@ -1595,7 +1651,8 @@ mod tests {
             json(
                 r#"{"statusLine":{"type":"command","command":"/Users/ana/bin/tsuba-agentes linea"},
                    "hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}],
-                            "PreToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}]}}"#
+                            "PreToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}],
+                            "PostToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes contestada","timeout":600}]}]}}"#
             )
         );
         assert!(plan.text.ends_with("}\n"));
@@ -1621,7 +1678,7 @@ mod tests {
         let odd = r#"{"statusLine":{"type":"command"},"hooks":[]}"#;
         let plan = plan_install(Some(odd), me()).unwrap();
         assert_eq!(plan.text, odd);
-        assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 4, "{:?}", plan.notes);
         // Un `PreToolUse` que no es una lista: el de permisos sí se pone.
         let plan = plan_install(Some(r#"{"hooks":{"PreToolUse":{}}}"#), me()).unwrap();
         assert_eq!(present(&plan.after).1.as_deref(), Some(ME));

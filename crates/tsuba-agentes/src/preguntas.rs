@@ -16,6 +16,9 @@
 //! - Un clic en una opción, en «Aprobar» o en «Seguir planeando» manda la respuesta y suelta la pregunta; «soltar» la
 //!   suelta sin contestar, y la terminal la muestra. Soltada así, se queda suelta para que el aviso la recuerde, sin
 //!   botones, hasta que se contesta en la terminal: Claude Code la muestra (`blocked`) y sigue (`working`), o termina.
+//! - **El hook `contestada`** (`tsuba-agentes contestada`, un `PostToolUse` para esas dos herramientas) dice que la
+//!   herramienta ya corrió: manda `{"contestada":"<pane>"}` por el mismo socket, y la pregunta soltada de ese panel
+//!   se retira. Es la señal firme; la de `blocked` y `working` queda por si el hook no está instalado.
 //! - Si el hook se va (Claude Code lo mató), su pregunta se retira. Si el plugin se va, todas las conexiones se
 //!   cierran.
 //! - El panel se cierra, su comando termina o la shell vuelve al primer plano: la pregunta se suelta.
@@ -195,6 +198,41 @@ fn pregunta(input: &Value, pane: &str) -> Option<Pregunta> {
     })
 }
 
+/// Lo que manda el hook `contestada`: la pregunta de ese panel ya se contestó.
+#[derive(Debug, Serialize, Deserialize)]
+struct Contestada {
+    contestada: PaneRef,
+}
+
+/// El hook `contestada`: con el JSON de `PostToolUse` de una de las herramientas de `pregunta`, le dice al plugin que
+/// la de su panel ya se contestó. Fuera de Tsuba, de otro evento o de otra herramienta, nada. No espera respuesta: solo a
+/// que el plugin la lea, a lo más `CONNECT`.
+pub fn contestada(stdin: &[u8], env_pane: Option<&str>, sock: &Path) -> Option<()> {
+    let pane = env_pane.filter(|p| !p.is_empty())?;
+    let input: Value = serde_json::from_slice(stdin).ok()?;
+    let event = input.get("hook_event_name").and_then(Value::as_str);
+    if event.is_some_and(|e| e != "PostToolUse") {
+        return None;
+    }
+    let tool = input.get("tool_name")?.as_str()?;
+    if tool != ASK && tool != PLAN {
+        return None;
+    }
+    let mut stream = connect(sock, CONNECT)?;
+    stream.set_write_timeout(Some(CONNECT)).ok()?;
+    let contestada = Contestada {
+        contestada: pane.to_owned(),
+    };
+    let mut line = serde_json::to_vec(&contestada).ok()?;
+    line.push(b'\n');
+    stream.write_all(&line).ok()?;
+    // Hasta que el plugin la lea y cierre: en la Mac, el que lee ya no puede ponerle plazo a una conexión que el otro
+    // lado cerró, y se perdería.
+    stream.set_read_timeout(Some(CONNECT)).ok()?;
+    let _ = stream.read(&mut [0u8; 1]);
+    Some(())
+}
+
 /// Si una pregunta del socket es de las que manda el hook.
 fn valida(p: &Pregunta) -> bool {
     let corta = |s: &str, max| s.chars().count() <= max;
@@ -217,6 +255,8 @@ pub enum Event {
     Asked { pregunta: Pregunta, stream: Conn },
     /// El hook de esa pregunta se fue (o el plugin cerró su conexión).
     Gone(u64),
+    /// El hook `contestada` dice que la pregunta de ese panel ya se contestó.
+    Contestada(PaneRef),
 }
 
 /// Atiende el socket para siempre: cada conexión en su hilo, con su número.
@@ -240,6 +280,12 @@ fn serve(mut stream: UnixStream, id: u64, send: &impl Fn(Event) -> bool) {
     let Some(line) = read_line(&mut stream, MAX_PREGUNTA, Instant::now() + CONNECT) else {
         return;
     };
+    if let Ok(Contestada { contestada }) = serde_json::from_slice(&line) {
+        if !contestada.is_empty() {
+            send(Event::Contestada(contestada));
+        }
+        return;
+    }
     let Ok(mut pregunta) = serde_json::from_slice::<Pregunta>(&line) else {
         return;
     };
@@ -337,7 +383,6 @@ impl Preguntas {
         Some(pane)
     }
 
-    /// Un mensaje de la app. Devuelve el panel cuya pregunta se soltó.
     /// Si la pregunta de `pane` se soltó a la terminal y espera que se conteste ahí.
     pub fn suelta(&self, pane: &str) -> bool {
         self.each.get(pane).is_some_and(|e| e.stream.is_none())
@@ -383,6 +428,16 @@ impl Preguntas {
         }
         self.each.remove(pane);
         Some(pane.clone())
+    }
+
+    /// El hook `contestada` dice que la pregunta de `pane` ya se contestó: la soltada se retira. Una que todavía espera
+    /// en su hook no es la que se contestó. Devuelve su panel.
+    pub fn contestada(&mut self, pane: &str) -> Option<PaneRef> {
+        if !self.suelta(pane) {
+            return None;
+        }
+        self.each.remove(pane);
+        Some(pane.to_owned())
     }
 
     /// La pregunta que espera en `pane`, y desde cuándo.
@@ -479,7 +534,7 @@ mod tests {
                         preguntas.asked(pregunta.clone(), stream, SystemTime::now());
                         return pregunta;
                     }
-                    Ok(Event::Gone(_)) => {}
+                    Ok(Event::Gone(_) | Event::Contestada(_)) => {}
                     Err(err) => panic!("{err:?}"),
                 }
             }
@@ -835,6 +890,46 @@ mod tests {
             Some("p2".into())
         );
         assert_eq!(otra.join().unwrap(), None);
+    }
+
+    #[test]
+    fn the_answered_hook_retires_the_reminder() {
+        let post = PROPINAS.replace("PreToolUse", "PostToolUse");
+        // Fuera de Tsuba, de otro evento o de otra herramienta: no se conecta.
+        let (_tmp, sock, listener) = quieto("contestada-no");
+        let otra = post.replace("AskUserQuestion", "Bash");
+        for (stdin, pane) in [
+            (post.as_str(), None),
+            (post.as_str(), Some("")),
+            (PROPINAS, Some("p1")),
+            (otra.as_str(), Some("p1")),
+            ("{roto", Some("p1")),
+        ] {
+            assert_eq!(contestada(stdin.as_bytes(), pane, &sock), None, "{stdin}");
+        }
+        nadie_se_conecto(&listener);
+        let p = plugin("contestada");
+        let mut preguntas = Preguntas::default();
+        // Una que todavía espera en su hook no es la que se contestó.
+        let hook = p.hook("p1", PROPINAS.to_owned(), LONG * 2);
+        let pregunta = p.take(&mut preguntas);
+        assert_eq!(contestada(post.as_bytes(), Some("p1"), &p.sock), Some(()));
+        let llega = p.rx.recv_timeout(LONG);
+        assert!(
+            matches!(&llega, Ok(Event::Contestada(pane)) if pane == "p1"),
+            "{llega:?}"
+        );
+        assert_eq!(preguntas.contestada("p1"), None);
+        assert!(preguntas.de("p1").is_some());
+        // Soltada, sí se retira; la de otro panel no.
+        preguntas.click(&format!("pregunta:soltar:{}", pregunta.id));
+        assert_eq!(hook.join().unwrap(), None);
+        assert_eq!(preguntas.contestada("p2"), None);
+        assert_eq!(preguntas.contestada("p1"), Some("p1".into()));
+        assert!(preguntas.de("p1").is_none());
+        // Un plan también.
+        let plan = PLAN_JSON.replace("PreToolUse", "PostToolUse");
+        assert_eq!(contestada(plan.as_bytes(), Some("p1"), &p.sock), Some(()));
     }
 
     #[test]

@@ -74,7 +74,7 @@ impl Default for AvisosConfig {
         AvisosConfig {
             mostrar: true,
             sonido: true,
-            esperar: tsuba_plugin::ESPERAR as f32,
+            esperar: tsuba_plugin::ESPERAR,
         }
     }
 }
@@ -137,9 +137,6 @@ impl Default for LookConfig {
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.55..=1.0;
 /// Desenfoques aceptados.
 pub const BLUR_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
-/// Los `[avisos] esperar` aceptados, en segundos (`tsuba_plugin::ESPERAR_RANGO`).
-pub const ESPERAR_RANGE: std::ops::RangeInclusive<f32> =
-    *tsuba_plugin::ESPERAR_RANGO.start() as f32..=*tsuba_plugin::ESPERAR_RANGO.end() as f32;
 
 /// Un número de cualquier tipo; lo que no es número queda en NaN, que ningún rango acepta. Así un `opacity = "0.6"`
 /// no tira el archivo entero: `load` lo cambia por el de fábrica y avisa.
@@ -416,7 +413,7 @@ pub fn load(path: &Path) -> Result<(Config, Option<String>), String> {
         (
             "avisos.esperar",
             &mut config.avisos.esperar,
-            ESPERAR_RANGE,
+            tsuba_plugin::ESPERAR_RANGO,
             avisos.esperar,
         ),
     ] {

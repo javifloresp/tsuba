@@ -146,7 +146,23 @@ impl App {
             sonido::tocar(clase);
         }
         self.avisos_grabados.repartir(&self.avisos_filas, self.hora);
-        self.acomodar_avisos()
+        Task::batch([self.despertar_avisos(), self.acomodar_avisos()])
+    }
+
+    /// Pide despertar cuando vence el primero que espera, se vea o no: un solo temporizador, otro si cambia la hora.
+    fn despertar_avisos(&mut self) -> Task<Message> {
+        let vence = self.avisos.vence_primero(self.avisos_cfg.espera());
+        if vence == self.avisos_despierta {
+            return Task::none();
+        }
+        self.avisos_despierta = vence;
+        let Some(at) = vence else {
+            return Task::none();
+        };
+        let falta = at.saturating_duration_since(self.now);
+        Task::perform(async move { tokio::time::sleep(falta).await }, |()| {
+            Message::Expire
+        })
     }
 
     /// Abre la ventana con la primera fila, la cierra con la pila vacía y, entre tanto, la acomoda a su alto.
@@ -225,6 +241,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     use iced_runtime::window::Action as Accion;
     use tsuba_plugin::{AVISOS, Aviso, BotonAviso, Clase, FromPlugin, ToPlugin};
+
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::ajustes::tests::{acciones, mandado};
@@ -423,18 +441,31 @@ mod tests {
         );
     }
 
+    /// Pone `avisos` como los manda el plugin, sin correr lo que pide: el temporizador de los que vencen espera a
+    /// tokio. Devuelve el instante de antes y el de después, entre los que apareció cada uno.
+    fn llegan(app: &mut App, avisos: Vec<Aviso>) -> (Instant, Instant) {
+        let antes = Instant::now();
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Avisos { avisos },
+        ));
+        (antes, Instant::now())
+    }
+
+    /// Un permiso de `app` que vence con `permiso:soltar:7`.
+    fn que_vence(app: &App) -> Aviso {
+        let mut permiso = aviso(app, Clase::Permiso, 0, None);
+        permiso.vence = Some("permiso:soltar:7".into());
+        permiso
+    }
+
     #[test]
     fn the_wait_comes_from_the_config() {
-        use std::time::{Duration, Instant};
-
         let mut app = with_tabs(&["a"], 0);
         app.avisos_cfg.esperar = 10.0;
         let _ = app.update(Message::Window(window::Event::Unfocused));
-        let mut permiso = aviso(&app, Clase::Permiso, 0, None);
-        permiso.vence = Some("permiso:soltar:7".into());
-        let antes = Instant::now();
-        let _ = poner(&mut app, vec![permiso]);
-        let despues = Instant::now();
+        let permiso = que_vence(&app);
+        let (antes, despues) = llegan(&mut app, vec![permiso]);
         app.now = antes + Duration::from_millis(9_900);
         let _ = app.mover_avisos();
         assert!(soltadas(&app).is_empty());
@@ -446,11 +477,108 @@ mod tests {
         );
     }
 
+    #[test]
+    fn one_timer_wakes_the_app_for_what_is_not_seen() {
+        // Sin avisos a la vista no hay filas ni su tic: un temporizador despierta la app cuando vence el primero.
+        let mut app = with_tabs(&["a"], 0);
+        app.avisos_cfg.mostrar = false;
+        app.avisos_cfg.esperar = 10.0;
+        let permiso = que_vence(&app);
+        let (antes, despues) = llegan(&mut app, vec![permiso]);
+        assert!(app.avisos_filas.is_empty());
+        let vence = app.avisos_despierta.expect("pidió despertar");
+        let diez = Duration::from_secs(10);
+        assert!(antes + diez <= vence && vence <= despues + diez);
+        // Las vueltas de antes no piden otro.
+        let _ = app.update(Message::Expire);
+        assert_eq!(app.avisos_despierta, Some(vence));
+        assert!(soltadas(&app).is_empty());
+        // Al despertar, se suelta y ya no hay nada que esperar.
+        app.now = vence;
+        let _ = app.mover_avisos();
+        assert_eq!(
+            soltadas(&app),
+            [(Some("agentes".to_owned()), "permiso:soltar:7".to_owned())]
+        );
+        assert_eq!(app.avisos_despierta, None);
+    }
+
+    /// Lo que mandan los widgets de la pila con un clic en `p`.
+    #[cfg(target_os = "macos")]
+    fn clic_en_la_pila(app: &App, p: Point) -> Vec<Message> {
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::widget::Tree;
+        use iced::advanced::{Shell, clipboard};
+        use iced::{Rectangle, mouse};
+
+        let size = Size::new(
+            ANCHO,
+            alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos()),
+        );
+        let renderer = crate::header::tests::headless();
+        let mut e = app.vista_de_avisos();
+        let mut tree = Tree::new(e.as_widget());
+        let node = e
+            .as_widget_mut()
+            .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        let mut mandan = Vec::new();
+        for ev in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            e.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(ev),
+                Layout::new(&node),
+                mouse::Cursor::Available(p),
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut mandan),
+                &Rectangle::with_size(size),
+            );
+        }
+        mandan
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_let_go_aviso_closes_with_x() {
+        use crate::avisos::vista::Toque;
+        use crate::panel_proyecto::tests::{donde, hay, textos_de};
+
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let mut app = with_tabs(&["a"], 0);
+        app.avisos_cfg.esperar = 10.0;
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let permiso = que_vence(&app);
+        let id = permiso.id.clone();
+        let (_, despues) = llegan(&mut app, vec![permiso]);
+        let textos = |app: &App| {
+            let alto = alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos());
+            textos_de(app.vista_de_avisos(), Size::new(ANCHO, alto))
+        };
+        // Mientras espera en el aviso, «–».
+        let antes = textos(&app);
+        assert!(hay(&antes, "–") && !hay(&antes, "×"));
+        // Soltado, se queda con «×», y el clic en él lo cierra.
+        app.now = despues + Duration::from_secs(10);
+        let _ = app.mover_avisos();
+        assert_eq!(soltadas(&app).len(), 1);
+        let ya = textos(&app);
+        assert!(hay(&ya, "×") && !hay(&ya, "–"));
+        let mandan = clic_en_la_pila(&app, donde(&ya, "×").center());
+        let cierra = |m: &Message| matches!(m, Message::EnAviso(Toque::Cerrar(c)) if *c == id);
+        assert!(mandan.iter().any(cierra), "{mandan:?}");
+        let _ = app.en_aviso(Toque::Cerrar(id.clone()));
+        let _ = app.mover_avisos();
+        assert!(app.avisos_filas.is_empty());
+        assert_eq!(app.avisos.esperan(), (0, None));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_guard_counts_from_when_the_window_shows() {
-        use std::time::{Duration, Instant};
-
         use crate::avisos::vista::Toque;
 
         let ms = Duration::from_millis;

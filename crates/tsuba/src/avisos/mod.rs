@@ -285,10 +285,16 @@ impl Pila {
         salen
     }
 
-    /// Si algo espera su `vence`: hay que volver a mirar aunque no haya filas.
-    pub fn por_vencer(&self) -> bool {
-        let espera = |a: &Aviso| a.vence.is_some() && !self.soltados.contains(&a.id);
-        self.avisos.iter().any(espera)
+    /// Cuándo vence el primero que espera su `vence`, con `esperar`: a esa hora hay que volver a mirar, se vea o no.
+    pub fn vence_primero(&self, esperar: Duration) -> Option<Instant> {
+        let espera = |a: &&Aviso| a.vence.is_some() && !self.soltados.contains(&a.id);
+        let vence = |a: &Aviso| Some(*self.aparecio.get(&a.id)? + esperar);
+        self.avisos.iter().filter(espera).filter_map(vence).min()
+    }
+
+    /// Si el aviso `id` ya se soltó a la terminal: solo lo recuerda, y se cierra con «×».
+    pub fn soltado(&self, id: &str) -> bool {
+        self.soltados.contains(id)
     }
 
     /// `Some(button)` si el clic cuenta: el botón es suyo y se vio, el aviso no se ha soltado y está `quieto`.

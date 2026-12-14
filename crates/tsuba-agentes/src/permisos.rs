@@ -4,7 +4,7 @@
 //! **El hook** (`tsuba-agentes pide`, el `PermissionRequest` que pone instalar.rs) lee el JSON de Claude Code por stdin.
 //! Fuera de Tsuba (sin `TSUBA_PANE`) pasa al instante, sin conectarse. Dentro, se conecta a `agentes/pide.sock` de la
 //! carpeta de estado en a lo más `CONNECT`, manda la pregunta (una línea JSON: un `Ask`) y espera la respuesta (otra:
-//! `"yes"`, `"always"` o `"no"`) hasta `[avisos] esperar` de `tsuba.toml` más `MARGEN` (`espera`). Sin socket,
+//! `"yes"`, `"always"` o `"no"`) hasta el `[avisos] esperar` de la app más `MARGEN` (`espera`). Sin socket,
 //! con la conexión cerrada por el plugin o sin respuesta a tiempo, sale 0 sin imprimir nada: pasa, y la pregunta queda en
 //! la terminal. Con respuesta imprime la decisión (`decision`). Nunca sale con otro código ni imprime otra cosa: exit 2
 //! no es una decisión en `PermissionRequest`, y una salida rota confundiría a Claude Code.
@@ -127,21 +127,25 @@ fn o_vacio<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Re
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
-/// Lo más que el hook espera la respuesta: `[avisos] esperar` del texto de `tsuba.toml` (el de fábrica si no hay
-/// archivo, no se entiende, no lo trae o no está en `tsuba_plugin::ESPERAR_RANGO`, como en la app), más `MARGEN`.
-pub fn espera(config: Option<&str>) -> Duration {
-    let rango =
-        *tsuba_plugin::ESPERAR_RANGO.start() as f64..=*tsuba_plugin::ESPERAR_RANGO.end() as f64;
-    let esperar = config
-        .and_then(|texto| texto.parse::<toml::Table>().ok())
-        .and_then(|t| match t.get("avisos")?.get("esperar")? {
-            toml::Value::Integer(i) => Some(*i as f64),
-            toml::Value::Float(f) => Some(*f),
+/// Lo más que el hook espera la respuesta: el `[avisos] esperar` que usa la app, más `MARGEN`. Primero el que la app
+/// le puso al panel (`env`, `tsuba_plugin::ESPERAR_ENV`); sin él, el del texto de `tsuba.toml` (`config`); y si ninguno
+/// sirve (no está, no es un número o no está en `tsuba_plugin::ESPERAR_RANGO`), el de fábrica.
+pub fn espera(env: Option<&str>, config: Option<&str>) -> Duration {
+    let sirve = |s: &f32| tsuba_plugin::ESPERAR_RANGO.contains(s);
+    let del_panel = env.and_then(|v| v.trim().parse::<f32>().ok()).filter(sirve);
+    let del_archivo = || {
+        let t = config?.parse::<toml::Table>().ok()?;
+        match t.get("avisos")?.get("esperar")? {
+            toml::Value::Integer(i) => Some(*i as f32),
+            toml::Value::Float(f) => Some(*f as f32),
             _ => None,
-        })
-        .filter(|s| rango.contains(s))
-        .unwrap_or(tsuba_plugin::ESPERAR as f64);
-    Duration::from_secs_f64(esperar) + MARGEN
+        }
+        .filter(sirve)
+    };
+    let esperar = del_panel
+        .or_else(del_archivo)
+        .unwrap_or(tsuba_plugin::ESPERAR);
+    Duration::from_secs_f32(esperar) + MARGEN
 }
 
 /// La respuesta. En el socket: `"yes"`, `"always"` o `"no"`.
@@ -1318,8 +1322,19 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_waits_what_the_config_says() {
-        let espera = |texto: &str| espera(Some(texto));
+    fn the_hook_waits_what_the_app_says() {
+        // Lo que la app le puso al panel gana al archivo; uno que no sirve no cuenta.
+        let noventa = Some("[avisos]\nesperar = 90");
+        assert_eq!(espera(Some("45"), noventa), Duration::from_secs(55));
+        assert_eq!(espera(Some("12.5"), None), Duration::from_millis(22_500));
+        for malo in ["5", "301", "x", ""] {
+            assert_eq!(
+                espera(Some(malo), noventa),
+                Duration::from_secs(100),
+                "{malo}"
+            );
+        }
+        let espera = |texto: &str| espera(None, Some(texto));
         assert_eq!(espera("[avisos]\nesperar = 90"), Duration::from_secs(100));
         assert_eq!(
             espera("[avisos]\nesperar = 10.5"),
@@ -1328,7 +1343,7 @@ mod tests {
         // Sin él, sin archivo, o con uno que no sirve: 60 s, y el margen.
         let fabrica = Duration::from_secs(70);
         assert_eq!(espera("[avisos]\nsonido = false"), fabrica);
-        assert_eq!(super::espera(None), fabrica);
+        assert_eq!(super::espera(None, None), fabrica);
         for malo in [
             "[avisos]\nesperar = 5",
             "[avisos]\nesperar = 301",

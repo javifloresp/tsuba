@@ -33,10 +33,13 @@ pub type ButtonId = String;
 pub const AVISOS: &str = "avisos";
 
 /// `[avisos] esperar` de fábrica, en segundos: lo que un permiso o una pregunta esperan en su aviso antes de soltarse a
-/// la terminal (`Aviso::vence`). Lo leen la app y el hook de `tsuba-agentes`, que no espera mucho más.
-pub const ESPERAR: u64 = 60;
+/// la terminal (`Aviso::vence`). Lo usa la app, que se lo pasa a cada panel en `ESPERAR_ENV`, y el hook de
+/// `tsuba-agentes` no espera mucho más.
+pub const ESPERAR: f32 = 60.0;
 /// Los `[avisos] esperar` aceptados; fuera de aquí vale `ESPERAR`. Menos de 10 s no da para leer el aviso.
-pub const ESPERAR_RANGO: std::ops::RangeInclusive<u64> = 10..=300;
+pub const ESPERAR_RANGO: std::ops::RangeInclusive<f32> = 10.0..=300.0;
+/// La variable con el `[avisos] esperar` que usa la app, en el entorno de cada panel: el hook la prefiere al archivo.
+pub const ESPERAR_ENV: &str = "TSUBA_AVISOS_ESPERAR";
 
 /// El estado de un programa en un panel (OSC 7501). En JSON: `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

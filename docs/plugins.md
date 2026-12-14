@@ -65,6 +65,8 @@ cada panel:
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
+- **`TSUBA_AVISOS_ESPERAR`** también la lleva cada panel: el `[avisos] esperar` que usa la app, en segundos. Los hooks
+  `pide` y `pregunta` esperan eso y 10 s más; sin ella, leen el de `tsuba.toml`.
 
 ## Qué plugins arrancan
 
@@ -651,8 +653,9 @@ mandara `avisos`, la suya reemplazaría a la de `agentes` entera, y los clics ir
 - `vence`: el id que la suelta a la terminal si no se contesta desde el aviso, o `null`. La app lo manda igual cuando
   el aviso lleva `[avisos] esperar` segundos en su lista (60 de fábrica, de 10 a 300 en `tsuba.toml`), lo vea o no, y
   cuando se esconde con «–». Cada aviso se suelta una vez, por `soltar` o por `vence`, y desde ahí la app ya no muestra
-  sus botones. Un aviso soltado puede seguir en la lista, sin botones, `soltar` ni `vence`, como recordatorio hasta que
-  se contesta en la terminal.
+  sus botones y lo cierra con «×». Un aviso soltado puede seguir en la lista, sin botones, `soltar` ni `vence`, como
+  recordatorio hasta que se contesta en la terminal: `tsuba-agentes` lo retira con su hook `contestada` (un
+  `PostToolUse`), o cuando Claude Code sale de `blocked` o termina el turno.
 
 El clic en un botón llega como `clicked` con `layer: "avisos"` y solo el `id` del botón: ese `id`, solo, le dice al plugin
 de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`): `permiso:si:<n>`,
