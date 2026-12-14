@@ -1077,6 +1077,8 @@ impl App {
                     }
                 }
             }
+            // Los dibuja la app en una tarea posterior.
+            FromPlugin::Avisos { .. } => {}
         }
         Task::none()
     }
