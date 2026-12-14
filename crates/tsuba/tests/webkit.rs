@@ -191,8 +191,9 @@ mod prueba {
     /// Un sitio con cuentas: `/entrar` da una cookie, y las demás páginas dicen si la traen. Todas escriben en la consola
     /// desde su primera línea.
     fn con_cuentas() -> String {
-        // En todas las interfaces, para llegar también por la de la red (`por_la_red`).
-        let oye = TcpListener::bind("0.0.0.0:0").unwrap();
+        // Con `TSUBA_PRUEBA_RED`, en todas las interfaces, para llegar también por la de la red (`por_la_red`). Si no,
+        // solo en esta Mac: escuchar en la red hace que el firewall de macOS pregunte por cada binario nuevo.
+        let oye = TcpListener::bind(if red() { "0.0.0.0:0" } else { "127.0.0.1:0" }).unwrap();
         let puerto = oye.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for mut c in oye.incoming().flatten() {
@@ -642,8 +643,17 @@ mod prueba {
         web.enfoca(false);
     }
 
-    /// El servidor de `puerto` por la dirección de esta Mac en su red, que no es local para la app.
+    /// Si se prueba también por la red (`TSUBA_PRUEBA_RED=1`): pide abrir un puerto en la red, y el firewall de macOS lo
+    /// pregunta para cada binario de prueba nuevo.
+    fn red() -> bool {
+        std::env::var_os("TSUBA_PRUEBA_RED").is_some_and(|v| !v.is_empty())
+    }
+
+    /// El servidor de `puerto` por la dirección de esta Mac en su red, que no es local para la app. Sin `red()`, nada.
     fn por_la_red(puerto: &str) -> Option<String> {
+        if !red() {
+            return None;
+        }
         // Conectar un socket UDP no manda nada: solo elige por cuál dirección saldría.
         let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
         s.connect("192.0.2.1:9").ok()?;
