@@ -1,0 +1,17 @@
+Los sonidos de los avisos de Tsuba son grabaciones de Wikimedia Commons, recortadas y
+normalizadas para Tsuba.
+
+Permiso (hyoshigi.m4a)
+    "Claves.ogg", Wikimedia Commons. Dominio público.
+    https://commons.wikimedia.org/wiki/File:Claves.ogg
+
+Pregunta (pregunta-shakuhachi.m4a)
+    "Shikanotoone.ogg", inicio de Shika no tōne, Araki Kodō III (1879–1935), Wikimedia Commons.
+    Dominio público.
+    https://commons.wikimedia.org/wiki/File:Shikanotoone.ogg
+
+Terminó (termino-koto.m4a)
+    "Koto performance", de Torsodog, Wikimedia Commons, bajo la licencia Creative Commons
+    Atribución 3.0 (CC BY 3.0). Recortado y normalizado.
+    https://commons.wikimedia.org/wiki/File:Koto_performance.ogg
+    https://creativecommons.org/licenses/by/3.0/

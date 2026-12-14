@@ -660,6 +660,18 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "el tema «{tema}» no se pudo leer · uso hueso",
         "couldn't read theme “{tema}” · using hueso",
     ),
+    // Los avisos flotantes (`avisos/vista.rs`): el rótulo de cada clase, que va tras su kanji, «Ir ›» y «+N». Cuánto
+    // hace va con «ahora» y «hace», los de la barra de abajo.
+    ("permiso-rotulo", "PERMISO", "PERMISSION"),
+    ("pregunta-rotulo", "PREGUNTA", "QUESTION"),
+    ("termino-rotulo", "TERMINÓ", "FINISHED"),
+    ("ir", "Ir ›", "Go ›"),
+    ("mas-permiso", "+{n} permiso", "+{n} permission"),
+    ("mas-permisos", "+{n} permisos", "+{n} permissions"),
+    ("mas-pregunta", "+{n} pregunta", "+{n} question"),
+    ("mas-preguntas", "+{n} preguntas", "+{n} questions"),
+    ("mas-termino", "+{n} terminó", "+{n} finished"),
+    ("mas-terminos", "+{n} terminaron", "+{n} finished"),
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,

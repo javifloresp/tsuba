@@ -17,6 +17,7 @@ pub struct Config {
     pub font: FontConfig,
     pub plugins: PluginsConfig,
     pub look: LookConfig,
+    pub avisos: AvisosConfig,
 }
 
 /// `[plugins]`: los que arrancan con la app.
@@ -37,6 +38,31 @@ impl PluginsConfig {
     /// Los plugins que arrancan.
     pub fn to_start(&self) -> Vec<PluginCfg> {
         self.list.clone().unwrap_or_else(default_plugins)
+    }
+}
+
+/// `[avisos]`: los avisos flotantes de los agentes.
+///
+/// ```toml
+/// [avisos]
+/// mostrar = true
+/// sonido = true
+/// ```
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AvisosConfig {
+    /// Si se muestran. Apagados, cada pregunta vuelve a la terminal.
+    pub mostrar: bool,
+    /// Si suenan al llegar.
+    pub sonido: bool,
+}
+
+impl Default for AvisosConfig {
+    fn default() -> Self {
+        AvisosConfig {
+            mostrar: true,
+            sonido: true,
+        }
     }
 }
 
@@ -775,6 +801,25 @@ size = 15
         let texto = tras("fuente-en-linea", "font = { size = 15 }\n", fuente()).unwrap();
         let font = parse(&texto).unwrap().font;
         assert_eq!((font.family.as_deref(), font.size), (Some("Iosevka"), 14.1));
+    }
+
+    #[test]
+    fn the_config_reads_avisos() {
+        assert_eq!(
+            parse("[avisos]\nsonido = false").unwrap().avisos,
+            AvisosConfig {
+                mostrar: true,
+                sonido: false
+            }
+        );
+        assert_eq!(
+            parse("[font]\nsize = 15").unwrap().avisos,
+            AvisosConfig {
+                mostrar: true,
+                sonido: true
+            }
+        );
+        assert!(parse("[avisos]\nsonidos = false").is_err());
     }
 
     #[test]

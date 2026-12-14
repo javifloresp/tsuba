@@ -1,10 +1,12 @@
 //! `tsuba-agentes instalar` y `desinstalar`: el cambio en el `settings.json` de Claude Code (investigacion-mercado.md,
 //! A.3 y B.1-B.7).
 //!
-//! **Instalar** envuelve `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, y agrega al
-//! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6). **Desinstalar** devuelve el
-//! original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo el hook de Tsuba. Los dos reconocen a
-//! Tsuba en cualquier ruta: si el binario se movió, instalar lo dice en vez de agregar otro, y desinstalar lo quita.
+//! **Instalar** envuelve `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, agrega al
+//! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), y al final de
+//! `hooks.PreToolUse` uno `<me> pregunta` para `AskUserQuestion` y `ExitPlanMode`, con el mismo `timeout`.
+//! **Desinstalar** devuelve el original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo los hooks
+//! de Tsuba. Los dos reconocen a Tsuba en cualquier ruta: si el binario se movió, instalar lo dice en vez de agregar
+//! otro, y desinstalar lo quita.
 //!
 //! **El archivo se edita como texto.** Cada cambio reemplaza, agrega o quita un tramo; lo demás queda byte por byte: el
 //! orden de las claves, la sangría, los escapes (`é`, `\/`), los números (`1.50`) y el fin de línea final. Volver
@@ -26,6 +28,9 @@ use crate::estado;
 
 /// Lo que tiene que esperar Claude Code al hook antes de matarlo: el hook espera hasta 590 s (Ruling R6).
 pub const TIMEOUT: u64 = 600;
+
+/// Las herramientas que contesta el hook de las preguntas: una pregunta, o aprobar un plan.
+const QUESTIONS: &str = "AskUserQuestion|ExitPlanMode";
 
 /// Las copias que guarda `apply`, en la carpeta de estado.
 pub const BACKUPS: &str = "agentes/respaldos";
@@ -78,20 +83,27 @@ fn dangling(path: &Path) -> Option<PathBuf> {
     broken.then(|| fs::read_link(path).ok()).flatten()
 }
 
-/// Las rutas de tsuba-agentes en la línea de estado y en el hook de permisos de `settings`, si ya pasan por él.
-pub fn present(settings: &Value) -> (Option<String>, Option<String>) {
+/// Las rutas de tsuba-agentes en la línea de estado, en el hook de permisos y en el de las preguntas de `settings`, si
+/// ya pasan por él.
+pub fn present(settings: &Value) -> (Option<String>, Option<String>, Option<String>) {
     let line = settings.pointer("/statusLine/command");
     let line = line
         .and_then(Value::as_str)
         .and_then(|c| tsuba_word(c, "linea"));
-    let asks = settings.pointer("/hooks/PermissionRequest");
-    let asks = asks.and_then(Value::as_array).into_iter().flatten();
-    let hook = asks.flat_map(commands).find_map(|c| tsuba_word(c, "pide"));
-    (line, hook)
+    let hook = |event: &str, sub: &str| {
+        let list = settings.pointer(&format!("/hooks/{event}"));
+        let list = list.and_then(Value::as_array).into_iter().flatten();
+        list.flat_map(commands).find_map(|c| tsuba_word(c, sub))
+    };
+    (
+        line,
+        hook("PermissionRequest", "pide"),
+        hook("PreToolUse", "pregunta"),
+    )
 }
 
-/// Los segundos que Claude Code espera al hook de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva o pasa de
-/// lo que espera Tsuba.
+/// Los segundos que Claude Code espera al hook de permisos de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva
+/// o pasa de lo que espera Tsuba.
 pub fn waits(settings: &Value) -> u64 {
     let asks = settings.pointer("/hooks/PermissionRequest");
     let asks = asks.and_then(Value::as_array).into_iter().flatten();
@@ -151,63 +163,80 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
             .push("`statusLine` no es un objeto: no la toco.".into()),
     }
 
-    let hook = J::Obj(vec![(
-        "hooks",
+    let hook = |sub: &str| {
         J::Arr(vec![J::Obj(vec![
             ("type", J::Str("command".into())),
-            ("command", J::Str(format!("{} pide", word(me)))),
+            ("command", J::Str(format!("{} {sub}", word(me)))),
             ("timeout", J::Num(TIMEOUT)),
-        ])]),
-    )]);
-    match doc.value.get("hooks").cloned() {
-        None => doc.append(
-            &[],
-            Some("hooks"),
-            &J::Obj(vec![("PermissionRequest", J::Arr(vec![hook]))]),
-        )?,
-        Some(Value::Object(hooks)) => match hooks.get("PermissionRequest") {
+        ])])
+    };
+    // El de permisos y el de las preguntas: cada uno al final de su lista, si no está ya.
+    let hooks = [
+        (
+            "PermissionRequest",
+            "pide",
+            "hook de permisos",
+            J::Obj(vec![("hooks", hook("pide"))]),
+        ),
+        (
+            "PreToolUse",
+            "pregunta",
+            "hook de las preguntas",
+            J::Obj(vec![
+                ("matcher", J::Str(QUESTIONS.into())),
+                ("hooks", hook("pregunta")),
+            ]),
+        ),
+    ];
+    for (event, sub, what, entry) in hooks {
+        match doc.value.get("hooks").cloned() {
             None => doc.append(
-                &[Seg::K("hooks")],
-                Some("PermissionRequest"),
-                &J::Arr(vec![hook]),
+                &[],
+                Some("hooks"),
+                &J::Obj(vec![(event, J::Arr(vec![entry]))]),
             )?,
-            Some(Value::Array(asks)) => {
-                match asks
-                    .iter()
-                    .flat_map(commands)
-                    .find_map(|c| tsuba_word(c, "pide"))
-                {
-                    None => {
-                        doc.append(&[Seg::K("hooks"), Seg::K("PermissionRequest")], None, &hook)?;
-                        // Ruling R7: con los dos hooks, la misma pregunta puede salir en Raccoon y en Tsuba.
-                        if asks
-                            .iter()
-                            .flat_map(commands)
-                            .any(|c| c.contains("agent-ask"))
-                        {
-                            doc.notes.push(
-                                "Raccoon (`mask agent-ask`) también contesta permisos: con los dos, la misma pregunta \
-                                 puede salir en Raccoon y en Tsuba."
-                                    .into(),
-                            );
+            Some(Value::Object(hooks)) => match hooks.get(event) {
+                None => doc.append(&[Seg::K("hooks")], Some(event), &J::Arr(vec![entry]))?,
+                Some(Value::Array(asks)) => {
+                    match asks
+                        .iter()
+                        .flat_map(commands)
+                        .find_map(|c| tsuba_word(c, sub))
+                    {
+                        None => {
+                            doc.append(&[Seg::K("hooks"), Seg::K(event)], None, &entry)?;
+                            // Ruling R7: con los dos hooks, la misma pregunta puede salir en Raccoon y en Tsuba; uno
+                            // que se salta Tsuba no cuenta.
+                            if event == "PermissionRequest"
+                                && asks
+                                    .iter()
+                                    .flat_map(commands)
+                                    .any(|c| c.contains("agent-ask") && !salta_tsuba(c))
+                            {
+                                doc.notes.push(
+                                    "Raccoon (`mask agent-ask`) también contesta permisos: con los dos, la misma \
+                                     pregunta puede salir en Raccoon y en Tsuba."
+                                        .into(),
+                                );
+                            }
                         }
+                        Some(path) if path == me => {
+                            already.push(format!("El {what} de Tsuba ya está."))
+                        }
+                        Some(path) => doc.notes.push(moved(&format!("El {what}"), &path)),
                     }
-                    Some(path) if path == me => {
-                        already.push("El hook de permisos de Tsuba ya está.".to_owned())
-                    }
-                    Some(path) => doc.notes.push(moved("El hook de permisos", &path)),
                 }
-            }
-            Some(_) => doc.notes.push(
-                "`hooks.PermissionRequest` no es una lista: no agrego el hook de permisos.".into(),
-            ),
-        },
-        Some(_) => doc
-            .notes
-            .push("`hooks` no es un objeto: no agrego el hook de permisos.".into()),
+                Some(_) => doc.notes.push(format!(
+                    "`hooks.{event}` no es una lista: no agrego el {what}."
+                )),
+            },
+            Some(_) => doc
+                .notes
+                .push(format!("`hooks` no es un objeto: no agrego el {what}.")),
+        }
     }
 
-    if already.len() == 2 {
+    if already.len() == 3 {
         doc.notes.insert(0, "Ya está instalado.".into());
     } else {
         doc.notes.extend(already);
@@ -239,49 +268,51 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
         Some(_) => doc.notes.push(NOT_OURS.into()),
     }
 
-    let asks = doc
-        .value
-        .pointer("/hooks/PermissionRequest")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    // Lo que se quita: `(i, None)`, la entrada `i` entera; `(i, Some(j))`, solo su hook `j`.
-    let mut gone = Vec::new();
-    for (i, entry) in asks.iter().enumerate() {
-        let Some(hooks) = entry.get("hooks").and_then(Value::as_array) else {
-            continue;
-        };
-        let ours: Vec<usize> = (0..hooks.len())
-            .filter(|&j| {
-                hooks[j]
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .and_then(|c| tsuba_word(c, "pide"))
-                    .is_some()
-            })
-            .collect();
-        if !ours.is_empty() && ours.len() == hooks.len() {
-            gone.push((i, None));
-        } else {
-            gone.extend(ours.into_iter().map(|j| (i, Some(j))));
+    for (event, sub) in [("PermissionRequest", "pide"), ("PreToolUse", "pregunta")] {
+        let asks = doc
+            .value
+            .pointer(&format!("/hooks/{event}"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // Lo que se quita: `(i, None)`, la entrada `i` entera; `(i, Some(j))`, solo su hook `j`.
+        let mut gone = Vec::new();
+        for (i, entry) in asks.iter().enumerate() {
+            let Some(hooks) = entry.get("hooks").and_then(Value::as_array) else {
+                continue;
+            };
+            let ours: Vec<usize> = (0..hooks.len())
+                .filter(|&j| {
+                    hooks[j]
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|c| tsuba_word(c, sub))
+                        .is_some()
+                })
+                .collect();
+            if !ours.is_empty() && ours.len() == hooks.len() {
+                gone.push((i, None));
+            } else {
+                gone.extend(ours.into_iter().map(|j| (i, Some(j))));
+            }
         }
-    }
-    let whole = gone.iter().filter(|(_, j)| j.is_none()).count();
-    if !gone.is_empty() && whole == asks.len() {
-        // La lista era solo de Tsuba: se va, y `hooks` también si no tiene nada más.
-        if doc.value["hooks"].as_object().map_or(0, Map::len) == 1 {
-            doc.remove(&[], Seg::K("hooks"))?;
+        let whole = gone.iter().filter(|(_, j)| j.is_none()).count();
+        if !gone.is_empty() && whole == asks.len() {
+            // La lista era solo de Tsuba: se va, y `hooks` también si no tiene nada más.
+            if doc.value["hooks"].as_object().map_or(0, Map::len) == 1 {
+                doc.remove(&[], Seg::K("hooks"))?;
+            } else {
+                doc.remove(&[Seg::K("hooks")], Seg::K(event))?;
+            }
         } else {
-            doc.remove(&[Seg::K("hooks")], Seg::K("PermissionRequest"))?;
-        }
-    } else {
-        // De atrás para adelante: quitar uno no mueve los de antes.
-        for (i, j) in gone.into_iter().rev() {
-            let list = [Seg::K("hooks"), Seg::K("PermissionRequest")];
-            match j {
-                None => doc.remove(&list, Seg::I(i))?,
-                Some(j) => {
-                    doc.remove(&[list[0], list[1], Seg::I(i), Seg::K("hooks")], Seg::I(j))?
+            // De atrás para adelante: quitar uno no mueve los de antes.
+            for (i, j) in gone.into_iter().rev() {
+                let list = [Seg::K("hooks"), Seg::K(event)];
+                match j {
+                    None => doc.remove(&list, Seg::I(i))?,
+                    Some(j) => {
+                        doc.remove(&[list[0], list[1], Seg::I(i), Seg::K("hooks")], Seg::I(j))?
+                    }
                 }
             }
         }
@@ -534,6 +565,13 @@ fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
         },
     };
     (line_command(&path, original.as_deref()) == cmd).then_some((path, original))
+}
+
+/// Si `command` se salta Tsuba: empieza con la guarda `if [ -n "${TSUBA_PANE-}" ]` (o `"$TSUBA_PANE"`), así que dentro
+/// de un panel de Tsuba no hace nada.
+pub(crate) fn salta_tsuba(command: &str) -> bool {
+    let c = command.trim_start();
+    c.starts_with(r#"if [ -n "${TSUBA_PANE-}" ]"#) || c.starts_with(r#"if [ -n "$TSUBA_PANE" ]"#)
 }
 
 /// Los `command` de una entrada de `hooks.<evento>`.
@@ -1230,9 +1268,15 @@ mod tests {
                 r#"{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}"#
             )
         );
+        // El de las preguntas, al final de `PreToolUse`; el que ya estaba queda igual.
+        let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2);
+        assert_eq!(pre[0], json(SAMPLE)["hooks"]["PreToolUse"][0]);
         assert_eq!(
-            after["hooks"]["PreToolUse"],
-            json(SAMPLE)["hooks"]["PreToolUse"]
+            pre[1],
+            json(
+                r#"{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}"#
+            )
         );
         // Lo demás queda igual byte por byte: mismo orden de claves, mismos escapes y el mismo `1.50`.
         let keep = |t: &str| {
@@ -1287,6 +1331,8 @@ mod tests {
             assert_eq!(after["statusLine"]["type"], "command");
             let asks = after["hooks"]["PermissionRequest"].as_array().unwrap();
             assert_eq!(asks.last().unwrap()["hooks"][0]["timeout"], 600);
+            let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+            assert_eq!(pre.last().unwrap()["matcher"], QUESTIONS);
             assert_eq!(uninstall(&plan.text).text, original, "{}", plan.text);
         }
 
@@ -1311,6 +1357,10 @@ mod tests {
         assert_eq!(
             after["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
             "'/Users/ana/Mis cosas/tsuba-agentes' pide"
+        );
+        assert_eq!(
+            after["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "'/Users/ana/Mis cosas/tsuba-agentes' pregunta"
         );
         assert_eq!(uninstall(&plan.text).text, "{}");
     }
@@ -1344,7 +1394,8 @@ mod tests {
 
     #[test]
     fn install_twice_changes_nothing() {
-        for original in [SAMPLE, "{}"] {
+        let old = pre_tool_use(Some(&[BASH]));
+        for original in [SAMPLE, "{}", &old] {
             let once = install(original);
             let twice = install(&once.text);
             assert_eq!(twice.after, twice.before);
@@ -1371,6 +1422,121 @@ mod tests {
         let again = uninstall(SAMPLE);
         assert!(again.changes.is_empty());
         assert_eq!(again.text, SAMPLE);
+    }
+
+    /// Como lo dejaba un Tsuba de antes de las preguntas: la línea y el hook de permisos. En `@PRE@` va el
+    /// `PreToolUse`, si hay (`pre_tool_use`).
+    const OLD: &str = r#"{
+  "statusLine": {
+    "type": "command",
+    "command": "/Users/ana/bin/tsuba-agentes linea"
+  },
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/ana/bin/tsuba-agentes pide",
+            "timeout": 600
+          }
+        ]
+      }
+    ]@PRE@
+  },
+  "nota": "café \/ ñ"
+}
+"#;
+
+    /// Un hook `PreToolUse` que no es de Tsuba.
+    const BASH: &str = concat!(
+        "\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          {\n",
+        "            \"type\": \"command\",\n            \"command\": \"~/.claude/hooks/revisa.sh\"\n",
+        "          }\n        ]\n      }",
+    );
+
+    /// El hook de las preguntas, como lo escribe `instalar`.
+    const OURS: &str = concat!(
+        "\n      {\n        \"matcher\": \"AskUserQuestion|ExitPlanMode\",\n        \"hooks\": [\n          {\n",
+        "            \"type\": \"command\",\n",
+        "            \"command\": \"/Users/ana/bin/tsuba-agentes pregunta\",\n",
+        "            \"timeout\": 600\n          }\n        ]\n      }",
+    );
+
+    /// `OLD` con `hooks.PreToolUse` hecho de `entries`, o sin él.
+    fn pre_tool_use(entries: Option<&[&str]>) -> String {
+        let pre = entries.map_or(String::new(), |e| {
+            format!(",\n    \"PreToolUse\": [{}\n    ]", e.join(","))
+        });
+        OLD.replace("@PRE@", &pre)
+    }
+
+    #[test]
+    fn install_adds_the_question_hook() {
+        // Con otra entrada en `PreToolUse`, la de Tsuba va al final; sin la lista, se crea. Un solo cambio, y lo demás
+        // queda byte por byte.
+        for (before, after, key) in [
+            (
+                Some(&[BASH][..]),
+                Some(&[BASH, OURS][..]),
+                "hooks.PreToolUse[1]",
+            ),
+            (None, Some(&[OURS][..]), "hooks.PreToolUse"),
+        ] {
+            let plan = install(&pre_tool_use(before));
+            assert_eq!(plan.text, pre_tool_use(after), "{}", plan.text);
+            assert_eq!(plan.after, json(&plan.text));
+            assert_eq!(plan.changes.len(), 1, "{}", show(&plan));
+            assert_eq!(plan.changes[0].key, key);
+            let pre = plan.after["hooks"]["PreToolUse"].as_array().unwrap();
+            assert_eq!(
+                pre.last().unwrap(),
+                &json(
+                    r#"{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}"#
+                )
+            );
+            assert_eq!(
+                present(&plan.after),
+                (
+                    Some(ME.to_owned()),
+                    Some(ME.to_owned()),
+                    Some(ME.to_owned())
+                )
+            );
+            assert_eq!(present(&plan.before).2, None);
+            // Y se dice en el cambio.
+            assert!(
+                show(&plan).contains("tsuba-agentes pregunta"),
+                "{}",
+                show(&plan)
+            );
+        }
+    }
+
+    #[test]
+    fn uninstall_removes_only_ours() {
+        // La otra se queda; la de Tsuba se va.
+        let installed = install(&pre_tool_use(Some(&[BASH])));
+        let back = uninstall(&installed.text);
+        assert_eq!(
+            json(&back.text)["hooks"]["PreToolUse"],
+            json(&pre_tool_use(Some(&[BASH])))["hooks"]["PreToolUse"]
+        );
+        assert!(!back.text.contains("pregunta"), "{}", back.text);
+        // Sola, la lista se va, y `hooks` también si se queda vacío.
+        let alone = pre_tool_use(Some(&[OURS]));
+        assert!(uninstall(&alone).after.get("hooks").is_none());
+        let stop = alone.replace("\"hooks\": {\n", "\"hooks\": {\n    \"Stop\": [],\n");
+        assert_eq!(uninstall(&stop).after["hooks"], json(r#"{"Stop":[]}"#));
+        let back = uninstall(&install(SAMPLE).text);
+        assert_eq!(back.text, SAMPLE);
+        // De otra ruta también es de Tsuba.
+        let moved = pre_tool_use(Some(&[BASH, &OURS.replace("/Users/ana/bin", "/opt/tsuba")]));
+        let back = uninstall(&moved);
+        assert_eq!(
+            json(&back.text)["hooks"]["PreToolUse"],
+            json(&pre_tool_use(Some(&[BASH])))["hooks"]["PreToolUse"]
+        );
     }
 
     #[test]
@@ -1428,7 +1594,8 @@ mod tests {
             json(&plan.text),
             json(
                 r#"{"statusLine":{"type":"command","command":"/Users/ana/bin/tsuba-agentes linea"},
-                   "hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}]}}"#
+                   "hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pide","timeout":600}]}],
+                            "PreToolUse":[{"matcher":"AskUserQuestion|ExitPlanMode","hooks":[{"type":"command","command":"/Users/ana/bin/tsuba-agentes pregunta","timeout":600}]}]}}"#
             )
         );
         assert!(plan.text.ends_with("}\n"));
@@ -1449,11 +1616,23 @@ mod tests {
         }
         // Lo que no es un objeto tampoco se toca.
         assert!(plan_install(Some("[1]"), me()).is_err());
-        // Una forma que Tsuba no espera (statusLine sin comando, hooks que no es objeto): esa parte no se toca, y se dice.
+        // Una forma que Tsuba no espera (statusLine sin comando, hooks que no es objeto): esa parte no se toca, y se
+        // dice, una vez por hook.
         let odd = r#"{"statusLine":{"type":"command"},"hooks":[]}"#;
         let plan = plan_install(Some(odd), me()).unwrap();
         assert_eq!(plan.text, odd);
-        assert_eq!(plan.notes.len(), 2, "{:?}", plan.notes);
+        assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        // Un `PreToolUse` que no es una lista: el de permisos sí se pone.
+        let plan = plan_install(Some(r#"{"hooks":{"PreToolUse":{}}}"#), me()).unwrap();
+        assert_eq!(present(&plan.after).1.as_deref(), Some(ME));
+        assert_eq!(plan.after["hooks"]["PreToolUse"], json("{}"));
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("hook de las preguntas")),
+            "{:?}",
+            plan.notes
+        );
         // Una ruta que no es UTF-8 no se puede escribir en JSON.
         #[cfg(unix)]
         {
@@ -1461,6 +1640,30 @@ mod tests {
             let weird = Path::new(std::ffi::OsStr::from_bytes(b"/x/\xff/tsuba-agentes"));
             assert!(plan_install(Some("{}"), weird).is_err());
         }
+    }
+
+    #[test]
+    fn a_wrapped_raccoon_hook_is_not_warned() {
+        let con = |cmd: &str| {
+            serde_json::json!({"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+                .to_string()
+        };
+        let tambien = |plan: &Plan| {
+            plan.notes
+                .iter()
+                .any(|n| n.contains("también contesta permisos"))
+        };
+        let envuelto = r#"if [ -n "${TSUBA_PANE-}" ]; then cat >/dev/null; else '/Users/ana/.local/bin/mask' agent-ask; fi"#;
+        assert!(!tambien(&install(&con(envuelto))));
+        assert!(tambien(&install(&con(
+            "'/Users/ana/.local/bin/mask' agent-ask"
+        ))));
+        assert!(salta_tsuba(
+            r#"  if [ -n "$TSUBA_PANE" ]; then :; else mask agent-ask; fi"#
+        ));
+        assert!(!salta_tsuba(
+            r#"mask agent-ask; if [ -n "${TSUBA_PANE-}" ]; then :; fi"#
+        ));
     }
 
     #[test]
@@ -1480,11 +1683,16 @@ mod tests {
         );
         assert!(text.contains("hooks.PermissionRequest[2]"), "{text}");
         assert!(text.contains("/Users/ana/bin/tsuba-agentes pide"), "{text}");
+        assert!(text.contains("hooks.PreToolUse[1]"), "{text}");
+        assert!(
+            text.contains("/Users/ana/bin/tsuba-agentes pregunta"),
+            "{text}"
+        );
         for untouched in [
             "permissions",
             "model",
             "DISABLE_TELEMETRY",
-            "PreToolUse",
+            "/Applications",
             "estado-agente",
             "padding",
             "nota",
@@ -1498,11 +1706,13 @@ mod tests {
         // Desinstalar: también solo lo que cambia.
         let back = show(&uninstall(&plan.text));
         assert!(
-            back.contains("statusLine.command") && back.contains("hooks.PermissionRequest[2]"),
+            back.contains("statusLine.command")
+                && back.contains("hooks.PermissionRequest[2]")
+                && back.contains("hooks.PreToolUse[1]"),
             "{back}"
         );
         assert!(
-            !back.contains("PreToolUse") && !back.contains("permissions"),
+            !back.contains("/Applications") && !back.contains("permissions"),
             "{back}"
         );
     }

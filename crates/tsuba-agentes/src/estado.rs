@@ -37,8 +37,8 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// Su nombre en el protocolo (`Field::Event::agent`).
-    fn name(self) -> &'static str {
+    /// Su nombre en el protocolo (`Field::Event::agent`, `Aviso::agente`).
+    pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
@@ -54,6 +54,8 @@ pub struct PaneState {
     pub kind: BlockedKind,
     /// El `message` del último OSC 7501.
     pub message: String,
+    /// El `title` del último OSC 7501.
+    pub title: String,
     /// Desde cuándo está en `run` y, si espera, en `kind`.
     pub since: SystemTime,
     pub cwd: Option<PathBuf>,
@@ -81,6 +83,8 @@ pub struct PaneState {
     forgot: SystemTime,
     /// El permiso que espera en el panel del agente.
     waiting: Option<Waiting>,
+    /// Desde cuándo el hook de las preguntas (preguntas.rs) tiene una esperando.
+    question: Option<SystemTime>,
 }
 
 impl PaneState {
@@ -90,6 +94,7 @@ impl PaneState {
             run: None,
             kind: BlockedKind::None,
             message: String::new(),
+            title: String::new(),
             since: now,
             blocked: now,
             cwd,
@@ -104,6 +109,7 @@ impl PaneState {
             shown_fields: Vec::new(),
             forgot: SystemTime::UNIX_EPOCH,
             waiting: None,
+            question: None,
         }
     }
 
@@ -133,6 +139,7 @@ impl PaneState {
     fn clear(&mut self, now: SystemTime) {
         self.set_run(None, BlockedKind::None, now);
         self.message.clear();
+        self.title.clear();
         self.status_id.clear();
     }
 
@@ -176,11 +183,13 @@ impl PaneState {
         out
     }
 
-    /// Su estado, qué espera y desde cuándo. Un permiso que espera en el panel del agente gana a lo que dijo el agente.
+    /// Su estado, qué espera y desde cuándo. Un permiso que espera en el panel del agente gana a una pregunta que
+    /// tiene el hook, y los dos a lo que dijo el agente.
     fn estado(&self) -> Option<(RunState, BlockedKind, SystemTime)> {
-        match &self.waiting {
-            Some(w) => Some((RunState::Blocked, BlockedKind::Permission, w.at)),
-            None => Some((self.run?, self.kind, self.since)),
+        match (&self.waiting, self.question) {
+            (Some(w), _) => Some((RunState::Blocked, BlockedKind::Permission, w.at)),
+            (None, Some(at)) => Some((RunState::Blocked, BlockedKind::Question, at)),
+            (None, None) => Some((self.run?, self.kind, self.since)),
         }
     }
 
@@ -255,6 +264,18 @@ fn is_version(name: &str) -> bool {
         && parts
             .iter()
             .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Lo que el aviso (avisos.rs) necesita de un panel con agente.
+#[derive(Debug, PartialEq)]
+pub struct Vista<'a> {
+    pub agent: Agent,
+    /// Como lo dice su pie: con qué espera y desde cuándo.
+    pub estado: (RunState, BlockedKind, SystemTime),
+    /// El `title` de su último OSC 7501; vacío si no dijo.
+    pub title: &'a str,
+    /// Lo último que dijo (`Panes::said`).
+    pub said: Option<&'a str>,
 }
 
 /// Los paneles, por su `PaneRef`.
@@ -332,6 +353,7 @@ impl Panes {
                 state,
                 kind,
                 message,
+                title,
                 ..
             } => {
                 let p = self.pane(pane, now);
@@ -347,6 +369,7 @@ impl Panes {
                 p.set_run(Some(*state), *kind, now);
                 p.told = now;
                 p.message.clone_from(message);
+                p.title.clone_from(title);
                 p.status_id.clone_from(id);
                 pane
             }
@@ -581,6 +604,36 @@ impl Panes {
         self.refresh(pane, now)
     }
 
+    /// Una pregunta espera en el hook de las preguntas (`Some`, desde cuándo) o ya no (`None`): la ficha y el pie dicen
+    /// que espera tu respuesta. Devuelve los que cambiaron. Como `asking`: la pregunta viene del hook de Claude Code,
+    /// marca el panel como Claude si no corría nada conocido, y no crea paneles.
+    pub fn preguntando(
+        &mut self,
+        pane: &str,
+        at: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Vec<FromPlugin> {
+        let Some(p) = self.each.get_mut(pane) else {
+            return Vec::new();
+        };
+        if at.is_some() && p.agent.is_none() {
+            p.agent = Some(Agent::Claude);
+        }
+        p.question = at;
+        self.refresh(pane, now)
+    }
+
+    /// Lo que el aviso necesita de un panel con agente y estado. Sin uno de los dos, nada.
+    pub fn vista(&self, pane: &str) -> Option<Vista<'_>> {
+        let p = self.each.get(pane)?;
+        Some(Vista {
+            agent: p.agent?,
+            estado: p.estado()?,
+            title: &p.title,
+            said: self.said(pane).map(|(text, _)| text),
+        })
+    }
+
     fn pane(&mut self, pane: &str, now: SystemTime) -> &mut PaneState {
         self.each
             .entry(pane.to_owned())
@@ -616,13 +669,15 @@ impl Panes {
         let Some(p) = self.each.get_mut(pane) else {
             return Vec::new();
         };
-        if p.shown == p.run {
+        // Como el pie: mientras un permiso o una pregunta esperan, la ficha dice que espera.
+        let run = p.estado().map(|e| e.0);
+        if p.shown == run {
             return Vec::new();
         }
-        p.shown = p.run;
+        p.shown = run;
         vec![FromPlugin::Badge {
             pane: pane.to_owned(),
-            state: p.run,
+            state: run,
         }]
     }
 }
@@ -1167,11 +1222,20 @@ mod tests {
             at(1),
         );
         let waiting = |raccoon| Waiting { at: at(2), raccoon };
+        // El pie; la ficha, si cambió, va antes.
         let fields = |out: &[FromPlugin]| match out {
-            [FromPlugin::Status { pane, fields }] if pane == P => fields.clone(),
+            [
+                FromPlugin::Badge { .. },
+                FromPlugin::Status { pane, fields },
+            ]
+            | [FromPlugin::Status { pane, fields }]
+                if pane == P =>
+            {
+                fields.clone()
+            }
             other => panic!("{other:?}"),
         };
-        // Desde cuándo espera, aunque el agente todavía no diga que se detuvo.
+        // Desde cuándo espera, aunque el agente todavía no diga que se detuvo. La ficha también dice que espera.
         let pide = event(
             RunState::Blocked,
             BlockedKind::Permission,
@@ -1179,10 +1243,9 @@ mod tests {
             "claude",
             2,
         );
-        assert_eq!(
-            fields(&panes.asking(P, Some(waiting(false)), at(2))),
-            std::slice::from_ref(&pide)
-        );
+        let out = panes.asking(P, Some(waiting(false)), at(2));
+        assert_eq!(badges(out.clone()), badge(Some(RunState::Blocked)));
+        assert_eq!(fields(&out), std::slice::from_ref(&pide));
         // Un aviso después no lo tapa: el permiso es lo que importa.
         let out = panes.apply(&notify("Claude necesita tu permiso"), at(3));
         assert!(out.is_empty(), "{out:?}");
@@ -1206,9 +1269,11 @@ mod tests {
             assert_eq!(con_raccoon.len(), 2);
         }
         panes.lang = "es";
-        // Contestado o retirado: el estado otra vez, desde que empezó.
+        // Contestado o retirado: el estado otra vez, desde que empezó, en el pie y en la ficha.
+        let out = panes.asking(P, None, at(4));
+        assert_eq!(badges(out.clone()), badge(Some(RunState::Working)));
         assert_eq!(
-            fields(&panes.asking(P, None, at(4))),
+            fields(&out),
             [event(
                 RunState::Working,
                 BlockedKind::None,
@@ -1228,6 +1293,108 @@ mod tests {
         assert_eq!(panes.agent(P), Some(Agent::Claude));
         assert!(panes.asking("otro", Some(waiting(false)), at(2)).is_empty());
         assert!(!panes.knows("otro"));
+    }
+
+    #[test]
+    fn a_held_question_is_a_wait() {
+        let mut panes = opened(None);
+        let _ = panes.apply(
+            &status("claude-code", RunState::Working, BlockedKind::None),
+            at(1),
+        );
+        let espera = event(
+            RunState::Blocked,
+            BlockedKind::Question,
+            "Espera tu respuesta",
+            "claude",
+            2,
+        );
+        let out = panes.preguntando(P, Some(at(2)), at(2));
+        assert_eq!(
+            out,
+            [
+                badge(Some(RunState::Blocked)).remove(0),
+                FromPlugin::Status {
+                    pane: P.into(),
+                    fields: vec![espera],
+                },
+            ]
+        );
+        assert_eq!(
+            panes.estado(P),
+            Some((RunState::Blocked, BlockedKind::Question, at(2)))
+        );
+        // Contestada o soltada: el estado otra vez, desde que empezó.
+        let out = panes.preguntando(P, None, at(3));
+        assert_eq!(badges(out), badge(Some(RunState::Working)));
+        assert_eq!(
+            panes.estado(P),
+            Some((RunState::Working, BlockedKind::None, at(1)))
+        );
+        // Un panel sin agente conocido pasa a ser de Claude Code; uno que la app no abrió no se crea.
+        let mut panes = opened(None);
+        let _ = panes.preguntando(P, Some(at(2)), at(2));
+        assert_eq!(panes.agent(P), Some(Agent::Claude));
+        assert!(panes.preguntando("otro", Some(at(2)), at(2)).is_empty());
+        assert!(!panes.knows("otro"));
+    }
+
+    #[test]
+    fn a_permission_wins_over_a_question() {
+        let waiting = Some(Waiting {
+            at: at(3),
+            raccoon: false,
+        });
+        let permiso = Some((RunState::Blocked, BlockedKind::Permission, at(3)));
+        let mut panes = opened(None);
+        let _ = panes.apply(
+            &status("claude-code", RunState::Working, BlockedKind::None),
+            at(1),
+        );
+        let _ = panes.preguntando(P, Some(at(2)), at(2));
+        let _ = panes.asking(P, waiting.clone(), at(3));
+        assert_eq!(panes.estado(P), permiso);
+        // En el otro orden, igual.
+        let mut panes = opened(None);
+        let _ = panes.asking(P, waiting, at(3));
+        let _ = panes.preguntando(P, Some(at(4)), at(4));
+        assert_eq!(panes.estado(P), permiso);
+        // Contestado el permiso, la pregunta sigue esperando.
+        let _ = panes.asking(P, None, at(5));
+        assert_eq!(
+            panes.estado(P),
+            Some((RunState::Blocked, BlockedKind::Question, at(4)))
+        );
+    }
+
+    #[test]
+    fn the_title_of_7501_is_kept() {
+        let mut panes = opened(None);
+        let mut s = status("claude-code", RunState::Blocked, BlockedKind::Question);
+        if let ToPlugin::ProgramStatus { title, .. } = &mut s {
+            *title = "¿Fusiono Lados a main?".into();
+        }
+        let _ = panes.apply(&s, at(1));
+        let vista = panes.vista(P).unwrap();
+        assert_eq!(vista.agent, Agent::Claude);
+        assert_eq!(
+            vista.estado,
+            (RunState::Blocked, BlockedKind::Question, at(1))
+        );
+        assert_eq!(vista.title, "¿Fusiono Lados a main?");
+        assert_eq!(vista.said, Some("cargo test"));
+        let clear = ToPlugin::ProgramStatusClear {
+            pane: P.into(),
+            id: String::new(),
+        };
+        let _ = panes.apply(&clear, at(2));
+        assert_eq!(panes.get(P).unwrap().title, "");
+        // Sin estado no hay nada que avisar; con una pregunta que espera, el título ya no está.
+        assert!(panes.vista(P).is_none());
+        let _ = panes.preguntando(P, Some(at(3)), at(3));
+        assert_eq!(panes.vista(P).unwrap().title, "");
+        // Sin agente, tampoco.
+        assert!(opened(None).vista(P).is_none());
     }
 
     #[test]

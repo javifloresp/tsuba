@@ -107,6 +107,12 @@ pub struct Ask {
     pub rules: Vec<String>,
     #[serde(default, deserialize_with = "o_vacio")]
     pub project: String,
+    /// Para el aviso: lo que Claude dice que hace un Bash (su `description`), y las líneas que entran y salen de un Edit
+    /// o un Write. Se muestran, no se aprueban; lo mismo: un `pide` de antes no los manda y uno raro va vacío.
+    #[serde(default, deserialize_with = "o_vacio")]
+    pub descripcion: String,
+    #[serde(default, deserialize_with = "o_vacio")]
+    pub cambio: Option<(u32, u32)>,
 }
 
 /// El valor si es de su tipo; si no, vacío.
@@ -177,6 +183,16 @@ fn question(input: &Value, pane: &str) -> Option<Ask> {
         .filter(|a| !rules.is_empty() && whole(a));
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
     let project = Path::new(text("cwd")).file_name().unwrap_or_default();
+    let input = input.get("tool_input").unwrap_or(&Value::Null);
+    let descripcion = match tool {
+        "Bash" => descripcion(
+            input
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        _ => String::new(),
+    };
     Some(Ask {
         id: 0,
         pane: pane.to_owned(),
@@ -188,7 +204,30 @@ fn question(input: &Value, pane: &str) -> Option<Ask> {
         rules: if always.is_some() { rules } else { Vec::new() },
         project: cut(project.to_string_lossy().into_owned(), LINE_MAX),
         always,
+        descripcion,
+        cambio: cambio(tool, input),
     })
+}
+
+/// La descripción de un Bash, cortada a `SUMMARY`; vacía si no se ve entera (`whole`).
+fn descripcion(s: &str) -> String {
+    Some(cut(s.trim().to_owned(), SUMMARY))
+        .filter(|d| whole(d))
+        .unwrap_or_default()
+}
+
+/// Las líneas que entran y salen: Edit, las de `new_string` y las de `old_string`; Write, las de `content` y 0. Sin esos
+/// campos, si no son texto o en otra herramienta, `None`. Un texto vacío no tiene líneas, y una línea final vacía no cuenta.
+fn cambio(tool: &str, input: &Value) -> Option<(u32, u32)> {
+    let lines = |key: &str| {
+        let s = input.get(key)?.as_str()?;
+        Some(u32::try_from(s.lines().count()).unwrap_or(u32::MAX))
+    };
+    match tool {
+        "Edit" => Some((lines("new_string")?, lines("old_string")?)),
+        "Write" => Some((lines("content")?, 0)),
+        _ => None,
+    }
 }
 
 /// Las herramientas con tarjeta (Ruling R30): las que `approved` sabe mostrar.
@@ -260,7 +299,8 @@ fn valid(ask: &Ask) -> bool {
 }
 
 /// Deja solo lo que se puede mostrar de lo que una pregunta trae para la lista de los ajustes: las reglas que se ven
-/// enteras, y la sesión y el proyecto sin lo que no es `plain`. Nada de esto invalida la pregunta.
+/// enteras, y la sesión y el proyecto sin lo que no es `plain`; y la descripción, como la deja `question`. Nada de esto
+/// invalida la pregunta.
 fn clean(ask: &mut Ask) {
     let plano = |s: &str| {
         let s: String = s.chars().filter(|c| plain(*c)).collect();
@@ -270,6 +310,7 @@ fn clean(ask: &mut Ask) {
     ask.project = plano(&ask.project);
     ask.rules.retain(|r| !r.trim().is_empty() && whole(r));
     ask.rules.truncate(MAX_LINES);
+    ask.descripcion = descripcion(&ask.descripcion);
 }
 
 /// Las sugerencias que «Siempre» guarda: `addRules` con `allow` y reglas con nombre, en `session` (B.3). Nunca una que
@@ -316,7 +357,7 @@ fn rules(suggestions: &Value) -> Vec<String> {
 
 /// Se conecta al socket en a lo más `within`. Uno sin nadie que escuche falla al instante; el hilo cubre el caso raro de
 /// un `connect` que se queda esperando (la cola del socket llena, en Linux).
-fn connect(sock: &Path, within: Duration) -> Option<UnixStream> {
+pub(crate) fn connect(sock: &Path, within: Duration) -> Option<UnixStream> {
     let (tx, rx) = mpsc::channel();
     let sock = sock.to_path_buf();
     thread::spawn(move || {
@@ -337,8 +378,8 @@ pub fn raccoon_asks(settings: &str) -> bool {
         .filter_map(|m| m.get("hooks")?.as_array())
         .flatten()
         .filter_map(|h| h.get("command")?.as_str())
-        // Raccoon escribe su ruta entre comillas: `'/…/mask' agent-ask`.
-        .any(|c| c.replace(['\'', '"'], "").contains(RACCOON))
+        // Raccoon escribe su ruta entre comillas: `'/…/mask' agent-ask`. Uno que se salta Tsuba no pregunta aquí.
+        .any(|c| !crate::instalar::salta_tsuba(c) && c.replace(['\'', '"'], "").contains(RACCOON))
 }
 
 /// Si Raccoon también pregunta, según el `settings.json`; se vuelve a leer solo si cambió su fecha.
@@ -370,7 +411,7 @@ impl Raccoon {
 /// La conexión de un hook, del lado del plugin. Al soltarla se cierra el socket, no solo este descriptor (el hilo que
 /// la atiende tiene otro): el hook sale sin decidir. Así pasa la pregunta, la suelte quien la suelte.
 #[derive(Debug)]
-pub struct Conn(UnixStream);
+pub struct Conn(pub(crate) UnixStream);
 
 impl Drop for Conn {
     fn drop(&mut self) {
@@ -380,6 +421,10 @@ impl Drop for Conn {
 
 /// Lo que el hilo del socket le manda al bucle del plugin.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "una por pregunta de permiso: el tamaño no se nota, y en caja obligaría a desempacarla"
+)]
 pub enum Event {
     /// Una pregunta, con la conexión de su hook, y si Raccoon también pregunta.
     Asked {
@@ -511,6 +556,8 @@ struct Card {
     /// Ya se vio su panel en `blocked`.
     blocked: bool,
     said: Option<Answer>,
+    /// Contestada aquí, ya se vio su panel en `working`: un `blocked` de después es otro permiso.
+    siguio: bool,
 }
 
 impl Asks {
@@ -532,6 +579,7 @@ impl Asks {
             since: Instant::now(),
             blocked,
             said: None,
+            siguio: false,
         };
         // La de antes se suelta aquí, y con ella su conexión.
         self.cards.insert(pane.clone(), card);
@@ -566,8 +614,12 @@ impl Asks {
                 card.blocked = true;
                 false
             }
-            // Siguió sin que se contestara aquí: se contestó en la terminal.
-            Some(RunState::Working) => card.said.is_none() && card.blocked,
+            // Siguió sin que se contestara aquí: se contestó en la terminal. Contestada aquí, se queda hasta que el turno
+            // termina, pero lo que espere después ya no es suyo.
+            Some(RunState::Working) => {
+                card.siguio |= card.said.is_some();
+                card.said.is_none() && card.blocked
+            }
             Some(RunState::Done | RunState::Idle | RunState::Error) | None => true,
         };
         if !over {
@@ -580,23 +632,33 @@ impl Asks {
     /// Un clic en un botón de la capa del agente, que está abierta en el panel `open`. Devuelve el panel cuya tarjeta
     /// cambió. Solo cuenta en una tarjeta del panel abierto que lleva `GUARD` a la vista.
     pub fn click(&mut self, button: &str, open: Option<&str>, now: Instant) -> Option<PaneRef> {
-        let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
-        let answer = match what {
-            "si" => Answer::Yes,
-            "siempre" => Answer::Always,
-            "no" => Answer::No,
-            _ => return None,
-        };
-        let id: u64 = id.parse().ok()?;
+        let (answer, id) = boton(button)?;
+        let (pane, card) = self
+            .cards
+            .iter()
+            .find(|(_, c)| c.ask.id == id && c.said.is_none())?;
+        let young = now.saturating_duration_since(card.since) < GUARD;
+        if open != Some(pane.as_str()) || young {
+            return None;
+        }
+        self.answer(answer, id)
+    }
+
+    /// Un clic en un botón de un aviso flotante. Devuelve el panel cuya tarjeta cambió. La app ya revisó que el aviso se
+    /// viera y que llevara `GUARD` a la vista: aquí no se revisa la capa ni el tiempo.
+    pub fn responder_aviso(&mut self, button: &str) -> Option<PaneRef> {
+        let (answer, id) = boton(button)?;
+        self.answer(answer, id)
+    }
+
+    /// Contesta la tarjeta de la pregunta `id` que no se ha contestado. «Siempre» solo cuenta si se ofreció. Devuelve su
+    /// panel.
+    fn answer(&mut self, answer: Answer, id: u64) -> Option<PaneRef> {
         let (pane, card) = self
             .cards
             .iter_mut()
             .find(|(_, c)| c.ask.id == id && c.said.is_none())?;
-        let young = now.saturating_duration_since(card.since) < GUARD;
-        if open != Some(pane.as_str())
-            || young
-            || (answer == Answer::Always && card.ask.always.is_none())
-        {
+        if answer == Answer::Always && card.ask.always.is_none() {
             return None;
         }
         let pane = pane.clone();
@@ -675,6 +737,20 @@ impl Asks {
         }]
     }
 
+    /// La pregunta de la tarjeta de `pane` que no se ha contestado.
+    pub fn tarjeta(&self, pane: &str) -> Option<&Ask> {
+        let c = self.cards.get(pane).filter(|c| c.said.is_none())?;
+        Some(&c.ask)
+    }
+
+    /// Si la tarjeta de `pane` ya se contestó desde Tsuba y su panel todavía no siguió (`working`): el `blocked` que
+    /// dura mientras tanto es el de esa respuesta.
+    pub fn contestada(&self, pane: &str) -> bool {
+        self.cards
+            .get(pane)
+            .is_some_and(|c| c.said.is_some() && !c.siguio)
+    }
+
     /// Lo que dice el pie de `pane` mientras su pregunta espera.
     pub fn waiting(&self, pane: &str) -> Option<Waiting> {
         let c = self.cards.get(pane).filter(|c| c.said.is_none())?;
@@ -683,6 +759,18 @@ impl Asks {
             raccoon: c.raccoon,
         })
     }
+}
+
+/// La respuesta y el número de la pregunta de un botón: `permiso:si:<id>`, `permiso:siempre:<id>` o `permiso:no:<id>`.
+fn boton(button: &str) -> Option<(Answer, u64)> {
+    let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
+    let answer = match what {
+        "si" => Answer::Yes,
+        "siempre" => Answer::Always,
+        "no" => Answer::No,
+        _ => return None,
+    };
+    Some((answer, id.parse().ok()?))
 }
 
 /// La respuesta, como una línea JSON.
@@ -1236,6 +1324,133 @@ mod tests {
     }
 
     #[test]
+    fn the_question_brings_its_description_and_its_change() {
+        let bash = request(
+            "Bash",
+            json!({"command": "cargo test -p tsuba --no-fail-fast", "description": "Correr las pruebas de tsuba"}),
+        );
+        let q = question(&bash, "p1").unwrap();
+        assert_eq!(
+            (q.descripcion.as_str(), q.cambio),
+            ("Correr las pruebas de tsuba", None)
+        );
+        let edit = request(
+            "Edit",
+            json!({"file_path": "/r/src/corte/caja.rs", "old_string": "a\nb\nc", "new_string": "a\nb\nc\nd"}),
+        );
+        assert_eq!(question(&edit, "p1").unwrap().cambio, Some((4, 3)));
+        let write = request(
+            "Write",
+            json!({"file_path": "/r/n.md", "content": "uno\ndos"}),
+        );
+        assert_eq!(question(&write, "p1").unwrap().cambio, Some((2, 0)));
+    }
+
+    #[test]
+    fn an_old_pide_without_the_new_fields_is_still_read() {
+        let viejo: Ask = serde_json::from_str(
+            r#"{"pane":"p1","tool":"Bash","summary":"Bash: ls","lines":["ls"],"always":null}"#,
+        )
+        .unwrap();
+        assert_eq!((viejo.descripcion.as_str(), viejo.cambio), ("", None));
+        // Uno raro no pierde la pregunta: lo que no se entiende va vacío.
+        let raro: Ask = serde_json::from_str(
+            r#"{"pane":"p1","tool":"Bash","summary":"Bash: ls","lines":["ls"],"always":null,"descripcion":7,"cambio":"mucho"}"#,
+        )
+        .unwrap();
+        assert_eq!((raro.descripcion.as_str(), raro.cambio), ("", None));
+    }
+
+    #[test]
+    fn a_description_that_does_not_show_whole_goes_empty() {
+        let desc = |d: Value| {
+            question(
+                &request("Bash", json!({"command": "ls", "description": d})),
+                "p1",
+            )
+            .unwrap()
+            .descripcion
+        };
+        assert_eq!(desc(json!("Ver la carpeta\u{202E}")), "");
+        assert_eq!(desc(json!(3)), "");
+        assert_eq!(desc(json!("   ")), "");
+        // Larga, se corta a `SUMMARY` con «…».
+        let corta = desc(json!("x".repeat(SUMMARY + 20)));
+        assert_eq!(corta.chars().count(), SUMMARY);
+        assert!(corta.ends_with('…'));
+        // Solo un Bash trae descripción.
+        let read = request(
+            "Read",
+            json!({"file_path": "/r/a.rs", "description": "Leer"}),
+        );
+        assert_eq!(question(&read, "p1").unwrap().descripcion, "");
+    }
+
+    #[test]
+    fn the_change_counts_lines_and_an_empty_text_is_zero() {
+        let cambio =
+            |tool: &str, input: Value| question(&request(tool, input), "p1").unwrap().cambio;
+        assert_eq!(
+            cambio("Write", json!({"file_path": "/r/vacío.md", "content": ""})),
+            Some((0, 0))
+        );
+        // Una línea final vacía no cuenta: un archivo de 10 líneas termina en «\n» y es «+10», no «+11».
+        let write =
+            |content: &str| cambio("Write", json!({"file_path": "/r/n.md", "content": content}));
+        assert_eq!(
+            ["", "a", "a\n", "a\nb", "a\n\nb\n"].map(write),
+            [
+                Some((0, 0)),
+                Some((1, 0)),
+                Some((1, 0)),
+                Some((2, 0)),
+                Some((3, 0))
+            ]
+        );
+        assert_eq!(
+            cambio(
+                "Edit",
+                json!({"file_path": "/r/a.rs", "old_string": "uno\ndos\n", "new_string": "uno\n"})
+            ),
+            Some((1, 2))
+        );
+        assert_eq!(
+            cambio(
+                "Edit",
+                json!({"file_path": "/r/a.rs", "old_string": "", "new_string": "uno"})
+            ),
+            Some((1, 0))
+        );
+        // Sin los campos, o si no son texto, no se sabe cuánto cambia.
+        assert_eq!(cambio("Write", json!({"file_path": "/r/a.rs"})), None);
+        assert_eq!(
+            cambio(
+                "Edit",
+                json!({"file_path": "/r/a.rs", "old_string": 1, "new_string": "dos"})
+            ),
+            None
+        );
+        assert_eq!(cambio("Read", json!({"file_path": "/r/a.rs"})), None);
+        assert_eq!(cambio("Bash", json!({"command": "ls"})), None);
+    }
+
+    #[test]
+    fn a_description_from_the_socket_that_does_not_show_whole_goes_empty() {
+        // `clean` deja la descripción como la dejaría `question`; nunca invalida la pregunta (no es lo que «Sí» aprueba).
+        let mut ask = question(&request("Bash", json!({"command": "ls"})), "p1").unwrap();
+        ask.descripcion = "Ver\u{0007} la carpeta".into();
+        assert!(valid(&ask));
+        clean(&mut ask);
+        assert_eq!(ask.descripcion, "");
+        ask.descripcion = format!("  {}  ", "y".repeat(SUMMARY + 5));
+        clean(&mut ask);
+        assert_eq!(ask.descripcion.chars().count(), SUMMARY);
+        ask.descripcion = "Ver la carpeta de kiosko-api".into();
+        clean(&mut ask);
+        assert_eq!(ask.descripcion, "Ver la carpeta de kiosko-api");
+    }
+
+    #[test]
     fn the_card_shows_all_that_is_approved_or_passes() {
         // Ruling R26: la tarjeta solo se ofrece si se ve entero lo que «Sí» aprueba.
         let lines = |v: Value| question(&v, "p1").map(|q| q.lines);
@@ -1376,6 +1591,24 @@ mod tests {
         assert!(!hook.is_finished());
         assert_eq!(asks.click(&yes, Some("p1"), later), Some("p1".into()));
         assert_eq!(json(&hook.join().unwrap().unwrap()), allow());
+    }
+
+    #[test]
+    fn an_aviso_answers_without_the_layer_or_the_guard() {
+        // La capa y la guarda las revisa la app para su aviso; un botón que no es de la tarjeta no hace nada.
+        let p = plugin("aviso", None);
+        let mut asks = Asks::default();
+        let hook = p.hook("p1", BASH);
+        let ask = p.take(&mut asks, true);
+        assert_eq!(asks.tarjeta("p1").map(|a| a.id), Some(ask.id));
+        assert_eq!(asks.responder_aviso("permiso:si:999"), None);
+        assert_eq!(asks.responder_aviso("pregunta:0:1"), None);
+        let yes = format!("permiso:si:{}", ask.id);
+        assert_eq!(asks.responder_aviso(&yes), Some("p1".into()));
+        assert_eq!(json(&hook.join().unwrap().unwrap()), allow());
+        // Contestada, ya no es tarjeta y otro clic no hace nada.
+        assert_eq!(asks.tarjeta("p1"), None);
+        assert_eq!(asks.responder_aviso(&yes), None);
     }
 
     #[test]
@@ -1709,5 +1942,16 @@ mod tests {
         assert!(!raccoon_asks(&con(
             "'/Users/ana/.local/bin/mask' agent-hook"
         )));
+    }
+
+    #[test]
+    fn a_wrapped_hook_does_not_ask_in_tsuba() {
+        let con = |cmd: &str| {
+            json!({"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+                .to_string()
+        };
+        let envuelto = r#"if [ -n "${TSUBA_PANE-}" ]; then cat >/dev/null; else '/Users/ana/.local/bin/mask' agent-ask; fi"#;
+        assert!(!raccoon_asks(&con(envuelto)));
+        assert!(raccoon_asks(&con("'/Users/ana/.local/bin/mask' agent-ask")));
     }
 }

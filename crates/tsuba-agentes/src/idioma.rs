@@ -27,6 +27,24 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Raccoon también pregunta",
         "Raccoon is asking too",
     ),
+    // Los avisos flotantes: sus botones y lo que dicen sin título. «siempre» ya es el de los ajustes, con comillas.
+    ("si", "Sí", "Yes"),
+    ("siempre-boton", "Siempre", "Always"),
+    ("no", "No", "No"),
+    ("aprobar", "Aprobar", "Approve"),
+    ("seguir-planeando", "Seguir planeando", "Keep planning"),
+    ("aprobar-plan", "¿Apruebas el plan?", "Approve the plan?"),
+    (
+        "se-detuvo-error",
+        "Se detuvo con un error",
+        "Stopped with an error",
+    ),
+    // Lo que Claude lee cuando, desde el aviso, la persona sigue planeando.
+    (
+        "seguir-planeando-razon",
+        "La persona quiere seguir planeando.",
+        "The person wants to keep planning.",
+    ),
     // El uso, en el panel del proyecto.
     ("uso", "Uso", "Usage"),
     ("hoy", "Hoy", "Today"),
@@ -213,6 +231,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("al-instante", "pasa al instante", "passes right through"),
     ("permisos", "Permisos", "Permissions"),
     ("en-terminal", "en la terminal", "in the terminal"),
+    ("preguntas", "Preguntas", "Questions"),
+    ("en-tsuba", "en Tsuba", "in Tsuba"),
     (
         "cambio-respalda",
         "// {f} · se respalda antes",

@@ -1,6 +1,6 @@
-//! La sección Agentes de la ventana de ajustes: si Tsuba contesta los permisos de Claude Code, dos botones que hacen lo
-//! mismo que `tsuba-agentes instalar` y `desinstalar` (instalar.rs) en su `settings.json`, y uno que copia el comando
-//! que la sección pida correr.
+//! La sección Agentes de la ventana de ajustes: si Tsuba contesta los permisos y las preguntas de Claude Code, dos
+//! botones que hacen lo mismo que `tsuba-agentes instalar` y `desinstalar` (instalar.rs) en su `settings.json`, y uno
+//! que copia el comando que la sección pida correr.
 //!
 //! El archivo se lee cada vez que la sección se muestra o se vuelve a su ventana, y otra vez en cada clic: el cambio se
 //! hace sobre lo que dice en ese momento. Todo corre en el hilo de los ajustes (main.rs). Nada del archivo ni de las
@@ -31,6 +31,9 @@ pub const COPIAR: &str = "copiar";
 /// caja de código, los renglones de un cambio, y las reglas «Siempre».
 const LETRAS: usize = 49;
 const RENGLONES: usize = 12;
+/// De esos, los que puede ocupar la línea de estado, antes y después: con más, una sección con todos sus renglones y
+/// una nota no cabe.
+const PARA_LINEA: usize = 7;
 const SIEMPRE: usize = 4;
 
 /// El hook de Tsuba en el `settings.json` de Claude Code.
@@ -57,6 +60,8 @@ pub struct Hay {
     pub vieja: Option<String>,
     /// La línea de estado pasa por Tsuba.
     pub linea: bool,
+    /// El hook de las preguntas de Tsuba está.
+    pub preguntas: bool,
     pub raccoon: bool,
     /// Los segundos que Claude Code espera la respuesta.
     pub espera: u64,
@@ -176,7 +181,7 @@ impl Permisos {
             Err(_) => (EstadoHook::Ajeno, String::new()),
         };
         let dice: Value = serde_json::from_str(&text).unwrap_or_default();
-        let (linea, hook) = instalar::present(&dice);
+        let (linea, hook, preguntas) = instalar::present(&dice);
         // Apaga también la línea de estado y el hook de Raccoon.
         let apagados = dice.get("disableAllHooks") == Some(&Value::Bool(true));
         // El programa del hook; uno que la shell busca en el PATH no se revisa.
@@ -197,6 +202,7 @@ impl Permisos {
                 .filter(|p| mas_vieja(p, &self.me))
                 .map(|p| actualiza(&self.me, &p, home)),
             linea: linea.is_some(),
+            preguntas: preguntas.is_some(),
             raccoon: raccoon_asks(&text) && !apagados,
             espera: instalar::waits(&dice),
             apagados: apagados && hook.is_some(),
@@ -328,6 +334,13 @@ pub fn dossier_permisos(
         if !contesta {
             rows.push((t("permisos"), t("en-terminal")));
         }
+        // Con los hooks apagados, también las preguntas.
+        let preguntas = if hay.preguntas && !hay.apagados {
+            "en-tsuba"
+        } else {
+            "en-terminal"
+        };
+        rows.push((t("preguntas"), t(preguntas)));
         if !hay.apagados {
             let linea = if hay.linea {
                 "linea-tsuba"
@@ -441,6 +454,26 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
         let fin = format!("    \"timeout\": {} }} ]", instalar::TIMEOUT);
         abajo.push((fin, Tone::Green));
     }
+    // El de las preguntas, en un solo renglón para que la línea de estado quepa como antes. Si no cabe, se corta el
+    // principio de la ruta, que ya se lee en el de permisos: lo que importa es `pregunta`.
+    let pre = "/hooks/PreToolUse";
+    if instalar::present(&plan.before).2.is_none() && instalar::present(&plan.after).2.is_some() {
+        let van = plan.after.pointer(pre).and_then(Value::as_array);
+        let ultimo = van.map_or(0, Vec::len).saturating_sub(1);
+        let comando = dice(&plan.after, &format!("{pre}/{ultimo}/hooks/0/command"));
+        let comando = comando.unwrap_or_default();
+        let otros = if ultimo > 0 { " …," } else { "" };
+        let antes = format!("\"PreToolUse\": [{otros} {{ … ");
+        let cabe = LETRAS - antes.chars().count() - " } ]".len();
+        let n = comando.chars().count();
+        let comando = if n > cabe {
+            let fin: String = comando.chars().skip(n + 2 - cabe).collect();
+            format!("\"…{fin}")
+        } else {
+            comando
+        };
+        abajo.push((format!("{antes}{comando} }} ]"), Tone::Green));
+    }
     if hay.fragil {
         abajo.push((t("cambio-fragil"), Tone::Amber));
     }
@@ -453,6 +486,7 @@ fn cambio(hay: &Hay, plan: &Plan, home: Option<&Path>, lang: &str) -> Vec<(Strin
     if antes != despues {
         // Quedan al menos cuatro renglones para las dos.
         let quedan = RENGLONES - 2 - abajo.iter().map(|(l, _)| ocupa(l)).sum::<usize>();
+        let quedan = quedan.min(PARA_LINEA);
         code.push(("\"statusLine\" → \"command\":".into(), Tone::Ink));
         let antes = antes.map(|a| cut(format!("  {a}"), quedan / 2 * LETRAS));
         let quedan = quedan - antes.as_deref().map_or(0, ocupa);
@@ -669,6 +703,7 @@ mod tests {
         assert_eq!(
             renglones(&d),
             [
+                ("Preguntas", "en Tsuba"),
                 ("Línea de estado", "la lee Tsuba"),
                 ("Raccoon", "también pregunta"),
                 ("Fuera de Tsuba", "pasa al instante"),
@@ -678,19 +713,19 @@ mod tests {
             ]
         );
         let nota = "Si los dos preguntan, contesta en cualquiera.".to_owned();
-        assert_eq!(d.notes, [(1, nota, Tone::Amber)]);
+        assert_eq!(d.notes, [(2, nota, Tone::Amber)]);
 
         // Sin reglas no hay título, y con más de cuatro van las tres más nuevas. Una sin proyecto no parece un título.
         assert_eq!(casa.muestra().data[1].1, "0");
-        assert_eq!(casa.muestra().rows.len(), 3);
+        assert_eq!(casa.muestra().rows.len(), 4);
         let muchas = Concedidas::de(&[("a", "x"), ("b", "x"), ("c", ""), ("d", "x"), ("e", "x")]);
         let d = casa.con(None, &muchas).unwrap();
         assert_eq!(
-            renglones(&d)[4..],
+            renglones(&d)[5..],
             [("e", "x"), ("d", "x"), ("c", "—"), ("", "y 2 más")]
         );
         let cuatro = Concedidas::de(&[("a", "x"), ("b", "x"), ("c", "x"), ("d", "x")]);
-        assert_eq!(casa.con(None, &cuatro).unwrap().rows.len(), 8);
+        assert_eq!(casa.con(None, &cuatro).unwrap().rows.len(), 9);
         let una = casa.con(None, &Concedidas::de(&[("a", "x")])).unwrap();
         assert_eq!(
             una.data[1],
@@ -724,6 +759,10 @@ mod tests {
                     &Tone::Green
                 ),
                 (r#"    "timeout": 600 } ]"#, &Tone::Green),
+                (
+                    r#""PreToolUse": [ { … "…tsuba-agentes pregunta" } ]"#,
+                    &Tone::Green
+                ),
                 ("// lo demás queda igual, byte por byte", &Tone::Dim),
             ]
         );
@@ -731,11 +770,12 @@ mod tests {
             renglones(&d),
             [
                 ("Permisos", "en la terminal"),
+                ("Preguntas", "en la terminal"),
                 ("Línea de estado", "la de Claude Code"),
                 ("Raccoon", "ya pregunta · serían dos"),
             ]
         );
-        assert_eq!(d.notes, [(2, String::new(), Tone::Amber)]);
+        assert_eq!(d.notes, [(3, String::new(), Tone::Amber)]);
         // Mostrarlo no cambió nada.
         assert_eq!(casa.texto(), casa.con_su_casa(AJENO));
         assert!(!casa.p.respaldos.exists());
@@ -786,7 +826,7 @@ mod tests {
         assert_eq!((vivo(&d), &botones(&d)[..]), (TERMINAL, &[INSTALAR][..]));
         let dice = |d: &Dossier, que: &str| d.code.iter().any(|(l, _)| l.contains(que));
         assert!(dice(&d, " pide") && !dice(&d, "statusLine"), "{:?}", d.code);
-        assert_eq!(renglones(&d)[1], ("Línea de estado", "la lee Tsuba"));
+        assert_eq!(renglones(&d)[2], ("Línea de estado", "la lee Tsuba"));
         // Solo el hook: Tsuba ya los contesta, y el cambio trae solo la línea.
         solo["statusLine"] =
             serde_json::from_str::<Value>(&original).unwrap()["statusLine"].clone();
@@ -802,6 +842,7 @@ mod tests {
         assert_eq!(
             renglones(&d),
             [
+                ("Preguntas", "en Tsuba"),
                 ("Línea de estado", "la de Claude Code"),
                 ("Raccoon", "también pregunta"),
                 ("Fuera de Tsuba", "pasa al instante"),
@@ -810,6 +851,72 @@ mod tests {
         // El botón pone lo que falta.
         let d = casa.clic(INSTALAR);
         assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[QUITAR][..]));
+    }
+
+    /// Lo que deja «Instalar» con `ruta`, sin el hook de las preguntas: como lo dejaba un Tsuba de antes.
+    fn solo_pide(casa: &Casa, ruta: &Path) -> String {
+        let mut todo: Value =
+            serde_json::from_str(&plan_install(Some(&casa.texto()), ruta).unwrap().text).unwrap();
+        let hooks = todo["hooks"].as_object_mut().unwrap();
+        hooks.remove("PreToolUse").unwrap();
+        todo.to_string()
+    }
+
+    #[test]
+    fn a_settings_with_only_pide_is_not_installed() {
+        let mut casa = casa("solo-pide", Some(AJENO));
+        let fija = casa.programa(".local/bin", "nuevo", 1);
+        let viejo = solo_pide(&casa, &fija);
+        assert!(matches!(
+            estado(Some(&viejo), &fija),
+            EstadoHook::SinInstalar { hook: true, .. }
+        ));
+        fs::write(&casa.p.settings, &viejo).unwrap();
+        // Los permisos ya los contesta; el cambio trae solo el hook de las preguntas.
+        let d = casa.muestra();
+        assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[INSTALAR][..]));
+        let dice = |d: &Dossier, que: &str| d.code.iter().any(|(l, _)| l.contains(que));
+        assert!(
+            dice(&d, " pregunta") && dice(&d, "PreToolUse"),
+            "{:?}",
+            d.code
+        );
+        assert!(
+            !dice(&d, "PermissionRequest") && !dice(&d, "statusLine"),
+            "{:?}",
+            d.code
+        );
+        // «Instalar» lo completa.
+        let d = casa.clic(INSTALAR);
+        assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[QUITAR][..]));
+        assert_eq!(casa.texto().matches("tsuba-agentes pregunta").count(), 1);
+        assert_eq!(casa.texto().matches("tsuba-agentes pide").count(), 1);
+    }
+
+    #[test]
+    fn the_section_says_where_questions_go() {
+        let mut casa = casa("preguntas", Some(AJENO));
+        let fija = casa.programa(".local/bin", "nuevo", 1);
+        let preguntas = |d: &Dossier| {
+            let r = renglones(d);
+            r.into_iter()
+                .find(|(e, _)| *e == "Preguntas")
+                .map(|(_, v)| v.to_owned())
+        };
+        assert_eq!(
+            preguntas(&casa.muestra()).as_deref(),
+            Some("en la terminal")
+        );
+        fs::write(&casa.p.settings, solo_pide(&casa, &fija)).unwrap();
+        assert_eq!(
+            preguntas(&casa.muestra()).as_deref(),
+            Some("en la terminal")
+        );
+        casa.clic(INSTALAR);
+        assert_eq!(preguntas(&casa.muestra()).as_deref(), Some("en Tsuba"));
+        // En inglés.
+        let en = |clave| idioma::t("en", clave);
+        assert_eq!((en("preguntas"), en("en-tsuba")), ("Questions", "in Tsuba"));
     }
 
     #[test]
@@ -868,7 +975,7 @@ mod tests {
         assert_eq!(botones(&linea.muestra()), [INSTALAR]);
         let d = linea.clic(INSTALAR);
         assert_eq!((vivo(&d), &botones(&d)[..]), (CONTESTA, &[QUITAR][..]));
-        assert_eq!(renglones(&d)[0], ("Línea de estado", "la de Claude Code"));
+        assert_eq!(renglones(&d)[1], ("Línea de estado", "la de Claude Code"));
         linea.clic(QUITAR);
         assert_eq!(linea.texto(), r#"{"statusLine":"x"}"#);
         // El hook de Tsuba de otra ruta cuenta igual.
@@ -979,6 +1086,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(vivo(&casa.clic(INSTALAR)), CONTESTA);
             assert_eq!(casa.texto().matches("tsuba-agentes pide").count(), 1);
+            assert_eq!(casa.texto().matches("tsuba-agentes pregunta").count(), 1);
             assert_eq!(casa.texto().matches("tsuba-agentes linea").count(), 1);
             assert_eq!(fs::read_dir(&casa.p.respaldos).unwrap().count(), 1);
         }
@@ -1078,13 +1186,13 @@ mod tests {
         // Le deja lugar: las reglas no salen, pero la cifra sí.
         let reglas = Concedidas::de(&[("a", "x"), ("b", "x"), ("c", "x")]);
         let d = casa.con(None, &reglas).unwrap();
-        assert_eq!(d.rows.len(), 3, "{:?}", d.rows);
+        assert_eq!(d.rows.len(), 4, "{:?}", d.rows);
         // Una copia de antes de las reglas no las manda: sin ninguna no se sabe cuántas van. Con alguna, sí.
         let cifra = |d: &Dossier| (d.data[1].1.clone(), d.data[1].2.clone());
         let dice = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         let sin = casa.muestra();
         assert_eq!(cifra(&sin), dice("—", "la copia vieja no las cuenta"));
-        assert_eq!(sin.rows.len(), 3);
+        assert_eq!(sin.rows.len(), 4);
         assert_eq!(cifra(&d), dice("3", "reglas desde que abriste Tsuba"));
         // Tsuba no la copió.
         assert_eq!(fs::read_to_string(&fija).unwrap(), "viejo");
@@ -1195,8 +1303,14 @@ mod tests {
         let d = casa.muestra();
         let apagados = ("許 · Claude Code tiene los hooks apagados", &Tone::Amber);
         assert_eq!((vivo(&d), &botones(&d)[..]), (apagados, &[QUITAR][..]));
-        // La clave también apaga la línea de estado y el hook de Raccoon: no se dice que sirvan.
-        assert_eq!(renglones(&d), [("Permisos", "en la terminal")]);
+        // La clave también apaga la línea de estado y los demás hooks: no se dice que sirvan.
+        assert_eq!(
+            renglones(&d),
+            [
+                ("Permisos", "en la terminal"),
+                ("Preguntas", "en la terminal")
+            ]
+        );
         assert!(d.data.is_empty() && d.notes.is_empty());
         // Solo `true` los apaga.
         for v in [Value::from(false), Value::from("true"), Value::Null] {
@@ -1252,6 +1366,7 @@ mod tests {
             falta: None,
             vieja: None,
             linea: true,
+            preguntas: true,
             raccoon: true,
             espera: instalar::TIMEOUT,
             apagados: false,

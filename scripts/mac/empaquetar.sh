@@ -24,6 +24,7 @@ cp crates/tsuba/assets/icono/Tsuba.icns "$app/Contents/Resources/"
 cp LICENSE crates/tsuba/assets/fonts/OFL*.txt "$app/Contents/Resources/licencias/"
 cp crates/tsuba/assets/icons/LICENSE "$app/Contents/Resources/licencias/LICENSE-iconos"
 cp crates/tsuba/assets/icons/agentes/LICENSE "$app/Contents/Resources/licencias/LICENSE-logos"
+cp crates/tsuba/assets/sonidos/CREDITOS.txt "$app/Contents/Resources/licencias/CREDITOS-sonidos.txt"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -126,6 +126,8 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
 - **El id de capa `"taisho"` también.** Es el del tablero del taisho (`taisho_card`), que dibuja la app: elegir a quién se le
   pasa el mando llega como `clicked` con `layer: "taisho"` y el botón `relevo:<id del mando>:<a quién>`. A quién es `nuevo`,
   un agente nuevo, o el `id` de uno de `choices`.
+- **El id de capa `"avisos"` también** (`AVISOS`). Es el de los avisos flotantes (`avisos`), que dibuja la app: un botón
+  de un aviso llega como `clicked` con `layer: "avisos"` y el `id` de ese botón.
 
 ## De la app al plugin
 
@@ -207,8 +209,8 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 ```
 
 **`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
-dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), o se eligió a alguien en el tablero del
-taisho (`layer: "taisho"`).
+dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), se eligió a alguien en el tablero del
+taisho (`layer: "taisho"`), o se pulsó un botón de un aviso (`layer: "avisos"`).
 
 ```json
 {"t":"clicked","layer":"agente","button":"si"}
@@ -216,6 +218,7 @@ taisho (`layer: "taisho"`).
 {"t":"clicked","layer":"settings:github","button":"copiar"}
 {"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:nuevo"}
 {"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:00000000-0000-4000-8000-000000000002"}
+{"t":"clicked","layer":"avisos","button":"permiso:si:7"}
 ```
 
 **`layer_closed`.** La capa del plugin dejó de estar abierta sin que el plugin lo pidiera: la persona la cerró con Esc
@@ -610,12 +613,42 @@ Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 
+**`avisos`.** La lista entera de avisos flotantes del plugin: un agente que pide permiso, que pregunta o que terminó.
+Otra `avisos` reemplaza a la anterior entera: un aviso que ya no viene se va, y una lista vacía los quita todos. La app
+decide cuáles se ven y cuándo. La app guarda una sola lista, y hoy solo la manda el plugin `agentes`: si otro plugin
+mandara `avisos`, la suya reemplazaría a la de `agentes` entera, y los clics irían a él. Cada aviso lleva:
+- `id`: el mismo mientras sea el mismo aviso, `"<pane>:<clase>:<desde>"`; el de un permiso o una pregunta que espera
+  una respuesta le suma el número de su pregunta, `"<pane>:<clase>:<desde>:<n>"`, y así otra pregunta en el mismo
+  segundo es otro aviso;
+- `pane`, el panel del agente, y `clase`, de qué es (`Clase`: `permiso`, `pregunta` o `termino`);
+- `titulo`, y `detalle`: lo que «Sí» aprueba, entero, un renglón por elemento;
+- `cambio`: las líneas que agrega y las que quita, `[14,3]` para «+14 −3», o `null`;
+- `nota`: en un `termino`, lo último que dijo el agente, o `null`;
+- `agente`: `"claude"` o `"codex"`, y `desde`, desde cuándo, en segundos desde la época (UTC);
+- `botones`: cada uno con `texto`, `id`, `aprueba` (aprueba lo que dice `detalle`: la app lo quita si el detalle no cabe
+  entero) y `relleno` (el único con relleno: «Sí», «Aprobar» o la opción recomendada);
+- `soltar`: el id que suelta la pregunta a la terminal, o `null`. La app lo manda como `clicked` con `layer: "avisos"`
+  cuando se pulsa «Ir ›», cuando la persona se pone a ver ese panel (la ventana y el panel con el foco) y cuando no puede
+  mostrar los avisos (apagados en `tsuba.toml`, en Linux o sin la ventana flotante). El plugin entonces deja que la
+  pregunta vuelva a la terminal.
+
+El clic en un botón llega como `clicked` con `layer: "avisos"` y solo el `id` del botón: ese `id`, solo, le dice al plugin
+de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`): `permiso:si:<n>`, `permiso:siempre:<n>` y
+`permiso:no:<n>` en un permiso; `pregunta:<i>:<n>` (la opción `i`), `pregunta:aprobar:<n>`, `pregunta:seguir:<n>` y, de
+`soltar`, `pregunta:soltar:<n>` en una pregunta. Se pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `aprueba` y `relleno`.
+
+```json
+{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380:7","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null},{"id":"4127-5:pregunta:1797001400:8","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
+{"t":"avisos","avisos":[]}
+```
+
 ## Valores
 
 | Tipo | Valores |
 |---|---|
 | `RunState` | `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"` |
 | `BlockedKind` | `"none"`, `"permission"`, `"question"`, `"auth"` |
+| `Clase` | `"permiso"`, `"pregunta"`, `"termino"`: de qué es un aviso |
 | `Anchor` | `"footer"`, `{"pane":"<TSUBA_PANE>"}`, `"center"` |
 | `Tone` | `"ink"`, `"dim"`, `"accent"`, `"rust"`, `"amber"`, `"green"`: los colores de la app (abajo) |
 | `Slot` | `"middle"` (tras Worktrees), `"bottom"` (antes de la Mesa): dónde va una sección del panel del proyecto |
