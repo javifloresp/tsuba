@@ -672,6 +672,51 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("mas-preguntas", "+{n} preguntas", "+{n} questions"),
     ("mas-termino", "+{n} terminó", "+{n} finished"),
     ("mas-terminos", "+{n} terminaron", "+{n} finished"),
+    // La frase de un Terminó que crece sin nota (`avisos/vista.rs`), la del grabado que le tocó. Traducciones nuestras
+    // de textos antiguos: estoico, Marco Aurelio (Meditaciones IV.3), Séneca (Cartas a Lucilio 1.1) y Epicteto
+    // (Enquiridión 1); kabuto, Musashi (Go Rin no Sho, el Agua y la Tierra) y el Hagakure (II); hoplita, Plutarco
+    // (Dichos de espartanos: Leónidas, una madre espartana y Agesilao).
+    (
+        "frase-estoico-1",
+        "El universo es cambio; la vida, opinión.",
+        "The universe is change; life is opinion.",
+    ),
+    (
+        "frase-estoico-2",
+        "Todo es ajeno; solo el tiempo es nuestro.",
+        "All else is another's; only time is ours.",
+    ),
+    (
+        "frase-estoico-3",
+        "Unas cosas dependen de nosotros; otras no.",
+        "Some things are up to us; others are not.",
+    ),
+    (
+        "frase-kabuto-1",
+        "Mil días de práctica forjan; diez mil pulen.",
+        "A thousand days forge; ten thousand polish.",
+    ),
+    (
+        "frase-kabuto-2",
+        "No hagas nada que no sirva.",
+        "Do nothing that is of no use.",
+    ),
+    (
+        "frase-kabuto-3",
+        "No hay más que el propósito de este instante.",
+        "There is only the purpose of this moment.",
+    ),
+    ("frase-hoplita-1", "Ven y tómalas.", "Come and take them."),
+    (
+        "frase-hoplita-2",
+        "Vuelve con el escudo, o sobre él.",
+        "Come back with your shield, or on it.",
+    ),
+    (
+        "frase-hoplita-3",
+        "Estos son los muros de Esparta.",
+        "These are the walls of Sparta.",
+    ),
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,

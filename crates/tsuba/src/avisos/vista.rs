@@ -262,6 +262,23 @@ fn relleno_del_termino(aviso: &Aviso, celda: f32) -> (f32, f32) {
 
 /// Lo que mide lo que lleva `aviso`, sin el mínimo de un Terminó.
 fn alto_justo(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
+    let h = sin_frase(aviso, celda, botones);
+    if lleva_frase(aviso, celda) {
+        h + NOTA_TOP + NOTA_H
+    } else {
+        h
+    }
+}
+
+/// Si `aviso` lleva frase (`frase`): un Terminó sin nota que crece, en el que cabe sin crecer más.
+fn lleva_frase(aviso: &Aviso, celda: f32) -> bool {
+    aviso.clase == Clase::Termino
+        && notas(aviso, celda).is_empty()
+        && sin_frase(aviso, celda, 1) + NOTA_TOP + NOTA_H <= TERMINO_MIN
+}
+
+/// Lo que mide lo que lleva `aviso`, sin el mínimo de un Terminó ni su frase.
+fn sin_frase(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
     let mut h = ARRIBA;
     let detalle = renglones(aviso, celda).len().min(RENGLONES);
     if detalle > 0 {
@@ -298,12 +315,14 @@ pub(crate) fn donde(
 }
 
 /// El grabado de cada aviso de la pila: el siguiente de `ROTAN` cada vez que aparece uno nuevo; el primero, por la
-/// hora, como el busto del explorador.
+/// hora, como el busto del explorador. Con él, la vuelta de su frase (`frases`): la siguiente de las de ese grabado.
 #[derive(Debug, Default)]
 pub(crate) struct Turnos {
     /// El lugar en `ROTAN` del último que se dio.
     ultimo: Option<usize>,
-    de: HashMap<String, Grabado>,
+    /// Cuántos de cada uno de `ROTAN` se han dado, desde la hora del primero.
+    veces: [usize; ROTAN.len()],
+    de: HashMap<String, (Grabado, usize)>,
 }
 
 impl Turnos {
@@ -325,14 +344,23 @@ impl Turnos {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
+            if self.ultimo.is_none() {
+                self.veces = [segundos as usize; ROTAN.len()];
+            }
             let n = self.ultimo.map_or(segundos as usize, |n| n + 1) % ROTAN.len();
             self.ultimo = Some(n);
-            self.de.insert(id.to_owned(), ROTAN[n]);
+            self.de.insert(id.to_owned(), (ROTAN[n], self.veces[n]));
+            self.veces[n] += 1;
         }
     }
 
     pub(crate) fn de(&self, id: &str) -> Grabado {
-        self.de.get(id).copied().unwrap_or(ROTAN[0])
+        self.de.get(id).map_or(ROTAN[0], |(g, _)| *g)
+    }
+
+    /// La vuelta de la frase de `id`: cuál de las de su grabado.
+    pub(crate) fn vuelta(&self, id: &str) -> usize {
+        self.de.get(id).map_or(0, |(_, v)| *v)
     }
 }
 
@@ -363,6 +391,26 @@ fn lugar_del_grabado(g: Grabado) -> Rectangle {
         Point::new(ANCHO - 2.0 * BORDE - ARTE_DERECHA - aw, ARTE_TOP),
         Size::new(aw, ARTE_H),
     )
+}
+
+/// Las frases de `g`, en el catálogo: las de los que rotan; los demás no llevan.
+fn frases(g: Grabado) -> &'static [&'static str] {
+    match g {
+        Grabado::Estoico => &["frase-estoico-1", "frase-estoico-2", "frase-estoico-3"],
+        Grabado::Kabuto => &["frase-kabuto-1", "frase-kabuto-2", "frase-kabuto-3"],
+        Grabado::Hoplita => &["frase-hoplita-1", "frase-hoplita-2", "frase-hoplita-3"],
+        _ => &[],
+    }
+}
+
+/// La letra de la frase: la de los títulos en cursiva, la del lema de un proyecto.
+const FRASE_FONT: Font = look::LEMA_FONT;
+
+/// La frase que lleva el aviso de `d`, si lleva (`lleva_frase`): la de su vuelta entre las de su grabado.
+fn frase(d: &Datos<'_>) -> Option<&'static str> {
+    let claves = frases(d.grabado);
+    (lleva_frase(d.aviso, d.celda) && !claves.is_empty())
+        .then(|| t(d.lang, claves[d.vuelta % claves.len()]))
 }
 
 /// El kanji, la palabra del catálogo y el color del rótulo de cada clase.
@@ -467,6 +515,8 @@ struct Datos<'a> {
     lista: bool,
     donde: String,
     grabado: Grabado,
+    /// Cuál de las frases de su grabado le toca (`Turnos::vuelta`).
+    vuelta: usize,
     /// La letra de la terminal y lo que mide su celda a `DETALLE`.
     letra: Font,
     celda: f32,
@@ -606,6 +656,15 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
             }
             c = c.push(renglones);
         }
+        // Tenue, en cursiva: acompaña al grabado.
+        if lleva_frase(aviso, d.celda) {
+            let texto = frase(d).unwrap_or_default().to_owned();
+            c = c.push(
+                container(dato(texto, FRASE_FONT, NOTA, NOTA_H, look::apagado()))
+                    .padding(Padding::from([0.0, PAD]).top(NOTA_TOP))
+                    .height(NOTA_TOP + NOTA_H),
+            );
+        }
     } else if d.lista {
         // Uno por renglón, hasta donde empieza el grabado, cortados con «…»; «Ir ›» abajo a la derecha, como siempre.
         let ancho = ancho_en_lista(d.grabado);
@@ -735,6 +794,7 @@ impl App {
                     lista: *lista,
                     donde: self.donde_de(aviso),
                     grabado: self.avisos_grabados.de(&aviso.id),
+                    vuelta: self.avisos_grabados.vuelta(&aviso.id),
                     letra,
                     celda,
                     advance: self.ui_advance,
@@ -1105,6 +1165,7 @@ mod tests {
                 lista: true,
                 donde: "kiosko-api · ahora".into(),
                 grabado: g,
+                vuelta: 0,
                 letra: UI_FONT,
                 celda,
                 advance,
@@ -1303,6 +1364,7 @@ mod tests {
                 lista: *lista,
                 donde: "kiosko-api · ahora".into(),
                 grabado: Grabado::Kabuto,
+                vuelta: 0,
                 letra: UI_FONT,
                 celda,
                 advance: app.ui_advance,
@@ -1345,6 +1407,7 @@ mod tests {
                 lista: false,
                 donde: "kiosko-api · ahora".into(),
                 grabado: Grabado::Kabuto,
+                vuelta: 0,
                 letra: UI_FONT,
                 celda,
                 advance: app.ui_advance,
@@ -1369,6 +1432,79 @@ mod tests {
     }
 
     #[test]
+    fn a_grown_finished_without_a_note_carries_a_phrase_of_its_engraving() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [_, _, con_nota] = del_boceto(&app.pane_ref(100));
+        let sin_nota = Aviso {
+            nota: None,
+            ..con_nota.clone()
+        };
+        let celda = 7.5;
+        let datos = |aviso, grabado, vuelta, lang| Datos {
+            aviso,
+            botones: &[],
+            queda: Some(0.6),
+            lista: false,
+            donde: "kiosko-api · ahora".into(),
+            grabado,
+            vuelta,
+            letra: UI_FONT,
+            celda,
+            advance: app.ui_advance,
+            lang,
+        };
+        for g in ROTAN {
+            let claves = frases(g);
+            assert!(claves.len() >= 2, "{g:?}");
+            for lang in ["es", "en"] {
+                // La que le toca es de su grabado, y la siguiente vuelta trae otra.
+                for vuelta in 0..=claves.len() {
+                    let d = datos(&sin_nota, g, vuelta, lang);
+                    assert_eq!(
+                        frase(&d),
+                        Some(t(lang, claves[vuelta % claves.len()])),
+                        "{g:?}"
+                    );
+                }
+                // Con nota no lleva.
+                assert_eq!(frase(&datos(&con_nota, g, 0, lang)), None, "{g:?}");
+                // Cada una cabe en un renglón, en la letra en que se dibuja.
+                for k in claves {
+                    let texto = t(lang, k);
+                    assert!(texto.len() > 1 && texto != *k, "{k}");
+                    let ancho = crate::font::ancho(texto, FRASE_FONT, NOTA);
+                    assert!(ancho <= ADENTRO, "{texto}: {ancho}");
+                }
+            }
+            // Y se dibuja, entre el título y lo de abajo, sin cambiar lo que mide el aviso.
+            let d = datos(&sin_nota, g, 0, "es");
+            let mut e: Element<'_, Message> = cuerpo(&d).into();
+            let renderer = crate::header::tests::headless();
+            let mut tree = Tree::new(e.as_widget());
+            let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+            let nodo = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+            assert_eq!(nodo.children().len(), 5, "{g:?}");
+            assert_eq!(nodo.size().height, TERMINO_MIN - 2.0 * BORDE, "{g:?}");
+        }
+        // Las vueltas siguen a los grabados: el cuarto aviso vuelve al grabado del primero con la frase siguiente.
+        let fila = |n: u64| Fila::Aviso {
+            aviso: Box::new(Aviso {
+                id: format!("t:{n}"),
+                ..sin_nota.clone()
+            }),
+            botones: Vec::new(),
+            queda: None,
+            lista: false,
+        };
+        let mut turnos = Turnos::default();
+        turnos.repartir(&[fila(1), fila(2), fila(3), fila(4)], UNIX_EPOCH);
+        assert_eq!(turnos.de("t:4"), turnos.de("t:1"));
+        assert_eq!(turnos.vuelta("t:4"), turnos.vuelta("t:1") + 1);
+    }
+
+    #[test]
     fn the_close_of_a_grown_finished_goes_down_with_its_label() {
         crate::palette::tests::space_mono();
         crate::palette::tests::fraunces();
@@ -1387,6 +1523,7 @@ mod tests {
                 lista: false,
                 donde: "kiosko-api · ahora".into(),
                 grabado: Grabado::Kabuto,
+                vuelta: 0,
                 letra: UI_FONT,
                 celda,
                 advance: app.ui_advance,
@@ -1723,7 +1860,7 @@ mod tests {
     /// dice): `TSUBA_AVISOS_PNG=pila-sumi.png cargo test -p tsuba paints_the_stack -- --ignored`. Con
     /// `TSUBA_AVISOS_CASO=termino` va también el Terminó; con `TSUBA_AVISOS_CASO=busto`, un Terminó sin nota, la
     /// pregunta y un permiso de detalle largo, cada uno con uno de los tres grabados; con `TSUBA_AVISOS_CASO=lista`, dos
-    /// preguntas cuyas opciones van en lista.
+    /// preguntas cuyas opciones van en lista; con `TSUBA_AVISOS_CASO=frases`, tres Terminós sin nota con su frase.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
     fn paints_the_stack() {
@@ -1786,6 +1923,19 @@ mod tests {
                 fila(termino, Some(0.62)),
                 fila(pregunta, None),
                 fila(permiso, None),
+            ];
+        } else if caso.as_deref() == Ok("frases") {
+            // Tres Terminós sin nota: cada uno con su grabado y su frase.
+            let sin_nota = |n: u64, titulo: &str| Aviso {
+                id: format!("{}:{n}", termino.id),
+                titulo: titulo.into(),
+                nota: None,
+                ..termino.clone()
+            };
+            app.avisos_filas = vec![
+                fila(sin_nota(1, "Busto y nacen en"), Some(0.62)),
+                fila(sin_nota(2, "Corte de caja"), Some(0.4)),
+                fila(sin_nota(3, "Lados por proyecto"), Some(0.2)),
             ];
         } else if caso.as_deref() == Ok("lista") {
             // La pregunta de Javier, como la manda el plugin: sin «(Recomendado)» y con la recomendada rellena; y otra
