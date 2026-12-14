@@ -47,6 +47,7 @@ impl PluginsConfig {
 /// [avisos]
 /// mostrar = true
 /// sonido = true
+/// esperar = 60
 /// ```
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -55,6 +56,17 @@ pub struct AvisosConfig {
     pub mostrar: bool,
     /// Si suenan al llegar.
     pub sonido: bool,
+    /// Los segundos que un permiso o una pregunta esperan en su aviso; luego vuelven a la terminal y el aviso se queda
+    /// como recordatorio. El hook de `tsuba-agentes` lee el mismo.
+    #[serde(deserialize_with = "any_number")]
+    pub esperar: f32,
+}
+
+impl AvisosConfig {
+    /// `esperar`, como duración.
+    pub fn espera(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.esperar)
+    }
 }
 
 impl Default for AvisosConfig {
@@ -62,6 +74,7 @@ impl Default for AvisosConfig {
         AvisosConfig {
             mostrar: true,
             sonido: true,
+            esperar: tsuba_plugin::ESPERAR as f32,
         }
     }
 }
@@ -124,6 +137,9 @@ impl Default for LookConfig {
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.55..=1.0;
 /// Desenfoques aceptados.
 pub const BLUR_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+/// Los `[avisos] esperar` aceptados, en segundos (`tsuba_plugin::ESPERAR_RANGO`).
+pub const ESPERAR_RANGE: std::ops::RangeInclusive<f32> =
+    *tsuba_plugin::ESPERAR_RANGO.start() as f32..=*tsuba_plugin::ESPERAR_RANGO.end() as f32;
 
 /// Un número de cualquier tipo; lo que no es número queda en NaN, que ningún rango acepta. Así un `opacity = "0.6"`
 /// no tira el archivo entero: `load` lo cambia por el de fábrica y avisa.
@@ -352,8 +368,8 @@ pub fn state_dir() -> PathBuf {
 }
 
 /// Lee la configuración. Un archivo que no existe es la configuración de fábrica; uno que no se puede leer o que
-/// trae algo inválido es un error con el motivo. Una opacidad o un desenfoque que no sirven no tiran lo demás: vuelven
-/// a los de fábrica y salen como aviso, el segundo valor.
+/// trae algo inválido es un error con el motivo. Una opacidad, un desenfoque o un `esperar` que no sirven no tiran lo
+/// demás: vuelven a los de fábrica y salen como aviso, el segundo valor.
 pub fn load(path: &Path) -> Result<(Config, Option<String>), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -387,21 +403,27 @@ pub fn load(path: &Path) -> Result<(Config, Option<String>), String> {
             ));
         }
     }
-    let fabrica = LookConfig::default();
+    let (fabrica, avisos) = (LookConfig::default(), AvisosConfig::default());
     let mut warnings = Vec::new();
     for (clave, valor, rango, de_fabrica) in [
         (
-            "opacity",
+            "look.opacity",
             &mut config.look.opacity,
             OPACITY_RANGE,
             fabrica.opacity,
         ),
-        ("blur", &mut config.look.blur, BLUR_RANGE, fabrica.blur),
+        ("look.blur", &mut config.look.blur, BLUR_RANGE, fabrica.blur),
+        (
+            "avisos.esperar",
+            &mut config.avisos.esperar,
+            ESPERAR_RANGE,
+            avisos.esperar,
+        ),
     ] {
         if !rango.contains(valor) {
             *valor = de_fabrica;
             warnings.push(format!(
-                "{}: look.{clave} no es un número de {} a {} · uso {de_fabrica}",
+                "{}: {clave} no es un número de {} a {} · uso {de_fabrica}",
                 path.display(),
                 rango.start(),
                 rango.end(),
@@ -809,17 +831,44 @@ size = 15
             parse("[avisos]\nsonido = false").unwrap().avisos,
             AvisosConfig {
                 mostrar: true,
-                sonido: false
+                sonido: false,
+                esperar: 60.0,
             }
         );
         assert_eq!(
             parse("[font]\nsize = 15").unwrap().avisos,
             AvisosConfig {
                 mostrar: true,
-                sonido: true
+                sonido: true,
+                esperar: 60.0,
             }
         );
         assert!(parse("[avisos]\nsonidos = false").is_err());
+    }
+
+    #[test]
+    fn esperar_reads_and_falls_back() {
+        let (config, aviso) = load_text("[avisos]\nesperar = 90").unwrap();
+        assert_eq!((config.avisos.esperar, aviso), (90.0, None));
+        assert_eq!(config.avisos.espera(), std::time::Duration::from_secs(90));
+        // Sin él, 60 s.
+        let (config, aviso) = load_text("[avisos]\nsonido = false").unwrap();
+        assert_eq!((config.avisos.esperar, aviso), (60.0, None));
+        assert_eq!(
+            AvisosConfig::default().espera(),
+            std::time::Duration::from_secs(60)
+        );
+        // Fuera de 10 a 300, o lo que no es un número: los de fábrica, y se dice.
+        for esperar in ["5", "301", "\"mucho\""] {
+            let (config, aviso) =
+                load_text(&format!("[avisos]\nsonido = false\nesperar = {esperar}")).unwrap();
+            assert_eq!(
+                (config.avisos.esperar, config.avisos.sonido),
+                (60.0, false),
+                "{esperar}"
+            );
+            assert!(aviso.unwrap().contains("avisos.esperar"), "{esperar}");
+        }
     }
 
     #[test]

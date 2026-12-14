@@ -114,7 +114,10 @@ impl App {
     pub(crate) fn mover_avisos(&mut self) -> Task<Message> {
         let mirando = self.mirando();
         let activos = self.avisos_activos();
-        for button in self.avisos.a_soltar(&mirando, activos) {
+        for button in self
+            .avisos
+            .a_soltar(&mirando, activos, self.avisos_cfg.espera(), self.now)
+        {
             self.al_plugin_de_avisos(button);
         }
         // Las filas salen de la misma llamada que apunta dónde quedó cada aviso: lo que se dibuja es lo que el candado
@@ -274,6 +277,7 @@ mod tests {
                 relleno: false,
             }],
             soltar: soltar.map(str::to_owned),
+            vence: None,
         }
     }
 
@@ -416,6 +420,29 @@ mod tests {
                 Some("agentes".to_owned()),
                 "pregunta:soltar:1797001380".to_owned()
             )]
+        );
+    }
+
+    #[test]
+    fn the_wait_comes_from_the_config() {
+        use std::time::{Duration, Instant};
+
+        let mut app = with_tabs(&["a"], 0);
+        app.avisos_cfg.esperar = 10.0;
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let mut permiso = aviso(&app, Clase::Permiso, 0, None);
+        permiso.vence = Some("permiso:soltar:7".into());
+        let antes = Instant::now();
+        let _ = poner(&mut app, vec![permiso]);
+        let despues = Instant::now();
+        app.now = antes + Duration::from_millis(9_900);
+        let _ = app.mover_avisos();
+        assert!(soltadas(&app).is_empty());
+        app.now = despues + Duration::from_secs(10);
+        let _ = app.mover_avisos();
+        assert_eq!(
+            soltadas(&app),
+            [(Some("agentes".to_owned()), "permiso:soltar:7".to_owned())]
         );
     }
 

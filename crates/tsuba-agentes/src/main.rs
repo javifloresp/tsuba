@@ -134,7 +134,7 @@ fn pide() -> ! {
         let _ = io::stdin().lock().read_to_end(&mut stdin);
         let pane = env::var("TSUBA_PANE").ok();
         let sock = pane_state_dir().join(permisos::SOCK);
-        permisos::ask(&stdin, pane.as_deref(), &sock, permisos::WAIT)
+        permisos::ask(&stdin, pane.as_deref(), &sock, espera())
     });
     panic::set_hook(hook);
     if let Ok(Some(json)) = decision {
@@ -158,7 +158,7 @@ fn pregunta() -> ! {
         let pane = env::var("TSUBA_PANE").ok();
         let sock = pane_state_dir().join(preguntas::SOCK);
         let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
-        preguntas::preguntar(&stdin, pane.as_deref(), &sock, permisos::WAIT, lang)
+        preguntas::preguntar(&stdin, pane.as_deref(), &sock, espera(), lang)
     });
     panic::set_hook(hook);
     if let Ok(Some(json)) = salida {
@@ -393,6 +393,21 @@ fn plugin() {
 /// La carpeta de estado de `linea`, `pide`, `avance` y `taisho`, que corren en un panel: la que la app puso en su
 /// `TSUBA_STATE_DIR`, si es una ruta absoluta, y si no `state_dir`. Así una build de desarrollo, que usa `tsuba-dev`,
 /// y su plugin se encuentran.
+/// Lo que un hook espera la respuesta, según el `tsuba.toml` de la app (`permisos::espera`).
+fn espera() -> Duration {
+    let path = config_path(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"));
+    permisos::espera(std::fs::read_to_string(path).ok().as_deref())
+}
+
+/// El `tsuba.toml` de la app: `$XDG_CONFIG_HOME/tsuba/tsuba.toml`, o `~/.config/tsuba/tsuba.toml` si la variable no
+/// está o no es una ruta absoluta (la regla de la app, config.rs).
+fn config_path(xdg: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    xdg.map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".config"))
+        .join("tsuba/tsuba.toml")
+}
+
 fn pane_state_dir() -> PathBuf {
     from_pane(env::var_os("TSUBA_STATE_DIR"))
         .unwrap_or_else(|| state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")))
@@ -639,7 +654,9 @@ fn run(
                 if let Some(pane) = asks.responder_aviso(&button) {
                     ask_card(&pane, &asks, &mut panel, &mut panes, now)
                 } else if let Some(pane) = preguntas.click(&button) {
-                    panes.preguntando(&pane, None, now)
+                    // Soltada, sigue esperando, ahora en la terminal.
+                    let at = preguntas.de(&pane).map(|(_, at)| at);
+                    panes.preguntando(&pane, at, now)
                 } else {
                     Vec::new()
                 }
@@ -700,7 +717,7 @@ fn run(
                     out.extend(ask_card(&pane, &asks, &mut panel, &mut panes, now));
                 }
                 // El agente ya no está: su pregunta pasa a la terminal y la ficha deja de esperarla.
-                if let Some(pane) = preguntas.apply(&msg) {
+                if let Some(pane) = preguntas.apply(&msg, |p| panes.run(p)) {
                     out.extend(panes.preguntando(&pane, None, now));
                 }
                 // La capa se abrió o el foco pasó a otro panel: la tarjeta de ese panel se acaba de poner a la vista.
@@ -3098,6 +3115,66 @@ mod tests {
     }
 
     #[test]
+    fn an_aviso_let_go_stays_until_the_terminal_answers() {
+        // La app suelta la pregunta (venció o se escondió): el hook pasa, el aviso se queda sin botones y la ficha
+        // sigue esperando, hasta que Claude Code la muestra en la terminal y sigue.
+        let dir = PathBuf::from(format!("/tmp/tsa-{}-aviso-s", std::process::id()));
+        let pane = "4127-6";
+        let (mut app, mut heard, plugin, sock) = con_panel(&dir, pane, preguntas::SOCK);
+        let stdin = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[
+            {"question":"¿El corte lleva las propinas?","multiSelect":false,
+            "options":[{"label":"Aparte"},{"label":"Dentro"}]}]}}"#;
+        let hook = thread::spawn(move || {
+            preguntas::preguntar(stdin.as_bytes(), Some(pane), &sock, PLAZO, "es")
+        });
+        let (avisos, _) = avisos_de(&mut heard);
+        let [aviso] = &avisos[..] else {
+            panic!("{avisos:?}");
+        };
+        let vence = aviso.vence.clone().expect("se suelta al vencer");
+        let clic = ToPlugin::Clicked {
+            layer: AVISOS.into(),
+            button: vence,
+        };
+        app.write_all(encode(&clic).as_bytes()).unwrap();
+        assert_eq!(hook.join().unwrap(), None);
+        let (avisos, antes) = avisos_de(&mut heard);
+        let [suelto] = &avisos[..] else {
+            panic!("{avisos:?}");
+        };
+        assert_eq!(suelto.id, aviso.id);
+        assert_eq!(
+            (&suelto.botones, &suelto.soltar, &suelto.vence),
+            (&Vec::new(), &None, &None)
+        );
+        assert!(!antes.iter().any(|m| matches!(m, FromPlugin::Badge { .. })));
+        let estado = |state| ToPlugin::ProgramStatus {
+            pane: pane.into(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state,
+            kind: tsuba_plugin::BlockedKind::Question,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        };
+        app.write_all(encode(&estado(RunState::Blocked)).as_bytes())
+            .unwrap();
+        app.write_all(encode(&estado(RunState::Working)).as_bytes())
+            .unwrap();
+        loop {
+            let (avisos, _) = avisos_de(&mut heard);
+            if avisos.is_empty() {
+                break;
+            }
+            assert_eq!(avisos[0].id, aviso.id);
+        }
+        app.write_all(encode(&ToPlugin::Bye).as_bytes()).unwrap();
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_settings_path() {
         let os = |s: &str| Some(OsString::from(s));
         assert_eq!(
@@ -3113,6 +3190,22 @@ mod tests {
             Some(PathBuf::from("/Users/ana/.claude/settings.json"))
         );
         assert_eq!(settings_path(None, None), None);
+    }
+
+    #[test]
+    fn the_config_path() {
+        let home = || Some(OsString::from("/Users/ana"));
+        let xdg = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            config_path(xdg("/x/cfg"), home()),
+            PathBuf::from("/x/cfg/tsuba/tsuba.toml")
+        );
+        for otra in [None, xdg(""), xdg("rel")] {
+            assert_eq!(
+                config_path(otra, home()),
+                PathBuf::from("/Users/ana/.config/tsuba/tsuba.toml")
+            );
+        }
     }
 
     #[test]

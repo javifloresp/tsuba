@@ -755,6 +755,7 @@ mod tests {
             desde: 1797001380,
             botones: Vec::new(),
             soltar: None,
+            vence: None,
         }
     }
 

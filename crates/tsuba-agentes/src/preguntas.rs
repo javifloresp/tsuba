@@ -6,15 +6,16 @@
 //! Tampoco se conecta con una pregunta que el aviso no puede contestar: más de una, de varias respuestas
 //! (`multiSelect`), sin opciones o con más de cuatro, o una opción sin texto. Esa sale en la terminal, como siempre.
 //! Con una que sí, se conecta a `agentes/pregunta.sock` de la carpeta de estado, como `pide` (permisos.rs), manda la
-//! `Pregunta` (una línea JSON) y espera la `Respuesta` hasta `WAIT`. Sin socket, con la conexión cerrada por el plugin
-//! o sin respuesta a tiempo, sale 0 sin imprimir nada: la pregunta queda en la terminal. Con respuesta imprime la
-//! salida de `PreToolUse` (`salida`): la opción elegida va en `updatedInput.answers`, con su texto tal cual; un plan se
-//! aprueba con su `tool_input` intacto, o vuelve a planear con un `deny` cuya razón lee Claude.
+//! `Pregunta` (una línea JSON) y espera la `Respuesta` lo que dice `permisos::espera`. Sin socket, con la conexión
+//! cerrada por el plugin o sin respuesta a tiempo, sale 0 sin imprimir nada: la pregunta queda en la terminal. Con
+//! respuesta imprime la salida de `PreToolUse` (`salida`): la opción elegida va en `updatedInput.answers`, con su texto
+//! tal cual; un plan se aprueba con su `tool_input` intacto, o vuelve a planear con un `deny` cuya razón lee Claude.
 //!
 //! **El plugin** escucha en el socket (`listen`, en su propio hilo) y guarda la pregunta de cada panel (`Preguntas`):
 //! - Una pregunta nueva en el mismo panel reemplaza a la anterior, que pasa: su hook sale sin contestar.
 //! - Un clic en una opción, en «Aprobar» o en «Seguir planeando» manda la respuesta y suelta la pregunta; «soltar» la
-//!   suelta sin contestar, y la terminal la muestra.
+//!   suelta sin contestar, y la terminal la muestra. Soltada así, se queda suelta para que el aviso la recuerde, sin
+//!   botones, hasta que se contesta en la terminal: Claude Code la muestra (`blocked`) y sigue (`working`), o termina.
 //! - Si el hook se va (Claude Code lo mató), su pregunta se retira. Si el plugin se va, todas las conexiones se
 //!   cierran.
 //! - El panel se cierra, su comando termina o la shell vuelve al primer plano: la pregunta se suelta.
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tsuba_plugin::socket::read_line;
-use tsuba_plugin::{PaneRef, ToPlugin};
+use tsuba_plugin::{PaneRef, RunState, ToPlugin};
 
 use crate::idioma::t;
 use crate::permisos::{CONNECT, Conn, connect};
@@ -272,8 +273,11 @@ pub struct Preguntas {
 #[derive(Debug)]
 struct Esperando {
     pregunta: Pregunta,
-    stream: Conn,
+    /// La conexión del hook, mientras no se suelta.
+    stream: Option<Conn>,
     at: SystemTime,
+    /// Su panel está en `blocked`: soltada, un `working` de después es que se contestó en la terminal.
+    blocked: bool,
 }
 
 impl Preguntas {
@@ -285,28 +289,32 @@ impl Preguntas {
             pane.clone(),
             Esperando {
                 pregunta: p,
-                stream,
+                stream: Some(stream),
                 at: now,
+                blocked: false,
             },
         );
         pane
     }
 
-    /// El hook de la pregunta `id` se fue. Devuelve el panel cuya pregunta se retiró.
+    /// El hook de la pregunta `id` se fue. Devuelve el panel cuya pregunta se retiró; una soltada se queda.
     pub fn gone(&mut self, id: u64) -> Option<PaneRef> {
         let pane = self.pane_de(id)?;
+        self.each.get(&pane)?.stream.as_ref()?;
         self.each.remove(&pane);
         Some(pane)
     }
 
     /// `pregunta:<i>:<id>`, `pregunta:aprobar:<id>`, `pregunta:seguir:<id>` o `pregunta:soltar:<id>`.
-    /// Devuelve el panel cuya pregunta se contestó o se soltó. Un botón que no es de esa pregunta no hace nada.
+    /// Devuelve el panel cuya pregunta se contestó o se soltó. Un botón que no es de esa pregunta, o de una ya soltada,
+    /// no hace nada.
     pub fn click(&mut self, button: &str) -> Option<PaneRef> {
         let (what, id) = button.strip_prefix(BUTTON)?.split_once(':')?;
         let pane = self.pane_de(id.parse().ok()?)?;
         let respuesta = match what {
             "soltar" => {
-                self.each.remove(&pane);
+                // La conexión se cierra; la pregunta se queda, suelta.
+                self.each.get_mut(&pane)?.stream.take()?;
                 return Some(pane);
             }
             "aprobar" => Respuesta::Aprobar,
@@ -323,23 +331,58 @@ impl Preguntas {
             return None;
         }
         // La respuesta, y la conexión se cierra. Si el hook ya no estaba, la pregunta es de la terminal.
-        let esperando = self.each.remove(&pane)?;
-        let _ = reply(&esperando.stream.0, respuesta);
+        let stream = self.each.get_mut(&pane)?.stream.take()?;
+        self.each.remove(&pane);
+        let _ = reply(&stream.0, respuesta);
         Some(pane)
     }
 
     /// Un mensaje de la app. Devuelve el panel cuya pregunta se soltó.
-    pub fn apply(&mut self, msg: &ToPlugin) -> Option<PaneRef> {
-        match msg {
+    /// Si la pregunta de `pane` se soltó a la terminal y espera que se conteste ahí.
+    pub fn suelta(&self, pane: &str) -> bool {
+        self.each.get(pane).is_some_and(|e| e.stream.is_none())
+    }
+
+    /// Un mensaje de la app, con el estado de su panel ya puesto (`run`). Devuelve el panel cuya pregunta se soltó o se
+    /// retiró.
+    pub fn apply(
+        &mut self,
+        msg: &ToPlugin,
+        run: impl Fn(&str) -> Option<RunState>,
+    ) -> Option<PaneRef> {
+        let pane = match msg {
             // El panel se cerró, su comando terminó o la shell volvió al primer plano: Claude Code ya no está.
             ToPlugin::PaneClosed { pane }
             | ToPlugin::CommandEnd { pane, .. }
             | ToPlugin::Foreground {
                 pane,
                 program: None,
-            } => self.each.remove(pane).map(|_| pane.clone()),
-            _ => None,
+            } => return self.each.remove(pane).map(|_| pane.clone()),
+            ToPlugin::ProgramStatus { pane, .. } | ToPlugin::ProgramStatusClear { pane, .. } => {
+                pane
+            }
+            _ => return None,
+        };
+        let e = self.each.get_mut(pane)?;
+        let run = run(pane);
+        // Mientras espera en el hook, Claude Code no la ha mostrado: solo se anota si su panel quedó en `blocked`.
+        if e.stream.is_some() {
+            e.blocked = run == Some(RunState::Blocked);
+            return None;
         }
+        let contestada = match run {
+            Some(RunState::Blocked) => {
+                e.blocked = true;
+                false
+            }
+            Some(RunState::Working) => e.blocked,
+            Some(RunState::Done | RunState::Idle | RunState::Error) | None => true,
+        };
+        if !contestada {
+            return None;
+        }
+        self.each.remove(pane);
+        Some(pane.clone())
     }
 
     /// La pregunta que espera en `pane`, y desde cuándo.
@@ -370,9 +413,9 @@ mod tests {
     use std::thread::JoinHandle;
 
     use tsuba_plugin::socket::bind;
+    use tsuba_plugin::{BlockedKind, RunState};
 
     use super::*;
-    use crate::permisos::WAIT;
 
     /// Una carpeta propia y corta (la ruta de un socket no pasa de 104 bytes en la Mac) que se borra al soltarla.
     struct Tmp(PathBuf);
@@ -469,11 +512,11 @@ mod tests {
         let (_tmp, sock, listener) = quieto("fuera");
         let t = Instant::now();
         assert_eq!(
-            preguntar(PROPINAS.as_bytes(), None, &sock, WAIT, "es"),
+            preguntar(PROPINAS.as_bytes(), None, &sock, LONG, "es"),
             None
         );
         assert_eq!(
-            preguntar(PROPINAS.as_bytes(), Some(""), &sock, WAIT, "es"),
+            preguntar(PROPINAS.as_bytes(), Some(""), &sock, LONG, "es"),
             None
         );
         // Otro evento, otra herramienta o un stdin que no es JSON: tampoco.
@@ -481,7 +524,7 @@ mod tests {
         let otra = PROPINAS.replace("AskUserQuestion", "Bash");
         for bad in [otro_evento.as_str(), otra.as_str(), "", "{roto", "[]"] {
             assert_eq!(
-                preguntar(bad.as_bytes(), Some("p1"), &sock, WAIT, "es"),
+                preguntar(bad.as_bytes(), Some("p1"), &sock, LONG, "es"),
                 None,
                 "{bad}"
             );
@@ -526,7 +569,7 @@ mod tests {
         for mala in &malas {
             let stdin = mala.to_string();
             assert_eq!(
-                preguntar(stdin.as_bytes(), Some("p1"), &sock, WAIT, "es"),
+                preguntar(stdin.as_bytes(), Some("p1"), &sock, LONG, "es"),
                 None,
                 "{stdin}"
             );
@@ -675,23 +718,97 @@ mod tests {
         assert!(preguntas.de("p1").is_none());
     }
 
+    fn status(pane: &str, state: RunState) -> ToPlugin {
+        ToPlugin::ProgramStatus {
+            pane: pane.into(),
+            id: "s1".into(),
+            app: "claude-code".into(),
+            state,
+            kind: BlockedKind::Question,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        }
+    }
+
+    fn run_is(state: Option<RunState>) -> impl Fn(&str) -> Option<RunState> {
+        move |_| state
+    }
+
     #[test]
-    fn letting_go_closes_the_connection() {
+    fn letting_go_closes_the_connection_and_keeps_a_reminder() {
         let p = plugin("soltar");
         let mut preguntas = Preguntas::default();
         let hook = p.hook("p1", PROPINAS.to_owned(), LONG * 2);
         let pregunta = p.take(&mut preguntas);
+        let id = pregunta.id;
+        // Mientras espera en el hook, lo que diga Claude Code no la retira.
+        let working = run_is(Some(RunState::Working));
+        let blocked = run_is(Some(RunState::Blocked));
+        for (msg, run) in [
+            (status("p1", RunState::Blocked), &blocked),
+            (status("p1", RunState::Working), &working),
+        ] {
+            assert_eq!(preguntas.apply(&msg, run), None);
+        }
+        assert!(!preguntas.suelta("p1"));
         let t = Instant::now();
         assert_eq!(
-            preguntas.click(&format!("pregunta:soltar:{}", pregunta.id)),
+            preguntas.click(&format!("pregunta:soltar:{id}")),
             Some("p1".into())
         );
         assert_eq!(hook.join().unwrap(), None);
         assert!(t.elapsed() < LONG, "{:?}", t.elapsed());
+        // Se queda como recordatorio: la misma pregunta, suelta, hasta que se contesta en la terminal.
+        assert_eq!(preguntas.de("p1").map(|(p, _)| p.id), Some(id));
+        assert!(preguntas.suelta("p1"));
+        // Que su hook se vaya, una opción que ya venía o soltarla otra vez no hacen nada.
+        assert!(matches!(p.rx.recv_timeout(LONG), Ok(Event::Gone(g)) if g == id));
+        assert_eq!(preguntas.gone(id), None);
+        assert_eq!(preguntas.click(&format!("pregunta:0:{id}")), None);
+        assert_eq!(preguntas.click(&format!("pregunta:soltar:{id}")), None);
+        assert!(preguntas.suelta("p1"));
+        // Claude Code la muestra (`blocked`) y sigue (`working`): se contestó en la terminal. Un `working` de antes no
+        // cuenta: todavía no la muestra.
+        assert_eq!(
+            preguntas.apply(&status("p1", RunState::Working), &working),
+            None
+        );
+        assert_eq!(
+            preguntas.apply(&status("p1", RunState::Blocked), &blocked),
+            None
+        );
+        assert_eq!(
+            preguntas.apply(&status("p1", RunState::Working), &working),
+            Some("p1".into())
+        );
         assert!(preguntas.de("p1").is_none());
+        // Terminar el turno, o quitar el estado, también la retiran.
+        for (msg, run) in [
+            (status("p1", RunState::Done), Some(RunState::Done)),
+            (
+                ToPlugin::ProgramStatusClear {
+                    pane: "p1".into(),
+                    id: String::new(),
+                },
+                None,
+            ),
+        ] {
+            let hook = p.hook("p1", PROPINAS.to_owned(), LONG * 2);
+            let pregunta = p.take(&mut preguntas);
+            preguntas.click(&format!("pregunta:soltar:{}", pregunta.id));
+            assert_eq!(hook.join().unwrap(), None);
+            assert_eq!(
+                preguntas.apply(&msg, run_is(run)),
+                Some("p1".into()),
+                "{msg:?}"
+            );
+            assert!(preguntas.de("p1").is_none(), "{msg:?}");
+        }
 
         // Una nueva en el mismo panel suelta la anterior; la del otro panel sigue. Y el panel que se cierra suelta la
         // suya.
+        let nadie = run_is(None);
         let vieja = p.hook("p1", PROPINAS.to_owned(), LONG * 2);
         let primera = p.take(&mut preguntas);
         let otra = p.hook("p2", PLAN_JSON.to_owned(), LONG * 2);
@@ -702,16 +819,19 @@ mod tests {
         assert_eq!(preguntas.de("p1").unwrap().0.id, segunda.id);
         assert_ne!(primera.id, segunda.id);
         assert_eq!(
-            preguntas.apply(&ToPlugin::PaneClosed { pane: "p1".into() }),
+            preguntas.apply(&ToPlugin::PaneClosed { pane: "p1".into() }, &nadie),
             Some("p1".into())
         );
         assert_eq!(nueva.join().unwrap(), None);
         assert!(preguntas.de("p2").is_some());
         assert_eq!(
-            preguntas.apply(&ToPlugin::Foreground {
-                pane: "p2".into(),
-                program: None,
-            }),
+            preguntas.apply(
+                &ToPlugin::Foreground {
+                    pane: "p2".into(),
+                    program: None,
+                },
+                &nadie
+            ),
             Some("p2".into())
         );
         assert_eq!(otra.join().unwrap(), None);

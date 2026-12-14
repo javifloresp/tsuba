@@ -2509,6 +2509,7 @@ done
             desde: 1797001380,
             botones: Vec::new(),
             soltar: None,
+            vence: None,
         };
         let avisos = vec![aviso(app.pane_ref(100))];
         let _ = app.update(Message::Plugin(

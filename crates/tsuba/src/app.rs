@@ -1436,11 +1436,13 @@ impl App {
         if self.refreshes() {
             subs.push(time::every(REFRESH_EVERY).map(|_| Message::Refresh));
         }
-        // Con filas en la pila, también: un Terminó se va a los 8 s.
+        // Con filas en la pila, también: un Terminó se va a los 8 s. Y mientras algo espera su `[avisos] esperar`,
+        // aunque no se vea: se suelta a tiempo.
         if self.notice.is_some()
             || self.info.is_some()
             || self.aviso_abierto()
             || !self.avisos_filas.is_empty()
+            || self.avisos.por_vencer()
         {
             subs.push(time::every(EXPIRE_EVERY).map(|_| Message::Expire));
         }
