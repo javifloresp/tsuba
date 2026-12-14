@@ -198,17 +198,15 @@ pub fn ubicar_paneles(
 }
 
 /// El lado guardado de cada panel del acomodo: el de la pestaña donde está, que es donde `rehacer` lo pone (un id
-/// repetido cuenta la primera vez).
-pub fn lados_guardados(a: &Acomodo) -> HashMap<PaneId, LadoId> {
-    let mut vistos = HashSet::new();
+/// repetido cuenta la primera vez). Están todos los paneles del acomodo: uno sin lado en su pestaña nació en el de por
+/// omisión (`None`), que no se escribe; uno que no está aquí, el acomodo no lo tenía.
+pub fn lados_guardados(a: &Acomodo) -> HashMap<PaneId, Option<LadoId>> {
     let mut lados = HashMap::new();
     for tab in &a.tabs {
         for id in tab.root.leaves() {
-            if vistos.insert(id)
-                && let Some(lado) = tab.lados.get(&id)
-            {
-                lados.insert(id, lado.clone());
-            }
+            lados
+                .entry(id)
+                .or_insert_with(|| tab.lados.get(&id).cloned());
         }
     }
     lados
@@ -1069,7 +1067,8 @@ pub(crate) mod tests {
         use crate::proyecto::Ubicacion;
         use crate::proyectos::Proyectos;
 
-        // `tsuba-sesion` no devuelve el entorno de sus paneles: el lado que vale es el que su proyecto tiene ahora.
+        // Sin acomodo, los dos son sobrantes: el acomodo no dice con qué lado nacieron, y el que vale es el que su
+        // proyecto tiene ahora.
         let (a, b) = (
             ProyectoId::Repo("/x/a".into()),
             ProyectoId::Repo("/x/b".into()),
@@ -1110,7 +1109,7 @@ pub(crate) mod tests {
         assert_eq!(app.panes[&2].lado, None);
     }
 
-    /// El proyecto «a», en el lado `en` de la lista; «personal» es el único lado que la app conoce.
+    /// El proyecto «a», en el lado `en` de la lista; «personal» y «estudio» son los lados que la app conoce.
     fn con_el_lado(
         en: Option<&str>,
     ) -> (ProyectoId, crate::proyectos::Proyectos, crate::lados::Lados) {
@@ -1122,6 +1121,11 @@ pub(crate) mod tests {
             id: LadoId("personal".into()),
             nombre: "Personal".into(),
             kanji: '私',
+        });
+        lados.otros.push(Lado {
+            id: LadoId("estudio".into()),
+            nombre: "Estudio".into(),
+            kanji: '学',
         });
         let mut lista = crate::proyectos::Proyectos::default();
         lista.cambiar(&a, None, None, None, None, en.map(|l| LadoId(l.into())));
@@ -1228,14 +1232,47 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pane_without_saved_side_takes_the_projects() {
+    fn a_pane_without_saved_side_stays_in_the_default() {
         use crate::lados::LadoId;
 
-        let app = reinicia(con_el_lado(Some("personal")), &[]);
-        let personal = Some(LadoId("personal".into()));
-        assert_eq!(app.panes[&1].lado, personal);
-        assert_eq!(app.panes[&2].lado, personal);
+        // El 1 nació en «personal», con el proyecto ahí; el 2, antes, en el de por omisión. El acomodo los tiene a los
+        // dos: el 2 no toma el lado que su proyecto tiene ahora.
+        let app = reinicia(con_el_lado(Some("personal")), &[(1, "personal")]);
+        assert_eq!(app.panes[&1].lado, Some(LadoId("personal".into())));
+        assert_eq!(app.panes[&2].lado, None);
+    }
+
+    #[test]
+    fn default_side_panes_stay_there_when_the_project_moved_before_a_restart() {
+        // El proyecto estaba en el de por omisión con dos terminales; pasó a «personal» y la app se reinició. Las dos
+        // siguen corriendo con la cuenta del trabajo, y la barra no dice «私 Personal».
+        let mut app = reinicia(con_el_lado(Some("personal")), &[]);
+        assert_eq!(app.panes[&1].lado, None);
+        assert_eq!(app.panes[&2].lado, None);
+        assert_eq!(app.focused, Some(1));
+        assert_eq!(app.pie().lado, None);
+        // Al volverlo al de por omisión, las dos ya están ahí: ninguna sigue en otro.
+        let a = ProyectoId::Repo("/x/a".into());
+        let _ = app.update(Message::EditarProyecto(a));
+        let _ = app.update(Message::EdLado(None));
+        assert_eq!(app.edicion.as_ref().map(|e| e.siguen), Some(0));
+        // Elegir «estudio», en cambio, cuenta las dos.
+        let _ = app.update(Message::EdLado(Some(crate::lados::LadoId(
+            "estudio".into(),
+        ))));
+        assert_eq!(app.edicion.as_ref().map(|e| e.siguen), Some(2));
+    }
+
+    #[test]
+    fn a_saved_side_wins_over_the_projects_other_side() {
+        use crate::lados::LadoId;
+
+        // El 1 nació en «personal»; el proyecto pasó luego a «estudio», que no es el de por omisión.
+        let app = reinicia(con_el_lado(Some("estudio")), &[(1, "personal")]);
+        assert_eq!(app.panes[&1].lado, Some(LadoId("personal".into())));
         assert_eq!(app.pie().lado, Some((Some('私'), "Personal")));
+        // El 2 nació en el de por omisión: tampoco toma «estudio».
+        assert_eq!(app.panes[&2].lado, None);
     }
 
     #[test]

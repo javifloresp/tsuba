@@ -386,14 +386,14 @@ impl App {
         let (tabs, active, _) = acomodo::rehacer(&acomodo, &vivos, ubicados);
         // `tsuba-sesion` no devuelve el entorno de sus paneles: cada uno sigue en el lado con que nació, que guardó el
         // acomodo, aunque su proyecto haya cambiado de lado o ese lado ya no esté (sus cuentas son las de esa carpeta,
-        // y la barra lo dice). Uno sin lado guardado, como los que el acomodo no tenía, toma el que su proyecto tiene
-        // ahora.
+        // y la barra lo dice). Uno del acomodo sin lado guardado nació en el de por omisión y ahí sigue; solo los que
+        // el acomodo no tenía toman el que su proyecto tiene ahora.
         let guardados = acomodo::lados_guardados(&acomodo);
         for tab in &tabs {
             let lado = self.lado_de(&tab.proyecto);
             for id in tab.root.leaves() {
                 if let Some(slot) = self.panes.get_mut(&id) {
-                    slot.lado = guardados.get(&id).cloned().or_else(|| lado.clone());
+                    slot.lado = guardados.get(&id).cloned().unwrap_or_else(|| lado.clone());
                 }
             }
         }
