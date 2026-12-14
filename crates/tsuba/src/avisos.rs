@@ -64,10 +64,10 @@ pub struct Pila {
     vistos: HashSet<String>,
     /// Cuándo llegó cada uno.
     aparecio: HashMap<String, Instant>,
-    /// Cuándo cambió por última vez su lugar en las filas.
+    /// Cuándo cambió por última vez su lugar en las filas, o lo que tiene arriba.
     movio: HashMap<String, Instant>,
-    /// Su lugar en las últimas filas; los de «+N» no tienen.
-    lugar: HashMap<String, usize>,
+    /// Los ids de las últimas filas, en orden; los de «+N» no están.
+    orden: Vec<String>,
     /// Los que se vieron sin sus botones que aprueban: el clic en uno de esos no cuenta.
     sin_aprueba: HashSet<String>,
     /// Los `soltar` ya mandados, por aviso y razón.
@@ -101,7 +101,6 @@ impl Pila {
         self.vistos.retain(|id| ids.contains(id.as_str()));
         self.aparecio.retain(|id, _| ids.contains(id.as_str()));
         self.movio.retain(|id, _| ids.contains(id.as_str()));
-        self.lugar.retain(|id, _| ids.contains(id.as_str()));
         self.sin_aprueba.retain(|id| ids.contains(id.as_str()));
         self.soltados.retain(|(id, _)| ids.contains(id.as_str()));
         for aviso in &avisos {
@@ -147,14 +146,15 @@ impl Pila {
             visibles.split_at(visibles.len().min(TOPE))
         };
 
-        let mut lugar = HashMap::with_capacity(filas.len());
-        for (i, aviso) in filas.iter().enumerate() {
-            if self.lugar.get(&aviso.id) != Some(&i) {
-                self.movio.insert(aviso.id.clone(), now);
+        // Se movió si cambió su índice o lo que tiene arriba: las filas no miden lo mismo, y otro aviso en el lugar
+        // del de arriba la corre aunque su índice siga igual.
+        let orden: Vec<String> = filas.iter().map(|a| a.id.clone()).collect();
+        for (i, id) in orden.iter().enumerate() {
+            if self.orden.get(..=i) != Some(&orden[..=i]) {
+                self.movio.insert(id.clone(), now);
             }
-            lugar.insert(aviso.id.clone(), i);
         }
-        self.lugar = lugar;
+        self.orden = orden;
 
         let mut salen = Vec::with_capacity(filas.len() + 1);
         for aviso in filas {
@@ -220,7 +220,7 @@ impl Pila {
     /// `Some(button)` si el clic cuenta: el aviso está en las filas, el botón es suyo y se vio, y ya pasó `GUARDA`
     /// desde que apareció y desde que se movió.
     pub fn clic(&self, id: &str, button: &str, now: Instant) -> Option<ButtonId> {
-        if !self.lugar.contains_key(id) {
+        if !self.orden.iter().any(|o| o == id) {
             return None;
         }
         let aviso = self.avisos.iter().find(|a| a.id == id)?;
@@ -487,6 +487,72 @@ mod tests {
             pila.clic(&segundo.id, "permiso:si:200", t1 + 400 * MS),
             Some("permiso:si:200".into())
         );
+    }
+
+    #[test]
+    fn a_row_whose_neighbour_above_changes_is_guarded_again() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let segundo = aviso("4127-5", Clase::Permiso, 200);
+        pila.poner(
+            vec![aviso("4127-3", Clase::Permiso, 100), segundo.clone()],
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        // Otro toma el lugar del de arriba en la misma lista: el segundo sigue en el índice 1, pero las filas tienen
+        // alto distinto y bajo el cursor ya no está lo mismo.
+        let t1 = t0 + Duration::from_secs(5);
+        pila.poner(
+            vec![aviso("4127-4", Clase::Permiso, 150), segundo.clone()],
+            t1,
+        );
+        let filas = pila.filas(&nadie(), siempre, t1);
+        assert_eq!(ids(&filas), ["4127-4:permiso:150", "4127-5:permiso:200"]);
+        assert_eq!(
+            pila.clic(&segundo.id, "permiso:si:200", t1 + 399 * MS),
+            None
+        );
+        assert_eq!(
+            pila.clic(&segundo.id, "permiso:si:200", t1 + 400 * MS),
+            Some("permiso:si:200".into())
+        );
+    }
+
+    #[test]
+    fn a_row_unfolded_from_more_is_guarded() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(
+            (1..=5)
+                .map(|n| aviso(&format!("4127-{n}"), Clase::Permiso, n * 100))
+                .collect(),
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        let t1 = t0 + Duration::from_secs(5);
+        // Doblado en «+2», su clic no cuenta.
+        assert_eq!(pila.clic("4127-5:permiso:500", "permiso:si:500", t1), None);
+        pila.desplegar();
+        pila.filas(&nadie(), siempre, t1);
+        assert_eq!(
+            pila.clic("4127-5:permiso:500", "permiso:si:500", t1 + 399 * MS),
+            None
+        );
+        assert_eq!(
+            pila.clic("4127-5:permiso:500", "permiso:si:500", t1 + 400 * MS),
+            Some("permiso:si:500".into())
+        );
+    }
+
+    #[test]
+    fn a_hidden_question_is_not_let_go_while_avisos_are_shown() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(vec![aviso("4127-5", Clase::Pregunta, 200)], t0);
+        pila.esconder("4127-5:pregunta:200");
+        // Escondida con «–» sigue esperando en el aviso, no en la terminal.
+        assert!(pila.a_soltar(&nadie(), true).is_empty());
+        assert_eq!(pila.esperan(), (1, Some(Clase::Pregunta)));
     }
 
     #[test]

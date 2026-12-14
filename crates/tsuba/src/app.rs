@@ -709,6 +709,8 @@ pub struct App {
     pub(crate) taishos: HashMap<PaneId, (String, TaishoCard)>,
     /// Los avisos flotantes de los agentes (`FromPlugin::Avisos`) y lo que Javier hizo con ellos.
     pub(crate) avisos: Pila,
+    /// El plugin que mandó la lista de `avisos`: se vacía cuando ese plugin se apaga o se reinicia.
+    pub(crate) avisos_de: Option<String>,
     /// Cómo se ve cada plan que se escondió, se encogió o se cerró, por su id, mientras la app siga abierta. El de un
     /// tablero empieza con `taisho:` (`taisho_vista::llave`).
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
@@ -929,6 +931,7 @@ impl App {
             planes: HashMap::new(),
             taishos: HashMap::new(),
             avisos: Pila::default(),
+            avisos_de: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
             relevo_elegido: HashMap::new(),

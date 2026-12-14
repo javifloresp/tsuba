@@ -1077,7 +1077,10 @@ impl App {
                     }
                 }
             }
-            FromPlugin::Avisos { avisos } => self.avisos.poner(avisos, Instant::now()),
+            FromPlugin::Avisos { avisos } => {
+                self.avisos.poner(avisos, Instant::now());
+                self.avisos_de = Some(name);
+            }
         }
         Task::none()
     }
@@ -1091,13 +1094,17 @@ impl App {
 
     /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus tableros,
     /// sus campos del pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias
-    /// de worktree y cómo relanzar sus paneles. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El
+    /// de worktree, cómo relanzar sus paneles y sus avisos. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El
     /// arranque nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
     fn drop_marks(&mut self, name: &str) {
         self.badges.retain(|_, (by, _)| by != name);
         self.planes.retain(|_, (by, _)| by != name);
         self.taishos.retain(|_, (by, _)| by != name);
         self.revisar_relevos();
+        if self.avisos_de.as_deref() == Some(name) {
+            self.avisos.poner(Vec::new(), self.now);
+            self.avisos_de = None;
+        }
         for campos in self.fields.values_mut() {
             campos.poner(name.to_owned(), Vec::new());
         }
@@ -1320,9 +1327,10 @@ mod tests {
     use std::io::Read;
     use std::time::Instant;
 
-    use tsuba_plugin::{Anchor, BlockedKind, RunState, Sheet, Tone, VERSION};
+    use tsuba_plugin::{Anchor, Aviso, BlockedKind, Clase, RunState, Sheet, Tone, VERSION};
 
     use super::*;
+    use crate::avisos::Mirando;
     use crate::bindings::Action;
     use crate::layers::Layer;
     use crate::tab_life::tests::with_tabs;
@@ -2483,6 +2491,40 @@ done
         assert_eq!(ids(&app), [(b, "z".to_owned())]);
         app.pane_closed(b);
         assert_eq!(ids(&app), []);
+    }
+
+    #[test]
+    fn a_plugin_that_goes_away_takes_its_avisos() {
+        let mut app = with_tabs(&["a"], 0);
+        let aviso = |pane: PaneRef| Aviso {
+            id: format!("{pane}:permiso:1797001380:7"),
+            pane,
+            clase: Clase::Permiso,
+            titulo: "Editar un archivo".into(),
+            detalle: vec!["/Users/ana/Sites/kiosko-api/src/caja.rs".into()],
+            cambio: Some((14, 3)),
+            nota: None,
+            agente: "claude".into(),
+            desde: 1797001380,
+            botones: Vec::new(),
+            soltar: None,
+        };
+        let avisos = vec![aviso(app.pane_ref(100))];
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Avisos { avisos },
+        ));
+        assert_eq!(app.avisos.esperan(), (1, Some(Clase::Permiso)));
+        // Otro plugin que se apaga no se lleva los avisos de `agentes`.
+        app.plugin_off("otro", "otro se apagó".into());
+        assert_eq!(app.avisos.esperan(), (1, Some(Clase::Permiso)));
+        app.plugin_off("agentes", "agentes se apagó".into());
+        assert_eq!(app.avisos.esperan(), (0, None));
+        assert!(
+            app.avisos
+                .filas(&Mirando::default(), |_| true, Instant::now())
+                .is_empty()
+        );
     }
 
     #[test]
