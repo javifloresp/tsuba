@@ -2291,7 +2291,7 @@ mod tests {
         use tsuba_plugin::{Anchor, Sheet, ToPlugin};
 
         use crate::layers::Layer;
-        use crate::look::SWAP;
+        use crate::look::LENTO;
         use crate::sheet_spec::tests::{click, to_uno};
 
         let mut app = con_campos(&[("uno", &claude(pide()))]);
@@ -2309,7 +2309,7 @@ mod tests {
                 },
             },
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let agent = Layer::Plugin("uno".into(), "agente".into());
         assert_eq!(app.layers.top(), Some(&agent));
         let vistos = textos(&app);

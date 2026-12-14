@@ -5,7 +5,7 @@
 //! la barra y el arte se quedan.
 //!
 //! Lo que no ha llegado de GitHub entra como esqueleto (`Load::Loading`): la misma estructura con «#———» y rayas que
-//! laten, y al llegar, esqueleto y contenido se cruzan en `SWAP`. Si GitHub no contestó (`Load::Failed`), las rayas
+//! laten, y al llegar, esqueleto y contenido se cruzan en `LENTO`. Si GitHub no contestó (`Load::Failed`), las rayas
 //! se quedan quietas y la lista ofrece «Reintentar». Todo se mueve con el reloj de la app (`App::now`); lo que se
 //! recuerda entre una capa y la siguiente (el cambio de hoja, los cruces, el menú abierto, el foco del teclado) está en
 //! `Partida`.
@@ -25,7 +25,7 @@ use crate::chrome::INSET;
 use crate::hojas::{self, Cambio};
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::SWAP;
+use crate::look::LENTO;
 use crate::md;
 use crate::rail::cara_de;
 
@@ -48,7 +48,7 @@ pub struct Partida {
     /// La hoja que sale y cómo: la capa de antes, con la otra pestaña.
     pub cambio: Option<(Cambio, Box<Split>)>,
     /// Cuándo pasó de `Loading` a `Ready` la lista (0) y el detalle (1), y la mitad `Loading` que se veía: el
-    /// esqueleto que sale se dibuja con ella, no con los datos que llegaron, y se cruza con el contenido en `SWAP`.
+    /// esqueleto que sale se dibuja con ella, no con los datos que llegaron, y se cruza con el contenido en `LENTO`.
     pub cruce: [Option<(Instant, Box<Half>)>; 2],
     /// Desde cuándo late el esqueleto.
     pub latido: Instant,
@@ -237,7 +237,7 @@ impl Partida {
         self.cambio
             .as_ref()
             .is_some_and(|(c, _)| hojas::moviendo(c, ahora))
-            || self.cruce.iter().flatten().any(|(t, _)| ahora < *t + SWAP)
+            || self.cruce.iter().flatten().any(|(t, _)| ahora < *t + LENTO)
             || (!reducir
                 && [&s.list, &s.detail]
                     .iter()
@@ -461,7 +461,7 @@ mod tests {
 
     use super::*;
     use crate::header::tests::{headless, px, render_en};
-    use crate::look::MOVE;
+    use crate::look::MEDIO;
     use crate::look::tests::poner;
     use crate::panel_proyecto::tests::textos;
     use crate::tab_life::tests::with_tabs;
@@ -584,7 +584,7 @@ mod tests {
         assert!(antes.tabs[0].active, "la hoja que sale es la de PR");
         assert!(app.moving(), "mientras se deslizan se piden cuadros");
         // Y de vuelta a PR, por la izquierda.
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         let _ = app.update(capa(split(false)));
         let (cambio, _) = app.partidas[&llave()].cambio.clone().expect("otro cambio");
         assert_eq!((cambio.desde, cambio.hacia), hojas::direccion(1, 0, true));
@@ -610,7 +610,7 @@ mod tests {
         );
         assert!(p.cambio.is_none());
         assert!(p.moviendo(&listo, t0 + ms(100), false));
-        assert!(!p.moviendo(&listo, t0 + SWAP, false));
+        assert!(!p.moviendo(&listo, t0 + LENTO, false));
     }
 
     /// Una capa con «Fusionar» y su menú en el detalle.

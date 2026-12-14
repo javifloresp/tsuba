@@ -460,7 +460,7 @@ pub(crate) mod tests {
     use crate::bindings::{Bindings, Os};
     use crate::header::tests::{headless, px};
     use crate::layers::Layer;
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::panel_vista::esc_rect;
     use crate::proyecto::tests::{TempDir, git, repo};
     use crate::rail::cara_rect;
@@ -644,7 +644,7 @@ pub(crate) mod tests {
         app.lang = "es";
         let _ = app.update(Message::FijarProyecto(id.clone()));
         llega(app, id, leido);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
     }
 
     #[test]
@@ -809,7 +809,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::PanelReleer);
         assert!(!app.paneles[&a].en_vuelo);
         // Asomado, sin fijar, va con `pinned` en falso.
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let _ = app.update(Message::AsomarProyecto(a.clone()));
         llega(&mut app, &a, leido_de("a"));
         assert_eq!(

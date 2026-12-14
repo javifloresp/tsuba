@@ -146,14 +146,28 @@ fn diff_lines(n: usize) -> usize {
 
 /// Dónde empieza cada renglón, desde el primero, y al final el alto de todos.
 pub(crate) fn tops(rows: &[Row]) -> Vec<f32> {
+    tops_con(rows, row_h)
+}
+
+/// Como `tops`, con lo que mide cada renglón según `alto`: en la capa del registro, `registro_vista::fila_h`.
+fn tops_con(rows: &[Row], alto: fn(&Row) -> f32) -> Vec<f32> {
     let mut at = 0.0;
     let mut tops = Vec::with_capacity(rows.len() + 1);
     for r in rows {
         tops.push(at);
-        at += row_h(r);
+        at += alto(r);
     }
     tops.push(at);
     tops
+}
+
+/// Lo que mide cada renglón de `s` en su lista: con registro, las filas de tabla miden lo de su tabla.
+fn alto_de(s: &Sheet) -> fn(&Row) -> f32 {
+    if registro_vista::registro_de(s).is_some() {
+        registro_vista::fila_h
+    } else {
+        row_h
+    }
 }
 
 /// Lo que mide la capa entera: su borde, el encabezado y todos los renglones.
@@ -166,9 +180,10 @@ fn content_h(s: &Sheet) -> f32 {
 ///   (la del agente), `agente_vista::AGENTE_H`, o lo que haya si no cabe;
 /// - `Center`: donde la paleta, hasta el fondo del cuerpo. Con filas de tabla, tan ancha como su contenido
 ///   (`center_w`), centrada igual: nunca menos que la paleta ni más que el cuerpo menos `CENTER_MARGIN` de cada lado
-///   (Ruling R24). Lo que aun así no cabe se corta, como siempre. Con registro (`Sheet.ledger`), casi todo el alto del
-///   cuerpo, con `CENTER_MARGIN` arriba y abajo, sin mirar `max_h` ni el contenido, y al menos `registro_vista::ANCHO`
-///   de ancho, acotada igual;
+///   (Ruling R24). Lo que aun así no cabe se corta, como siempre. Con registro (`Sheet.ledger`), `CENTER_MARGIN` bajo
+///   el borde de arriba del cuerpo y tan alta como lo que lleva (`registro_h`), sin mirar `max_h`, hasta el cuerpo
+///   menos `CENTER_MARGIN` abajo; tan ancha como su tabla entera (`registro_vista::mesa_w`) y al menos
+///   `registro_vista::ANCHO`, acotada igual;
 /// - `Pane`: dentro de `pane`, abajo. Sin panel a la vista (otra pestaña, o ya cerrado), mide 0 y no se dibuja.
 ///
 /// Nunca sale del cuerpo ni del panel. Un `max_h` que no es un número no cuenta; uno menor que el encabezado da
@@ -198,15 +213,15 @@ pub fn sheet_rect(
         }
         (Anchor::Center, _) => {
             let p = palette_rect(body, 0);
-            // Con registro, casi todo el alto: `CENTER_MARGIN` arriba y abajo, como a los lados.
+            // Con registro, lo que lleva, hasta casi todo el alto: `CENTER_MARGIN` arriba y abajo, como a los lados.
             let (top, h, content) = match registro_vista::registro_de(s) {
-                Some(_) => (
+                Some(l) => (
                     body.y + CENTER_MARGIN,
-                    body.h - 2.0 * CENTER_MARGIN,
+                    registro_h(s, l).min(body.h - 2.0 * CENTER_MARGIN),
                     Some(
-                        center_w(s, advance)
-                            .unwrap_or(0.0)
-                            .max(registro_vista::ANCHO),
+                        (2.0 + 2.0 * registro_vista::PAD_X
+                            + registro_vista::mesa_w(&s.rows, l, advance))
+                        .max(registro_vista::ANCHO),
                     ),
                 ),
                 None => (p.y, want.min(body.y + body.h - p.y), center_w(s, advance)),
@@ -238,6 +253,19 @@ pub fn sheet_rect(
         w,
         h,
     }
+}
+
+/// Lo que mide entera la capa `s` con su registro `l`: su borde, lo de arriba, el encabezado fijo de la tabla y los
+/// renglones, como los acomoda `lista`.
+fn registro_h(s: &Sheet, l: &tsuba_plugin::Ledger) -> f32 {
+    let cabeza = usize::from(matches!(s.rows.first(), Some(Row::Cells { .. })));
+    2.0 + registro_vista::arriba(l)
+        + registro_vista::cabeza_h(&s.rows[..cabeza])
+        + s.rows[cabeza..]
+            .iter()
+            .map(registro_vista::fila_h)
+            .sum::<f32>()
+        + LIST_BOTTOM
 }
 
 /// Lo que pide de ancho una capa al centro con filas de tabla: sus columnas (`cell_widths`) con sus huecos, y que
@@ -292,6 +320,9 @@ pub struct Placed {
     pub top_only: bool,
     /// Con registro, lo que se mueve de él (`registro_vista::Momento`); sin registro, nada.
     pub(crate) momento: Option<registro_vista::Momento>,
+    /// El alto con que se ve la hoja mientras va hacia `at.h` (la del registro, `registro_vista::Asiento::marco_en`): lo
+    /// de adentro ya se acomoda en `at.h` y la hoja lo recorta. Sin eso, `at.h`.
+    pub(crate) visto: Option<f32>,
 }
 
 /// Dónde va la lista de renglones de una capa y cómo se acomodan en ella.
@@ -342,7 +373,7 @@ pub(crate) fn lista(s: &Sheet, at: Rect) -> Lista {
     let w = (at.w - 2.0).max(0.0);
     if let Some(ledger) = registro_vista::registro_de(s) {
         let cabeza = usize::from(matches!(s.rows.first(), Some(Row::Cells { .. })));
-        let fijo = cabeza_h(&s.rows[..cabeza]);
+        let fijo = registro_vista::cabeza_h(&s.rows[..cabeza]);
         return Lista {
             arriba: registro_vista::alto(ledger, at, fijo) + fijo,
             w,
@@ -598,7 +629,7 @@ pub(crate) fn tone(t: &Tone) -> Color {
 }
 
 /// Un texto de una línea en la letra de la interfaz.
-fn line<'a>(content: Cow<'a, str>, size: f32, height: f32, color: Color) -> Text<'a> {
+pub(crate) fn line<'a>(content: Cow<'a, str>, size: f32, height: f32, color: Color) -> Text<'a> {
     text(content)
         .font(UI_FONT)
         .size(size)
@@ -673,14 +704,18 @@ pub(crate) fn list_view<'a>(
     let at = p.at;
     let seen = (at.h - 2.0 - l.arriba - l.abajo).max(0.0);
     let listed = &s.rows[l.cabeza..s.rows.len() - l.fijos];
-    let tops = tops(listed);
+    let alto = alto_de(s);
+    let tops = tops_con(listed, alto);
     let range = drawn(&tops, p.offset - l.top, seen);
     let widths = cell_widths(&s.rows, p.advance);
+    // Con registro, sus filas de tabla van con su aire (`registro_vista::mesa`).
+    let mesa = registro_vista::registro_de(s)
+        .map(|r| registro_vista::mesa(&s.rows, r, p.advance, l.w - 2.0 * l.pad));
     let gap = |h: f32| -> Element<'a, Message> { space().height(h).into() };
     let above = gap(l.top + tops[range.start]);
     let below = gap(tops[listed.len()] - tops[range.end] + l.bottom);
     let view = Seen::new(at, l, p.offset, p.rise, p.grid_advance, tops[listed.len()]);
-    // Con registro, al cambiar de elegido, las filas de la tabla se asientan una tras otra desde la primera que se ve.
+    // Con registro, al entrar la tabla, las filas se asientan una tras otra desde la primera que se ve.
     let filas = p.momento.as_ref().and_then(|m| m.filas);
     let primera = tops
         .partition_point(|&y| y <= (p.offset - l.top).max(0.0))
@@ -694,21 +729,26 @@ pub(crate) fn list_view<'a>(
                 Row::Ask { detail, .. } => view.ask(detail, top, row_h(r)),
                 _ => Ready::Yes,
             };
-            let va = match (filas, r) {
+            let (baja, se_ve) = match (filas, r) {
                 (Some(pasado), Row::Cells { .. }) => {
                     registro_vista::asienta_fila((range.start + k).saturating_sub(primera), pasado)
                 }
-                _ => 1.0,
+                _ => (1.0, 1.0),
             };
-            if va < 1.0 {
+            let fila = |p: &Placed| match (&mesa, r) {
+                (Some(mesa), Row::Cells { cells }) => {
+                    registro_vista::celdas(cells, mesa, l.pad, true, p)
+                }
+                _ => row_view(name, id, r, p, l, &widths, ready),
+            };
+            if baja < 1.0 || se_ve < 1.0 {
                 let q = Placed {
-                    alpha: p.alpha * va,
+                    alpha: p.alpha * se_ve,
                     ..p.clone()
                 };
-                let fila = row_view(name, id, r, &q, l, &widths, ready);
-                registro_vista::fila_asentada(fila, row_h(r), va)
+                registro_vista::fila_asentada(fila(&q), alto(r), baja)
             } else {
-                row_view(name, id, r, p, l, &widths, ready)
+                fila(p)
             }
         });
     let list = column(std::iter::once(above).chain(rows).chain([below])).width(Fill);
@@ -751,7 +791,7 @@ pub(crate) fn fijos_view<'a>(
 ) -> Element<'a, Message> {
     let n = s.rows.len() - l.fijos;
     let listed = &s.rows[l.cabeza..n];
-    let total = tops(listed)[listed.len()];
+    let total = tops_con(listed, alto_de(s))[listed.len()];
     let view = Seen::new(p.at, l, p.offset, p.rise, p.grid_advance, total);
     let widths = cell_widths(&s.rows, p.advance);
     column(s.rows[n..].iter().map(|r| {
@@ -763,14 +803,6 @@ pub(crate) fn fijos_view<'a>(
     }))
     .width(Fill)
     .into()
-}
-
-/// Lo que miden los renglones fijos arriba de la lista (`Lista::cabeza`) con su raya de abajo; sin ninguno, nada.
-pub(crate) fn cabeza_h(rows: &[Row]) -> f32 {
-    if rows.is_empty() {
-        return 0.0;
-    }
-    rows.iter().map(row_h).sum::<f32>() + 1.0
 }
 
 /// Los renglones fijos arriba de la lista `l` (`Lista::cabeza`), con las columnas alineadas a las de la lista, y su raya
@@ -786,9 +818,12 @@ pub(crate) fn cabeza_view<'a>(
         return space().into();
     }
     let widths = cell_widths(&s.rows, p.advance);
-    let rows = s.rows[..l.cabeza]
-        .iter()
-        .map(|r| row_view(name, id, r, p, l, &widths, Ready::Yes));
+    let mesa = registro_vista::registro_de(s)
+        .map(|r| registro_vista::mesa(&s.rows, r, p.advance, l.w - 2.0 * l.pad));
+    let rows = s.rows[..l.cabeza].iter().map(|r| match (&mesa, r) {
+        (Some(mesa), Row::Cells { cells }) => registro_vista::celdas(cells, mesa, l.pad, false, p),
+        _ => row_view(name, id, r, p, l, &widths, Ready::Yes),
+    });
     let raya = container(bar(Fill, 1.0, fade(look::linea_suave(), p.alpha))).padding(Padding {
         left: l.pad,
         right: l.pad,
@@ -807,33 +842,56 @@ pub(crate) fn plate<'a>(
     let at = p.at;
     let fill = fade(look::capa(), p.alpha);
     let edge = fade(look::linea_fuerte(), p.alpha);
-    let inner = container(content).padding(1).width(Fill).height(Fill);
     let top_only = p.top_only;
-    let sheet = container(inner)
-        .width(at.w)
-        .height(at.h)
-        .style(move |_| container::Style {
-            background: Some(fill.into()),
-            border: Border {
-                color: edge,
-                width: if top_only { 0.0 } else { 1.0 },
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        });
+    let borde = move |fondo: Option<Background>| container::Style {
+        background: fondo,
+        border: Border {
+            color: edge,
+            width: if top_only { 0.0 } else { 1.0 },
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    };
+    let sheet: Element<'a, Message> = match p.visto {
+        // Va hacia `at.h`: lo de adentro ya mide eso, la hoja se ve de `h` y su borde va encima de lo recortado.
+        Some(h) => {
+            let inner = container(content).padding(1).width(Fill).height(at.h);
+            iced::widget::stack![
+                container(inner)
+                    .width(at.w)
+                    .height(h)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        background: Some(fill.into()),
+                        ..container::Style::default()
+                    }),
+                container(space())
+                    .width(at.w)
+                    .height(h)
+                    .style(move |_| borde(None)),
+            ]
+            .into()
+        }
+        None => container(container(content).padding(1).width(Fill).height(Fill))
+            .width(at.w)
+            .height(at.h)
+            .style(move |_| borde(Some(fill.into())))
+            .into(),
+    };
+    let alto = p.visto.unwrap_or(at.h);
     let sheet: Element<'a, Message> = if p.top_only {
         iced::widget::stack![sheet, bar(Fill, 1.0, edge)].into()
     } else {
-        sheet.into()
+        sheet
     };
     let rise = if p.rise.is_finite() {
-        p.rise.clamp(0.0, at.h)
+        p.rise.clamp(0.0, alto)
     } else {
         0.0
     };
     let moved = container(column![space().height(rise), sheet])
         .width(at.w)
-        .height(at.h)
+        .height(alto)
         .clip(true);
     let moved: Element<'a, Message> = if p.open { opaque(moved) } else { moved.into() };
     pin(moved).position(Point::new(at.x, at.y)).into()
@@ -1411,6 +1469,7 @@ pub(crate) fn section_row<'a>(
         stick: false,
         open: false,
         top_only: false,
+        visto: None,
         momento: None,
     };
     let l = Lista {
@@ -1530,6 +1589,17 @@ impl App {
         if s.split.is_some() {
             return Some((n, i, anchor, s, self.partida_rect()));
         }
+        let meta = self.sheet_meta(anchor, s);
+        // Con registro, va hacia su lugar cuando cambia lo que lleva (`registro_vista::Asiento::marco_en`).
+        let at = match self.registros.get(&(n.clone(), i.clone())) {
+            Some(a) => a.marco_en(meta, self.now),
+            None => meta,
+        };
+        Some((n, i, anchor, s, at))
+    }
+
+    /// Dónde va la hoja `s` con su ancla, sin lo que se mueve (`sheet_rect`).
+    pub(crate) fn sheet_meta(&self, anchor: &Anchor, s: &Sheet) -> Rect {
         let pane = match anchor {
             Anchor::Pane(pane) => self.pane_of(pane).and_then(|pid| {
                 self.visible()
@@ -1539,15 +1609,26 @@ impl App {
             }),
             _ => None,
         };
-        let at = sheet_rect(
+        sheet_rect(
             anchor,
             s,
             self.body(),
             self.chrome.footer,
             pane,
             self.ui_advance,
-        );
-        Some((n, i, anchor, s, at))
+        )
+    }
+
+    /// Dónde se acomoda lo de adentro de la hoja `s` que se ve en `at`, y con qué alto se ve (`Placed::visto`): con
+    /// registro, en el alto adonde va la hoja, para que lo de arriba no se recorte mientras crece; sin él, en `at`.
+    pub(crate) fn sheet_lugar(&self, anchor: &Anchor, s: &Sheet, at: Rect) -> (Rect, Option<f32>) {
+        match registro_vista::registro_de(s) {
+            Some(_) => {
+                let meta = self.sheet_meta(anchor, s);
+                (Rect { h: meta.h, ..at }, Some(at.h))
+            }
+            None => (at, None),
+        }
     }
 
     /// Dónde está la capa `id` del plugin `name`, en px lógicos de la ventana: un clic fuera la cierra.
@@ -1570,6 +1651,7 @@ impl App {
             return self.partida_view(name, id, split, at);
         }
         let layer = Layer::Plugin(name.to_owned(), id.to_owned());
+        let (at, visto) = self.sheet_lugar(anchor, s, at);
         let offset = self
             .sheet_scroll
             .get(&(name.to_owned(), id.to_owned()))
@@ -1593,6 +1675,7 @@ impl App {
                 momento: registro_vista::registro_de(s)
                     .is_some()
                     .then(|| self.registro_momento(&(name.to_owned(), id.to_owned()))),
+                visto,
             },
         )
     }
@@ -1756,6 +1839,7 @@ pub(crate) mod tests {
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Key, Modifiers};
     use iced::{Point, Rectangle, Size, event, mouse};
+    use std::time::Duration;
     use tsuba_plugin::{Chip, FromPlugin, Ledger, Rest, Share, Tick, ToPlugin, Tone};
     use tsuba_term::{Mods, MouseAction, MouseButton, MouseInput};
 
@@ -1765,7 +1849,7 @@ pub(crate) mod tests {
     use crate::font::ui_advance;
     use crate::header::tests::{headless, render};
     use crate::header::{Growth, PILL_H, PILL_Y};
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::palette::{PALETTE_W, palette_rect};
     use crate::tab_life::tests::with_tabs;
 
@@ -1893,7 +1977,7 @@ pub(crate) mod tests {
                 sheet: s,
             },
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         app
     }
 
@@ -2117,28 +2201,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_ledger_sheet_takes_the_height_of_the_body() {
+    fn a_ledger_sheet_is_as_tall_as_what_it_holds_up_to_the_body() {
         let chrome = Chrome::new(WINDOW, Os::Mac);
         let a = ui_advance();
         let body = Rect {
             w: 1400.0,
+            h: 2_000.0,
             ..chrome.body
         };
         let place =
             |s: &Sheet, body: Rect| sheet_rect(&Anchor::Center, s, body, chrome.footer, None, a);
-        // Con tres sesiones: casi todo el alto del cuerpo, con 24 arriba y abajo, de 820 y centrada.
+        // Con tres sesiones: 24 bajo el borde de arriba del cuerpo, tan alta como lo que lleva, de 820 y centrada.
         let s = ledger_sheet(3);
         let at = place(&s, body);
+        let ledger = s.ledger.as_deref().expect("con registro");
+        let lleva = 2.0
+            + registro_vista::arriba(ledger)
+            + (registro_vista::FILA_H + 1.0)
+            + 3.0 * registro_vista::FILA_H
+            + row_h(&note("3 sesiones"))
+            + LIST_BOTTOM;
         assert_eq!(at.y, body.y + 24.0, "{at:?}");
-        assert_eq!(at.y + at.h, body.y + body.h - 24.0, "{at:?}");
+        assert_eq!(at.h, lleva, "{at:?}");
         assert_eq!(at.w, registro_vista::ANCHO);
         assert_eq!(at.x, (body.x + (body.w - at.w) / 2.0).round());
-        // Ni su `max_h` ni lo largo de la tabla la cambian.
+        // Su `max_h` no la cambia; con muchas sesiones, hasta el cuerpo menos 24 abajo.
+        let corta = Sheet {
+            max_h: 120.0,
+            ..s.clone()
+        };
+        assert_eq!(place(&corta, body), at);
         let long = Sheet {
             max_h: 120.0,
             ..ledger_sheet(200)
         };
-        assert_eq!(place(&long, body), at);
+        let at = place(&long, body);
+        assert_eq!(at.y + at.h, body.y + body.h - 24.0, "{at:?}");
         // Una tabla más ancha que la hoja la ensancha, acotada como siempre.
         let wide = Sheet {
             rows: vec![Row::Cells {
@@ -2157,18 +2255,20 @@ pub(crate) mod tests {
         crate::palette::tests::space_mono();
         let s = ledger_sheet(200);
         let mut app = opened(s.clone(), Anchor::Center);
+        // Las filas entran al abrir: ya asentadas, se dibujan las mismas cada vez.
+        let _ = app.update(Message::Frame(app.now + Duration::from_secs(2)));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let l = lista(&s, at);
         assert_eq!(l.cabeza, 1);
         // El encabezado, justo arriba de su raya y de la vista del `scrollable`; y el primer renglón que se ve.
-        let head_h = row_h(&s.rows[0]);
+        let head_h = registro_vista::FILA_H;
         let head = (
             at.x + 1.0,
             at.y + 1.0 + l.arriba - 1.0 - head_h,
             at.w - 2.0,
             head_h,
         );
-        let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, ROW_H);
+        let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, head_h);
         let before = render_scrolled(&app);
         assert!(any(&before, head, inked), "sin encabezado");
         let _ = app.update(Message::SheetScrolled(
@@ -2176,7 +2276,7 @@ pub(crate) mod tests {
             "agente".into(),
             2_000.0,
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + Duration::from_secs(2)));
         let after = render_scrolled(&app);
         assert_ne!(
             franja(&before, WINDOW.width, first),
@@ -2195,7 +2295,7 @@ pub(crate) mod tests {
             "agente".into(),
             2_000.0,
         ));
-        let _ = more.update(Message::Frame(more.now + SWAP));
+        let _ = more.update(Message::Frame(more.now + Duration::from_secs(2)));
         assert_eq!(nodes(&more.layer_view(&agent())), n);
     }
 
@@ -2209,19 +2309,22 @@ pub(crate) mod tests {
             400.0 + crate::chrome::BAR + crate::chrome::FOOT + crate::chrome::INSET,
         );
         let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.chrome.body.h, 400.0);
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let l = lista(&s, at);
         let ledger = s.ledger.as_deref().expect("con registro");
         // Lo de arriba no cabe: se recorta, y a la tabla le quedan su encabezado y un renglón entero.
-        let head_h = row_h(&s.rows[0]);
+        let head_h = registro_vista::FILA_H;
         assert_eq!(l.cabeza, 1);
         assert!(
             l.arriba - 1.0 - head_h < registro_vista::arriba(ledger),
             "{l:?}"
         );
-        assert!(l.arriba + ROW_H <= at.h - 2.0, "{l:?} {at:?}");
+        assert!(
+            l.arriba + registro_vista::FILA_H <= at.h - 2.0,
+            "{l:?} {at:?}"
+        );
         let pixels = render_scrolled_in(&app, size);
         let head = (
             at.x + 1.0,
@@ -2229,7 +2332,12 @@ pub(crate) mod tests {
             at.w - 2.0,
             head_h,
         );
-        let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, ROW_H);
+        let first = (
+            at.x + 1.0,
+            at.y + 1.0 + l.arriba,
+            at.w - 2.0,
+            registro_vista::FILA_H,
+        );
         assert!(any_in(&pixels, size.width, head, inked), "sin encabezado");
         assert!(any_in(&pixels, size.width, first, inked), "sin renglón");
     }
@@ -2327,7 +2435,7 @@ pub(crate) mod tests {
             "agente".into(),
             2_000.0,
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let after = render_scrolled(&app);
         assert_ne!(
             franja(&before, WINDOW.width, head),
@@ -2621,7 +2729,7 @@ pub(crate) mod tests {
         let mut app = opened(s.clone(), Anchor::Footer);
         let narrow = Size::new(640.0, 600.0);
         let _ = app.update(Message::Window(iced::window::Event::Resized(narrow)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert!(at.w < 700.0, "{at:?}");
         let pixels = render(app.view(), narrow);
@@ -2684,7 +2792,7 @@ pub(crate) mod tests {
         let exact = crate::font::advance(&app.family, TEXT);
         let rounded = app.metrics.cell_w as f32 * TEXT / app.metrics.font_px;
         assert!(rounded < exact - 0.25, "{rounded} {exact}");
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let pixels = render(app.view(), WINDOW);
         let y = at.y + 1.0 + HEAD_H + LIST_TOP + DIFF_PAD_Y;
@@ -2720,7 +2828,7 @@ pub(crate) mod tests {
         for y in [2_500.0 * row_h(&step(0)) + 7.0, 4_990.0 * row_h(&step(0))] {
             let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), y));
             // Un mensaje que no es un cuadro vuelve al reloj de verdad: la capa, ya entrada.
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             let pixels = render_scrolled(&app);
             assert!(
                 any(&pixels, view, |p| p.iter().any(|&c| c > 140)),
@@ -2770,7 +2878,7 @@ pub(crate) mod tests {
         p: Point,
         size: Size,
     ) -> (Vec<Message>, event::Status) {
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let mut messages = Vec::new();
         let status = {
             let renderer = headless();
@@ -2953,7 +3061,7 @@ pub(crate) mod tests {
                     sheet: every_kind(),
                 },
             ));
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             assert_eq!(app.layers.top(), Some(&agent()));
         };
         reopen(&mut app);
@@ -3096,7 +3204,7 @@ pub(crate) mod tests {
         ));
         assert!(task.units() > 0, "no se lleva al fondo");
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert_eq!(at.h, FOOTER_MAX_H);
         let pixels = render_scrolled(&app);
@@ -3172,7 +3280,7 @@ pub(crate) mod tests {
         let mut app = opened(sheet(vec![card(&[&long])]), Anchor::Footer);
         let narrow = Size::new(640.0, 600.0);
         let _ = app.update(Message::Window(iced::window::Event::Resized(narrow)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let grid = crate::font::advance(&app.family, TEXT);
         assert!(
@@ -3190,7 +3298,7 @@ pub(crate) mod tests {
         assert_eq!(to_uno(&app), []);
 
         let _ = app.update(Message::Window(iced::window::Event::Resized(WINDOW)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert!(
             detail_fit(&lista(&Sheet::default(), at), grid) >= 100,
@@ -3299,7 +3407,7 @@ pub(crate) mod tests {
         };
         let mut app = with_tabs(&["uno"], 0);
         assert!(app.update(layer(100, Anchor::Footer)).units() > 0);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         // Llegan renglones: sigue al fondo.
         assert!(app.update(layer(120, Anchor::Footer)).units() > 0);
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
@@ -3334,14 +3442,14 @@ pub(crate) mod tests {
         // Cerrada y abierta otra vez, se abre al fondo aunque la persona la haya dejado arriba.
         let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), 0.0));
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.update(layer(160, Anchor::Footer)).units() > 0);
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
         // Una al centro no: se abre arriba, y al fondo no se queda pegada.
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.update(layer(160, Anchor::Center)).units(), 0);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.sheet_scroll.get(&key()), None);
         let down = wheel(&app, -1e6);
         assert!(scrolled_to(&down).is_finite());
@@ -3363,7 +3471,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), 400.0));
         // La paleta termina de irse: la capa baja un lugar en la pila y toma el estado de los widgets de la paleta.
         // Se le devuelve su desplazamiento.
-        let task = app.update(Message::Frame(app.now + SWAP));
+        let task = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.layers.visible(app.now), [agent()]);
         assert!(task.units() > 0, "no se vuelve a desplazar");
         assert_eq!(
@@ -3372,7 +3480,7 @@ pub(crate) mod tests {
         );
         // Cuando termina de irse, se olvida.
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.sheet_scroll.is_empty());
     }
 

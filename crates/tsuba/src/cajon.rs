@@ -1542,7 +1542,7 @@ mod tests {
     use crate::header::{cells, text_width};
     use crate::layers::Layer;
     use crate::look::{
-        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, MARCA_EN_PASTILLA, NEGRO, SWAP,
+        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, LENTO, MARCA_EN_PASTILLA, NEGRO,
         VALOR_EN_PASTILLA,
     };
     use crate::proyecto::carpeta_nueva;
@@ -1794,7 +1794,7 @@ mod tests {
         app.proyectos.tocar(&b, None, ahora());
         let _ = app.action(Action::Cajon);
         listos(&mut app, Leidos::default());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let (_, at) = crate::panel_proyecto::tests::textos(&app)
             .into_iter()
             .find(|(t, _)| t == EQUIS)
@@ -2198,7 +2198,7 @@ mod tests {
             ]
         );
         // Se ve atenuado: menos tinta que el que sí está.
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), Size::new(app.window.width, app.window.height));
         let (r_vivo, r_borrado) = (
             renglon(&app, |f, _| *f == todo(&vivo, "hace 1 min", true)),
@@ -2420,7 +2420,7 @@ mod tests {
         ]);
         l.cambios.insert(PathBuf::from("/x/tsuba-feat-x"), 3);
         listos(&mut app, l);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         app
     }
 
@@ -2663,7 +2663,7 @@ mod tests {
             "{rama_w}"
         );
         // Dibujado: el valor se ve junto al borde y nada pasa de él.
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), Size::new(app.window.width, app.window.height));
         let w = app.window.width;
         let at = app.cajon_rect();

@@ -1505,7 +1505,7 @@ mod tests {
     use crate::grid::PaneId;
     use crate::header::tests::{headless, is, px, render};
     use crate::look::tests::poner;
-    use crate::look::{ALZADO, AMBER, FILO, INK, MUTED, SWAP, sobre};
+    use crate::look::{ALZADO, AMBER, FILO, INK, LENTO, MUTED, sobre};
     use crate::mesa::{Mesa, PanelMesa, TabMesa};
     use crate::palette::tests::Ui;
     use crate::panel_proyecto::Leido;
@@ -2070,7 +2070,7 @@ mod tests {
         let _ = app.update(Message::Window(iced::window::Event::Resized(Size::new(
             w, h,
         ))));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
     }
 
     fn medio(r: Rectangle) -> f32 {
@@ -2142,7 +2142,7 @@ mod tests {
     fn typing_a_branch_survives_the_reading() {
         let (mut app, id) = proyecto("tsuba", &["t1"], Grabado::Oni);
         let _ = app.update(Message::FijarProyecto(id.clone()));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let mut ui = Ui::new(&app);
         abre_rama(&mut ui, &mut app, &id);
         teclea(&mut ui, &mut app, "ab");
@@ -2175,7 +2175,7 @@ mod tests {
         abre_rama(&mut ui, &mut app, &id);
         teclea(&mut ui, &mut app, "ab");
         app.aviso_vence(app.now + crate::salir::AVISO_FOR);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.aviso.is_none());
         teclea(&mut ui, &mut app, "cd");
         assert_eq!(escrito(&app), ("abcd", 0));
@@ -2189,11 +2189,11 @@ mod tests {
         // Empieza a irse dentro de una hora: lo que tarde la máquina en armar la ventana no la alcanza.
         let luego = app.now + Duration::from_secs(3600);
         app.layers.open(Layer::Palette, luego);
-        app.layers.open(Layer::Proyecto(id.clone()), luego + SWAP);
+        app.layers.open(Layer::Proyecto(id.clone()), luego + LENTO);
         let mut ui = Ui::new(&app);
         abre_rama(&mut ui, &mut app, &id);
         assert_eq!(app.layers.visible(app.now).len(), 2);
-        let task = app.update(Message::Frame(luego + 2 * SWAP));
+        let task = app.update(Message::Frame(luego + 2 * LENTO));
         assert_eq!(app.layers.visible(app.now).len(), 1);
         ui.hace(&app, task);
         teclea(&mut ui, &mut app, "ab");
@@ -2255,7 +2255,7 @@ mod tests {
         let task = app.update(Message::ElegirProyecto(b.clone()));
         ui.hace(&app, task);
         assert_eq!(corridos(&mut ui, &app).last(), Some(&0.0));
-        let task = app.update(Message::Frame(app.now + SWAP));
+        let task = app.update(Message::Frame(app.now + LENTO));
         ui.hace(&app, task);
         assert_eq!(corridos(&mut ui, &app), [0.0]);
         // El mismo no se mueve: ni con otra lectura ni si se vuelve a fijar.
@@ -2356,12 +2356,12 @@ mod tests {
         // El campo «Rama», y mientras se lee.
         let (mut app, id, leido) = kandy_del_boceto();
         let _ = app.update(Message::FijarProyecto(id.clone()));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         cuadra(&app, &id, "leyendo");
         llega(&mut app, &id, leido);
         let sin = app.panel_rect(&id).h;
         let _ = app.update(Message::PanelNuevo(id.clone()));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         cuadra(&app, &id, "el campo Rama");
         assert_eq!(app.panel_rect(&id).h, sin + 30.0);
         for (que, (mut app, id, leido)) in [
@@ -2994,7 +2994,7 @@ mod tests {
         assert!(apagado(tuyo), "{tuyo:#x}");
         // En el resumen, lo mismo: «2 PR esperan» en tinta y «CI falla en 1» en óxido.
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let _ = app.update(Message::AsomarProyecto(id));
         let pixels = render(app.view(), size(&app));
         let ts = textos(&app);
@@ -3032,14 +3032,14 @@ mod tests {
             let (mut app, id, leido) = kandy_del_boceto();
             app.branch = crate::git::Branch::default();
             let _ = app.update(Message::FijarProyecto(id.clone()));
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             app.lang = lang;
             // Mientras se lee, lo dicen los worktrees y los comandos; lo de los plugins ya está.
             let ts = textos(&app);
             assert!(hay(&ts, leyendo) && hay(&ts, leyendo_comandos), "{lang}");
             assert!(!hay(&ts, comandos) && !hay(&ts, limpio));
             llega(&mut app, &id, leido);
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             let ts = textos(&app);
             let pixels = render(app.view(), size(&app));
             assert!(!hay(&ts, leyendo), "{lang}");

@@ -26,7 +26,7 @@ use crate::idioma::t;
 use crate::layers;
 use crate::layout::Rect;
 use crate::look::{
-    self, DISPLAY_FONT, GHOST_FONT, SWAP, UI_FONT, UI_SIZE, cubic_bezier, ease_out, fade,
+    self, DISPLAY_FONT, GHOST_FONT, LENTO, UI_FONT, UI_SIZE, cubic_bezier, ease, fade,
 };
 use crate::md;
 use crate::sheet_spec::{cut, tone};
@@ -290,9 +290,9 @@ pub fn vista<'a>(
     let latido = |desde, ahora| if c.reducir { 1.0 } else { latido(desde, ahora) };
     let late = latido(p.latido, ahora);
     let cruce = |i: usize| {
-        let (t, antes) = p.cruce[i].as_ref().filter(|(t, _)| ahora < *t + SWAP)?;
+        let (t, antes) = p.cruce[i].as_ref().filter(|(t, _)| ahora < *t + LENTO)?;
         Some(Cruce {
-            e: ease_out(ahora.saturating_duration_since(*t).as_secs_f32() / SWAP.as_secs_f32()),
+            e: ease(ahora.saturating_duration_since(*t).as_secs_f32() / LENTO.as_secs_f32()),
             antes,
             latido: latido(p.latido, *t),
         })

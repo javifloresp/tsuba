@@ -1,5 +1,5 @@
 //! La pila de capas: qué capa está abierta, cuál se va, cuánto se ve cada una, y el teclado y los clics mientras hay
-//! capa. Una capa entra fundiéndose en `SWAP` con `ease_out` y sube `LAYER_RISE` px a su lugar, como `.agent` del
+//! capa. Una capa entra fundiéndose en `LENTO` con `ease` y sube `LAYER_RISE` px a su lugar con `sale`, como `.agent` del
 //! boceto; sale igual, al revés. Con «reducir movimiento» solo se funde. Lo que dibuja cada capa es de su módulo; aquí solo la hoja donde va (`sheet`).
 
 use std::time::Instant;
@@ -15,7 +15,7 @@ use crate::app::{App, Message};
 use crate::frame::contains;
 use crate::grid::PaneId;
 use crate::layout::Rect;
-use crate::look::{self, LAYER_RISE, SWAP, ease_out, fade};
+use crate::look::{self, LAYER_RISE, LENTO, ease, fade, sale};
 use crate::nombre_y_cara::hoja;
 use crate::panel_proyecto::panel;
 use crate::proyecto::ProyectoId;
@@ -61,8 +61,8 @@ impl Layer {
 /// La capa de arriba, la que recibe teclas, y las que se van mientras se funden.
 #[derive(Default)]
 pub struct Layers {
-    top: Option<(Layer, Animation<f32>)>,
-    leaving: Vec<(Layer, Animation<f32>)>,
+    top: Option<(Layer, Entrada)>,
+    leaving: Vec<(Layer, Entrada)>,
 }
 
 impl Layers {
@@ -98,7 +98,7 @@ impl Layers {
             .iter()
             .chain(&self.leaving)
             .find(|(l, _)| l == layer)
-            .map_or(0.0, |(_, fade)| fade.interpolate_with(|v| v, now))
+            .map_or(0.0, |(_, e)| e.alfa(now))
     }
 
     /// Cuánto le falta subir a `layer` en `now`: `LAYER_RISE` sin verse, cero ya abierta. Con `reducir` («reducir
@@ -107,7 +107,13 @@ impl Layers {
         if reducir {
             return 0.0;
         }
-        LAYER_RISE * (1.0 - self.alpha(layer, now))
+        let arriba = self
+            .top
+            .iter()
+            .chain(&self.leaving)
+            .find(|(l, _)| l == layer)
+            .map_or(0.0, |(_, e)| e.arriba(now));
+        LAYER_RISE * (1.0 - arriba)
     }
 
     /// Las capas que se ven en `now`, de abajo arriba: las que se van y, encima, la abierta.
@@ -134,12 +140,47 @@ impl Layers {
     }
 }
 
-/// Un fundido que entra: de 0 a 1 en `SWAP` con `ease_out`, como `.agent` del boceto.
-fn fade_in(now: Instant) -> Animation<f32> {
-    Animation::new(0.0)
-        .duration(SWAP)
-        .easing(Easing::Custom(ease_out))
-        .go(1.0, now)
+/// Cómo entra o se va una capa, como `.agent` del boceto: cuánto se ve (de 0 a 1 en `LENTO` con `ease`, la curva de
+/// los fundidos) y cuánto subió (de 0 a 1 en `LENTO` con `sale`, la de lo que se mueve). Las dos van y vuelven juntas;
+/// a medio camino, cada una sigue desde donde iba.
+struct Entrada {
+    alfa: Animation<f32>,
+    sube: Animation<f32>,
+}
+
+impl Entrada {
+    fn go(self, v: f32, now: Instant) -> Entrada {
+        Entrada {
+            alfa: self.alfa.go(v, now),
+            sube: self.sube.go(v, now),
+        }
+    }
+
+    fn alfa(&self, now: Instant) -> f32 {
+        self.alfa.interpolate_with(|v| v, now)
+    }
+
+    fn arriba(&self, now: Instant) -> f32 {
+        self.sube.interpolate_with(|v| v, now)
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        self.alfa.is_animating(now) || self.sube.is_animating(now)
+    }
+}
+
+/// Una capa que entra: sin verse y abajo, hacia entera y en su lugar.
+fn fade_in(now: Instant) -> Entrada {
+    let desde_cero = |curva: fn(f32) -> f32| {
+        Animation::new(0.0)
+            .duration(LENTO)
+            .easing(Easing::Custom(curva))
+    };
+    Entrada {
+        alfa: desde_cero(ease),
+        sube: desde_cero(sale),
+    }
+    .go(1.0, now)
 }
 
 impl App {
@@ -394,17 +435,20 @@ mod tests {
         assert_eq!(layers.alpha(&Layer::Palette, t0), 0.0);
         assert_eq!(layers.rise(&Layer::Palette, t0, false), LAYER_RISE);
         assert!(layers.moving(t0));
-        // A la mitad del tiempo, lo que diga la curva: ya más de la mitad.
-        let half = layers.alpha(&Layer::Palette, t0 + SWAP / 2);
-        assert!((half - ease_out(0.5)).abs() < 0.01, "{half}");
-        let rise = layers.rise(&Layer::Palette, t0 + SWAP / 2, false);
-        assert!((rise - LAYER_RISE * (1.0 - half)).abs() < 1e-4, "{rise}");
-        assert_eq!(layers.alpha(&Layer::Palette, t0 + SWAP), 1.0);
-        assert_eq!(layers.rise(&Layer::Palette, t0 + SWAP, false), 0.0);
-        assert!(!layers.moving(t0 + SWAP));
-        assert_eq!(layers.visible(t0 + SWAP), [Layer::Palette]);
+        // A la mitad del tiempo, lo que diga cada curva: el fundido con `ease` (≈ 0.802) y la subida con `sale`.
+        let half = layers.alpha(&Layer::Palette, t0 + LENTO / 2);
+        assert!((half - ease(0.5)).abs() < 0.01, "{half}");
+        let rise = layers.rise(&Layer::Palette, t0 + LENTO / 2, false);
+        assert!(
+            (rise - LAYER_RISE * (1.0 - sale(0.5))).abs() < 0.05,
+            "{rise}"
+        );
+        assert_eq!(layers.alpha(&Layer::Palette, t0 + LENTO), 1.0);
+        assert_eq!(layers.rise(&Layer::Palette, t0 + LENTO, false), 0.0);
+        assert!(!layers.moving(t0 + LENTO));
+        assert_eq!(layers.visible(t0 + LENTO), [Layer::Palette]);
         // Una capa que no está no se ve.
-        assert_eq!(layers.alpha(&Layer::Preview(1), t0 + SWAP), 0.0);
+        assert_eq!(layers.alpha(&Layer::Preview(1), t0 + LENTO), 0.0);
     }
 
     #[test]
@@ -413,14 +457,15 @@ mod tests {
         let mut layers = Layers::default();
         layers.open(Layer::Palette, t0);
         // Se funde igual, pero no sube: ni al entrar ni al irse.
-        for t in [t0, t0 + SWAP / 2] {
+        for t in [t0, t0 + LENTO / 2] {
             assert_eq!(layers.rise(&Layer::Palette, t, true), 0.0);
         }
-        assert!(layers.alpha(&Layer::Palette, t0 + SWAP / 2) < 1.0);
-        let t1 = t0 + SWAP;
+        let half = layers.alpha(&Layer::Palette, t0 + LENTO / 2);
+        assert!((half - ease(0.5)).abs() < 0.01, "{half}");
+        let t1 = t0 + LENTO;
         layers.close(t1);
-        assert_eq!(layers.rise(&Layer::Palette, t1 + SWAP / 2, true), 0.0);
-        assert!(layers.alpha(&Layer::Palette, t1 + SWAP / 2) > 0.0);
+        assert_eq!(layers.rise(&Layer::Palette, t1 + LENTO / 2, true), 0.0);
+        assert!(layers.alpha(&Layer::Palette, t1 + LENTO / 2) > 0.0);
     }
 
     #[test]
@@ -436,15 +481,17 @@ mod tests {
         assert_eq!(layers.alpha(&Layer::Palette, t1), 1.0);
         assert_eq!(layers.visible(t1), [Layer::Palette]);
         assert!(layers.moving(t1));
-        let half = layers.alpha(&Layer::Palette, t1 + SWAP / 2);
-        assert!((half - (1.0 - ease_out(0.5))).abs() < 0.01, "{half}");
-        assert_eq!(layers.alpha(&Layer::Palette, t1 + SWAP), 0.0);
-        assert_eq!(layers.rise(&Layer::Palette, t1 + SWAP, false), LAYER_RISE);
-        assert!(!layers.moving(t1 + SWAP));
-        layers.tick(t1 + SWAP);
-        assert!(layers.visible(t1 + SWAP).is_empty());
+        let half = layers.alpha(&Layer::Palette, t1 + LENTO / 2);
+        assert!((half - (1.0 - ease(0.5))).abs() < 0.01, "{half}");
+        let rise = layers.rise(&Layer::Palette, t1 + LENTO / 2, false);
+        assert!((rise - LAYER_RISE * sale(0.5)).abs() < 0.05, "{rise}");
+        assert_eq!(layers.alpha(&Layer::Palette, t1 + LENTO), 0.0);
+        assert_eq!(layers.rise(&Layer::Palette, t1 + LENTO, false), LAYER_RISE);
+        assert!(!layers.moving(t1 + LENTO));
+        layers.tick(t1 + LENTO);
+        assert!(layers.visible(t1 + LENTO).is_empty());
         // Cerrar sin capa no hace nada.
-        layers.close(t1 + SWAP);
+        layers.close(t1 + LENTO);
         assert_eq!(layers.top(), None);
     }
 
@@ -453,7 +500,7 @@ mod tests {
         let t0 = Instant::now();
         let mut layers = Layers::default();
         layers.open(Layer::Palette, t0);
-        let t1 = t0 + SWAP;
+        let t1 = t0 + LENTO;
         layers.open(Layer::Preview(1), t1);
         assert_eq!(layers.top(), Some(&Layer::Preview(1)));
         // La paleta se va debajo de la nueva, desde donde estaba.
@@ -465,9 +512,9 @@ mod tests {
             layers.visible(t1 + ms(100)),
             [Layer::Palette, Layer::Preview(1)]
         );
-        layers.tick(t1 + SWAP);
-        assert_eq!(layers.visible(t1 + SWAP), [Layer::Preview(1)]);
-        assert_eq!(layers.alpha(&Layer::Preview(1), t1 + SWAP), 1.0);
+        layers.tick(t1 + LENTO);
+        assert_eq!(layers.visible(t1 + LENTO), [Layer::Preview(1)]);
+        assert_eq!(layers.alpha(&Layer::Preview(1), t1 + LENTO), 1.0);
     }
 
     /// Una tecla pulsada, sin modificadores.
@@ -905,7 +952,7 @@ mod tests {
         }
 
         // Ya entró: el borde en su lugar, los cuatro lados, y nada afuera.
-        let _ = app.update(Message::Frame(t0 + SWAP));
+        let _ = app.update(Message::Frame(t0 + LENTO));
         let pixels = render(app.view(), size);
         for edge in edges(0.0) {
             assert!(bright(&pixels, w, edge), "sin borde en {edge:?}");
@@ -1016,7 +1063,7 @@ mod tests {
         let t0 = Instant::now();
         let mut layers = Layers::default();
         layers.open(Layer::Palette, t0);
-        let t1 = t0 + SWAP;
+        let t1 = t0 + LENTO;
         layers.close(t1);
         let t2 = t1 + ms(60);
         let was = layers.alpha(&Layer::Palette, t2);
@@ -1027,9 +1074,9 @@ mod tests {
         assert_eq!(layers.visible(t2), [Layer::Palette]);
         assert!((layers.alpha(&Layer::Palette, t2) - was).abs() < 1e-3);
         assert!(layers.alpha(&Layer::Palette, t2 + ms(10)) > was);
-        assert_eq!(layers.alpha(&Layer::Palette, t2 + SWAP), 1.0);
+        assert_eq!(layers.alpha(&Layer::Palette, t2 + LENTO), 1.0);
         // Abrir la que ya está arriba no la reinicia.
-        layers.open(Layer::Palette, t2 + SWAP);
-        assert!(!layers.moving(t2 + SWAP));
+        layers.open(Layer::Palette, t2 + LENTO);
+        assert!(!layers.moving(t2 + LENTO));
     }
 }

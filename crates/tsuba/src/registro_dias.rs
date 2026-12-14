@@ -3,7 +3,8 @@
 //! proyecto, el rótulo bajo la base, la marca del pico y, al pasar el puntero, lo que dice la columna.
 //!
 //! Al abrir la hoja o cambiar de rango, las columnas suben desde la base, una tras otra (`asienta`); al pasar el
-//! puntero, el valor del día sale en 160 ms. Con «reducir movimiento», todo de golpe.
+//! puntero, el valor del día sale en `RAPIDO`. Lo que se mueve va con `look::sale` y la tinta con `look::ease`. Con
+//! «reducir movimiento», todo de golpe.
 
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,8 @@ use tsuba_plugin::Column;
 
 use crate::app::Message;
 use crate::header::{cells, cortar, text_width};
-use crate::look::{self, UI_FONT, UI_SIZE, fade};
-use crate::motion::paso;
+use crate::look::{self, LENTO, MEDIO, RAPIDO, UI_FONT, UI_SIZE, ease, fade, sale};
+use crate::motion::paso_con;
 use crate::registro_vista::PAD_X;
 use crate::sheet_spec::{MAX_CHARS, cut};
 
@@ -42,13 +43,13 @@ const FUERA: f32 = 0.22;
 /// (`.col.ini`, `.col.fin` del boceto).
 const INI: f32 = 0.2;
 const FIN: f32 = 0.75;
-/// Lo que sube una columna o una marca (`@keyframes asienta`): de 0.86 de su alto y sin verse a entera, en 220 ms; cada
-/// columna 5 ms después de la anterior.
-const ASIENTA: Duration = Duration::from_millis(220);
+/// Lo que sube una columna o una marca (`@keyframes asienta`): de 0.86 de su alto a entera en `LENTO`, y de no verse a
+/// verse en `MEDIO`; cada columna 5 ms después de la anterior.
+const ASIENTA: Duration = LENTO;
 const DESDE: f32 = 0.86;
 const COL_PASO: Duration = Duration::from_millis(5);
-/// El valor de un día (`.col .val`): sale en 160 ms y baja 3 px a su lugar.
-const VALOR: Duration = Duration::from_millis(160);
+/// El valor de un día (`.col .val`): sale en `RAPIDO` y baja 3 px a su lugar.
+const VALOR: Duration = RAPIDO;
 const VALOR_BAJA: f32 = 3.0;
 
 /// El lienzo de las columnas: `columnas` con el proyecto `elegido` (su lugar en `Ledger.projects`) marcado.
@@ -75,8 +76,11 @@ pub(crate) fn asienta(retraso: Duration, pasado: Option<Duration>) -> (f32, f32)
     let Some(pasado) = pasado else {
         return (1.0, 1.0);
     };
-    let t = paso(pasado, retraso, ASIENTA);
-    (DESDE + (1.0 - DESDE) * t, t)
+    let sube = paso_con(pasado, retraso, ASIENTA, sale);
+    (
+        DESDE + (1.0 - DESDE) * sube,
+        paso_con(pasado, retraso, MEDIO, ease),
+    )
 }
 
 /// Cuándo termina de subir la última de `n` cosas que suben una cada `cada`.
@@ -96,9 +100,9 @@ pub(crate) struct Pase {
 }
 
 impl Pase {
-    /// Lo que lleva de salir el valor de la columna `encima`, de 0 a 1. Si no es la que recuerda (se dibuja sin haber
-    /// pasado por `update`), ya salió.
-    fn va(&self, encima: Option<usize>, reducir: bool) -> f32 {
+    /// Lo que lleva de salir el valor de la columna `encima`, de 0 a 1 con `curva`. Si no es la que recuerda (se dibuja
+    /// sin haber pasado por `update`), ya salió.
+    fn va(&self, encima: Option<usize>, reducir: bool, curva: fn(f32) -> f32) -> f32 {
         if reducir || self.col != encima {
             return 1.0;
         }
@@ -106,9 +110,12 @@ impl Pase {
             return 0.0;
         }
         match (self.desde, self.now) {
-            (Some(desde), Some(now)) => {
-                paso(now.saturating_duration_since(desde), Duration::ZERO, VALOR)
-            }
+            (Some(desde), Some(now)) => paso_con(
+                now.saturating_duration_since(desde),
+                Duration::ZERO,
+                VALOR,
+                curva,
+            ),
             _ => 1.0,
         }
     }
@@ -198,8 +205,8 @@ impl canvas::Program<Message> for Dias<'_> {
                     pase.pendiente = false;
                     pase.desde = Some(*at);
                 }
-                let sale = pase.col.is_some() && pase.va(pase.col, self.reducir) < 1.0;
-                sale.then(Action::request_redraw)
+                let sigue = pase.col.is_some() && pase.va(pase.col, self.reducir, ease) < 1.0;
+                sigue.then(Action::request_redraw)
             }
             Event::Mouse(_) => {
                 let ahora = cursor
@@ -314,8 +321,17 @@ impl canvas::Program<Message> for Dias<'_> {
             if !c.mark.is_empty() {
                 self.marca(&mut frame, i, n, w, tope, &c.mark, self.alpha * se_ve);
             } else if encima == Some(i) {
-                let va = pase.va(encima, self.reducir);
-                self.valor(&mut frame, i, n, w, tope + VALOR_BAJA * (1.0 - va), c, va);
+                let baja = pase.va(encima, self.reducir, sale);
+                let tinta = pase.va(encima, self.reducir, ease);
+                self.valor(
+                    &mut frame,
+                    i,
+                    n,
+                    w,
+                    tope + VALOR_BAJA * (1.0 - baja),
+                    c,
+                    tinta,
+                );
             }
         }
         vec![frame.into_geometry()]

@@ -634,6 +634,7 @@ mod tests {
             open: false,
             top_only: true,
             momento: None,
+            visto: None,
         }
     }
 

@@ -1,12 +1,12 @@
 //! Las hojas del spec principal 6.1 («Hojas», boceto `github-v2.html`): cuando una capa o una ventana cambia de
 //! sección, lo que no es de la sección (la placa, el grabado, la barra) se queda quieto, y la sección es una hoja que
-//! se desliza 40 px en `MOVE` y se funde en `SWAP`, con `ease_out`. La tipografía grande y las líneas de la hoja que
-//! sale se apagan en `SNAP`; las líneas de la que entra llegan `LINEAS_ESPERAN` después. Con «reducir movimiento» solo
+//! se desliza 40 px en `MEDIO` con `sale` y se funde en `LENTO` con `ease`. La tipografía grande y las líneas de la hoja que
+//! sale se apagan en `RAPIDO`; las líneas de la que entra llegan `LINEAS_ESPERAN` después. Con «reducir movimiento» solo
 //! se funde. Aquí solo el cálculo, sin dibujar: lo dibuja cada vista con su reloj (`App::now`).
 
 use std::time::{Duration, Instant};
 
-use crate::look::{MOVE, SNAP, SWAP, ease_out};
+use crate::look::{LENTO, MEDIO, RAPIDO, ease, sale};
 
 /// Lo que se desliza una hoja, en px (`translateX(40px)` del boceto).
 const PASO: f32 = 40.0;
@@ -48,9 +48,9 @@ pub fn direccion(antes: usize, despues: usize, lado_a_lado: bool) -> (f32, f32) 
 /// La hoja vieja y la nueva de `c` en `ahora`. Con `reducir` no se mueven: solo se funden.
 pub fn en(c: &Cambio, ahora: Instant, reducir: bool) -> (Pose, Pose) {
     let t = ahora.saturating_duration_since(c.empezo);
-    let parte = |d: Duration| ease_out(t.as_secs_f32() / d.as_secs_f32());
-    let (mueve, funde, apaga) = (parte(MOVE), parte(SWAP), parte(SNAP));
-    let lineas = ease_out(t.saturating_sub(LINEAS_ESPERAN).as_secs_f32() / LINEAS.as_secs_f32());
+    let parte = |d: Duration, curva: fn(f32) -> f32| curva(t.as_secs_f32() / d.as_secs_f32());
+    let (mueve, funde, apaga) = (parte(MEDIO, sale), parte(LENTO, ease), parte(RAPIDO, ease));
+    let lineas = ease(t.saturating_sub(LINEAS_ESPERAN).as_secs_f32() / LINEAS.as_secs_f32());
     let corre = |x: f32| if reducir { 0.0 } else { x };
     let sale = 1.0 - funde;
     let vieja = Pose {
@@ -70,7 +70,7 @@ pub fn en(c: &Cambio, ahora: Instant, reducir: bool) -> (Pose, Pose) {
 
 /// Si el cambio todavía se mueve en `ahora`: mientras tanto se piden cuadros.
 pub fn moviendo(c: &Cambio, ahora: Instant) -> bool {
-    ahora < c.empezo + SWAP.max(LINEAS_ESPERAN + LINEAS)
+    ahora < c.empezo + LENTO.max(LINEAS_ESPERAN + LINEAS)
 }
 
 #[cfg(test)]
@@ -114,27 +114,27 @@ mod tests {
         assert_eq!((vieja.x, vieja.alpha), (0.0, 1.0));
         assert_eq!((nueva.x, nueva.alpha), (40.0, 0.0));
         // Al terminar el deslizamiento, cada una en su lugar; el fundido todavía va.
-        let (vieja, nueva) = en(&c, c.empezo + MOVE, false);
+        let (vieja, nueva) = en(&c, c.empezo + MEDIO, false);
         assert_eq!((vieja.x, nueva.x), (-40.0, 0.0));
         assert!(nueva.alpha > 0.9 && nueva.alpha < 1.0, "{}", nueva.alpha);
-        let (vieja, nueva) = en(&c, c.empezo + SWAP, false);
+        let (vieja, nueva) = en(&c, c.empezo + LENTO, false);
         assert_eq!((vieja.alpha, nueva.alpha), (0.0, 1.0));
         // A la mitad, lo que diga la curva.
-        let (_, nueva) = en(&c, c.empezo + SWAP / 2, false);
-        assert!((nueva.alpha - ease_out(0.5)).abs() < 1e-3);
-        assert!(moviendo(&c, c.empezo + SWAP));
+        let (_, nueva) = en(&c, c.empezo + LENTO / 2, false);
+        assert!((nueva.alpha - ease(0.5)).abs() < 1e-3);
+        assert!(moviendo(&c, c.empezo + LENTO));
         assert!(!moviendo(&c, c.empezo + ms(270)));
     }
 
     #[test]
-    fn big_type_of_the_old_sheet_is_gone_by_90_ms() {
+    fn big_type_of_the_old_sheet_is_gone_by_120_ms() {
         let c = cambio(40.0, -40.0);
-        let (vieja, _) = en(&c, c.empezo + ms(45), false);
+        let (vieja, _) = en(&c, c.empezo + ms(60), false);
         assert!(
             vieja.grande > 0.0 && vieja.grande < vieja.alpha,
             "{vieja:?}"
         );
-        let (vieja, _) = en(&c, c.empezo + ms(90), false);
+        let (vieja, _) = en(&c, c.empezo + RAPIDO, false);
         assert_eq!((vieja.grande, vieja.lineas), (0.0, 0.0));
         // La hoja misma todavía se ve.
         assert!(vieja.alpha > 0.0, "{vieja:?}");

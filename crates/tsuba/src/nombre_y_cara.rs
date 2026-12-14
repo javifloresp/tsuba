@@ -1307,7 +1307,7 @@ mod tests {
     use crate::header::tests::{px, render};
     use crate::lados::Lado;
     use crate::layers::Layer;
-    use crate::look::{ALZADO, SWAP};
+    use crate::look::{ALZADO, LENTO};
     use crate::proyecto::nombre_por_omision;
     use crate::proyecto::tests::TempDir;
     use crate::proyectos::Lema;
@@ -1397,7 +1397,7 @@ mod tests {
         let id = repo_id("tsuba");
         let mut app = abierta(&id);
         assert_eq!(edicion(&app).grabado, None, "sin elegir: automático");
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         // Un clic de verdad en la miniatura de Séneca, bajo las pestañas de la cara.
         let at = app.nyc_rect();
         let minis = miniaturas(&app);
@@ -1436,7 +1436,7 @@ mod tests {
         crate::palette::tests::space_mono();
         let id = repo_id("tsuba");
         let mut app = abierta(&id);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let minis = miniaturas(&app);
         for (g, (x, y)) in TODOS.into_iter().zip(minis) {
             crate::sheet_spec::tests::click(
@@ -1448,7 +1448,7 @@ mod tests {
             assert_eq!(guardado(&app, &id).grabado, Some(g));
             assert_eq!(app.proyectos.grabado(&id), g);
             let _ = app.update(Message::EditarProyecto(id.clone()));
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             assert_eq!(edicion(&app).grabado, Some(g), "{g:?} vuelve elegido");
         }
     }
@@ -1460,7 +1460,7 @@ mod tests {
         let timbre = crate::tema::tests::tema("timbre");
         let _hueso = crate::look::tests::poner(timbre);
         let mut app = abierta(&repo_id("tsuba"));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let w = app.window.width;
         let pixels = render(app.view(), Size::new(w, app.window.height));
         for ((x, y), g) in miniaturas(&app).into_iter().zip(TODOS) {
@@ -1479,7 +1479,7 @@ mod tests {
         let id = repo_id("tsuba");
         let mut app = abierta(&id);
         let _ = app.update(Message::EdPestana(PestanaCara::Bushido));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.nyc_rect();
         assert_eq!(at.h, H, "la hoja entera cabe en la ventana");
         let ts = crate::panel_proyecto::tests::textos(&app);
@@ -1508,7 +1508,7 @@ mod tests {
         use iced::advanced::widget::Tree;
         use iced::advanced::{Layout, Shell, clipboard};
 
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let renderer = crate::header::tests::headless();
         let mut element = app.view();
         let mut tree = Tree::new(element.as_widget());
@@ -1554,7 +1554,7 @@ mod tests {
         let _ = app.update(Message::EdPestana(PestanaCara::Bushido));
         let size = Size::new(app.window.width, app.window.height - app.body().h + 560.0);
         let _ = app.update(Message::Window(window::Event::Resized(size)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.body().h, 560.0);
         let at = app.nyc_rect();
         assert!(at.h < H, "{at:?}");
@@ -1640,7 +1640,7 @@ mod tests {
         let _ = app.update(Message::EdPestana(PestanaCara::Bushido));
         let size = Size::new(app.window.width, app.window.height - app.body().h + 560.0);
         let _ = app.update(Message::Window(window::Event::Resized(size)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.nyc_rect();
         // El último renglón de lo que hace scroll, sobre el pie.
         let ultimo = at.y + at.h - 1.0 - PIE_H - 1.0;
@@ -1668,7 +1668,7 @@ mod tests {
         let _ = app.update(Message::Window(window::Event::Resized(
             crate::sheet_spec::tests::WINDOW,
         )));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.nyc_rect();
         assert_eq!(at.h, H);
         let ultimo = (at.y + at.h - 1.0 - PIE_H - 1.0) as i32;
@@ -1966,7 +1966,7 @@ mod tests {
         let _ = app.update(Message::EdFrase("que nada espere".into()));
         let _ = app.update(Message::EdPestana(PestanaCara::Bushido));
         let _ = app.update(Message::EdCara(Cara::Kanji('勇')));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         app
     }
 
@@ -2102,7 +2102,7 @@ mod tests {
         // Con la hoja ya entera, el centro de un px con tinta de `t`, dibujada en (`x`, `y`) a `scale`, como la mira
         // `face_at`.
         let tinta_en = |app: &mut App, (x, y): (f32, f32), scale: f32, t: &Tramada| {
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             let pixels = render(app.view(), Size::new(w, app.window.height));
             let side = FACE_PX as usize;
             let i = t.alfa.iter().position(|&a| a != 0).expect("con tinta");

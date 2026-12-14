@@ -341,7 +341,9 @@ La capa (`sheet`) tiene:
   «+21 %» y `note` como «vs. mes previo»; el primero va grande y la app dibuja hasta 4), `axis` («日 · Por día»),
   `average` («prom. $8.22 al día»), `columns`, `projects_label` y `projects` (hasta 4, con botón), `rest`,
   `sides_label` y `sides` (la app los dibuja solo si son 2 o más), `rows_label` («録 · Sesiones»), `selected` (el
-  lugar en `projects` del proyecto elegido, o `null`) y `art` (un grabado de la app, como `"taisho"`, o `null`).
+  lugar en `projects` del proyecto elegido, o `null`), `art` (un grabado de la app, como `"taisho"`, o `null`) y
+  `table` (cómo va cada columna de `rows`, en orden: `"wide"` toma el ancho que sobra y se corta con «…» si no cabe,
+  `"number"` va a la derecha y `"text"` a la izquierda; las que no diga, `"text"`).
   - Una columna lleva `label` (bajo el eje; vacío, nada), `when` y `value` (lo que dice al pasar: «jue 3 dic»,
     «$19.80» o «sin uso»), `height` (de 0 a 1, contra la más alta), `parts` (las fracciones de la columna, una por
     proyecto de `projects` y al final el resto), `mark` (solo en el pico: «pico · jue 3 dic · $19.80») y `future`
@@ -420,7 +422,7 @@ Cuándo la app dibuja esqueleto y error, por mitad (spec 5.1, «La carga»):
 - **`"loading"`: el esqueleto.** Es para lo que el plugin todavía no tiene guardado. La app dibuja la misma estructura
   con lo que no depende de GitHub (los `filters`, los `buttons`, estos apagados, y los bloques que traiga, como «Al
   empezar» en el `foot`, con «———» por valor) y, en lugar de los datos, «#———» y rayas finas que laten despacio. Mientras tanto, `conn` dice «pidiendo issues…» o «pidiendo PR…» con el punto hueco.
-  Al pasar a `"ready"`, el esqueleto y el contenido se cruzan en 210 ms.
+  Al pasar a `"ready"`, el esqueleto y el contenido se cruzan en 220 ms.
 - **`{"failed":{"retry":"<botón>"}}`: el error.** GitHub no contestó y no hay nada guardado. El esqueleto se detiene,
   atenuado, y la lista ofrece «GitHub no contestó.» con «Reintentar», cuyo clic llega como `clicked` con ese `retry`.
 - **`"ready"`:** lo que trae. Lo que el plugin ya tiene guardado se manda así de entrada, aunque se esté poniendo al

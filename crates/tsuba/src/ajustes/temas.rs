@@ -813,7 +813,7 @@ pub(crate) mod tests {
     use crate::bindings::Os;
     use crate::config::{self, Escritor};
     use crate::header::tests::{headless, is, px, render};
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::look::tests::{Hueso, poner};
     use crate::palette::tests::{fraunces, space_mono};
     use crate::panel_proyecto::tests::{donde, hay, textos_de};
@@ -1917,7 +1917,7 @@ pub(crate) mod tests {
         if let Ok(nombre) = std::env::var("TSUBA_TEMA") {
             let _ = app.update(Message::ElegirTema(nombre));
         }
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         ::image::save_buffer(
             out,
             &render(vista_de(&app), TAMANO),

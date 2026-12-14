@@ -452,7 +452,7 @@ mod tests {
     use crate::grid::PaneId;
     use crate::header::tests::{px, render};
     use crate::layout::Dir;
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::look::tests::Hueso;
     use crate::palette::tests::{fraunces, space_mono};
     use crate::panel_proyecto::tests::{donde, hay};
@@ -905,7 +905,7 @@ mod tests {
         };
         let llega = corrido(&app, &mut tree, app.mostrar_familia());
         assert!(llega > 0.0);
-        let _ = app.update(Message::Frame(app.now + SWAP * 3));
+        let _ = app.update(Message::Frame(app.now + LENTO * 3));
         assert_eq!(corrido(&app, &mut tree, Task::none()), llega);
     }
 

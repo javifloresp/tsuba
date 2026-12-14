@@ -267,12 +267,13 @@ pub const fn sobre(c: Color, alpha: f32, fondo: Color) -> Color {
     }
 }
 
-/// Cambios de color, y lo que tardan en apagarse la tipografía grande y las líneas de la hoja que sale (`hojas.rs`).
-pub const SNAP: Duration = Duration::from_millis(90);
-/// Desplazamientos.
-pub const MOVE: Duration = Duration::from_millis(170);
-/// Fundidos.
-pub const SWAP: Duration = Duration::from_millis(210);
+/// Los tiempos que eligió Javier para toda la app (14-dic). Rápido: cambios de color, y lo que tardan en apagarse la
+/// tipografía grande y las líneas de la hoja que sale (`hojas.rs`).
+pub const RAPIDO: Duration = Duration::from_millis(120);
+/// Medio: desplazamientos.
+pub const MEDIO: Duration = Duration::from_millis(180);
+/// Lento: fundidos.
+pub const LENTO: Duration = Duration::from_millis(220);
 
 /// Lo que sube una capa al entrar, en px: empieza así de abajo y llega a su lugar con el fundido (`.agent` del
 /// boceto, `translateY(10px)`).
@@ -287,12 +288,18 @@ pub fn fade(c: Color, alpha: f32) -> Color {
     }
 }
 
-/// `cubic-bezier(.215, .61, .355, 1)`. Es una `fn` libre porque `Easing::Custom` pide un puntero a función.
-pub fn ease_out(t: f32) -> f32 {
-    cubic_bezier(0.215, 0.61, 0.355, 1.0, t)
+/// Lo que se mueve: `cubic-bezier(0.22, 1, 0.36, 1)`, que sale rápido y se asienta largo. Es una `fn` libre porque
+/// `Easing::Custom` pide un puntero a función.
+pub fn sale(t: f32) -> f32 {
+    cubic_bezier(0.22, 1.0, 0.36, 1.0, t)
 }
 
-/// `cubic-bezier(.25, .46, .45, .94)`. Es una `fn` libre por lo mismo que `ease_out`.
+/// Los colores y los fundidos: `ease` de CSS, `cubic-bezier(0.25, 0.1, 0.25, 1)`.
+pub fn ease(t: f32) -> f32 {
+    cubic_bezier(0.25, 0.1, 0.25, 1.0, t)
+}
+
+/// `cubic-bezier(.25, .46, .45, .94)`. Es una `fn` libre por lo mismo que `sale`.
 // Sin uso aún: ningún consumidor en el plan 2.
 #[allow(dead_code)]
 pub fn ease_quad(t: f32) -> f32 {
@@ -546,10 +553,10 @@ pub(crate) mod tests {
 
     #[test]
     fn bezier_ends_and_is_monotonic() {
-        for ease in [ease_out as fn(f32) -> f32, ease_quad] {
-            assert_eq!(ease(0.0), 0.0);
-            assert_eq!(ease(1.0), 1.0);
-            let samples: Vec<f32> = (0..=100).map(|i| ease(i as f32 / 100.0)).collect();
+        for curva in [sale as fn(f32) -> f32, ease, ease_quad] {
+            assert_eq!(curva(0.0), 0.0);
+            assert_eq!(curva(1.0), 1.0);
+            let samples: Vec<f32> = (0..=100).map(|i| curva(i as f32 / 100.0)).collect();
             for pair in samples.windows(2) {
                 assert!(pair[1] > pair[0], "no crece: {pair:?}");
             }
@@ -558,12 +565,14 @@ pub(crate) mod tests {
 
     #[test]
     fn bezier_known_value() {
-        // `ease_out` es la ease-out cúbica de CSS: a la mitad vale lo que 1 − (1 − t)³, 0.875.
-        let y = ease_out(0.5);
-        assert!((y - 0.875).abs() <= 0.002, "ease_out(0.5) = {y}");
         // `ease_quad` a la mitad, resuelto aparte por bisección sobre la curva: 0.7713.
         let y = ease_quad(0.5);
         assert!((y - 0.7713).abs() <= 0.002, "ease_quad(0.5) = {y}");
+        // `sale` y `ease` a la mitad, resueltas aparte por bisección sobre su curva: 0.9614 y 0.8024.
+        let y = sale(0.5);
+        assert!((y - 0.9614).abs() <= 0.002, "sale(0.5) = {y}");
+        let y = ease(0.5);
+        assert!((y - 0.8024).abs() <= 0.002, "ease(0.5) = {y}");
     }
 
     #[test]
@@ -929,8 +938,8 @@ pub(crate) mod tests {
 
     #[test]
     fn timings_match_the_spec() {
-        assert_eq!(SNAP, Duration::from_millis(90));
-        assert_eq!(MOVE, Duration::from_millis(170));
-        assert_eq!(SWAP, Duration::from_millis(210));
+        assert_eq!(RAPIDO, Duration::from_millis(120));
+        assert_eq!(MEDIO, Duration::from_millis(180));
+        assert_eq!(LENTO, Duration::from_millis(220));
     }
 }
