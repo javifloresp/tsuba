@@ -2,7 +2,7 @@
 //! stdin y stdout. Cada línea es un mensaje con su tipo en `"t"`. Lo explica `docs/plugins.md`.
 //!
 //! Los nombres en JSON van en `snake_case`: los tipos de mensaje (`"t"`), `RunState`, `BlockedKind`, `Anchor`,
-//! `Tone`, `Slot`, `Load`, `Block` y `Clase`.
+//! `Tone`, `Slot`, `Load`, `Block`, `Clase`, `AgentKind` y `Way`.
 
 pub mod pagina;
 pub mod socket;
@@ -325,7 +325,7 @@ pub struct BotonAviso {
 }
 
 /// Un plan y en qué va. Las horas van en segundos desde la época (UTC): la app dice cuánto hace con su propio reloj.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanCard {
     /// El mismo en todos los paneles donde sale: esconderlo o cerrarlo es para todos.
     pub id: String,
@@ -358,6 +358,12 @@ pub struct PlanCard {
     /// Por qué está parado.
     #[serde(default)]
     pub stuck: Option<Stuck>,
+    /// Los agentes que lo trabajan por dentro, como en `TaishoPlan`.
+    #[serde(default)]
+    pub agents: Vec<PlanAgent>,
+    /// Lo que se dicen, como en `TaishoPlan`.
+    #[serde(default)]
+    pub thread: Vec<ThreadMsg>,
 }
 
 /// La tarea que corre de un plan.
@@ -390,7 +396,7 @@ pub enum Stuck {
 }
 
 /// Quien dirige varios planes (el taisho) y en qué va cada uno. Las horas van como en `PlanCard`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TaishoCard {
     /// El del mando: el mismo aunque cambie quien manda.
     pub id: String,
@@ -413,8 +419,11 @@ pub struct TaishoCard {
 }
 
 /// Un plan en el tablero.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TaishoPlan {
+    /// Estable mientras sea el mismo plan: el `id` de su `PlanCard`, si la tiene. Vacío en un plugin de antes.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     /// Cuántas tareas están hechas.
     pub done: u32,
@@ -440,6 +449,93 @@ pub struct TaishoPlan {
     /// Por qué está parado.
     #[serde(default)]
     pub stuck: Option<Stuck>,
+    /// Los agentes que lo trabajan por dentro: los subagentes del taisho y las sesiones que lo corren.
+    #[serde(default)]
+    pub agents: Vec<PlanAgent>,
+    /// Lo que el taisho les encarga y lo que le contestan, del más viejo al más nuevo.
+    #[serde(default)]
+    pub thread: Vec<ThreadMsg>,
+}
+
+/// Lo que dura sin actividad nueva un agente antes de estar quieto, en segundos. Lo cuenta la app con su reloj; uno que
+/// terminó nunca está quieto.
+pub const QUIETO: u64 = 300;
+/// Lo más que lleva un mensaje del hilo (`ThreadMsg::text`), en bytes: lo que pasa se corta con «…».
+pub const MAX_MSG: usize = 4096;
+
+/// Qué es un agente de un plan. En JSON: `"subagent"`, `"session"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// Uno que lanzó el taisho con la herramienta `Agent`.
+    #[default]
+    Subagent,
+    /// Una sesión de Claude en otra pestaña que corre un plan del mando.
+    Session,
+}
+
+/// Hacia dónde va un mensaje del hilo. En JSON: `"to_agent"`, `"from_agent"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// Del taisho al agente: un encargo o un mensaje (`→ construye`).
+    #[default]
+    ToAgent,
+    /// Del agente al taisho: su informe o su respuesta (`← construye`).
+    FromAgent,
+}
+
+/// Un agente que trabaja un plan por dentro. Las horas van como en `PlanCard`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanAgent {
+    /// El `agent_id` del subagente o la sesión.
+    pub id: String,
+    #[serde(default)]
+    pub kind: AgentKind,
+    /// Su papel: «construye», «revisa» o «sesión».
+    pub role: String,
+    /// La tarea del plan que trabaja, si se sabe.
+    #[serde(default)]
+    pub task: Option<u32>,
+    /// Lo que hace ahora, en una línea: «corre cargo test --workspace», «terminó: aprobado».
+    #[serde(default)]
+    pub doing: String,
+    /// Lo que dice si queda quieto con una herramienta abierta: «espera cargo test».
+    #[serde(default)]
+    pub stalled: String,
+    pub started: u64,
+    /// Su última actividad.
+    pub last: u64,
+    /// Cuándo terminó.
+    #[serde(default)]
+    pub finished: Option<u64>,
+    /// Los tokens que lleva, si se saben.
+    #[serde(default)]
+    pub tokens: Option<u64>,
+    /// Solo las sesiones: su panel, a donde va el clic.
+    #[serde(default)]
+    pub pane: Option<PaneRef>,
+    /// Los subagentes: su encargo, hasta 1 KB.
+    #[serde(default)]
+    pub brief: String,
+    /// Su informe, hasta 1 KB.
+    #[serde(default)]
+    pub report: String,
+}
+
+/// Un mensaje del hilo de un plan.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMsg {
+    /// Estable: `"<sesión>:<n>"`.
+    pub id: String,
+    /// Cuándo, como las horas de `PlanCard`.
+    pub at: u64,
+    #[serde(default)]
+    pub way: Way,
+    /// El papel del agente al que va o del que viene.
+    pub who: String,
+    /// Hasta `MAX_MSG` bytes.
+    pub text: String,
 }
 
 /// Qué le hacen a la tarea que corre de un plan.
@@ -1680,6 +1776,7 @@ mod tests {
                 kind: BlockedKind::Permission,
                 since: 1_797_001_380,
             }),
+            ..PlanCard::default()
         }
     }
 
@@ -1747,6 +1844,7 @@ mod tests {
                     kind: BlockedKind::Question,
                     since: 1_797_112_100,
                 }),
+                ..TaishoPlan::default()
             }],
             relief: Some(Relief {
                 choices: vec![Choice {
@@ -1788,6 +1886,107 @@ mod tests {
             decode(sin_relevo),
             Ok(FromPlugin::TaishoCard { card: Some(c), .. }) if c.relief.is_none()
         ));
+    }
+
+    /// La línea de ejemplo de `taisho_card` de antes de los agentes, sin `id`, `agents` ni `thread`.
+    const OLD_TAISHO_LINE: &str = r#"{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}"#;
+
+    #[test]
+    fn a_plan_with_agents_round_trips() {
+        let msg = FromPlugin::TaishoCard {
+            pane: "4127-3".into(),
+            card: Some(Box::new(TaishoCard {
+                plans: vec![TaishoPlan {
+                    id: "tsuba:2026-12-12-corte/Corte de caja".into(),
+                    agents: vec![PlanAgent {
+                        id: "a1".into(),
+                        role: "construye".into(),
+                        task: Some(7),
+                        doing: "escribe src/caja/corte.rs".into(),
+                        started: 10,
+                        last: 20,
+                        tokens: Some(150_000),
+                        ..PlanAgent::default()
+                    }],
+                    thread: vec![ThreadMsg {
+                        id: "s-1:1".into(),
+                        at: 12,
+                        way: Way::FromAgent,
+                        who: "construye".into(),
+                        text: "T7 lista".into(),
+                    }],
+                    ..TaishoPlan::default()
+                }],
+                ..TaishoCard::default()
+            })),
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&msg)).unwrap(), msg);
+        // La tarjeta de un plan lleva lo mismo.
+        let card = PlanCard {
+            agents: vec![PlanAgent {
+                id: "s-2".into(),
+                kind: AgentKind::Session,
+                role: "sesión".into(),
+                pane: Some("4127-5".into()),
+                finished: Some(30),
+                ..PlanAgent::default()
+            }],
+            thread: vec![ThreadMsg::default()],
+            ..plan()
+        };
+        let msg = FromPlugin::PlanCard {
+            pane: pane(),
+            card: Some(Box::new(card)),
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&msg)).unwrap(), msg);
+    }
+
+    #[test]
+    fn an_old_board_reads_without_agents() {
+        // La línea de ejemplo de antes, sin `id`, `agents` ni `thread`.
+        let FromPlugin::TaishoCard {
+            card: Some(card), ..
+        } = decode(OLD_TAISHO_LINE).unwrap()
+        else {
+            panic!("no se lee: {OLD_TAISHO_LINE}");
+        };
+        assert_eq!(card.plans.len(), 2);
+        assert!(
+            card.plans
+                .iter()
+                .all(|p| p.id.is_empty() && p.agents.is_empty() && p.thread.is_empty())
+        );
+        // Y una tarjeta de plan de antes, igual.
+        let corta = r#"{"t":"plan_card","pane":"4127-3","card":{"id":"x","name":"Uno","branch":"","updated":1,"total":2}}"#;
+        let FromPlugin::PlanCard {
+            card: Some(card), ..
+        } = decode(corta).unwrap()
+        else {
+            panic!("no se lee: {corta}");
+        };
+        assert!(card.agents.is_empty() && card.thread.is_empty());
+    }
+
+    #[test]
+    fn an_agent_with_only_what_it_must_reads() {
+        let a: PlanAgent =
+            serde_json::from_str(r#"{"id":"a1","role":"revisa","started":1,"last":2}"#).unwrap();
+        assert_eq!(
+            (a.kind, a.doing.as_str(), a.tokens, a.finished),
+            (AgentKind::Subagent, "", None, None)
+        );
+        let m: ThreadMsg =
+            serde_json::from_str(r#"{"id":"s-1:2","at":3,"who":"revisa","text":"hola"}"#).unwrap();
+        assert_eq!(m.way, Way::ToAgent);
+        assert_eq!(
+            serde_json::to_string(&(AgentKind::Session, Way::FromAgent)).unwrap(),
+            r#"["session","from_agent"]"#
+        );
+    }
+
+    #[test]
+    fn the_limits_are_the_design_s() {
+        assert_eq!((QUIETO, MAX_MSG), (300, 4096));
     }
 
     /// El valor de `"t"` del mensaje, leído de su JSON.
@@ -2367,6 +2566,8 @@ mod tests {
         let mut from = BTreeSet::new();
         let mut card = false;
         let mut ledger = false;
+        let mut agents = false;
+        let mut plan_agents = false;
         for line in DOCS.lines().filter(|l| l.starts_with("{\"t\":")) {
             match (decode::<ToPlugin>(line), decode::<FromPlugin>(line)) {
                 (Ok(m), _) => _ = to.insert(tag(&m)),
@@ -2374,6 +2575,10 @@ mod tests {
                     card |= matches!(&m, FromPlugin::Layer { sheet, .. } if sheet.card.is_some());
                     ledger |=
                         matches!(&m, FromPlugin::Layer { sheet, .. } if sheet.ledger.is_some());
+                    agents |= matches!(&m, FromPlugin::TaishoCard { card: Some(c), .. }
+                        if c.plans.iter().any(|p| !p.agents.is_empty() && !p.thread.is_empty()));
+                    plan_agents |= matches!(&m, FromPlugin::PlanCard { card: Some(c), .. }
+                        if !c.agents.is_empty() && !c.thread.is_empty());
                     from.insert(tag(&m));
                 }
                 (Err(a), Err(b)) => {
@@ -2397,6 +2602,14 @@ mod tests {
         }
         assert!(card, "la doc no muestra una capa con `card`");
         assert!(ledger, "la doc no muestra una capa con `ledger`");
+        assert!(
+            agents,
+            "la doc no muestra un `taisho_card` con agentes e hilo"
+        );
+        assert!(
+            plan_agents,
+            "la doc no muestra un `plan_card` con agentes e hilo"
+        );
         // Los campos del pie, los renglones y los bloques del detalle van dentro de `status` y `layer`.
         for t in fields()
             .iter()

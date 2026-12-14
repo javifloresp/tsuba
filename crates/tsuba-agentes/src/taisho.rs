@@ -313,6 +313,7 @@ fn renglones(
             agent: agente.cloned(),
             // Lo que espera quien manda va una vez, en la tarjeta: en sus planes solo queda la nota.
             stuck: p.stuck(agente.filter(|a| *a != pane), panes),
+            ..Default::default()
         }
     };
     let mut renglones = Vec::new();
@@ -331,6 +332,7 @@ fn renglones(
                 updated: 0,
                 agent: None,
                 stuck: None,
+                ..Default::default()
             });
         }
     }
@@ -760,6 +762,7 @@ mod tests {
                 updated: 600,
                 agent: Some("1-1".into()),
                 stuck: None,
+                ..Default::default()
             }],
             relief: None,
         };
@@ -903,6 +906,7 @@ mod tests {
                 updated: 0,
                 agent: None,
                 stuck: None,
+                ..Default::default()
             }]
         );
     }

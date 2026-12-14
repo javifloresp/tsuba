@@ -598,12 +598,24 @@ se cerró, y se borra cuando el panel se cierra o el plugin se apaga o se reinic
   también va aquí;
 - `agent`: el panel del agente que lo corre, a donde va el clic en la tarea, o `null`, y `working`, si trabaja;
 - `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
-  o `note`, con lo que dice la tarea detenida.
+  o `note`, con lo que dice la tarea detenida;
+- `agents`: los agentes que lo trabajan por dentro. Cada uno con `id`, el `agent_id` del subagente o la sesión; `kind`,
+  `subagent` (lo lanzó el taisho con `Agent`) o `session` (una sesión de Claude en otra pestaña que corre el plan);
+  `role`, su papel («construye», «revisa», «sesión»); `task`, la tarea que trabaja, o `null`; `doing`, lo que hace ahora
+  en una línea («corre cargo test --workspace», «terminó: aprobado»); `stalled`, lo que dice si queda quieto con una
+  herramienta abierta («espera cargo test»); `started` y `last`, cuándo empezó y su última actividad; `finished`, cuándo
+  terminó, o `null`; `tokens`, los que lleva, o `null`; `pane`, solo en las sesiones, el panel a donde va su clic, o
+  `null`; y `brief` y `report`, el encargo y el informe de un subagente, hasta 1 KB cada uno. Uno sin `finished` que pasa
+  `QUIETO` (300 s) sin actividad nueva está quieto: lo cuenta la app con su reloj;
+- `thread`: el hilo, lo que se encarga a los agentes y lo que contestan, del más viejo al más nuevo. Cada mensaje con
+  `id`, estable (`"<sesión>:<n>"`); `at`, cuándo; `way`, `to_agent` (`→ construye`) o `from_agent` (`← construye`);
+  `who`, el papel del agente; y `text`, hasta `MAX_MSG` (4096) bytes, cortado con «…».
 
-Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working` y `stuck`.
+Se pueden omitir `number`, `started`, `current`, `finished`, `pending`, `agent`, `working`, `stuck`, `agents` y `thread`;
+de un agente, todo menos `id`, `role`, `started` y `last` (`kind` es `subagent`), y de un mensaje, `way` (`to_agent`).
 
 ```json
-{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380}}}
+{"t":"plan_card","pane":"4127-3","card":{"id":"raccoon:2026-12-11-tsuba-7-github/GitHub, nativo","number":"7","name":"GitHub, nativo","branch":"plan-7-github","started":1796994255,"updated":1797001200,"total":11,"current":{"n":8,"title":"La ventana de ajustes","started":1797001200},"finished":[{"title":"El protocolo crece","secs":624,"failed":false}],"pending":[{"n":9,"title":"El cierre","started":null}],"agent":"4127-3","working":false,"stuck":{"t":"waiting","kind":"permission","since":1797001380},"agents":[{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"construye","task":8,"doing":"corre cargo test --workspace","stalled":"espera cargo test","started":1797001200,"last":1797001350,"finished":null,"tokens":150000,"pane":null,"brief":"plan: 7 · tarea: 8\nLa ventana de ajustes…","report":""}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797001200,"way":"to_agent","who":"construye","text":"plan: 7 · tarea: 8\nLa ventana de ajustes…"}]}}
 {"t":"plan_card","pane":"4127-3","card":null}
 ```
 
@@ -614,23 +626,26 @@ como en `plan_card`. La `card` lleva:
 - `started`, cuándo empezó, y `taken`, cuándo lo tomó quien manda si lo recibió de otro, o `null`;
 - `ctx`: el contexto que ha usado quien manda, de 0 a 1, o `null` si todavía no se sabe;
 - `stuck`: qué espera quien manda, como en `plan_card`, o `null`;
-- `plans`: sus planes, en el orden del mando. Cada uno con `name`; `done` y `total`, cuántas tareas están hechas y cuántas
+- `plans`: sus planes, en el orden del mando. Cada uno con `id`, estable mientras sea el mismo plan (el `id` de su
+  `plan_card`, si la tiene); `name`; `done` y `total`, cuántas tareas están hechas y cuántas
   tiene (`total` en 0: de ese plan no hay avisos); `current`, la que corre, como en `plan_card`, o `null`; `stage`, qué le hacen
   (`building`, `reviewing` o `fixing`), o `null` si está detenida; `next`, el nombre de la primera que falta, o `null`;
   `last`, la última que terminó, como en `finished` de `plan_card`, o `null`; `updated`, cuándo cambió o, si ya
   acabó, cuándo terminó;
-  `agent`, el panel de su agente, a donde va el clic, o `null`; y `stuck`, como en `plan_card`. Lo que espera
-  quien manda va solo en el `stuck` de la `card`, no en los planes que corre él mismo;
+  `agent`, el panel de su agente, a donde va el clic, o `null`; `stuck`, como en `plan_card`; y `agents` y `thread`,
+  sus agentes por dentro y su hilo, como en `plan_card`. Lo que espera quien manda va solo en el `stuck` de la `card`,
+  no en los planes que corre él mismo;
 - `relief`: solo mientras se ofrece el mando; si no, `null`. `choices` son los agentes abiertos que pueden tomarlo, en el
   orden en que se ofrecen: `id` (su sesión), `name`, `free` (el contexto que le queda, de 0 a 1) y `busy`, si trabaja,
   espera algo, dirige otra cosa o se acaba de elegir para otro mando. `chosen` es el nombre del elegido mientras no toma el
   mando, vacío si es un agente nuevo, o `null` si no hay o si ya pasaron 10 minutos sin que lo tome. Que lo tome un agente
   nuevo siempre se puede, y no viene en `choices`.
 
-Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `agent`, `busy`, `chosen` y los dos `stuck`.
+Se pueden omitir `taken`, `ctx`, `relief`, `current`, `stage`, `next`, `last`, `agent`, `busy`, `chosen`, los dos `stuck`
+y, de un plan, `id`, `agents` y `thread`, como en `plan_card`.
 
 ```json
-{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100}},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
+{"t":"taisho_card","pane":"4127-3","card":{"id":"2026-12-12-kiosko","title":"Kiosko, la caja","started":1797100000,"taken":1797110000,"ctx":0.82,"stuck":{"t":"waiting","kind":"permission","since":1797112200},"plans":[{"id":"tsuba:2026-12-12-corte/Corte de caja","name":"Corte de caja","done":3,"total":8,"current":{"n":4,"title":"Contar el efectivo","started":1797111000},"stage":"building","next":"El cierre del día","last":{"title":"La pantalla","secs":624,"failed":false},"updated":1797112000,"agent":"4127-5","stuck":{"t":"waiting","kind":"question","since":1797112100},"agents":[{"id":"00000000-0000-4000-8000-000000000003","kind":"session","role":"sesión","task":4,"doing":"escribe src/caja/corte.rs","stalled":"","started":1797111000,"last":1797112000,"finished":null,"tokens":210000,"pane":"4127-5","brief":"","report":""},{"id":"a6f1c2d3e4b5a6f7","kind":"subagent","role":"revisa","task":3,"doing":"terminó: aprobado","stalled":"","started":1797110000,"last":1797110900,"finished":1797110900,"tokens":90000,"pane":null,"brief":"plan: corte · tarea: 3\nRevisa la pantalla…","report":"Aprobado: sin hallazgos."}],"thread":[{"id":"00000000-0000-4000-8000-000000000001:1","at":1797110000,"way":"to_agent","who":"revisa","text":"plan: corte · tarea: 3\nRevisa la pantalla…"},{"id":"00000000-0000-4000-8000-000000000001:2","at":1797110900,"way":"from_agent","who":"revisa","text":"Aprobado: sin hallazgos."}]},{"name":"2026-12-12-recibos","done":0,"total":0,"current":null,"stage":null,"next":null,"last":null,"updated":0,"agent":null,"stuck":null}],"relief":{"choices":[{"id":"00000000-0000-4000-8000-000000000002","name":"recibos","free":0.88,"busy":false}],"chosen":null}}}
 {"t":"taisho_card","pane":"4127-3","card":null}
 ```
 

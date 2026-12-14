@@ -437,6 +437,7 @@ impl Plan {
                 .estado(agente, panes)
                 .is_some_and(|(run, ..)| run == RunState::Working),
             stuck: self.stuck(agente, panes),
+            ..Default::default()
         }
     }
 }
@@ -1111,6 +1112,7 @@ mod tests {
                 agent: Some(ORQUESTA.into()),
                 working: false,
                 stuck: None,
+                ..Default::default()
             }
         );
         assert_eq!(card.finished.len(), 7);

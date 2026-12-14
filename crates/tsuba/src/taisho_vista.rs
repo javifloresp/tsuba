@@ -864,6 +864,7 @@ pub(crate) mod tests {
             updated: AHORA - 3 * 60,
             agent: None,
             stuck: None,
+            ..Default::default()
         }
     }
 

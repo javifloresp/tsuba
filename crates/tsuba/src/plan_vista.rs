@@ -961,6 +961,7 @@ pub(crate) mod tests {
             agent: None,
             working: true,
             stuck: None,
+            ..Default::default()
         }
     }
 
