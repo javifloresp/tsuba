@@ -35,11 +35,13 @@ pub struct Mirando {
 }
 
 /// Lo que cabe de un aviso en su fila: todo su detalle en `vista::RENGLONES` renglones, y sus botones con «Ir ›» en un
-/// renglón (`vista::cabe_en_la_fila`). Depende solo del aviso y de las letras: una fila no cambia mientras tenga su id.
+/// renglón (`vista::cabe_en_la_fila`); si no caben, `lista` dice si van uno por renglón en vez de no ir. Depende solo
+/// del aviso y de las letras: una fila no cambia mientras tenga su id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cabe {
     pub detalle: bool,
     pub botones: bool,
+    pub lista: bool,
 }
 
 #[cfg(test)]
@@ -48,6 +50,7 @@ impl Cabe {
     pub const TODO: Cabe = Cabe {
         detalle: true,
         botones: true,
+        lista: false,
     };
 }
 
@@ -65,6 +68,8 @@ pub enum Fila {
         botones: Vec<BotonAviso>,
         /// En un Terminó, cuánto le queda: de 1 a 0.
         queda: Option<f32>,
+        /// Si sus botones van uno por renglón (`Cabe::lista`).
+        lista: bool,
     },
     /// Las que no caben bajo `TOPE`: cuántas y la clase más urgente de ellas.
     Mas { n: usize, clase: Clase },
@@ -239,6 +244,7 @@ impl Pila {
                     Vec::new()
                 },
                 queda,
+                lista: cabe.lista,
             });
         }
         if let Some(primero) = resto.first() {
@@ -689,6 +695,7 @@ mod tests {
         let no_cabe = |_: &Aviso| Cabe {
             detalle: false,
             botones: true,
+            lista: false,
         };
         let filas = pila.filas(&nadie(), no_cabe, t0);
         let [Fila::Aviso { botones, .. }] = filas.as_slice() else {

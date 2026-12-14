@@ -302,11 +302,13 @@ mod tests {
             aviso: Box::new(aviso(&app, Clase::Termino, 0, None)),
             botones: Vec::new(),
             queda: Some(1.0),
+            lista: false,
         };
         let permiso = Fila::Aviso {
             aviso: Box::new(aviso(&app, Clase::Permiso, 2, None)),
             botones: Vec::new(),
             queda: None,
+            lista: false,
         };
         let mas = Fila::Mas {
             n: 2,
