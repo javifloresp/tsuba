@@ -598,6 +598,12 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("quitar", "Quitar", "Remove"),
     ("cancelar", "Cancelar", "Cancel"),
     ("lado-nuevo", "+ Nuevo lado", "+ New side"),
+    // El selector de Ajustes → Lados: en qué lado abren los proyectos que todavía no están en la lista.
+    (
+        "lado-nacen",
+        "Los proyectos nuevos nacen en",
+        "New projects start in",
+    ),
     ("lado-nombre", "Nombre", "Name"),
     ("crear", "Crear", "Create"),
     ("volver-a-leer", "Volver a leer", "Read again"),

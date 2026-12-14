@@ -12,11 +12,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use iced::alignment::Vertical;
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Row, column, container, row, scrollable, space, stack, text, text_input,
+    Column, Row, column, container, mouse_area, row, scrollable, space, stack, text, text_input,
 };
 use iced::{Color, Element, Fill, Padding, Size, Task, mouse};
 use serde::Deserialize;
@@ -92,6 +92,17 @@ const PIE: Padding = Padding {
 /// Lo que la lista deja libre abajo para que el pie no la tape: el pie y su aire, menos el de la hoja.
 const PIE_LIBRE: f32 = PIE.bottom + BOTON_H + ACTS_GAP - HOJA.bottom;
 const RADIO: f32 = 6.0;
+/// «Los proyectos nuevos nacen en», como el lado de la hoja «Nombre y cara» (`nombre_y_cara::lado`): cada botón, la
+/// letra de su nombre, su margen y lo que va del rótulo a los botones.
+const NACEN_H: f32 = 36.0;
+const NACEN_SIZE: f32 = 12.0;
+const NACEN_PAD: f32 = 13.0;
+const NACEN_GAP: f32 = 8.0;
+/// El grabado, como `vista::ARTE`, pero dentro de la ventana: el hoplita lleva la cara y el hombro a la derecha, y lo
+/// que pasara del borde los cortaría. Más chico, y aun así se mete un poco bajo la derecha de la lista: ahí lo
+/// desvanece `Fundido::hoja`.
+pub(super) const ARTE: [f32; 3] = [0.66, -26.0, 0.0];
+pub(super) const ARTE_ALPHA: f32 = 0.62;
 
 /// Los kanji para elegir al crear un lado.
 pub const KANJI_NUEVO: [char; 5] = ['私', '家', '学', '友', '外'];
@@ -131,6 +142,8 @@ pub struct Seccion {
     pub nuevo: Option<(String, char)>,
     /// El lado cuya quita se pregunta.
     pub quitar: Option<LadoId>,
+    /// Donde nacen los proyectos nuevos, como se ve en el selector: el de la app (`Lados::nacen_en`).
+    pub nacen: Option<LadoId>,
     /// El número de la última escritura de `lados.json` que se pidió y, compartido con los hilos que escriben, el de
     /// la última que se escribió: una que llega tarde, después de otra más nueva, ya no se escribe.
     escrituras: u64,
@@ -446,6 +459,7 @@ impl App {
             f.nombre = escrito.unwrap_or_else(|| actual.clone());
         }
         self.ajustes.lados.filas = filas;
+        self.ajustes.lados.nacen = self.lados.nacen_en();
     }
 
     /// Si ya llegaron las listas que se leyeron al conectarse (`App::connected`): las dos llegan juntas, y solo si hay
@@ -568,6 +582,9 @@ impl App {
         }
         self.ajustes.lados.quitar = None;
         self.lados.otros.retain(|l| &l.id != id);
+        if self.lados.nacen.as_ref() == Some(id) {
+            self.lados.nacen = None;
+        }
         self.proyectos.sacar_de(id);
         self.proyectos_changed = true;
         let lista = self.lados.clone();
@@ -643,6 +660,22 @@ impl App {
         })
     }
 
+    /// Un clic en «Los proyectos nuevos nacen en» (`None`, el de por omisión): se ve ya y se guarda en otro hilo, sin
+    /// volver a leer. Un lado que no está en la lista, o antes de leer las listas, nada.
+    pub(crate) fn lado_nacen(&mut self, id: Option<LadoId>) -> Task<Message> {
+        if !self.listas_leidas()
+            || id
+                .as_ref()
+                .is_some_and(|id| self.lados.buscar(id).is_none())
+        {
+            return Task::none();
+        }
+        self.ajustes.lados.nacen.clone_from(&id);
+        self.lados.nacen = id;
+        let lista = self.lados.clone();
+        self.escribir_lados(Some(lista), false, || Ok(()))
+    }
+
     /// Lo escrito en el nombre del lado por omisión: se ve ya, tal cual, y se guarda en otro hilo sin los espacios de
     /// las orillas (solo espacios es vacío: el del catálogo), sin volver a leer. Antes de leer las listas, nada: la que
     /// llega lo pisaría.
@@ -665,8 +698,8 @@ impl App {
     }
 }
 
-/// La hoja de la sección en `pose`, de `caja`: los lados, el nuevo mientras se crea y, abajo a la derecha, «Volver a
-/// leer» y «+ Nuevo lado».
+/// La hoja de la sección en `pose`, de `caja`: los lados, «Los proyectos nuevos nacen en» si hay más de uno, el nuevo
+/// mientras se crea y, abajo a la derecha, «Volver a leer» y «+ Nuevo lado».
 pub(super) fn hoja<'a>(
     s: &'a Seccion,
     _propio: Propio,
@@ -682,6 +715,9 @@ pub(super) fn hoja<'a>(
         .iter()
         .map(|f| lado(f, s, al, avance, responde, lang));
     let mut lista = Column::with_children(lados).width(IZQ);
+    if s.filas.len() > 1 {
+        lista = lista.push(nacen(s, al, responde, lang));
+    }
     if let Some((nombre, kanji)) = &s.nuevo {
         lista = lista.push(nuevo(nombre, *kanji, al, avance, responde, lang));
     }
@@ -928,6 +964,85 @@ fn lado<'a>(
     todo.push(acts.wrap().vertical_spacing(ACTS_GAP)).into()
 }
 
+/// «Los proyectos nuevos nacen en», si hay lados creados: un botón por lado, como el lado de la hoja «Nombre y cara»
+/// (`nombre_y_cara::lado`), dos lado a lado y más en lista, el elegido relleno de tinta.
+fn nacen<'a>(s: &Seccion, al: f32, responde: bool, lang: &'static str) -> Element<'a, Message> {
+    let dos = s.filas.len() == 2;
+    let edge = fade(look::linea(), al);
+    let raya = move |w: iced::Length, h: iced::Length| -> Element<'a, Message> {
+        container(space())
+            .width(w)
+            .height(h)
+            .style(move |_| container::Style::default().background(edge))
+            .into()
+    };
+    let mut botones = Vec::new();
+    for (i, f) in s.filas.iter().enumerate() {
+        if i > 0 {
+            botones.push(if dos {
+                raya(1.0.into(), NACEN_H.into())
+            } else {
+                raya(Fill, 1.0.into())
+            });
+        }
+        let on = s.nacen == f.id;
+        let (fondo, color) = if on {
+            (Some(fade(look::tinta(), al)), look::negro())
+        } else {
+            (None, look::suave())
+        };
+        let nombre = match f.id {
+            None => s.nombre_omision(lang),
+            Some(_) => f.nombre.trim().to_owned(),
+        };
+        let body = container(
+            text(format!("{} {nombre}", f.kanji))
+                .font(UI_FONT)
+                .size(NACEN_SIZE)
+                .wrapping(Wrapping::None)
+                .color(fade(color, al)),
+        )
+        .width(Fill)
+        .height(NACEN_H)
+        .padding([0.0, NACEN_PAD])
+        .align_x(if dos {
+            Horizontal::Center
+        } else {
+            Horizontal::Left
+        })
+        .align_y(Vertical::Center)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: fondo.map(Into::into),
+            ..container::Style::default()
+        });
+        botones.push(if responde {
+            mouse_area(body)
+                .on_press(Message::LadoNacen(f.id.clone()))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
+        } else {
+            body.into()
+        });
+    }
+    let control: Element<'a, Message> = if dos {
+        row(botones).into()
+    } else {
+        column(botones).into()
+    };
+    column![
+        space().height(LADO_ARRIBA),
+        rotulo(t(lang, "lado-nacen").to_owned(), al),
+        space().height(NACEN_GAP),
+        container(control)
+            .padding(1.0)
+            .width(Fill)
+            .style(move |_| container::Style::default().border(borde(edge, 0.0))),
+    ]
+    .width(IZQ)
+    .into()
+}
+
 /// El lado nuevo: su nombre, los cinco kanji para elegir, «Crear» y «Cancelar». Enter en el nombre también crea.
 fn nuevo<'a>(
     nombre: &str,
@@ -1036,16 +1151,18 @@ fn renglon<'a>(
 mod tests {
     use std::fs;
 
-    use super::super::SECCIONES;
-    use super::super::temas::tests::{BAJA, eventos, lugar, primer_mensaje, textos};
-    use super::super::tests::abierta;
+    use super::super::temas::tests::{BAJA, eventos, lugar, primer_mensaje, rueda, textos};
+    use super::super::tests::{abierta, vista_de};
+    use super::super::{SECCIONES, TAMANO};
     use super::*;
     use crate::app::App;
     use crate::app::tests::app;
+    use crate::header::tests::{is, px, render};
     use crate::lados::{Herramienta, Lado, MOSTRAR_CODEX, carpeta};
     use crate::palette::tests::{fraunces, space_mono};
     use crate::panel_proyecto::tests::{donde, hay};
     use crate::proyecto::ProyectoId;
+    use iced::Vector;
 
     /// Una carpeta temporal propia de la prueba `name`, vacía.
     fn scratch(name: &str) -> PathBuf {
@@ -1151,9 +1268,9 @@ mod tests {
             }
         }
         let renderer = crate::header::tests::headless();
-        let mut element = super::super::tests::vista_de(app);
+        let mut element = vista_de(app);
         let mut tree = Tree::new(element.as_widget());
-        let limits = Limits::new(Size::ZERO, super::super::TAMANO);
+        let limits = Limits::new(Size::ZERO, TAMANO);
         let node = element
             .as_widget_mut()
             .layout(&mut tree, &renderer, &limits);
@@ -1698,6 +1815,91 @@ mod tests {
     }
 
     #[test]
+    fn choosing_where_new_projects_are_born() {
+        let c = casa("nacen");
+        // Sin otros lados no hay qué elegir.
+        let mut app = conectada(&c, Lados::default(), Proyectos::default());
+        let filas = leer_en(&c, &Lados::default(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        assert!(!hay(&textos(&app), "LOS PROYECTOS NUEVOS NACEN EN"));
+        // Con «Personal», el selector, con Trabajo elegido.
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        lados::guardar(&c.home.join("estado"), &dos_lados()).unwrap();
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        en_lados(&mut app, filas);
+        let ts = textos(&app);
+        assert!(
+            hay(&ts, "LOS PROYECTOS NUEVOS NACEN EN"),
+            "{:?}",
+            de_la_hoja(&app)
+        );
+        assert!(hay(&ts, "公 Trabajo"));
+        assert_eq!(app.ajustes.lados.nacen, None);
+        // Va después de los lados: se llega corriendo la lista hasta el fondo.
+        let (vista, adentro, _) = rueda(&app, Task::none());
+        let corre = Vector::new(0.0, (adentro.height - vista.height).max(0.0));
+        let abajo = mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels {
+                x: 0.0,
+                y: -10_000.0,
+            },
+        };
+        let r = donde(&ts, "私 Personal");
+        let manda = eventos(&app, &[(abajo, vista.center()), (BAJA, r.center() - corre)]);
+        assert!(
+            matches!(manda.as_slice(), [Message::LadoNacen(Some(l))] if *l == personal()),
+            "{manda:?}"
+        );
+        let task = app.update(Message::LadoNacen(Some(personal())));
+        assert_eq!(app.lados.nacen, Some(personal()));
+        assert_eq!(app.ajustes.lados.nacen, Some(personal()));
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, Some(personal()));
+        // Uno que no está en la lista no se elige.
+        let _ = app.update(Message::LadoNacen(Some(LadoId("borrado".into()))));
+        assert_eq!(app.lados.nacen, Some(personal()));
+        // Volver a Trabajo también se guarda.
+        let task = app.update(Message::LadoNacen(None));
+        assert_eq!(app.lados.nacen, None);
+        assert_eq!(app.ajustes.lados.nacen, None);
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, None);
+        let task = app.update(Message::LadoNacen(Some(personal())));
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, Some(personal()));
+        // Quitar el elegido vuelve a Trabajo.
+        let task = app.update(Message::LadoQuitarSi(personal()));
+        assert_eq!(app.lados.nacen, None);
+        hasta_leer(&mut app, task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, None);
+        assert_eq!(app.ajustes.lados.nacen, None);
+    }
+
+    #[test]
+    fn the_side_selector_lays_out_by_count() {
+        // Con dos lados, los botones van lado a lado; con tres o más, en lista.
+        let c = casa("nacen-forma");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let ts = textos(&app);
+        let (trabajo, personal) = (donde(&ts, "公 Trabajo"), donde(&ts, "私 Personal"));
+        assert_eq!(trabajo.center_y(), personal.center_y());
+        assert!(trabajo.x < personal.x);
+        let mut tres = dos_lados();
+        tres.otros.push(Lado {
+            id: LadoId("casa".into()),
+            nombre: "Casa".into(),
+            kanji: '家',
+        });
+        let mut app = conectada(&c, tres.clone(), Proyectos::default());
+        en_lados(&mut app, leer_en(&c, &tres, &Proyectos::default()));
+        let ts = textos(&app);
+        let rs = ["公 Trabajo", "私 Personal", "家 Casa"].map(|t| donde(&ts, t));
+        assert!(rs.iter().all(|r| r.x == rs[0].x), "{rs:?}");
+        assert!(rs[0].y < rs[1].y && rs[1].y < rs[2].y, "{rs:?}");
+    }
+
+    #[test]
     fn renaming_the_default_side() {
         let c = casa("renombrar");
         let mut app = conectada(&c, Lados::default(), Proyectos::default());
@@ -1874,5 +2076,49 @@ mod tests {
         assert_eq!(editor(Some("  code -w ".into())), "code -w");
         assert_eq!(editor(Some(" \n".into())), "nvim");
         assert_eq!(editor(None), "nvim");
+    }
+
+    #[test]
+    fn the_hoplite_stays_whole() {
+        // El grabado no llega al borde derecho de la ventana: ahí se cortaba la figura.
+        let c = casa("hoplita-entero");
+        let mut app = app();
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let tamano = TAMANO;
+        let pixels = render(vista_de(&app), tamano);
+        // Debajo de la palabra fantasma y sobre el borde de abajo.
+        for x in 880..tamano.width as u32 - 1 {
+            for y in 160..tamano.height as u32 - 1 {
+                let p = px(&pixels, tamano.width, x as f32, y as f32);
+                assert!(is(p, look::ALZADO), "({x}, {y}): {p:?}");
+            }
+        }
+    }
+
+    /// `TSUBA_TEMA=aztlan TSUBA_LADOS_PNG=lados.png cargo test -p tsuba paints_the_sides -- --ignored`: la sección con
+    /// dos lados y ese tema.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_sides() {
+        let _hueso = crate::look::tests::Hueso;
+        let out = std::env::var("TSUBA_LADOS_PNG").expect("falta TSUBA_LADOS_PNG");
+        let c = casa("pinta");
+        let filas = leer_en(&c, &dos_lados(), &Proyectos::default());
+        let mut app = app();
+        en_lados(&mut app, filas);
+        if let Ok(nombre) = std::env::var("TSUBA_TEMA") {
+            let todos = crate::tema::tests::los_14();
+            let (_, tema) = todos.iter().find(|t| t.0 == nombre).expect("hay tal tema");
+            app.cambiar_tema(*tema);
+        }
+        let tamano = TAMANO;
+        ::image::save_buffer(
+            out,
+            &render(vista_de(&app), tamano),
+            tamano.width as u32,
+            tamano.height as u32,
+            ::image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
     }
 }

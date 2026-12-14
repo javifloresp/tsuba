@@ -1287,6 +1287,81 @@ pub(crate) mod tests {
         assert_eq!(app.panes[&tercero].lado, None);
     }
 
+    #[test]
+    fn a_new_project_is_born_in_the_chosen_side() {
+        // Ajustes → Lados eligió «personal» para los proyectos nuevos: uno que no estaba en la lista abre ahí y se queda
+        // en él; uno que ya estaba sigue en el suyo.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        app.lados.nacen = Some(lado("personal"));
+        let nuevo = ProyectoId::Repo(PathBuf::from("/x/b"));
+        let tab = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), nuevo.clone(), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.panes[&app.tabs[tab].focus].lado, Some(lado("personal")));
+        assert_eq!(app.proyectos.lado(&nuevo), Some(&lado("personal")));
+        let tab = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), proyecto_a(), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.panes[&app.tabs[tab].focus].lado, None);
+        assert_eq!(app.proyectos.lado(&proyecto_a()), None);
+        // «Sueltas» no es un proyecto de la lista: abre en el de por omisión.
+        let tab = app
+            .abrir_arbol(
+                &NodoGuardado::Leaf(None),
+                ProyectoId::Sueltas,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.panes[&app.tabs[tab].focus].lado, None);
+    }
+
+    #[test]
+    fn a_project_born_in_a_side_is_saved_there() {
+        // El lado con que nació va a `proyectos.json`, y se queda aunque después se elija otro para los nuevos.
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let estado = t.dir.join("estado");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        app.guardador = Some(crate::proyectos::Guardador::start(&estado));
+        app.lados.nacen = Some(lado("personal"));
+        let nuevo = ProyectoId::Repo(PathBuf::from("/x/b"));
+        let _ = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), nuevo.clone(), None, None, None)
+            .unwrap();
+        app.save_proyectos();
+        assert!(eventually(|| {
+            crate::proyectos::leer(&estado).lado(&nuevo) == Some(&lado("personal"))
+        }));
+        app.lados.nacen = None;
+        let tab = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), nuevo.clone(), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.panes[&app.tabs[tab].focus].lado, Some(lado("personal")));
+    }
+
+    #[test]
+    fn a_new_project_falls_back_when_its_side_is_gone() {
+        let t = Fixture::new();
+        let base = t.dir.join("lados");
+        let mut app = con_lados(Err(ConnectError::NoBinary), &base, None);
+        app.lados.nacen = Some(lado("borrado"));
+        let nuevo = ProyectoId::Repo(PathBuf::from("/x/b"));
+        let tab = app
+            .abrir_arbol(&NodoGuardado::Leaf(None), nuevo.clone(), None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.panes[&app.tabs[tab].focus].lado, None);
+        assert_eq!(app.proyectos.lado(&nuevo), None);
+    }
+
     /// Una «P» en el rojo de la paleta y una «D» en un RGB directo.
     const ROJO_Y_RGB: &str = r"printf '\033[31mP\033[38;2;1;2;3mD'; exec cat";
 

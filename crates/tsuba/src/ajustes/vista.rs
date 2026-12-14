@@ -442,7 +442,7 @@ fn cuerpo<'a>(
         temas::ID => (Grabado::Oni, temas::ARTE, temas::ARTE_ALPHA),
         fuente::ID => (Grabado::Ronin, temas::ARTE, temas::ARTE_ALPHA),
         atajos::ID => (Grabado::Samurai, atajos::ARTE, atajos::ARTE_ALPHA),
-        lados::ID => (Grabado::Hoplita, ARTE, ARTE_ALPHA),
+        lados::ID => (Grabado::Hoplita, lados::ARTE, lados::ARTE_ALPHA),
         _ => (g, ARTE, ARTE_ALPHA),
     };
     let (iw, ih) = g.tamano();
