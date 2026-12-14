@@ -339,7 +339,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("consumo-por-proyecto", "Por proyecto", "By project"),
     ("consumo-mas", "+{n} más", "+{n} more"),
     ("consumo-por-lado", "Por lado", "By side"),
-    ("consumo-principal", "Principal", "Main"),
+    // El lado por omisión sin nombre propio, como `lado-omision` de la app: un mismo lado no se llama distinto.
+    ("consumo-lado-omision", "Trabajo", "Work"),
     // La tabla y su pie.
     ("consumo-col-proyecto", "proyecto", "project"),
     ("consumo-col-rama", "rama", "branch"),

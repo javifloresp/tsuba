@@ -1237,7 +1237,7 @@ fn columns_of(buckets: &[Bucket], range: Range, lang: &str) -> Vec<Column> {
 }
 
 /// El gasto por lado, de más a menos; vacío si gastó uno solo (la barra no diría nada). El de omisión sin nombre
-/// propio es «Principal»; un id que ya no está en `names` se muestra tal cual.
+/// propio es «Trabajo», como en la app; un id que ya no está en `names` se muestra tal cual.
 fn sides_of(chosen: &[&Session], names: &[(Option<String>, String)], lang: &str) -> Vec<Share> {
     let mut by_side: BTreeMap<Option<&str>, f64> = BTreeMap::new();
     for s in chosen {
@@ -1261,7 +1261,7 @@ fn sides_of(chosen: &[&Session], names: &[(Option<String>, String)], lang: &str)
                 .map(|(_, name)| name.clone());
             Share {
                 name: named.unwrap_or_else(|| match id {
-                    None => t(lang, "consumo-principal").into(),
+                    None => t(lang, "consumo-lado-omision").into(),
                     Some(id) => id.into(),
                 }),
                 value: money(usd),
@@ -2999,14 +2999,14 @@ mod tests {
         };
         // Todo en un lado, aunque no sea el de omisión: sin barra.
         let one = [
-            on(Some("trabajo"), spent("kandy", now - HOUR, Some(3.0))),
-            on(Some("trabajo"), spent("notas", now - DAY, Some(1.0))),
+            on(Some("personal"), spent("kandy", now - HOUR, Some(3.0))),
+            on(Some("personal"), spent("notas", now - DAY, Some(1.0))),
         ];
         let refs: Vec<&Session> = one.iter().collect();
         assert!(ledger_of(&es(&refs, Range::Week, now)).sides.is_empty());
         // Dos que gastaron (Codex no cuenta: no da dinero), de más a menos.
         let two = [
-            on(Some("trabajo"), spent("kandy", now - HOUR, Some(1.0))),
+            on(Some("personal"), spent("kandy", now - HOUR, Some(1.0))),
             spent("notas", now - DAY, Some(3.0)),
             on(Some("ido"), session(Agent::Codex, now - DAY, 1_000, None)),
         ];
@@ -3019,24 +3019,24 @@ mod tests {
             .iter()
             .map(|s| (s.name.as_str(), s.value.as_str(), s.pct.as_str(), s.ratio))
             .collect();
-        // Sin nombres: el de omisión es «Principal» y los demás, su id.
+        // Sin nombres: el de omisión es «Trabajo», como en la app, y los demás, su id.
         assert_eq!(
             said,
             [
-                ("Principal", "$3.00", "75 %", 0.75),
-                ("trabajo", "$1.00", "25 %", 0.25)
+                ("Trabajo", "$3.00", "75 %", 0.75),
+                ("personal", "$1.00", "25 %", 0.25)
             ]
         );
         assert!(l.sides.iter().all(|s| s.button.is_none()));
         // Con nombres; un id que no está en la lista se muestra tal cual.
-        let names = [(Some("trabajo".to_owned()), "Trabajo".to_owned())];
+        let names = [(Some("personal".to_owned()), "Personal".to_owned())];
         let s = sheet_at(&refs, Range::Week, None, &names, "en", now);
         let said: Vec<&str> = ledger_of(&s)
             .sides
             .iter()
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(said, ["Main", "Trabajo"]);
+        assert_eq!(said, ["Work", "Personal"]);
         let names = [
             (None, "Casa".to_owned()),
             (Some("otro".to_owned()), "Otro".to_owned()),
@@ -3047,7 +3047,7 @@ mod tests {
             .iter()
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(said, ["Casa", "trabajo"]);
+        assert_eq!(said, ["Casa", "personal"]);
         // Y por la capa: `sides_named` los pone.
         let mut u = Usage::default();
         let _ = u.apply(&ToPlugin::Shortcut {
@@ -3055,13 +3055,13 @@ mod tests {
         });
         u.loaded(two.to_vec());
         let _ = u.apply(&click("rango:semana"));
-        u.sides_named(vec![(Some("trabajo".into()), "Trabajo".into())]);
+        u.sides_named(vec![(Some("personal".into()), "Personal".into())]);
         let said: Vec<String> = ledger_of(&sent(&mut u, now))
             .sides
             .iter()
             .map(|s| s.name.clone())
             .collect();
-        assert_eq!(said, ["Principal", "Trabajo"]);
+        assert_eq!(said, ["Trabajo", "Personal"]);
     }
 
     #[test]
