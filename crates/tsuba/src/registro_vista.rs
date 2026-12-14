@@ -295,7 +295,7 @@ fn equis<'a>(w: f32, p: &Placed, m: &Momento) -> (Element<'a, Message>, Point) {
         .fondo(fade(look::tinta(), PRESIONADO * alpha))
         .reducir(m.reducir);
     (
-        tecla.into(),
+        Element::new(tecla),
         Point::new(x, CABEZA_TOP + (fila_h - EQUIS) / 2.0),
     )
 }
@@ -420,7 +420,7 @@ fn rango<'a>(
             (look::apagado(), look::suave())
         };
         // El rango cae arriba del grabado, donde su máscara lo funde: sin halo.
-        Tecla::new(
+        let tecla = Tecla::new(
             container(sin_color(t, LETRA))
                 .center_x(bw)
                 .center_y(BOTON_H),
@@ -429,8 +429,8 @@ fn rango<'a>(
         .height(BOTON_H)
         .on_press(Some(on(name, id, &c.button)()))
         .letra(fade(reposo, alpha), fade(encima, alpha))
-        .reducir(m.reducir)
-        .into()
+        .reducir(m.reducir);
+        Element::new(tecla)
     }));
     let mut capa = stack![space().width(dentro).height(BOTON_H)];
     let quieta = chips
@@ -848,13 +848,13 @@ fn proyecto<'a>(
     .width(room)
     .height(PROY_H);
     let a = alpha * se_ve;
-    Tecla::new(fila)
+    let tecla = Tecla::new(fila)
         .width(room)
         .height(PROY_H)
         .on_press(s.button.as_deref().map(|b| on(name, id, b)()))
         .marcas(marcas_en, fade(marcas, a), fade(encendidas, a))
-        .reducir(m.reducir)
-        .into()
+        .reducir(m.reducir);
+    Element::new(tecla)
 }
 
 /// Las marcas de la barra de un proyecto de `w`, en un renglón de `PROY_H`: `ratio` de ella, redondeado hacia abajo a
@@ -1036,7 +1036,7 @@ pub(crate) fn quitar<'a>(
     )
     .fondo(fade(look::tinta(), PRESIONADO * alpha))
     .reducir(reducir);
-    (caja.into(), w)
+    (Element::new(caja), w)
 }
 
 /// Lo que lleva de asentarse la fila `n` de las que se ven, de 0 a 1, cuando han pasado `pasado` desde que cambió el
@@ -1255,6 +1255,10 @@ pub(crate) type Registros = HashMap<(String, LayerId), Asiento>;
 /// (`renderer::Style::text_color`). El estilo de un `button` de iced no sabe del tiempo ni mueve su contenido: este lo
 /// corre al dibujarlo (`with_translation`), sin cambiar dónde recibe el clic, como un `transform` en CSS. Cada cambio
 /// arranca en el cuadro siguiente (`RedrawRequested`), con su instante.
+///
+/// Se vuelve `Element` con `Element::new`, como los demás widgets propios, y no con un `impl From<Tecla> for
+/// Element<Message>`: rustc tomaría ese `impl` (un rasgo y un tipo públicos de iced) por alcanzable desde fuera, y con
+/// él `Message` y todas sus variantes, que dejarían de contar como código muerto (`expect(dead_code)` de Linux).
 pub(crate) struct Tecla<'a> {
     content: Element<'a, Message>,
     on_press: Option<Message>,
@@ -1562,12 +1566,6 @@ impl Widget<Message, Theme, Renderer> for Tecla<'_> {
         } else {
             mouse::Interaction::default()
         }
-    }
-}
-
-impl<'a> From<Tecla<'a>> for Element<'a, Message> {
-    fn from(t: Tecla<'a>) -> Self {
-        Element::new(t)
     }
 }
 
