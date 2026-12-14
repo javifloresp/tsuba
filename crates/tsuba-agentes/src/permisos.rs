@@ -357,7 +357,7 @@ fn rules(suggestions: &Value) -> Vec<String> {
 
 /// Se conecta al socket en a lo más `within`. Uno sin nadie que escuche falla al instante; el hilo cubre el caso raro de
 /// un `connect` que se queda esperando (la cola del socket llena, en Linux).
-fn connect(sock: &Path, within: Duration) -> Option<UnixStream> {
+pub(crate) fn connect(sock: &Path, within: Duration) -> Option<UnixStream> {
     let (tx, rx) = mpsc::channel();
     let sock = sock.to_path_buf();
     thread::spawn(move || {
@@ -411,7 +411,7 @@ impl Raccoon {
 /// La conexión de un hook, del lado del plugin. Al soltarla se cierra el socket, no solo este descriptor (el hilo que
 /// la atiende tiene otro): el hook sale sin decidir. Así pasa la pregunta, la suelte quien la suelte.
 #[derive(Debug)]
-pub struct Conn(UnixStream);
+pub struct Conn(pub(crate) UnixStream);
 
 impl Drop for Conn {
     fn drop(&mut self) {

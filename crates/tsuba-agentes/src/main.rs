@@ -7,6 +7,8 @@
 //! (avance.rs), y a quien dirige varios, su tablero (taisho.rs).
 //! `tsuba-agentes linea -- '<comando>'` envuelve la línea de estado de Claude Code (lineas.rs). `tsuba-agentes pide` es
 //! el hook de permisos: le pregunta al plugin y el permiso se contesta desde el panel del agente (permisos.rs).
+//! `tsuba-agentes pregunta` es el hook de las preguntas y los planes de Claude Code que el aviso puede contestar
+//! (preguntas.rs).
 //! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
 //! varios y a quién le pasa el mando (mando.rs).
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
@@ -28,6 +30,7 @@ mod mando;
 mod pagina;
 mod panel;
 mod permisos;
+mod preguntas;
 mod taisho;
 mod transcripcion;
 
@@ -54,13 +57,15 @@ use crate::lineas::{Capture, Relaunches, Watcher};
 use crate::mando::{Eleccion, Mando};
 use crate::panel::Panel;
 use crate::permisos::{Asks, Concedidas};
+use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
+  pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
@@ -73,6 +78,7 @@ fn main() {
         None => plugin(),
         Some(cmd) if cmd == "linea" => linea(args),
         Some(cmd) if cmd == "pide" => pide(),
+        Some(cmd) if cmd == "pregunta" => pregunta(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
@@ -129,6 +135,30 @@ fn pide() -> ! {
     });
     panic::set_hook(hook);
     if let Ok(Some(json)) = decision {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(json.as_bytes());
+        let _ = out.write_all(b"\n");
+        let _ = out.flush();
+    }
+    std::process::exit(0)
+}
+
+/// `tsuba-agentes pregunta`: el hook `PreToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Como `pide`:
+/// sale siempre con 0, imprime la salida si la pregunta se contestó en Tsuba y, si no, nada; un pánico se atrapa y se
+/// calla. La razón de «Seguir planeando» va en el idioma de `LANG`.
+fn pregunta() -> ! {
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let salida = panic::catch_unwind(|| {
+        let mut stdin = Vec::new();
+        let _ = io::stdin().lock().read_to_end(&mut stdin);
+        let pane = env::var("TSUBA_PANE").ok();
+        let sock = pane_state_dir().join(preguntas::SOCK);
+        let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
+        preguntas::preguntar(&stdin, pane.as_deref(), &sock, permisos::WAIT, lang)
+    });
+    panic::set_hook(hook);
+    if let Ok(Some(json)) = salida {
         let mut out = io::stdout().lock();
         let _ = out.write_all(json.as_bytes());
         let _ = out.write_all(b"\n");
@@ -404,6 +434,8 @@ enum Input {
     Section(FromPlugin),
     /// Una pregunta de permiso, o que su hook se fue.
     Pide(permisos::Event),
+    /// Una pregunta que el aviso puede contestar, o que su hook se fue.
+    Pregunta(preguntas::Event),
     /// Los planes y los mandos, porque algo cambió.
     Avance(Avances),
 }
@@ -445,9 +477,9 @@ enum Pedido {
 /// vez por oferta (`taisho::Sitios`), y guarda a quién se eligió (`elige`). En otros hilos van también el consumo y
 /// «Uso», de `sessions` y de `projects` (la carpeta de las transcripciones), con los commits de cada proyecto, y el
 /// socket de los permisos, que lee `settings` (el `settings.json` de Claude Code) para saber si Raccoon también pregunta.
-/// Los avances de los planes, de la carpeta de estado y de la de Raccoon, con los mandos, sus elecciones y los nombres
-/// de las sesiones. Y las secciones de los ajustes, de `rutas`; la de los permisos, además, cambia `settings` si se lo
-/// piden sus botones.
+/// El socket de las preguntas que contesta el aviso. Los avances de los planes, de la carpeta de estado y de la
+/// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones. Y las secciones de los ajustes, de
+/// `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
 fn run(
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
@@ -472,6 +504,7 @@ fn run(
     let mut usage_tx = Some((tx.clone(), sessions.clone(), projects));
     let mut usage_ask: Option<Sender<Ask>> = None;
     let mut pide_tx = Some((tx.clone(), settings.clone()));
+    let mut pregunta_tx = Some(tx.clone());
     let mut ajustes_tx = Some((tx.clone(), settings));
     let mut ajustes_ask: Option<Sender<Pedido>> = None;
     let mut avance_tx = Some((tx.clone(), rutas.home.clone()));
@@ -485,6 +518,7 @@ fn run(
     let mut panel = Panel::default();
     let mut usage = Usage::default();
     let mut asks = Asks::default();
+    let mut preguntas = Preguntas::default();
     let mut relaunches = Relaunches::default();
     let mut watched = Vec::new();
     let mut read = Vec::new();
@@ -544,6 +578,17 @@ fn run(
                     thread::spawn(move || match permisos::bind(&sock) {
                         Ok(listener) => permisos::listen(listener, settings, move |e| {
                             tx.send(Input::Pide(e)).is_ok()
+                        }),
+                        Err(err) => {
+                            eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
+                        }
+                    });
+                }
+                if let Some(tx) = pregunta_tx.take() {
+                    let sock = state_dir.join(preguntas::SOCK);
+                    thread::spawn(move || match permisos::bind(&sock) {
+                        Ok(listener) => preguntas::listen(listener, move |e| {
+                            tx.send(Input::Pregunta(e)).is_ok()
                         }),
                         Err(err) => {
                             eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
@@ -665,6 +710,17 @@ fn run(
                 Some(pane) => ask_card(&pane, &asks, &mut panel, &mut panes, now),
                 None => Vec::new(),
             },
+            Input::Pregunta(preguntas::Event::Asked { pregunta, stream }) => {
+                // La de un panel que la app no abrió pasa: su conexión se cierra aquí.
+                if panes.knows(&pregunta.pane) {
+                    preguntas.asked(pregunta, stream, now);
+                }
+                Vec::new()
+            }
+            Input::Pregunta(preguntas::Event::Gone(id)) => {
+                preguntas.gone(id);
+                Vec::new()
+            }
             Input::Codex(pane, events) => {
                 let out = panes.codex(&pane, &events, now);
                 panel.codex(&pane, &events, &panes, now);

@@ -27,6 +27,12 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Raccoon también pregunta",
         "Raccoon is asking too",
     ),
+    // Lo que Claude lee cuando, desde el aviso, la persona sigue planeando.
+    (
+        "seguir-planeando-razon",
+        "La persona quiere seguir planeando.",
+        "The person wants to keep planning.",
+    ),
     // El uso, en el panel del proyecto.
     ("uso", "Uso", "Usage"),
     ("hoy", "Hoy", "Today"),
