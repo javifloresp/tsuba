@@ -23,6 +23,8 @@ mod avisos;
 mod codex;
 mod consumo;
 mod cuentas;
+#[expect(dead_code, reason = "lo usa el hook `dentro` (Tasks 4 y 5)")]
+mod dentro;
 mod estado;
 mod hoy;
 mod idioma;
