@@ -1,9 +1,10 @@
 //! La pila de avisos flotantes: qué se ve, en qué orden y cuándo cuenta un clic. Esto es puro: aquí solo la lista del
 //! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
-//! AppKit, en `nativa.rs`) y su dibujo, en `vista.rs`; el sonido es de otra parte.
+//! AppKit, en `nativa.rs`), su dibujo, en `vista.rs`, y su sonido, en `sonido.rs`.
 
 #[cfg(target_os = "macos")]
 mod nativa;
+pub(crate) mod sonido;
 pub(crate) mod ventana;
 pub(crate) mod vista;
 
@@ -19,6 +20,9 @@ pub const GUARDA: Duration = Duration::from_millis(400);
 pub const VIVE_TERMINO: Duration = Duration::from_secs(8);
 /// Las filas que se ven antes de doblar las demás en «+N».
 pub const TOPE: usize = 3;
+/// Uno nuevo del mismo panel y clase que otro que salió hace menos de esto no suena: lo reemplaza (el permiso sin
+/// botones y, enseguida, su tarjeta con otro id).
+pub const REEMPLAZA: Duration = Duration::from_secs(3);
 
 /// Qué ve Javier ahora.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,6 +104,12 @@ pub struct Pila {
     soltados: HashSet<(String, Razon)>,
     /// «+N» se pulsó: se ven todas.
     desplegada: bool,
+    /// Los que ya salieron en las filas, doblados en «+N» también: no vuelven a sonar.
+    salieron: HashSet<String>,
+    /// Los que salieron por primera vez y aún no se piden con `recien_vistos`, sin los que reemplazan a otro.
+    recien: Vec<(String, Clase)>,
+    /// Cuándo salió por última vez uno de cada panel y clase, en los últimos `REEMPLAZA`.
+    ultimos: Vec<(String, Clase, Instant)>,
 }
 
 impl Mirando {
@@ -130,6 +140,7 @@ impl Pila {
         self.sin_aprueba.retain(|id| ids.contains(id.as_str()));
         self.sin_botones.retain(|id| ids.contains(id.as_str()));
         self.soltados.retain(|(id, _)| ids.contains(id.as_str()));
+        self.salieron.retain(|id| ids.contains(id.as_str()));
         for aviso in &avisos {
             self.aparecio.entry(aviso.id.clone()).or_insert(now);
         }
@@ -163,6 +174,22 @@ impl Pila {
         }
         // Estable: dos del mismo segundo quedan como los mandó el plugin.
         visibles.sort_by_key(|a| (urgencia(a.clase), a.desde));
+
+        self.ultimos
+            .retain(|(_, _, cuando)| now.saturating_duration_since(*cuando) < REEMPLAZA);
+        for aviso in &visibles {
+            if !self.salieron.insert(aviso.id.clone()) {
+                continue;
+            }
+            let mismo = |(pane, clase, _): &(String, Clase, Instant)| {
+                *pane == aviso.pane && *clase == aviso.clase
+            };
+            if !self.ultimos.iter().any(mismo) {
+                self.recien.push((aviso.id.clone(), aviso.clase));
+            }
+            self.ultimos.retain(|u| !mismo(u));
+            self.ultimos.push((aviso.pane.clone(), aviso.clase, now));
+        }
 
         if visibles.len() <= TOPE {
             self.desplegada = false;
@@ -220,6 +247,12 @@ impl Pila {
             });
         }
         salen
+    }
+
+    /// Los que salieron en las filas por primera vez desde la última vez que se pidió, cada uno una vez. Uno que no
+    /// salió porque Javier mira su panel no está, ni uno que reemplaza a otro de su panel y clase (`REEMPLAZA`).
+    pub fn recien_vistos(&mut self) -> Vec<(String, Clase)> {
+        std::mem::take(&mut self.recien)
     }
 
     /// Cuánto lleva en la lista.
@@ -681,5 +714,126 @@ mod tests {
             ["pregunta:soltar:200"]
         );
         assert!(pila.a_soltar(&mirando("4127-5"), true).is_empty());
+    }
+
+    #[test]
+    fn a_new_aviso_rings_once_when_it_first_shows() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 100)], t0);
+        assert!(pila.recien_vistos().is_empty());
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(
+            pila.recien_vistos(),
+            [("4127-3:permiso:100".to_owned(), Clase::Permiso)]
+        );
+        assert!(pila.recien_vistos().is_empty());
+        // Sigue en las filas, y aunque llegue otro, no vuelve a sonar.
+        let t1 = t0 + Duration::from_secs(5);
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 100),
+                aviso("4127-7", Clase::Termino, 200),
+            ],
+            t1,
+        );
+        pila.filas(&nadie(), siempre, t1);
+        assert_eq!(
+            pila.recien_vistos(),
+            [("4127-7:termino:200".to_owned(), Clase::Termino)]
+        );
+    }
+
+    #[test]
+    fn an_aviso_hidden_because_you_look_at_its_pane_does_not_ring() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 100),
+                aviso("4127-7", Clase::Termino, 200),
+            ],
+            t0,
+        );
+        pila.filas(&mirando("4127-3"), siempre, t0);
+        assert_eq!(
+            pila.recien_vistos(),
+            [("4127-7:termino:200".to_owned(), Clase::Termino)]
+        );
+        // Un Terminó que se vio no sale nunca: no suena.
+        pila.poner(vec![aviso("4127-8", Clase::Termino, 300)], t0);
+        pila.filas(&mirando("4127-8"), siempre, t0);
+        pila.filas(&nadie(), siempre, t0);
+        assert!(pila.recien_vistos().is_empty());
+        // Un permiso que no salió porque Javier miraba su panel suena cuando sale por primera vez.
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 100)], t0);
+        pila.filas(&mirando("4127-3"), siempre, t0);
+        assert!(pila.recien_vistos().is_empty());
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(
+            pila.recien_vistos(),
+            [("4127-3:permiso:100".to_owned(), Clase::Permiso)]
+        );
+    }
+
+    #[test]
+    fn folded_into_more_still_rings_but_unfolding_does_not() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        pila.poner(
+            (1..=4)
+                .map(|n| aviso(&format!("4127-{n}"), Clase::Permiso, n * 100))
+                .collect(),
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(pila.recien_vistos().len(), 4);
+        pila.desplegar();
+        pila.filas(&nadie(), siempre, t0);
+        assert!(pila.recien_vistos().is_empty());
+    }
+
+    #[test]
+    fn a_replacement_from_the_same_pane_and_class_within_three_seconds_does_not_ring() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        // El permiso sin botones y, enseguida, su tarjeta con otro id.
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 100)], t0);
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(pila.recien_vistos().len(), 1);
+        let t1 = t0 + 2900 * MS;
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 101)], t1);
+        pila.filas(&nadie(), siempre, t1);
+        assert!(pila.recien_vistos().is_empty());
+        // Otro reemplazo cuenta desde el último que salió, no desde el primero.
+        let t2 = t1 + 2900 * MS;
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 102)], t2);
+        pila.filas(&nadie(), siempre, t2);
+        assert!(pila.recien_vistos().is_empty());
+        // De otra clase en el mismo panel, o de otro panel, sí suena.
+        pila.poner(
+            vec![
+                aviso("4127-3", Clase::Permiso, 102),
+                aviso("4127-3", Clase::Pregunta, 103),
+                aviso("4127-5", Clase::Permiso, 104),
+            ],
+            t2,
+        );
+        pila.filas(&nadie(), siempre, t2);
+        assert_eq!(
+            pila.recien_vistos(),
+            [
+                ("4127-5:permiso:104".to_owned(), Clase::Permiso),
+                ("4127-3:pregunta:103".to_owned(), Clase::Pregunta),
+            ]
+        );
+        // Pasados 3 s, el del mismo panel y clase vuelve a sonar.
+        let t3 = t2 + 3000 * MS;
+        pila.poner(vec![aviso("4127-3", Clase::Permiso, 105)], t3);
+        pila.filas(&nadie(), siempre, t3);
+        assert_eq!(
+            pila.recien_vistos(),
+            [("4127-3:permiso:105".to_owned(), Clase::Permiso)]
+        );
     }
 }

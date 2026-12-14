@@ -4,7 +4,7 @@
 
 use iced::{Point, Size, Task, window};
 
-use super::{Fila, Mirando, vista};
+use super::{Fila, Mirando, sonido, vista};
 use crate::app::{App, Message};
 use crate::layout::Rect;
 
@@ -110,7 +110,7 @@ impl App {
     }
 
     /// Cada vuelta (`App::update`): suelta a la terminal las preguntas que ya no van en un aviso, toma las filas de la
-    /// pila y acomoda la ventana a ellas.
+    /// pila, hace sonar las que salieron por primera vez y acomoda la ventana a ellas.
     pub(crate) fn mover_avisos(&mut self) -> Task<Message> {
         let mirando = self.mirando();
         let activos = self.avisos_activos();
@@ -129,6 +129,19 @@ impl App {
         } else {
             Vec::new()
         };
+        // Se piden en cada vuelta, suenen o no: apagar el sonido no los deja para cuando se prenda.
+        let nuevos: Vec<_> = self
+            .avisos
+            .recien_vistos()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        if activos
+            && self.avisos_cfg.sonido
+            && let Some(clase) = sonido::cual(&nuevos)
+        {
+            sonido::tocar(clase);
+        }
         self.avisos_grabados.repartir(&self.avisos_filas, self.hora);
         self.acomodar_avisos()
     }
@@ -390,5 +403,27 @@ mod tests {
                 "pregunta:soltar:1797001380".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn a_new_aviso_rings_once_and_never_without_sound() {
+        let mut app = with_tabs(&["a"], 0);
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let termino = aviso(&app, Clase::Termino, 0, None);
+        let permiso = aviso(&app, Clase::Permiso, 0, None);
+        let _ = poner(&mut app, vec![termino.clone(), permiso.clone()]);
+        // Los dos salen en la misma vuelta: suena uno, el más urgente.
+        assert_eq!(sonido::tocados(), [Clase::Permiso]);
+        let _ = app.update(Message::Expire);
+        let _ = poner(&mut app, vec![termino, permiso]);
+        assert_eq!(sonido::tocados(), [Clase::Permiso]);
+
+        let mut callado = with_tabs(&["a"], 0);
+        callado.avisos_cfg.sonido = false;
+        let _ = callado.update(Message::Window(window::Event::Unfocused));
+        let pregunta = aviso(&callado, Clase::Pregunta, 0, None);
+        let _ = poner(&mut callado, vec![pregunta]);
+        assert!(callado.avisos_ventana.is_some());
+        assert_eq!(sonido::tocados(), [Clase::Permiso]);
     }
 }
