@@ -99,7 +99,8 @@ const NACEN_SIZE: f32 = 12.0;
 const NACEN_PAD: f32 = 13.0;
 const NACEN_GAP: f32 = 8.0;
 /// El grabado, como `vista::ARTE`, pero dentro de la ventana: el hoplita lleva la cara y el hombro a la derecha, y lo
-/// que pasara del borde los cortaría. Más chico, para que quepa a la derecha de la lista.
+/// que pasara del borde los cortaría. Más chico, y aun así se mete un poco bajo la derecha de la lista: ahí lo
+/// desvanece `Fundido::hoja`.
 pub(super) const ARTE: [f32; 3] = [0.66, -26.0, 0.0];
 pub(super) const ARTE_ALPHA: f32 = 0.62;
 
@@ -1150,12 +1151,13 @@ fn renglon<'a>(
 mod tests {
     use std::fs;
 
-    use super::super::SECCIONES;
     use super::super::temas::tests::{BAJA, eventos, lugar, primer_mensaje, rueda, textos};
-    use super::super::tests::abierta;
+    use super::super::tests::{abierta, vista_de};
+    use super::super::{SECCIONES, TAMANO};
     use super::*;
     use crate::app::App;
     use crate::app::tests::app;
+    use crate::header::tests::{is, px, render};
     use crate::lados::{Herramienta, Lado, MOSTRAR_CODEX, carpeta};
     use crate::palette::tests::{fraunces, space_mono};
     use crate::panel_proyecto::tests::{donde, hay};
@@ -1266,9 +1268,9 @@ mod tests {
             }
         }
         let renderer = crate::header::tests::headless();
-        let mut element = super::super::tests::vista_de(app);
+        let mut element = vista_de(app);
         let mut tree = Tree::new(element.as_widget());
-        let limits = Limits::new(Size::ZERO, super::super::TAMANO);
+        let limits = Limits::new(Size::ZERO, TAMANO);
         let node = element
             .as_widget_mut()
             .layout(&mut tree, &renderer, &limits);
@@ -1856,12 +1858,45 @@ mod tests {
         // Uno que no está en la lista no se elige.
         let _ = app.update(Message::LadoNacen(Some(LadoId("borrado".into()))));
         assert_eq!(app.lados.nacen, Some(personal()));
+        // Volver a Trabajo también se guarda.
+        let task = app.update(Message::LadoNacen(None));
+        assert_eq!(app.lados.nacen, None);
+        assert_eq!(app.ajustes.lados.nacen, None);
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, None);
+        let task = app.update(Message::LadoNacen(Some(personal())));
+        let _ = primer_mensaje(task);
+        assert_eq!(lados::leer(&c.home.join("estado")).nacen, Some(personal()));
         // Quitar el elegido vuelve a Trabajo.
         let task = app.update(Message::LadoQuitarSi(personal()));
         assert_eq!(app.lados.nacen, None);
         hasta_leer(&mut app, task);
         assert_eq!(lados::leer(&c.home.join("estado")).nacen, None);
         assert_eq!(app.ajustes.lados.nacen, None);
+    }
+
+    #[test]
+    fn the_side_selector_lays_out_by_count() {
+        // Con dos lados, los botones van lado a lado; con tres o más, en lista.
+        let c = casa("nacen-forma");
+        let mut app = conectada(&c, dos_lados(), Proyectos::default());
+        en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
+        let ts = textos(&app);
+        let (trabajo, personal) = (donde(&ts, "公 Trabajo"), donde(&ts, "私 Personal"));
+        assert_eq!(trabajo.center_y(), personal.center_y());
+        assert!(trabajo.x < personal.x);
+        let mut tres = dos_lados();
+        tres.otros.push(Lado {
+            id: LadoId("casa".into()),
+            nombre: "Casa".into(),
+            kanji: '家',
+        });
+        let mut app = conectada(&c, tres.clone(), Proyectos::default());
+        en_lados(&mut app, leer_en(&c, &tres, &Proyectos::default()));
+        let ts = textos(&app);
+        let rs = ["公 Trabajo", "私 Personal", "家 Casa"].map(|t| donde(&ts, t));
+        assert!(rs.iter().all(|r| r.x == rs[0].x), "{rs:?}");
+        assert!(rs[0].y < rs[1].y && rs[1].y < rs[2].y, "{rs:?}");
     }
 
     #[test]
@@ -2046,12 +2081,11 @@ mod tests {
     #[test]
     fn the_hoplite_stays_whole() {
         // El grabado no llega al borde derecho de la ventana: ahí se cortaba la figura.
-        use crate::header::tests::{is, px, render};
         let c = casa("hoplita-entero");
         let mut app = app();
         en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
-        let tamano = super::super::TAMANO;
-        let pixels = render(super::super::tests::vista_de(&app), tamano);
+        let tamano = TAMANO;
+        let pixels = render(vista_de(&app), tamano);
         // Debajo de la palabra fantasma y sobre el borde de abajo.
         for x in 880..tamano.width as u32 - 1 {
             for y in 160..tamano.height as u32 - 1 {
@@ -2077,10 +2111,10 @@ mod tests {
             let (_, tema) = todos.iter().find(|t| t.0 == nombre).expect("hay tal tema");
             app.cambiar_tema(*tema);
         }
-        let tamano = super::super::TAMANO;
+        let tamano = TAMANO;
         ::image::save_buffer(
             out,
-            &crate::header::tests::render(super::super::tests::vista_de(&app), tamano),
+            &render(vista_de(&app), tamano),
             tamano.width as u32,
             tamano.height as u32,
             ::image::ExtendedColorType::Rgba8,

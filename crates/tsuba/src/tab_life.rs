@@ -261,7 +261,8 @@ impl App {
     /// Una pestaña de `proyecto` con las divisiones y proporciones de `arbol` y un panel en la carpeta de cada hoja (sin
     /// carpeta, en la casa) y en el lado del proyecto (`App::lado_de`), con foco en el primero, y la elige como
     /// `open_tab`; con `name` puesto, y el proyecto se toca en la lista con `origin`. Un proyecto que no estaba en la
-    /// lista nace en el lado que eligió Ajustes → Lados (`Lados::nacen_en`) y se queda en él. Devuelve su lugar en
+    /// lista nace en el lado que eligió Ajustes → Lados (`Lados::nacen_en`) y se queda en él; eso es solo al abrir: los
+    /// de las pestañas que vuelven con la sesión entran a la lista sin lado (`App::reattach`). Devuelve su lugar en
     /// `tabs`, o `None` mientras la app se conecta. Si un panel no se puede abrir, se cierran los que ya se abrieron y
     /// no queda pestaña.
     pub(crate) fn abrir_arbol(
