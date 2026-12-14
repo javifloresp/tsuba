@@ -17,7 +17,8 @@
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::lineas::file_name;
 use crate::transcripcion::one_line;
@@ -44,24 +45,53 @@ pub enum Verbo {
 }
 
 /// Lo que se lee de `tool_input`: solo estas claves. Lo demás (`content`, `new_string`…) serde lo salta sin guardarlo.
+/// Una clave con otro tipo (la de una herramienta MCP puede ser cualquier cosa) queda en `None` y no tira el evento.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Entrada {
+    #[serde(deserialize_with = "texto")]
     pub command: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub file_path: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub notebook_path: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub path: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub pattern: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub url: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub query: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub description: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub prompt: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub subagent_type: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub to: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub message: Option<String>,
+    #[serde(deserialize_with = "texto")]
     pub skill: Option<String>,
+    #[serde(deserialize_with = "si_no")]
     pub run_in_background: Option<bool>,
+}
+
+/// La cadena, si lo es; cualquier otro valor, `None`.
+fn texto<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
+/// El booleano, si lo es; cualquier otro valor, `None`.
+fn si_no<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool())
 }
 
 /// El verbo y su argumento en una línea de hasta MAX_ARG caracteres; una ruta, relativa a `cwd` si está dentro.
@@ -330,6 +360,26 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_of_another_type_is_left_out() {
+        let input = e(
+            json!({"name": 1, "path": ["a"], "query": {"x": 1}, "file_path": "/r/kiosko/a",
+            "run_in_background": "sí"}),
+        );
+        assert_eq!(
+            resumen("Read", &input, Some(Path::new("/r/kiosko"))),
+            (Verbo::Lee, "a".into())
+        );
+        assert_eq!(
+            (input.name, input.path, input.query, input.run_in_background),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            e(json!({"run_in_background": true, "to": null})).run_in_background,
+            Some(true)
+        );
     }
 
     #[test]
