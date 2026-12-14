@@ -476,6 +476,18 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("n-mensajes", "{n} mensajes", "{n} messages"),
     ("n-tok", "{n} tok", "{n} tok"),
     ("t-quieto", "{t} quieto", "{t} idle"),
+    // El plan con un agente quieto, y lo que dice la última línea del tablero. `{agente}` es su papel.
+    ("quieto", "quieto", "idle"),
+    (
+        "quieto-uno",
+        "{plan}: {agente} lleva {t} quieto.",
+        "{plan}: {agente} has been idle for {t}.",
+    ),
+    (
+        "quietos",
+        "{n} agentes llevan rato quietos.",
+        "{n} agents have been idle for a while.",
+    ),
     ("encargo", "Encargo", "Brief"),
     ("informe", "Informe", "Report"),
     (

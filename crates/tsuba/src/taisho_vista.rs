@@ -6,13 +6,18 @@
 
 use std::time::UNIX_EPOCH;
 
+use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, canvas, column, container, row, space, stack, text};
+use iced::widget::{
+    Column, button, canvas, column, container, row, scrollable, space, stack, text,
+};
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{
-    BlockedKind, Choice, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard, TaishoPlan, ToPlugin,
+    BlockedKind, Choice, PlanAgent, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard,
+    TaishoPlan, ThreadMsg, ToPlugin,
 };
 
+use crate::agentes_vista::{FLECHA_GAP, alto_del_bloque, bloque, quieto, quietos};
 use crate::app::{App, Message};
 use crate::dossier::{con_halo, con_halo_fuerte, lamina, linea, raya};
 use crate::grabados::Grabado;
@@ -20,11 +25,12 @@ use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
+use crate::layers::barra;
 use crate::look::{self, UI_FONT, UI_SIZE};
 use crate::panel_vista::Fundido;
 use crate::plan_vista::{
     CABECERA_H, CHECK, CHECK_ICONO, GAP, LINEA_MIN, MARGEN, NODO, TITULO, TITULO_H, VALOR, Vista,
-    cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
+    anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
 
@@ -64,13 +70,12 @@ const PASAR_BOTTOM: f32 = 16.0;
 const RADIO: f32 = 6.0;
 
 pub(crate) const KANJI: char = '将';
-/// El samurái detrás (`.arte`): lo que se sale por la derecha y por abajo, lo más arriba que llega, su alto y su
-/// opacidad.
+/// El samurái detrás (`.tablero::before`): lo que deja a cada lado de la placa (`inset`) y su opacidad.
 const ARTE: Grabado = Grabado::Taisho;
-const ARTE_FUERA: f32 = 52.0;
-const ARTE_TOP: f32 = 8.0;
-const ARTE_H: f32 = 300.0;
+const ARTE_MARGEN: f32 = 16.0;
 const ARTE_ALPHA: f32 = 0.3;
+/// Lo que se desplaza de los planes cuando no caben (`.planes`): el ancho de su barra.
+const BARRA: f32 = 3.0;
 
 /// Desde cuánto contexto usado es poco el que queda, en por ciento.
 const POCO: f32 = 80.0;
@@ -87,6 +92,10 @@ struct Forma<'a> {
     card: &'a TaishoCard,
     /// Los planes que se ven, en su orden, con lo que dice cada uno bajo su nombre.
     planes: Vec<(&'a TaishoPlan, Vec<Detalle>)>,
+    /// El plan con sus agentes abiertos, si se ve, y lo que mide su bloque.
+    abierto: Option<(&'a str, f32)>,
+    /// Si los planes no caben: el alto que les queda. Van en un `scrollable`, y lo demás se queda en su lugar.
+    desplaza: Option<f32>,
 }
 
 /// De qué habla un renglón de un plan, en el orden en que se quedan si no caben todos.
@@ -108,10 +117,17 @@ struct Detalle {
 }
 
 impl Forma<'_> {
-    fn size(&self) -> Size {
+    /// Lo que miden los planes con el bloque del abierto y el renglón que dice cuántos faltan, todo a la vista.
+    fn alto_de_planes(&self) -> f32 {
         let mas = f32::from(u8::from(self.planes.len() < self.card.plans.len()));
         let planes: f32 = self.planes.iter().map(|(_, d)| alto_de_plan(d)).sum();
-        Size::new(W, alto(planes + mas * FILA_H, oferta(self.card)))
+        let bloque = self.abierto.map_or(0.0, |(_, alto)| alto);
+        planes + bloque + mas * FILA_H
+    }
+
+    fn size(&self) -> Size {
+        let planes = self.desplaza.unwrap_or_else(|| self.alto_de_planes());
+        Size::new(W, alto(planes, oferta(self.card)))
     }
 }
 
@@ -143,29 +159,46 @@ impl App {
         if matches!(vista, Vista::Pastilla | Vista::Cerrada) || W > libre.width {
             return None;
         }
+        let planes = caben(card, libre.height)?;
+        let abierto = self.plan_abierto.get(&llave(card));
+        let abierto = planes
+            .iter()
+            .find(|plan| Some(&plan.id) == abierto && con_agentes(plan))
+            .map(|plan| {
+                let (agentes, hilo) = (&plan.agents, &plan.thread);
+                let abierto = self.abierto(&plan.id);
+                let alto = alto_del_bloque(agentes, hilo, &abierto, W - 2.0, self.ui_advance);
+                (plan.id.as_str(), alto)
+            });
         let mut forma = Forma {
             panel,
             card,
-            planes: caben(card, libre.height)?
-                .into_iter()
-                .map(|plan| (plan, Vec::new()))
-                .collect(),
+            planes: planes.into_iter().map(|plan| (plan, Vec::new())).collect(),
+            abierto,
+            desplaza: None,
         };
         // Mientras se elige a quién darle el mando, los planes solo llevan su nombre.
-        if oferta(card).is_some() {
-            return Some(forma);
-        }
-        for (plan, detalles) in &mut forma.planes {
-            *detalles = self.detalles(plan);
-        }
-        // En una ventana baja, cada plan dice menos: primero se va lo que ya hizo.
-        for hasta in [Some(Que::Sigue), Some(Que::Corre), Some(Que::Espera), None] {
-            if forma.size().height <= libre.height {
-                break;
+        if oferta(card).is_none() {
+            for (plan, detalles) in &mut forma.planes {
+                *detalles = self.detalles(plan);
             }
-            for (_, detalles) in &mut forma.planes {
-                detalles.retain(|d| Some(d.que) <= hasta);
+            // En una ventana baja, cada plan dice menos: primero se va lo que ya hizo. El abierto no se recorta.
+            let abierto = abierto.map(|(id, _)| id);
+            for hasta in [Some(Que::Sigue), Some(Que::Corre), Some(Que::Espera), None] {
+                if forma.size().height <= libre.height {
+                    break;
+                }
+                for (plan, detalles) in &mut forma.planes {
+                    if Some(plan.id.as_str()) != abierto {
+                        detalles.retain(|d| Some(d.que) <= hasta);
+                    }
+                }
             }
+        }
+        // Si aun así no cabe, los planes se desplazan en lo que queda.
+        let sobra = forma.size().height - libre.height;
+        if sobra > 0.0 {
+            forma.desplaza = Some(forma.alto_de_planes() - sobra);
         }
         Some(forma)
     }
@@ -292,6 +325,44 @@ impl App {
         });
     }
 
+    /// Un clic en el plan `plan` del tablero `tablero`: abre sus agentes y cierra los del que estuviera abierto; si era
+    /// ese, lo cierra.
+    pub(crate) fn abrir_plan_del_tablero(&mut self, tablero: String, plan: String) {
+        if self.plan_abierto.get(&tablero) == Some(&plan) {
+            self.plan_abierto.remove(&tablero);
+        } else {
+            self.plan_abierto.insert(tablero, plan);
+        }
+    }
+
+    /// Cambiaron los tableros: se olvida lo abierto de los planes, los mensajes y los subagentes que ya no están, en
+    /// ningún tablero ni en ninguna tarjeta de plan. Aunque vuelvan, vuelven cerrados.
+    pub(crate) fn revisar_agentes(&mut self) {
+        let taishos = &self.taishos;
+        let tableros = taishos.values().flat_map(|(_, card)| &card.plans);
+        let tableros = tableros.map(|p| (p.id.as_str(), &p.agents[..], &p.thread[..]));
+        let tarjetas = self.planes.values();
+        let tarjetas = tarjetas.map(|(_, c)| (c.id.as_str(), &c.agents[..], &c.thread[..]));
+        let planes: Vec<(&str, &[PlanAgent], &[ThreadMsg])> = tableros.chain(tarjetas).collect();
+        self.plan_abierto.retain(|tablero, plan| {
+            let mut cards = taishos.values().map(|(_, card)| card);
+            cards.any(|card| llave(card) == *tablero && card.plans.iter().any(|p| p.id == *plan))
+        });
+        self.hilos_abiertos
+            .retain(|plan| planes.iter().any(|(id, ..)| id == plan));
+        self.mensajes_abiertos.retain(|mensaje| {
+            let mut hilos = planes.iter().flat_map(|(_, _, hilo)| hilo.iter());
+            hilos.any(|m| m.id == *mensaje)
+        });
+        let sigue = |(plan, agente): &(String, String)| {
+            let mut suyos = planes.iter().filter(|(id, ..)| id == plan);
+            suyos.any(|(_, agentes, _)| agentes.iter().any(|a| a.id == *agente))
+        };
+        if !self.sub_abierto.as_ref().is_none_or(sigue) {
+            self.sub_abierto = None;
+        }
+    }
+
     /// «Pasar el mando» del tablero `id`: va al plugin que lo mandó. No apaga el botón: si el plugin no hace caso,
     /// porque a ese ya no se le puede pasar, hay que poder elegir a otro; y del segundo clic se cuida él.
     pub(crate) fn pasar_el_mando(&mut self, id: &str) {
@@ -308,13 +379,15 @@ impl App {
             .send_to(plugin, &ToPlugin::Clicked { layer, button });
     }
 
-    fn tablero(&self, forma: Forma<'_>) -> Element<'_, Message> {
+    fn tablero<'a>(&'a self, forma: Forma<'a>) -> Element<'a, Message> {
         let (advance, lang) = (self.ui_advance, self.lang);
         let size = forma.size();
         let Forma {
             panel,
             card,
             planes,
+            abierto,
+            desplaza,
         } = forma;
         let mut c: Column<'_, Message> = column![
             cabeza(format!("{KANJI} · Taisho"), &llave(card)),
@@ -334,19 +407,39 @@ impl App {
             matches!(plan.stuck, Some(Stuck::Note { .. }))
                 && detalles.iter().any(|d| d.que == Que::Espera)
         });
+        let llave = llave(card);
+        let mut filas: Column<'a, Message> = column![].width(Fill);
         for (plan, detalles) in &planes {
-            c = c.push(fila(plan, detalles, advance, lang));
+            let plan: &TaishoPlan = plan;
+            filas = filas.push(fila(plan, detalles, &llave, self));
+            if abierto.is_some_and(|(id, _)| id == plan.id) {
+                let abierto = self.abierto(&plan.id);
+                let (agentes, hilo) = (&plan.agents, &plan.thread);
+                filas = filas.push(bloque(&plan.id, agentes, hilo, &abierto, W - 2.0, self));
+            }
         }
         if planes.len() < card.plans.len() {
             let faltan = card.plans.len() - planes.len();
             let mas = t(lang, "y-mas").replace("{n}", &faltan.to_string());
-            c = c.push(
+            filas = filas.push(
                 container(linea(mas, UI_FONT, TITULO, TITULO_H, look::apagado(), 1.0))
                     .height(FILA_H)
                     .align_y(Center)
                     .padding(Padding::ZERO.left(MARGEN + CHECK + GAP)),
             );
         }
+        c = match desplaza {
+            Some(alto) => {
+                let fina = Scrollbar::new().width(BARRA).scroller_width(BARRA);
+                c.push(
+                    scrollable(filas)
+                        .direction(Direction::Vertical(fina))
+                        .height(alto)
+                        .style(|_, _| barra(1.0)),
+                )
+            }
+            None => c.push(filas),
+        };
         c = match oferta(card) {
             Some(relevo) => c.push(lista(card, relevo, self.elegido(card), advance, lang)),
             None => c.push(
@@ -426,6 +519,24 @@ impl App {
             None => {}
         }
         let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let parados: Vec<_> = card
+            .plans
+            .iter()
+            .flat_map(|plan| plan.agents.iter().map(move |a| (plan, a)))
+            .filter(|(_, a)| quieto(a, ahora))
+            .collect();
+        match parados[..] {
+            [] => {}
+            [(plan, agente)] => {
+                // Su papel, en un tercio del renglón a lo más: lo demás es para el nombre del plan.
+                let papel = cortar(&field_text(&agente.role), advance, ROOM / 3.0);
+                let frase = t(lang, "quieto-uno")
+                    .replace("{agente}", &papel)
+                    .replace("{t}", &desde(agente.last, hora, lang));
+                return con(&frase, "{plan}", &plan.name);
+            }
+            _ => return t(lang, "quietos").replace("{n}", &parados.len().to_string()),
+        }
         match card.taken {
             Some(taken) if ahora.saturating_sub(taken) < RECIEN => {
                 let hace = desde(taken, hora, lang);
@@ -536,19 +647,26 @@ pub(crate) fn queda(ctx: f32, lang: &str) -> String {
     t(lang, "queda").replace("{n}", &(100.0 - por_ciento(ctx)).to_string())
 }
 
-/// El samurái, anclado abajo a la derecha como el de la tarjeta del plan, que se va hacia abajo y hacia las letras. En
-/// un tablero bajo se achica, para que no se le corte el casco.
-fn fondo<'a>(dentro: Size) -> Element<'a, Message> {
+/// El grabado llena el alto de la placa con `ARTE_MARGEN` arriba y abajo, anclado abajo a la derecha, sin pasar del
+/// ancho (como `inset: 16px; background: right bottom / contain`). `dentro` es la placa sin su borde.
+fn lugar_del_grabado(dentro: Size) -> Rectangle {
     let (iw, ih) = ARTE.tamano();
-    let h = ARTE_H.min(dentro.height + ARTE_FUERA - ARTE_TOP);
-    let w = h * iw / ih;
-    let lugar = Rectangle::new(
-        Point::new(
-            dentro.width + ARTE_FUERA - w,
-            dentro.height + ARTE_FUERA - h,
-        ),
-        Size::new(w, h),
+    let caja = Size::new(
+        dentro.width - 2.0 * ARTE_MARGEN,
+        dentro.height - 2.0 * ARTE_MARGEN,
     );
+    // Lo más grande que cabe sin deformarse, a px enteros.
+    let escala = (caja.width / iw).min(caja.height / ih);
+    let (w, h) = ((iw * escala).round(), (ih * escala).round());
+    Rectangle::new(
+        Point::new(ARTE_MARGEN + caja.width - w, ARTE_MARGEN + caja.height - h),
+        Size::new(w, h),
+    )
+}
+
+/// El samurái, en `lugar_del_grabado`, que se va hacia abajo y hacia las letras.
+fn fondo<'a>(dentro: Size) -> Element<'a, Message> {
+    let lugar = lugar_del_grabado(dentro);
     stack![
         space(),
         lamina(ARTE, lugar, ARTE_ALPHA),
@@ -601,20 +719,33 @@ fn listo(plan: &TaishoPlan) -> bool {
     plan.total > 0 && plan.done >= plan.total
 }
 
+/// Si `plan` tiene un bloque que abrir: sus agentes o su hilo.
+fn con_agentes(plan: &TaishoPlan) -> bool {
+    !plan.agents.is_empty() || !plan.thread.is_empty()
+}
+
 /// Un plan: su punto o su ✓, su nombre, cuántas van y en qué anda. Sin `detalles`, en qué anda va junto a la cuenta. Un
-/// clic lleva a su agente.
+/// clic abre sus agentes, si los tiene, con la flecha junto a su nombre; si no, lleva a su agente. Con uno quieto y sin
+/// nada que espere de ti, lo dice, con el anillo ámbar.
 fn fila<'a>(
     plan: &TaishoPlan,
     detalles: &[Detalle],
-    advance: f32,
-    lang: &str,
+    tablero: &str,
+    app: &App,
 ) -> Element<'a, Message> {
+    let (advance, lang) = (app.ui_advance, app.lang);
+    let ahora = app
+        .hora
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let van = format!("{}/{}", plan.done, plan.total);
     let sin_avisos = plan.total == 0;
     let listo = listo(plan);
     let espera = plan.stuck.is_some();
+    let quieto = !espera && quietos(&plan.agents, ahora) > 0;
     let dice = match (&plan.stuck, &plan.current) {
         _ if sin_avisos => t(lang, "sin-avisos").to_owned(),
+        _ if quieto => format!("{} · {van}", t(lang, "quieto")),
         _ if !detalles.is_empty() => van,
         (Some(Stuck::Waiting { kind, .. }), _) => format!("{} · {van}", que_espera(*kind, lang)),
         _ if listo => format!("{} · {van}", t(lang, "listo").to_lowercase()),
@@ -628,6 +759,8 @@ fn fila<'a>(
     };
     let marca = if espera {
         punto(NODO, look::ambar())
+    } else if quieto {
+        anillo(NODO, look::ambar())
     } else if listo {
         icon("check", CHECK_ICONO, look::verde())
     } else if sin_avisos {
@@ -637,7 +770,16 @@ fn fila<'a>(
         punto(NODO, look::oxido())
     };
     let textos = [(&*plan.name, nombre), (&*dice, color)];
-    let nombre = renglon(marca, textos, look::alzado(), advance);
+    let abre = con_agentes(plan);
+    let nombre = renglon(marca, textos, abre, look::alzado(), advance);
+    let clic = if abre {
+        Some(Message::AbrirPlanDelTablero(
+            tablero.to_owned(),
+            plan.id.clone(),
+        ))
+    } else {
+        plan.agent.clone().map(Message::IrAlAgente)
+    };
     let alto = if detalles.is_empty() {
         FILA_H
     } else {
@@ -650,7 +792,7 @@ fn fila<'a>(
     .padding([0.0, MARGEN])
     .width(Fill)
     .height(alto_de_plan(detalles))
-    .on_press_maybe(plan.agent.clone().map(Message::IrAlAgente))
+    .on_press_maybe(clic)
     .style(|_, _| button::Style::default())
     .into()
 }
@@ -679,19 +821,40 @@ fn detalle<'a>(d: &Detalle, advance: f32) -> Element<'a, Message> {
     fila.into()
 }
 
-/// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, la raya y su valor.
+/// Lo de un renglón sobre `fondo`: su marca, su nombre, que se corta si no cabe, con la `flecha` si abre algo, la raya
+/// y su valor.
 fn renglon<'a>(
     marca: Element<'a, Message>,
     [(nombre, tinta), (valor, color)]: [(&str, Color); 2],
+    flecha: bool,
     fondo: Color,
     advance: f32,
 ) -> Element<'a, Message> {
     let w = text_width(cells(valor), advance * VALOR / UI_SIZE);
-    let room = ROOM - CHECK - 3.0 * GAP - LINEA_MIN - w;
-    let nombre = cortar(&field_text(nombre), advance * TITULO / UI_SIZE, room);
+    let advance = advance * TITULO / UI_SIZE;
+    let flecha_w = if flecha {
+        FLECHA_GAP + text_width(1, advance)
+    } else {
+        0.0
+    };
+    let room = ROOM - CHECK - 3.0 * GAP - LINEA_MIN - w - flecha_w;
+    let nombre = cortar(&field_text(nombre), advance, room);
+    let flecha = flecha.then(|| {
+        con_halo(
+            "›".into(),
+            UI_FONT,
+            TITULO,
+            TITULO_H,
+            look::apagado(),
+            fondo,
+        )
+    });
+    let nombre = row![con_halo(nombre, UI_FONT, TITULO, TITULO_H, tinta, fondo)]
+        .push(flecha)
+        .spacing(FLECHA_GAP);
     row![
         container(marca).center_x(CHECK),
-        con_halo(nombre, UI_FONT, TITULO, TITULO_H, tinta, fondo),
+        nombre,
         raya(Fill, 1.0, look::linea_suave()),
         con_halo_fuerte(valor.to_owned(), UI_FONT, VALOR, TITULO_H, color, fondo),
     ]
@@ -790,7 +953,7 @@ fn candidato<'a>(
         }
     };
     let textos = [(nombre, tinta), (&*valor, color)];
-    let fila = button(renglon(marca, textos, fondo, advance))
+    let fila = button(renglon(marca, textos, false, fondo, advance))
         .padding([0.0, MARGEN - RELEVO_X])
         .width(Fill)
         .height(FILA_H)
@@ -827,13 +990,16 @@ fn tinta_encima() -> Color {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use iced::advanced::widget::Tree;
-    use iced::{Theme, mouse};
-    use tsuba_plugin::{FromPlugin, PlanDone};
+    use iced::advanced::layout::Limits;
+    use iced::advanced::widget::{Id, Operation, Tree, operation};
+    use iced::advanced::{Layout, Shell, clipboard};
+    use iced::{Theme, Vector, mouse};
+    use tsuba_plugin::{AgentKind, FromPlugin, PlanAgent, PlanDone, ThreadMsg, Way};
 
     use super::*;
+    use crate::agentes_vista::alto_del_bloque;
     use crate::bindings::Action;
-    use crate::header::tests::{px, render, render_a};
+    use crate::header::tests::{headless, px, render, render_a};
     use crate::layers::Layer;
     use crate::look::tests::poner;
     use crate::look::{ALZADO, AMBER, INK, NEGRO, RUST};
@@ -1132,36 +1298,496 @@ pub(crate) mod tests {
         card
     }
 
-    #[test]
-    fn the_samurai_stands_on_the_bottom_edge() {
-        // Los px del tablero de `app` en `r`, contados desde su esquina de arriba a la derecha, que no son el fondo.
-        let tinta = |app: &App, r: Rectangle| {
-            let t = app.tarjeta_rect().unwrap();
-            let pixels = render(app.view(), app.window);
-            let en = |x: u32, y: u32| {
-                let (x, y) = (t.x + t.w - r.x - x as f32, t.y + r.y + y as f32);
-                px(&pixels, app.window.width, x, y)
-            };
-            (0..r.width as u32)
-                .flat_map(|x| (0..r.height as u32).map(move |y| (x, y)))
-                .filter(|&(x, y)| !cerca(en(x, y), ALZADO))
-                .count()
+    /// Los px de la placa de `app` en `r`, contados desde su esquina de arriba a la derecha, que no son el fondo.
+    fn tinta(app: &App, r: Rectangle) -> usize {
+        let t = app.tarjeta_rect().unwrap();
+        let pixels = render(app.view(), app.window);
+        let en = |x: u32, y: u32| {
+            let (x, y) = (t.x + t.w - r.x - x as f32, t.y + r.y + y as f32);
+            px(&pixels, app.window.width, x, y)
         };
-        // Como el de la tarjeta del plan, anclado abajo a la derecha: en un tablero alto llega a su orilla de abajo, a la
-        // derecha de la última línea.
-        let mut app = mesa(1, Size::new(1200.0, 600.0));
-        llega(&mut app, 100, Some(con_detalles()));
-        let alto = app.tarjeta_rect().unwrap().h;
-        let pie = Rectangle::new(Point::new(10.0, alto - 30.0), Size::new(100.0, 24.0));
-        assert!(tinta(&app, pie) > 100, "{}", tinta(&app, pie));
-        // En uno bajo se achica: el casco no se corta arriba y llega a donde llega en uno alto, a la izquierda de «– ×».
+        (0..r.width as u32)
+            .flat_map(|x| (0..r.height as u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| !cerca(en(x, y), ALZADO))
+            .count()
+    }
+
+    #[test]
+    fn the_engraving_follows_the_plate() {
+        // Llena el alto con 16 px arriba y abajo, anclado abajo a la derecha; en una placa alta, lo que deja el ancho.
+        let r = lugar_del_grabado(Size::new(398.0, 300.0));
+        assert_eq!((r.y, r.y + r.height), (16.0, 284.0));
+        assert_eq!(r.x + r.width, 382.0);
+        let (iw, ih) = ARTE.tamano();
+        assert!((r.width / r.height - iw / ih).abs() < 0.01);
+        let r = lugar_del_grabado(Size::new(398.0, 900.0));
+        assert!(r.width <= 366.0);
+        assert_eq!(r.y + r.height, 884.0);
+        // Dibujado: nada en los 16 px de abajo ni en los de la derecha, y el casco, a 16 px de arriba.
+        for alto in [600.0, 900.0] {
+            let mut app = mesa(1, Size::new(1200.0, alto));
+            llega(&mut app, 100, Some(con_detalles()));
+            let h = app.tarjeta_rect().unwrap().h;
+            let abajo = Rectangle::new(Point::new(18.0, h - 16.0), Size::new(150.0, 14.0));
+            let derecha = Rectangle::new(Point::new(2.0, 60.0), Size::new(14.0, h - 80.0));
+            assert_eq!((tinta(&app, abajo), tinta(&app, derecha)), (0, 0), "{alto}");
+            let encima = Rectangle::new(Point::new(18.0, h - 60.0), Size::new(150.0, 40.0));
+            assert!(tinta(&app, encima) > 100, "{alto}: {}", tinta(&app, encima));
+        }
+        // En una placa baja tampoco se corta: arriba de sus 16 px no hay nada y debajo, el casco.
         let mut card = al_mando();
         card.plans.truncate(1);
         let app = con(card);
-        let cielo = Rectangle::new(Point::new(2.0, 1.0), Size::new(200.0, ARTE_TOP - 2.0));
-        let casco = Rectangle::new(Point::new(50.0, ARTE_TOP), Size::new(150.0, 30.0));
+        let cielo = Rectangle::new(Point::new(60.0, 2.0), Size::new(150.0, 13.0));
+        let casco = Rectangle::new(Point::new(60.0, 17.0), Size::new(150.0, 30.0));
         assert_eq!(tinta(&app, cielo), 0);
         assert!(tinta(&app, casco) > 30, "{}", tinta(&app, casco));
+    }
+
+    /// Un subagente que trabaja en la tarea `task`: lleva 12 min y hizo algo hace 30 s.
+    fn trabaja(id: &str, role: &str, task: u32, doing: &str) -> PlanAgent {
+        PlanAgent {
+            id: id.into(),
+            role: role.into(),
+            task: Some(task),
+            doing: doing.into(),
+            started: AHORA - 12 * 60,
+            last: AHORA - 30,
+            tokens: Some(210_000),
+            ..PlanAgent::default()
+        }
+    }
+
+    const QR: &str = "2026-12-12-qr";
+    const CAJA: &str = "2026-12-12-caja";
+
+    /// El del boceto `tablero-agentes.html`: QR con dos agentes y su hilo, y Caja con uno, que ya no espera.
+    fn con_agentes() -> TaishoCard {
+        let mut card = al_mando();
+        let [qr, caja, _] = &mut card.plans[..] else {
+            panic!("son tres");
+        };
+        qr.id = QR.into();
+        qr.agents = vec![
+            trabaja("a1", "construye", 4, "corre cargo test --workspace"),
+            trabaja("a2", "revisa", 3, "lee src/pagos/qr.rs"),
+        ];
+        qr.thread = vec![ThreadMsg {
+            id: "s1:1".into(),
+            at: AHORA - 60,
+            way: Way::FromAgent,
+            who: "revisa".into(),
+            text: "Aprobado, con dos detalles.".into(),
+        }];
+        caja.id = CAJA.into();
+        caja.stuck = None;
+        caja.agents = vec![trabaja("a3", "construye", 7, "escribe src/caja/corte.rs")];
+        card
+    }
+
+    /// Una ventana donde el tablero con un plan abierto cabe entero.
+    const ALTA: Size = Size::new(1200.0, 800.0);
+
+    fn en_alta(card: TaishoCard) -> App {
+        let mut app = mesa(1, ALTA);
+        llega(&mut app, 100, Some(card));
+        app
+    }
+
+    /// La última línea, y que va abajo de la placa: el alto que se pide es el que se dibuja.
+    fn al_pie(app: &App) -> String {
+        let t = dice(app);
+        let (ultima, r) = t.last().unwrap();
+        let placa = app.tarjeta_rect().unwrap();
+        assert!(
+            (placa.y + placa.h - r.y - r.height - 15.0).abs() < 1.0,
+            "{ultima}: {r:?} en {placa:?}"
+        );
+        ultima.clone()
+    }
+
+    #[test]
+    fn a_click_on_a_plan_opens_its_agents_and_closes_the_other() {
+        let mut app = en_alta(con_agentes());
+        let ve = |app: &App| {
+            let t = dice(app);
+            [
+                "corre cargo test --workspace",
+                "Aprobado, con dos detalles.",
+                "escribe src/caja/corte.rs",
+            ]
+            .map(|s| hay(&t, s))
+        };
+        assert_eq!(ve(&app), [false; 3]);
+        // La flecha va junto al nombre de los que tienen agentes; Impresora no lleva.
+        let t = dice(&app);
+        let flechas: Vec<_> = t.iter().filter(|(s, _)| s == "›").map(|(_, r)| r).collect();
+        assert_eq!(flechas.len(), 2, "{t:?}");
+        for (plan, flecha) in ["Pagos con QR", "Corte de caja"].iter().zip(&flechas) {
+            let nombre = donde(&t, plan);
+            assert!(
+                (flecha.center_y() - nombre.center_y()).abs() < 2.0,
+                "{plan}"
+            );
+            assert!(
+                (flecha.x - (nombre.x + nombre.width) - 6.0).abs() < 1.5,
+                "{plan}"
+            );
+        }
+        let cerrado = app.tarjeta_rect().unwrap().h;
+        clic(&mut app, "Pagos con QR");
+        assert_eq!(ve(&app), [true, true, false]);
+        // Bajo su renglón, antes del plan que sigue; y la placa crece lo que mide el bloque.
+        let t = dice(&app);
+        let y = |s: &str| donde(&t, s).y;
+        assert!(y("Pagos con QR") < y("corre cargo test --workspace"));
+        assert!(y("Aprobado, con dos detalles.") < y("Corte de caja"));
+        let qr = &con_agentes().plans[0];
+        let bloque = alto_del_bloque(
+            &qr.agents,
+            &qr.thread,
+            &app.abierto(QR),
+            W - 2.0,
+            app.ui_advance,
+        );
+        let abierto = app.tarjeta_rect().unwrap().h;
+        assert!(
+            (abierto - cerrado - bloque).abs() < 0.01,
+            "{cerrado} + {bloque} ≠ {abierto}"
+        );
+        assert_eq!(al_pie(&app), "Nada te espera.");
+        // Otro plan cierra el primero.
+        clic(&mut app, "Corte de caja");
+        assert_eq!(ve(&app), [false, false, true]);
+        al_pie(&app);
+        // Y otra vez, se cierra.
+        clic(&mut app, "Corte de caja");
+        assert_eq!(ve(&app), [false; 3]);
+        assert_eq!(app.tarjeta_rect().unwrap().h, cerrado);
+        assert!(app.plan_abierto.is_empty());
+    }
+
+    #[test]
+    fn a_plan_without_agents_still_goes_to_its_agent() {
+        let mut app = mesa(3, ALTA);
+        let mut card = con_agentes();
+        card.plans[2].agent = Some(app.pane_ref(102));
+        card.plans[0].agent = Some(app.pane_ref(101));
+        llega(&mut app, 100, Some(card));
+        clic(&mut app, "Impresora");
+        assert_eq!(app.active, 2);
+        // Uno con agentes los abre, aunque tenga su panel.
+        let _ = app.update(Message::SelectTab(0));
+        clic(&mut app, "Pagos con QR");
+        assert_eq!(app.active, 0);
+        assert!(hay(&dice(&app), "corre cargo test --workspace"));
+    }
+
+    #[test]
+    fn a_click_on_a_session_goes_to_its_tab() {
+        let mut app = mesa(3, ALTA);
+        let mut card = con_agentes();
+        let sesion = PlanAgent {
+            id: "s9".into(),
+            kind: AgentKind::Session,
+            role: "sesión".into(),
+            pane: Some(app.pane_ref(102)),
+            ..trabaja("s9", "sesión", 4, "lee el plan")
+        };
+        card.plans[0].agents.push(sesion);
+        llega(&mut app, 100, Some(card));
+        clic(&mut app, "Pagos con QR");
+        clic(&mut app, "sesión");
+        assert_eq!(app.active, 2);
+    }
+
+    /// El valor del renglón del plan `plan`, a la derecha.
+    fn valor_de(app: &App, plan: &str) -> String {
+        let t = dice(app);
+        let y = donde(&t, plan).center_y();
+        let valor = t.iter().rfind(|(_, r)| (r.center_y() - y).abs() < 2.0);
+        valor.unwrap().0.clone()
+    }
+
+    #[test]
+    fn a_quiet_agent_rings_its_plan() {
+        let mut card = con_agentes();
+        card.plans[1].agents[0].last = AHORA - 6 * 60;
+        let app = con(card.clone());
+        assert_eq!(valor_de(&app, "Corte de caja"), "quieto · 6/9");
+        // Su punto es un anillo ámbar: la orilla en ámbar y el centro, el fondo.
+        let r = donde(&dice(&app), "Corte de caja");
+        let pixels = render(app.view(), app.window);
+        let at = |x: f32| px(&pixels, app.window.width, x, r.center_y());
+        assert!(cerca(at(r.x - 15.0), ALZADO), "{:?}", at(r.x - 15.0));
+        assert!(cerca(at(r.x - 17.5), AMBER), "{:?}", at(r.x - 17.5));
+        // Los textos no cambian de color.
+        for texto in ["Corte de caja", "quieto · 6/9"] {
+            assert!(!en_ambar(&app, texto), "{texto}");
+        }
+        assert_eq!(al_pie(&app), "Corte de caja: construye lleva 6 min quieto.");
+        // El de al lado sigue en óxido.
+        assert!(cerca(punto_de(&app, "Pagos con QR"), RUST));
+        // Si además espera algo, el ámbar lleno gana.
+        card.plans[1].stuck = espera(BlockedKind::Permission, 6);
+        let app = con(card.clone());
+        assert!(cerca(punto_de(&app, "Corte de caja"), AMBER));
+        assert!(!hay(&dice(&app), "quieto · 6/9"));
+        // Uno que terminó no está quieto.
+        card.plans[1].stuck = None;
+        card.plans[1].agents[0].finished = Some(AHORA - 6 * 60);
+        let app = con(card);
+        assert_eq!(valor_de(&app, "Corte de caja"), "T7 · 6/9");
+        assert_eq!(al_pie(&app), "Nada te espera.");
+    }
+
+    #[test]
+    fn waiting_wins_the_summary() {
+        let mut card = con_agentes();
+        card.plans[1].agents[0].last = AHORA - 6 * 60;
+        card.plans[0].stuck = espera(BlockedKind::Permission, 6);
+        let app = con(card.clone());
+        assert_eq!(al_pie(&app), "Pagos con QR te espera hace 6 min.");
+        // Después de lo que espera, el contexto y el relevo; el quieto, antes de quien tomó el mando.
+        let mut app = mesa(1, VENTANA);
+        let mut dice = |card: &TaishoCard, es: &str, en: &str| {
+            for (lang, esperado) in [("es", es), ("en", en)] {
+                app.lang = lang;
+                assert_eq!(app.ultima(100, card, true), esperado);
+            }
+        };
+        card.plans[0].stuck = None;
+        card.ctx = Some(0.86);
+        dice(&card, "Preparando el relevo.", "Preparing the handoff.");
+        card.relief = Some(Relief {
+            choices: Vec::new(),
+            chosen: Some(String::new()),
+        });
+        dice(
+            &card,
+            "Esperando al agente nuevo.",
+            "Waiting for the new agent.",
+        );
+        (card.ctx, card.relief, card.taken) = (Some(0.04), None, Some(AHORA - 60));
+        dice(
+            &card,
+            "Corte de caja: construye lleva 6 min quieto.",
+            "Corte de caja: construye has been idle for 6 min.",
+        );
+        // Con varios, cuántos.
+        card.plans[0].agents[1].last = AHORA - 9 * 60;
+        dice(
+            &card,
+            "2 agentes llevan rato quietos.",
+            "2 agents have been idle for a while.",
+        );
+        // Un nombre largo se corta para que quepa lo demás.
+        card.plans[0].agents[1].last = AHORA;
+        card.plans[1].name = "Corte de caja ".repeat(8);
+        app.lang = "es";
+        let ultima = app.ultima(100, &card, true);
+        assert!(
+            ultima.ends_with("…: construye lleva 6 min quieto."),
+            "{ultima}"
+        );
+        let advance = app.ui_advance * VALOR / UI_SIZE;
+        assert!(text_width(cells(&ultima), advance) <= ROOM, "{ultima}");
+    }
+
+    /// Los textos que se ven en la ventana: los de un `scrollable`, donde quedan tras desplazarse y sin los que tapa su
+    /// orilla.
+    #[derive(Default)]
+    struct Vistos {
+        textos: Vec<(String, Rectangle)>,
+        /// El `scrollable` al que se va a entrar y en el que se está: lo que se ve de él y cuánto se desplazó.
+        siguiente: Option<(Rectangle, Vector)>,
+        dentro: Option<(Rectangle, Vector)>,
+    }
+
+    impl Operation for Vistos {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            let antes = self.dentro;
+            if let Some(s) = self.siguiente.take() {
+                self.dentro = Some(s);
+            }
+            operate(self);
+            self.dentro = antes;
+        }
+
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            _: Rectangle,
+            desplazado: Vector,
+            _: &mut dyn operation::Scrollable,
+        ) {
+            self.siguiente = Some((bounds, desplazado));
+        }
+
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            let r = match self.dentro {
+                Some((ventana, desplazado)) => {
+                    let r = Rectangle::new(bounds.position() - desplazado, bounds.size());
+                    if !ventana.intersects(&r) {
+                        return;
+                    }
+                    r
+                }
+                None => bounds,
+            };
+            self.textos.push((text.to_owned(), r));
+        }
+    }
+
+    /// Lo que se ve tras una rueda de `dy` px hacia abajo con el mouse en `p`.
+    fn tras_la_rueda(app: &App, p: Point, dy: f32) -> Vec<(String, Rectangle)> {
+        let renderer = headless();
+        let mut e = app.view();
+        let mut tree = Tree::new(e.as_widget());
+        let limites = Limits::new(Size::ZERO, app.window);
+        let node = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+        let mut mandados = Vec::new();
+        let rueda = mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -dy },
+        };
+        e.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(rueda),
+            Layout::new(&node),
+            mouse::Cursor::Available(p),
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut mandados),
+            &Rectangle::with_size(app.window),
+        );
+        let mut vistos = Vistos::default();
+        e.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut vistos);
+        vistos.textos
+    }
+
+    #[test]
+    fn a_tall_board_scrolls_inside() {
+        let mut card = con_agentes();
+        let qr = &mut card.plans[0];
+        qr.agents = (1..=6)
+            .map(|n| trabaja(&format!("a{n}"), &format!("agente {n}"), n, "lee el código"))
+            .collect();
+        qr.thread = (1..=4)
+            .map(|n| ThreadMsg {
+                id: format!("s1:{n}"),
+                at: AHORA - (5 - n) * 60,
+                way: Way::ToAgent,
+                who: format!("agente {n}"),
+                text: format!("Mensaje {n}: haz la tarea {n}."),
+            })
+            .collect();
+        let mut app = mesa(1, Size::new(1200.0, 500.0));
+        llega(&mut app, 100, Some(card.clone()));
+        let sin_abrir = app.tarjeta_rect().unwrap().h;
+        let _ = app.update(Message::AbrirPlanDelTablero(llave(&card), QR.into()));
+        let _ = app.update(Message::AbrirHilo(QR.into()));
+        // Cabe en lo que deja la ventana, y la placa se dibuja de ese alto.
+        let placa = app.tarjeta_rect().unwrap();
+        assert!(placa.h > sin_abrir);
+        assert!(placa.h <= app.libre().height, "{placa:?}");
+        let pixels = render(app.view(), app.window);
+        let x = placa.x + 5.0;
+        assert!(cerca(
+            px(&pixels, app.window.width, x, placa.y + placa.h - 3.0),
+            ALZADO
+        ));
+        assert!(!cerca(
+            px(&pixels, app.window.width, x, placa.y + placa.h + 2.0),
+            ALZADO
+        ));
+        // La cabeza y la última línea, a la vista y en su lugar.
+        let antes = tras_la_rueda(&app, Point::ORIGIN, 0.0);
+        let dentro = |t: &[(String, Rectangle)], s: &str| {
+            let r = donde(t, s);
+            r.y >= placa.y && r.y + r.height <= placa.y + placa.h
+        };
+        assert!(dentro(&antes, "kiosko-api"));
+        assert!(dentro(&antes, "Nada te espera."));
+        assert!(dentro(&antes, "agente 1"));
+        // Los de más abajo, tapados.
+        assert!(!hay(&antes, "Mensaje 4: haz la tarea 4."), "{antes:?}");
+        // La rueda sobre los planes los mueve, y no la cabeza ni la última línea.
+        let sobre = donde(&antes, "agente 1").center();
+        let despues = tras_la_rueda(&app, sobre, 120.0);
+        let y = |t: &[(String, Rectangle)], s: &str| donde(t, s).y;
+        for fijo in ["kiosko-api", "contexto", "Nada te espera."] {
+            assert_eq!(y(&antes, fijo), y(&despues, fijo), "{fijo}");
+        }
+        assert!((y(&antes, "agente 3") - y(&despues, "agente 3") - 120.0).abs() < 0.5);
+        assert!(!hay(&despues, "Pagos con QR"));
+        // Hasta el fondo: el último mensaje y el último plan.
+        let fondo = tras_la_rueda(&app, sobre, 2000.0);
+        assert!(hay(&fondo, "Mensaje 4: haz la tarea 4.") && hay(&fondo, "Impresora"));
+        assert_eq!(y(&antes, "kiosko-api"), y(&fondo, "kiosko-api"));
+        // Sobre la cabeza no se mueve nada.
+        let cabeza = donde(&antes, "kiosko-api").center();
+        assert_eq!(tras_la_rueda(&app, cabeza, 120.0), antes);
+    }
+
+    #[test]
+    fn state_of_a_gone_plan_is_forgotten() {
+        let mut app = con(con_agentes());
+        let tablero = llave(&con_agentes());
+        // La tarjeta de un plan con su hilo abierto: lo suyo no es del tablero.
+        let mut suelto = plan_7();
+        suelto.thread = vec![ThreadMsg {
+            id: "s7:1".into(),
+            ..ThreadMsg::default()
+        }];
+        plan::llega(&mut app, 100, Some(suelto.clone()));
+        for m in [
+            Message::AbrirPlanDelTablero(tablero.clone(), QR.into()),
+            Message::AbrirHilo(QR.into()),
+            Message::AbrirMensaje("s1:1".into()),
+            Message::VerSubagente(QR.into(), "a1".into()),
+            Message::AbrirHilo(suelto.id.clone()),
+            Message::AbrirMensaje("s7:1".into()),
+        ] {
+            let _ = app.update(m);
+        }
+        let abierto = |app: &App| {
+            (
+                app.plan_abierto.get(&tablero).cloned(),
+                app.hilos_abiertos.contains(QR),
+                app.mensajes_abiertos.contains("s1:1"),
+                app.sub_abierto.is_some(),
+            )
+        };
+        let suyo = |app: &App| {
+            app.hilos_abiertos.contains(&suelto.id) && app.mensajes_abiertos.contains("s7:1")
+        };
+        assert_eq!(abierto(&app), (Some(QR.into()), true, true, true));
+        // Con lo mismo, nada cambia.
+        llega(&mut app, 100, Some(con_agentes()));
+        assert_eq!(abierto(&app), (Some(QR.into()), true, true, true));
+        // Se va el mensaje y luego el subagente: solo ellos.
+        let mut card = con_agentes();
+        card.plans[0].thread.clear();
+        llega(&mut app, 100, Some(card.clone()));
+        assert_eq!(abierto(&app), (Some(QR.into()), true, false, true));
+        card.plans[0].agents.remove(0);
+        llega(&mut app, 100, Some(card.clone()));
+        assert_eq!(abierto(&app), (Some(QR.into()), true, false, false));
+        // Se va el plan: todo lo suyo. Si vuelve, vuelve cerrado.
+        card.plans.remove(0);
+        llega(&mut app, 100, Some(card));
+        assert_eq!(abierto(&app), (None, false, false, false));
+        llega(&mut app, 100, Some(con_agentes()));
+        assert_eq!(abierto(&app), (None, false, false, false));
+        assert!(!hay(&dice(&app), "corre cargo test --workspace"));
+        // Se va el tablero: su plan abierto también.
+        let _ = app.update(Message::AbrirPlanDelTablero(tablero.clone(), CAJA.into()));
+        llega(&mut app, 100, None);
+        assert!(app.plan_abierto.is_empty());
+        // Y lo de la tarjeta del plan se quedó.
+        assert!(suyo(&app));
     }
 
     #[test]
@@ -2220,7 +2846,7 @@ pub(crate) mod tests {
     /// Guarda la orilla derecha de la ventana en PNG en la ruta de `TSUBA_TAISHO_PNG`, a 2x, para compararla a ojo con
     /// el boceto: `TSUBA_TAISHO_PNG=tablero.png cargo test -p tsuba paints_the_board -- --ignored`. `TSUBA_TAISHO_CASO`
     /// elige cuál: `al-mando`, el de fábrica, `detalles`, `paso`, `relevo`, `pastilla`,
-    /// `pastilla-poco` o `pastilla-espera`.
+    /// `pastilla-poco`, `pastilla-espera` y, del boceto `tablero-agentes.html`, `agentes` o `quieto`.
     #[test]
     #[ignore = "escribe un PNG para compararlo a ojo con el boceto"]
     fn paints_the_board() {
@@ -2236,6 +2862,13 @@ pub(crate) mod tests {
             "pastilla" => (al_mando(), 180.0),
             "pastilla-espera" => (al_mando(), 180.0),
             "pastilla-poco" => (el_relevo(), 180.0),
+            "agentes" => (con_agentes(), 620.0),
+            "quieto" => {
+                let mut card = con_agentes();
+                let caja = &mut card.plans[1].agents[0];
+                (caja.last, caja.stalled) = (AHORA - 6 * 60, "espera cargo test".into());
+                (card, 560.0)
+            }
             _ => (al_mando(), 400.0),
         };
         let ventana = Size::new(1200.0, alto);
@@ -2243,6 +2876,14 @@ pub(crate) mod tests {
         if caso == "pastilla" {
             // En el boceto va en óxido: nada espera.
             card.plans[1].stuck = None;
+        }
+        let abre = match caso.as_str() {
+            "agentes" => Some(QR),
+            "quieto" => Some(CAJA),
+            _ => None,
+        };
+        if let Some(plan) = abre {
+            let _ = app.update(Message::AbrirPlanDelTablero(llave(&card), plan.into()));
         }
         llega(&mut app, 100, Some(card));
         // El agente de la barra, como en el boceto.

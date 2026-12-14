@@ -47,7 +47,7 @@ const HILO_PIE: f32 = 2.0;
 /// separa la flecha.
 const MAS_PAD: f32 = 2.0;
 const CAB_BOTTOM: f32 = 4.0;
-const FLECHA_GAP: f32 = 6.0;
+pub(crate) const FLECHA_GAP: f32 = 6.0;
 /// Un mensaje (`.msg`): lo de arriba y lo de abajo, su renglón, cuántos renglones se ven cerrado, lo que separa la hora
 /// y lo que hay entre la hora y el texto (`.que`).
 const MSG_PAD: f32 = 5.0;
@@ -67,6 +67,10 @@ pub(crate) fn quietos(agentes: &[PlanAgent], ahora: u64) -> usize {
 }
 
 /// Cuántos no han terminado.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "hasta que la pastilla cuente los agentes")
+)]
 pub(crate) fn activos(agentes: &[PlanAgent]) -> usize {
     agentes.iter().filter(|a| a.finished.is_none()).count()
 }
@@ -364,10 +368,15 @@ fn con_detalle(a: &PlanAgent, abierto: &Abierto) -> bool {
     a.kind == AgentKind::Subagent && abierto.sub == Some(a.id.as_str())
 }
 
-/// Las partes del detalle de un subagente, con su rótulo: su encargo, si lo trae, y su informe, vacío si aún no lo
+/// Si `texto` no dice nada en pantalla: está vacío, o es de blancos y controles.
+fn en_blanco(texto: &str) -> bool {
+    limpio(texto).trim().is_empty()
+}
+
+/// Las partes del detalle de un subagente, con su rótulo: su encargo, si lo trae, y su informe, en blanco si aún no lo
 /// entrega.
 fn secciones(a: &PlanAgent) -> Vec<(&'static str, &str)> {
-    let encargo = (!a.brief.is_empty()).then_some(("encargo", a.brief.as_str()));
+    let encargo = (!en_blanco(&a.brief)).then_some(("encargo", a.brief.as_str()));
     encargo
         .into_iter()
         .chain([("informe", a.report.as_str())])
@@ -399,7 +408,7 @@ fn detalle<'a>(a: &PlanAgent, fila: f32, advance: f32, lang: &str) -> Element<'a
     let chico = advance * VALOR / UI_SIZE;
     let room = room_del_detalle(fila);
     let partes = secciones(a).into_iter().map(|(clave, texto)| {
-        let lineas = if texto.is_empty() {
+        let lineas = if en_blanco(texto) {
             let falta = cortar(t(lang, "sin-informe"), chico, room);
             vec![letra(falta, VALOR, renglon(), look::apagado())]
         } else {
@@ -559,7 +568,7 @@ mod tests {
 
     use super::*;
     use crate::header::tests::{headless, px, render};
-    use crate::panel_proyecto::tests::{donde, hay, textos_de};
+    use crate::panel_proyecto::tests::{donde, entintado, hay, textos_de};
     use crate::plan_vista::tests::{AHORA, VENTANA, mesa};
     use crate::status::clock;
 
@@ -812,6 +821,29 @@ mod tests {
             mas_cerca(centro, look::verde(), look::oxido()),
             "{centro:?}"
         );
+        // Lo que hizo, apagado: ningún px pasa de `apagado`. Lo de uno que trabaja va en tinta, y sí.
+        let mas_claro = |a: &PlanAgent, que: &str| {
+            let agentes = std::slice::from_ref(a);
+            let r = donde(&textos(&app, agentes, &[]), que);
+            let pixels = render(el_bloque(&app, agentes, &[]), LIENZO);
+            assert!(entintado(&pixels, ANCHO, r), "{que}");
+            let ys = r.y as u32..(r.y + r.height).ceil() as u32;
+            let xs = move || r.x as u32..(r.x + r.width).ceil() as u32;
+            ys.flat_map(|y| xs().map(move |x| (x, y)))
+                .map(|(x, y)| px(&pixels, ANCHO, x as f32, y as f32))
+                .max_by_key(|p| p.iter().map(|&c| u32::from(c)).sum::<u32>())
+                .unwrap()
+        };
+        let [r, g, b, _] = look::apagado().into_rgba8();
+        let no_pasa = |p: [u8; 3]| {
+            p.iter()
+                .zip([r, g, b])
+                .all(|(&c, tope)| c <= tope.saturating_add(2))
+        };
+        let hizo = mas_claro(&a, "terminó: aprobado");
+        assert!(no_pasa(hizo), "{hizo:?}");
+        let hace = mas_claro(&agente(), "corre cargo test --workspace");
+        assert!(!no_pasa(hace), "{hace:?}");
     }
 
     #[test]
@@ -994,6 +1026,16 @@ mod tests {
         let mut sin = agentes.clone();
         sin[0].brief.clear();
         let en_espanol = mide(&app, &sin, &hilo);
+        // Un encargo o un informe de solo blancos tampoco se dibuja: el informe dice que falta.
+        let mut blancos = agentes.clone();
+        (blancos[0].brief, blancos[0].report) = (" \n\t".into(), " ".into());
+        assert_eq!(mide(&app, &blancos, &hilo), en_espanol);
+        let t = dice(&app, &blancos, &[]);
+        assert!(!t.contains(&"ENCARGO".to_owned()), "{t:?}");
+        assert!(
+            t.contains(&"Todavía no entrega su informe.".to_owned()),
+            "{t:?}"
+        );
         // Que no entrega su informe mide lo mismo en los dos idiomas: `alto_del_bloque` no sabe cuál.
         app.lang = "en";
         assert_eq!(mide(&app, &sin, &hilo), en_espanol);

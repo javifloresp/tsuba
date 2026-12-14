@@ -65,13 +65,6 @@ const RAYA_BOTTOM: f32 = 10.0;
 const TRAMO: f32 = 3.0;
 pub(crate) const NODO: f32 = 7.0;
 /// El grosor del contorno de un punto hueco (`anillo`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
-    )
-)]
 const ANILLO: f32 = 1.5;
 /// La tarea que corre (`.actual`): su alto, su margen por fuera y por dentro, su letra, la de su tiempo, lo que separa
 /// sus partes, lo que mide «//», su punto y su radio.
@@ -699,13 +692,6 @@ pub(crate) fn raya_con_nodo<'a>(
 }
 
 /// El contorno de un punto, sin relleno: el agente quieto (`.quieto > .pt`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "hasta que el tablero y la tarjeta del plan dibujen el bloque"
-    )
-)]
 pub(crate) fn anillo<'a>(lado: f32, color: Color) -> Element<'a, Message> {
     container(space())
         .width(lado)
