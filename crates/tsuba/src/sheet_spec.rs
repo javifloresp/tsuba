@@ -166,8 +166,9 @@ fn content_h(s: &Sheet) -> f32 {
 ///   (la del agente), `agente_vista::AGENTE_H`, o lo que haya si no cabe;
 /// - `Center`: donde la paleta, hasta el fondo del cuerpo. Con filas de tabla, tan ancha como su contenido
 ///   (`center_w`), centrada igual: nunca menos que la paleta ni más que el cuerpo menos `CENTER_MARGIN` de cada lado
-///   (Ruling R24). Lo que aun así no cabe se corta, como siempre. Con registro (`Sheet.ledger`), del tope de la paleta
-///   al fondo del cuerpo sin mirar `max_h` ni el contenido, y al menos `registro_vista::ANCHO`, acotada igual;
+///   (Ruling R24). Lo que aun así no cabe se corta, como siempre. Con registro (`Sheet.ledger`), casi todo el alto del
+///   cuerpo, con `CENTER_MARGIN` arriba y abajo, sin mirar `max_h` ni el contenido, y al menos `registro_vista::ANCHO`
+///   de ancho, acotada igual;
 /// - `Pane`: dentro de `pane`, abajo. Sin panel a la vista (otra pestaña, o ya cerrado), mide 0 y no se dibuja.
 ///
 /// Nunca sale del cuerpo ni del panel. Un `max_h` que no es un número no cuenta; uno menor que el encabezado da
@@ -197,17 +198,18 @@ pub fn sheet_rect(
         }
         (Anchor::Center, _) => {
             let p = palette_rect(body, 0);
-            let room = body.y + body.h - p.y;
-            let (h, content) = match s.ledger {
+            // Con registro, casi todo el alto: `CENTER_MARGIN` arriba y abajo, como a los lados.
+            let (top, h, content) = match s.ledger {
                 Some(_) => (
-                    room,
+                    body.y + CENTER_MARGIN,
+                    body.h - 2.0 * CENTER_MARGIN,
                     Some(
                         center_w(s, advance)
                             .unwrap_or(0.0)
                             .max(registro_vista::ANCHO),
                     ),
                 ),
-                None => (want.min(room), center_w(s, advance)),
+                None => (p.y, want.min(body.y + body.h - p.y), center_w(s, advance)),
             };
             let (x, w) = match content {
                 Some(content) => {
@@ -217,7 +219,7 @@ pub fn sheet_rect(
                 }
                 None => (p.x, p.w),
             };
-            (x, w, p.y + h.max(0.0), h)
+            (x, w, top + h.max(0.0), h)
         }
         (Anchor::Pane(_), Some(p)) => (p.x, p.w, p.y + p.h, want.min(p.h)),
         (Anchor::Pane(_), None) => (body.x, 0.0, body.y, 0.0),
@@ -2077,13 +2079,13 @@ pub(crate) mod tests {
             w: 1400.0,
             ..chrome.body
         };
-        let p = palette_rect(body, 0);
         let place =
             |s: &Sheet, body: Rect| sheet_rect(&Anchor::Center, s, body, chrome.footer, None, a);
-        // Con tres sesiones: del tope de la paleta al fondo del cuerpo, de 820 y centrada.
+        // Con tres sesiones: casi todo el alto del cuerpo, con 24 arriba y abajo, de 820 y centrada.
         let s = ledger_sheet(3);
         let at = place(&s, body);
-        assert_eq!((at.y, at.y + at.h), (p.y, body.y + body.h), "{at:?}");
+        assert_eq!(at.y, body.y + 24.0, "{at:?}");
+        assert_eq!(at.y + at.h, body.y + body.h - 24.0, "{at:?}");
         assert_eq!(at.w, registro_vista::ANCHO);
         assert_eq!(at.x, (body.x + (body.w - at.w) / 2.0).round());
         // Ni su `max_h` ni lo largo de la tabla la cambian.

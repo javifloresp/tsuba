@@ -1,6 +1,6 @@
 //! La hoja del consumo con su registro (boceto `consumo.html`, propuesta 1 «Registro», `.registro`). `sheet_view` la
 //! dibuja cuando la hoja trae `Sheet.ledger`:
-//! - alta: del tope de la paleta al fondo del cuerpo, y al menos de `ANCHO` (`sheet_spec::sheet_rect`);
+//! - alta: casi todo el alto del cuerpo, con 24 px arriba y abajo, y al menos de `ANCHO` (`sheet_spec::sheet_rect`);
 //! - arriba, lo que no se desplaza: la cabeza, el título, el asiento, los días, los proyectos y los lados, y
 //!   «録 · Sesiones» (`arriba`);
 //! - abajo, la tabla: su primera fila (`Row::Cells`, sus nombres) fija con su raya, y lo demás en el `scrollable` de
