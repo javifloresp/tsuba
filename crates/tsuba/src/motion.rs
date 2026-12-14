@@ -1,5 +1,5 @@
 //! Lo que se mueve en el marco, sin dibujar nada: la pastilla de la ficha activa (`Slide`) y el ancho de la ficha
-//! que nace o se va (`Grow`). Todo dura `MOVE` con `ease_out`, y todo se pregunta con un instante: la app guarda el
+//! que nace o se va (`Grow`). Todo dura `MEDIO` con `sale`, y todo se pregunta con un instante: la app guarda el
 //! del último cuadro y pide cuadros solo mientras algo se mueve. La rejilla nunca se anima. Lo del registro del consumo
 //! lleva sus propias duraciones y curvas (`Slide::en`, `paso_con`, `Tramo::con`).
 
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use iced::Animation;
 use iced::animation::Easing;
 
-use crate::look::{MOVE, ease_out};
+use crate::look::{MEDIO, sale};
 
 /// La pastilla: su x y su ancho, en px lógicos de la ventana.
 pub struct Slide {
@@ -25,7 +25,7 @@ impl Slide {
         }
     }
 
-    /// Quieto en `(x, w)`, y cuando se mueva, en `dura` con `curva` en vez de `MOVE` con `ease_out` (la pastilla del
+    /// Quieto en `(x, w)`, y cuando se mueva, en `dura` con `curva` en vez de `MEDIO` con `sale` (la pastilla del
     /// rango del registro).
     pub fn en(x: f32, w: f32, dura: Duration, curva: fn(f32) -> f32) -> Slide {
         Slide {
@@ -113,9 +113,9 @@ impl Desvio {
     }
 }
 
-/// Un valor que se mueve en `MOVE` con `ease_out`.
+/// Un valor que se mueve en `MEDIO` con `sale`.
 fn animation(v: f32) -> Animation<f32> {
-    animation_en(v, MOVE, ease_out)
+    animation_en(v, MEDIO, sale)
 }
 
 /// Un valor que se mueve en `dura` con `curva`.
@@ -135,7 +135,7 @@ pub fn paso_con(pasado: Duration, retraso: Duration, dura: Duration, curva: fn(f
     curva(corre.as_secs_f32() / dura.as_secs_f32())
 }
 
-/// Un valor que va hacia su destino con su curva (`ease_out` si no se dice otra), en lo que diga cada cambio: un botón
+/// Un valor que va hacia su destino con su curva (`sale` si no se dice otra), en lo que diga cada cambio: un botón
 /// tarda 120 ms en hundirse y 180 en volver. Al cambiar de destino a medio camino sigue desde donde iba.
 #[derive(Clone, Copy, Debug)]
 pub struct Tramo {
@@ -154,11 +154,11 @@ impl Tramo {
             a: v,
             desde: None,
             dura: Duration::ZERO,
-            curva: ease_out,
+            curva: sale,
         }
     }
 
-    /// El mismo, con `curva` en vez de `ease_out`.
+    /// El mismo, con `curva` en vez de `sale`.
     pub fn con(self, curva: fn(f32) -> f32) -> Tramo {
         Tramo { curva, ..self }
     }
@@ -203,7 +203,7 @@ impl Tramo {
 }
 
 /// Dónde va `a` en `now`. Al cambiar de destino a medio camino, iced (lilt 0.8.2, `Animation::transition`) toma
-/// como origen el valor de ese instante y cuenta `MOVE` desde ahí: nada salta. Al terminar da el destino exacto.
+/// como origen el valor de ese instante y cuenta `MEDIO` desde ahí: nada salta. Al terminar da el destino exacto.
 fn value(a: &Animation<f32>, now: Instant) -> f32 {
     a.interpolate_with(|v| v, now)
 }
@@ -232,19 +232,19 @@ mod tests {
         slide.go(300.0, 120.0, t0);
         assert_eq!(slide.at(t0), (100.0, 80.0));
         assert!(slide.moving(t0 + ms(169)));
-        assert_eq!(slide.at(t0 + MOVE), (300.0, 120.0));
-        assert!(!slide.moving(t0 + MOVE));
+        assert_eq!(slide.at(t0 + MEDIO), (300.0, 120.0));
+        assert!(!slide.moving(t0 + MEDIO));
         // Ya quieto, se queda en el destino.
         assert_eq!(slide.at(t0 + ms(400)), (300.0, 120.0));
     }
 
     #[test]
-    fn slide_follows_ease_out() {
+    fn slide_follows_sale() {
         let t0 = Instant::now();
         let mut slide = Slide::new(0.0, 100.0);
         slide.go(200.0, 140.0, t0);
-        let (x, w) = slide.at(t0 + MOVE / 2);
-        let eased = ease_out(0.5);
+        let (x, w) = slide.at(t0 + MEDIO / 2);
+        let eased = sale(0.5);
         assert!((x - 200.0 * eased).abs() < 0.05, "x = {x}");
         assert!((w - (100.0 + 40.0 * eased)).abs() < 0.05, "w = {w}");
         // No es lineal: a la mitad del tiempo ya recorrió más de la mitad.
@@ -268,10 +268,10 @@ mod tests {
         );
         let next = slide.at(t1 + ms(10));
         assert!(next.0 > before.0 && next.0 < 600.0, "{next:?}");
-        // Y el tiempo vuelve a contar desde el cambio: llega 170 ms después de él.
-        assert!(slide.moving(t0 + MOVE));
-        assert_eq!(slide.at(t1 + MOVE), (600.0, 160.0));
-        assert!(!slide.moving(t1 + MOVE));
+        // Y el tiempo vuelve a contar desde el cambio: llega 180 ms después de él.
+        assert!(slide.moving(t0 + MEDIO));
+        assert_eq!(slide.at(t1 + MEDIO), (600.0, 160.0));
+        assert!(!slide.moving(t1 + MEDIO));
 
         // Varias veces seguidas, y de regreso a la de origen: nunca un salto.
         let mut slide = Slide::new(0.0, 100.0);
@@ -287,7 +287,7 @@ mod tests {
             t += ms(40);
             last = slide.at(t);
         }
-        assert_eq!(slide.at(t + MOVE), (120.0, 103.0));
+        assert_eq!(slide.at(t + MEDIO), (120.0, 103.0));
     }
 
     #[test]
@@ -297,8 +297,8 @@ mod tests {
         slide.go(300.0, 100.0, t0);
         // Pedir el mismo destino a medio camino no reinicia el reloj.
         slide.go(300.0, 100.0, t0 + ms(80));
-        assert!(!slide.moving(t0 + MOVE));
-        assert_eq!(slide.at(t0 + MOVE), (300.0, 100.0));
+        assert!(!slide.moving(t0 + MEDIO));
+        assert_eq!(slide.at(t0 + MEDIO), (300.0, 100.0));
     }
 
     #[test]
@@ -307,8 +307,8 @@ mod tests {
         let mut slide = Slide::en(0.0, 50.0, ms(220), crate::look::sale);
         assert!(!slide.moving(t0));
         slide.go(100.0, 80.0, t0);
-        // Dura lo suyo, no `MOVE`, con su curva.
-        assert!(slide.moving(t0 + MOVE));
+        // Dura lo suyo, no `MEDIO`, con su curva.
+        assert!(slide.moving(t0 + MEDIO));
         let (x, _) = slide.at(t0 + ms(110));
         assert!((x - 100.0 * crate::look::sale(0.5)).abs() < 0.05, "x = {x}");
         assert_eq!(slide.at(t0 + ms(220)), (100.0, 80.0));
@@ -317,10 +317,10 @@ mod tests {
 
     #[test]
     fn step_waits_its_delay_then_eases() {
-        let paso = |pasado, retraso, dura| paso_con(pasado, retraso, dura, ease_out);
+        let paso = |pasado, retraso, dura| paso_con(pasado, retraso, dura, sale);
         assert_eq!(paso(ms(10), ms(20), ms(100)), 0.0);
         assert_eq!(paso(ms(20), ms(20), ms(100)), 0.0);
-        assert!((paso(ms(70), ms(20), ms(100)) - ease_out(0.5)).abs() < 1e-4);
+        assert!((paso(ms(70), ms(20), ms(100)) - sale(0.5)).abs() < 1e-4);
         assert_eq!(paso(ms(120), ms(20), ms(100)), 1.0);
         assert_eq!(paso(ms(500), ms(20), ms(100)), 1.0);
         // Sin duración, ya llegó.
@@ -367,19 +367,19 @@ mod tests {
         let birth = Grow::birth(120.0, t0);
         assert_eq!(birth.at(t0), 0.0);
         assert!(!birth.done(t0));
-        let half = birth.at(t0 + MOVE / 2);
-        assert!((half - 120.0 * ease_out(0.5)).abs() < 0.05, "{half}");
-        assert_eq!(birth.at(t0 + MOVE), 120.0);
-        assert_eq!(birth.share(t0 + MOVE), 1.0);
-        assert!(birth.done(t0 + MOVE));
+        let half = birth.at(t0 + MEDIO / 2);
+        assert!((half - 120.0 * sale(0.5)).abs() < 0.05, "{half}");
+        assert_eq!(birth.at(t0 + MEDIO), 120.0);
+        assert_eq!(birth.share(t0 + MEDIO), 1.0);
+        assert!(birth.done(t0 + MEDIO));
 
         let death = Grow::death(120.0, t0);
         assert_eq!(death.at(t0), 120.0);
         assert_eq!(death.share(t0), 1.0);
         assert!(!death.done(t0));
-        assert_eq!(death.at(t0 + MOVE), 0.0);
-        assert_eq!(death.share(t0 + MOVE), 0.0);
-        assert!(death.done(t0 + MOVE));
+        assert_eq!(death.at(t0 + MEDIO), 0.0);
+        assert_eq!(death.share(t0 + MEDIO), 0.0);
+        assert!(death.done(t0 + MEDIO));
     }
 
     #[test]
@@ -395,8 +395,8 @@ mod tests {
             death.at(t1)
         );
         assert!(death.at(t1 + ms(10)) < was);
-        assert_eq!(death.at(t1 + MOVE), 0.0);
-        assert!(death.done(t1 + MOVE));
+        assert_eq!(death.at(t1 + MEDIO), 0.0);
+        assert!(death.done(t1 + MEDIO));
 
         // La etiqueta cambió mientras nacía: la ficha se veía con su ancho de ahora, y se encoge desde ahí.
         let birth = Grow::birth(120.0, t0);
@@ -408,6 +408,6 @@ mod tests {
             death.at(t1),
             180.0 * share
         );
-        assert_eq!(death.at(t1 + MOVE), 0.0);
+        assert_eq!(death.at(t1 + MEDIO), 0.0);
     }
 }

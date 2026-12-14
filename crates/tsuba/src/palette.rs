@@ -367,7 +367,7 @@ pub(crate) mod tests {
     use crate::header::tests::{headless, render};
     use crate::input::{por_ventana, runtime_event};
     use crate::layout::Dir;
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::tab_life::tests::with_tabs;
     use crate::tabs::{RENAME, Tab};
 
@@ -919,7 +919,7 @@ pub(crate) mod tests {
         let mut app = with_tabs(&["uno"], 0);
         let _ = open(&mut app);
         app.palette = Palette::new(three());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.palette_rect();
         assert_eq!(at.h, ROW_H * 4.0 + 2.0);
         // El renglón `i` (0 es el campo), por dentro del margen.
@@ -1218,7 +1218,7 @@ pub(crate) mod tests {
         assert_eq!(app.layers.top(), Some(&Layer::Palette));
         assert!(ui.focus(&app, PALETTE));
         let task = app.update(Message::Frame(
-            app.now + SWAP + std::time::Duration::from_millis(1),
+            app.now + LENTO + std::time::Duration::from_millis(1),
         ));
         assert_eq!(app.layers.visible(app.now), [Layer::Palette]);
         // Lo que hace iced con la tarea: si pide el foco, se lo da al campo.
@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
         let _ = open(&mut app);
         let _ = app.update(Message::PaletteInput("qqqq".into()));
         assert!(app.palette.found.is_empty());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.palette_rect();
         assert_eq!(at.h, ROW_H * 2.0 + 2.0);
         let pixels = render(app.view(), size);

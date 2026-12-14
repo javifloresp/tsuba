@@ -51,7 +51,7 @@ use crate::header::urgent;
 use crate::icons::icon;
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::{self, DISPLAY_FONT, SWAP, UI_FONT, UI_FONT_NAME, ease_out, fade};
+use crate::look::{self, DISPLAY_FONT, LENTO, UI_FONT, UI_FONT_NAME, ease, fade};
 
 /// Lo más que se espera a que `tsuba-sesion` diga que salió cada panel tras «Cerrarlas todas» (Ruling R14).
 const KILL_WAIT: Duration = Duration::from_secs(1);
@@ -959,8 +959,8 @@ impl Aviso {
             regreso,
             until: now + AVISO_FOR,
             fade: Animation::new(0.0)
-                .duration(SWAP)
-                .easing(Easing::Custom(ease_out))
+                .duration(LENTO)
+                .easing(Easing::Custom(ease))
                 .go(1.0, now),
             open: true,
         }
@@ -1161,7 +1161,7 @@ mod tests {
     use crate::dossier::con_halo;
     use crate::header::tests::{is, px, render};
     use crate::look::{
-        ALZADO, AMBER, DIM, FILO, FONDO_AVISO, GREEN, INK, KANJI_TENUE, NEGRO, RUST, SWAP,
+        ALZADO, AMBER, DIM, FILO, FONDO_AVISO, GREEN, INK, KANJI_TENUE, LENTO, NEGRO, RUST,
     };
     use crate::palette::tests::{fraunces, space_mono};
     use crate::sheet_spec::tests::{click, sends};
@@ -1365,7 +1365,7 @@ mod tests {
         let _ = app.action(Action::Quit);
         assert_eq!(app.layers.top(), Some(&Layer::Salir));
         assert_eq!(byes(&app), 0, "no sale todavía");
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         let at = app.salir_rect();
         assert_eq!(at.w, W);
@@ -1995,7 +1995,7 @@ mod tests {
             ],
         );
         let _ = app.action(Action::Quit);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         let at = app.salir_rect();
         let (x0, y0) = ((at.x - 40.0) as u32, (at.y - 40.0) as u32);
@@ -2085,7 +2085,7 @@ mod tests {
         assert!(app.has_session());
         // La que no tiene terminales no pregunta nada.
         assert_eq!(app.layers.top(), Some(&Layer::Otra(otra(1, 5))));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         let at = app.otra_rect(&otra(1, 5));
         assert_eq!(at.w, W);
@@ -2198,7 +2198,7 @@ mod tests {
         fraunces();
         let t = Recorder::new();
         let mut app = found(&t, vec![otra(0, 5)]);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         let at = app.otra_rect(&otra(0, 5));
         let (x0, y0) = ((at.x - 40.0) as u32, (at.y - 40.0) as u32);
@@ -2491,7 +2491,7 @@ mod tests {
         let t = Recorder::new();
         let mut app = back(&t, the_mock(), Some(mock_layout()));
         assert!(app.aviso_abierto());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         let at = app.aviso_rect().expect("el aviso tiene lugar");
         // Abajo a la derecha, de 430 px, a 18 del borde y 12 arriba del pie.
@@ -2592,7 +2592,7 @@ mod tests {
         space_mono();
         let t = Recorder::new();
         let mut app = back(&t, the_mock(), Some(mock_layout()));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let claro = crate::tema::tests::tema("apple-light");
         let _hueso = crate::look::tests::poner(claro);
         let pixels = render(app.view(), WINDOW);
@@ -2655,7 +2655,7 @@ mod tests {
         assert_eq!(keys(&app, pane), 1, "ese Esc no llegó al panel");
         // Se funde y se suelta.
         assert!(app.aviso_moving());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.aviso.is_none());
         // Ya sin aviso, Esc va al panel.
         let _ = app.update(Message::Key(esc()));
@@ -2783,7 +2783,7 @@ mod tests {
         let t = Recorder::new();
         let mut app = back(&t, the_mock(), Some(mock_layout()));
         let _ = app.update(esc);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         assert!(!marked(&app, &pixels, 0) && marked(&app, &pixels, 2));
 
@@ -3173,7 +3173,7 @@ mod tests {
                 },
             ));
         }
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let pixels = render(app.view(), WINDOW);
         ::image::save_buffer(
             out,

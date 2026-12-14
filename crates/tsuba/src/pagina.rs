@@ -52,7 +52,7 @@ use crate::idioma::t;
 use crate::input::shortcut;
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::{self, DISPLAY_FONT, GHOST_FONT, SNAP, UI_FONT, UI_SIZE, ease_out, fade};
+use crate::look::{self, DISPLAY_FONT, GHOST_FONT, RAPIDO, UI_FONT, UI_SIZE, ease, fade};
 use crate::paths::Target;
 use crate::plugins::web_url;
 use crate::rail::hint;
@@ -238,11 +238,11 @@ impl Default for Paginas {
     }
 }
 
-/// La señal del foco, quieta en `v`: cambia en `SNAP` con `ease_out`.
+/// La señal del foco, quieta en `v`: cambia en `RAPIDO` con `ease`.
 fn luz(v: f32) -> Animation<f32> {
     Animation::new(v)
-        .duration(SNAP)
-        .easing(iced::animation::Easing::Custom(ease_out))
+        .duration(RAPIDO)
+        .easing(iced::animation::Easing::Custom(ease))
 }
 
 /// Lo que se escribió en la dirección.

@@ -908,7 +908,7 @@ pub(crate) mod tests {
     use crate::grid::PaneId;
     use crate::header::tests::{px, render, render_a};
     use crate::look::tests::poner;
-    use crate::look::{self, ALZADO, NEGRO, RUST, SWAP, sobre};
+    use crate::look::{self, ALZADO, LENTO, NEGRO, RUST, sobre};
     use crate::palette::PALETTE;
     use crate::palette::tests::Ui;
     use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
@@ -979,7 +979,7 @@ pub(crate) mod tests {
         app.lang = "es";
         app.hora = SystemTime::UNIX_EPOCH + Duration::from_secs(AHORA);
         let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         app
     }
 

@@ -1571,7 +1571,7 @@ impl App {
             }),
             _ => None,
         };
-        let at = sheet_rect(
+        let mut at = sheet_rect(
             anchor,
             s,
             self.body(),
@@ -1579,6 +1579,10 @@ impl App {
             pane,
             self.ui_advance,
         );
+        // Con registro, su alto va hacia el de ahora cuando cambia lo que lleva; arriba no se mueve.
+        if let Some(a) = self.registros.get(&(n.clone(), i.clone())) {
+            at.h = a.alto_en(at.h, self.now);
+        }
         Some((n, i, anchor, s, at))
     }
 
@@ -1798,7 +1802,7 @@ pub(crate) mod tests {
     use crate::font::ui_advance;
     use crate::header::tests::{headless, render};
     use crate::header::{Growth, PILL_H, PILL_Y};
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::palette::{PALETTE_W, palette_rect};
     use crate::tab_life::tests::with_tabs;
 
@@ -1926,7 +1930,7 @@ pub(crate) mod tests {
                 sheet: s,
             },
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         app
     }
 
@@ -2258,7 +2262,7 @@ pub(crate) mod tests {
             400.0 + crate::chrome::BAR + crate::chrome::FOOT + crate::chrome::INSET,
         );
         let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.chrome.body.h, 400.0);
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let l = lista(&s, at);
@@ -2384,7 +2388,7 @@ pub(crate) mod tests {
             "agente".into(),
             2_000.0,
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let after = render_scrolled(&app);
         assert_ne!(
             franja(&before, WINDOW.width, head),
@@ -2678,7 +2682,7 @@ pub(crate) mod tests {
         let mut app = opened(s.clone(), Anchor::Footer);
         let narrow = Size::new(640.0, 600.0);
         let _ = app.update(Message::Window(iced::window::Event::Resized(narrow)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert!(at.w < 700.0, "{at:?}");
         let pixels = render(app.view(), narrow);
@@ -2741,7 +2745,7 @@ pub(crate) mod tests {
         let exact = crate::font::advance(&app.family, TEXT);
         let rounded = app.metrics.cell_w as f32 * TEXT / app.metrics.font_px;
         assert!(rounded < exact - 0.25, "{rounded} {exact}");
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let pixels = render(app.view(), WINDOW);
         let y = at.y + 1.0 + HEAD_H + LIST_TOP + DIFF_PAD_Y;
@@ -2777,7 +2781,7 @@ pub(crate) mod tests {
         for y in [2_500.0 * row_h(&step(0)) + 7.0, 4_990.0 * row_h(&step(0))] {
             let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), y));
             // Un mensaje que no es un cuadro vuelve al reloj de verdad: la capa, ya entrada.
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             let pixels = render_scrolled(&app);
             assert!(
                 any(&pixels, view, |p| p.iter().any(|&c| c > 140)),
@@ -2827,7 +2831,7 @@ pub(crate) mod tests {
         p: Point,
         size: Size,
     ) -> (Vec<Message>, event::Status) {
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let mut messages = Vec::new();
         let status = {
             let renderer = headless();
@@ -3010,7 +3014,7 @@ pub(crate) mod tests {
                     sheet: every_kind(),
                 },
             ));
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             assert_eq!(app.layers.top(), Some(&agent()));
         };
         reopen(&mut app);
@@ -3153,7 +3157,7 @@ pub(crate) mod tests {
         ));
         assert!(task.units() > 0, "no se lleva al fondo");
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert_eq!(at.h, FOOTER_MAX_H);
         let pixels = render_scrolled(&app);
@@ -3229,7 +3233,7 @@ pub(crate) mod tests {
         let mut app = opened(sheet(vec![card(&[&long])]), Anchor::Footer);
         let narrow = Size::new(640.0, 600.0);
         let _ = app.update(Message::Window(iced::window::Event::Resized(narrow)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         let grid = crate::font::advance(&app.family, TEXT);
         assert!(
@@ -3247,7 +3251,7 @@ pub(crate) mod tests {
         assert_eq!(to_uno(&app), []);
 
         let _ = app.update(Message::Window(iced::window::Event::Resized(WINDOW)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert!(
             detail_fit(&lista(&Sheet::default(), at), grid) >= 100,
@@ -3356,7 +3360,7 @@ pub(crate) mod tests {
         };
         let mut app = with_tabs(&["uno"], 0);
         assert!(app.update(layer(100, Anchor::Footer)).units() > 0);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         // Llegan renglones: sigue al fondo.
         assert!(app.update(layer(120, Anchor::Footer)).units() > 0);
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
@@ -3391,14 +3395,14 @@ pub(crate) mod tests {
         // Cerrada y abierta otra vez, se abre al fondo aunque la persona la haya dejado arriba.
         let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), 0.0));
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.update(layer(160, Anchor::Footer)).units() > 0);
         assert_eq!(app.sheet_scroll.get(&key()), Some(&BOTTOM));
         // Una al centro no: se abre arriba, y al fondo no se queda pegada.
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.update(layer(160, Anchor::Center)).units(), 0);
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.sheet_scroll.get(&key()), None);
         let down = wheel(&app, -1e6);
         assert!(scrolled_to(&down).is_finite());
@@ -3420,7 +3424,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::SheetScrolled("uno".into(), "agente".into(), 400.0));
         // La paleta termina de irse: la capa baja un lugar en la pila y toma el estado de los widgets de la paleta.
         // Se le devuelve su desplazamiento.
-        let task = app.update(Message::Frame(app.now + SWAP));
+        let task = app.update(Message::Frame(app.now + LENTO));
         assert_eq!(app.layers.visible(app.now), [agent()]);
         assert!(task.units() > 0, "no se vuelve a desplazar");
         assert_eq!(
@@ -3429,7 +3433,7 @@ pub(crate) mod tests {
         );
         // Cuando termina de irse, se olvida.
         let _ = app.update(esc());
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         assert!(app.sheet_scroll.is_empty());
     }
 

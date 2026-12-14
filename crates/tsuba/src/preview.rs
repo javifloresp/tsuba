@@ -783,7 +783,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::header::tests::render;
-    use crate::look::SWAP;
+    use crate::look::LENTO;
     use crate::tab_life::tests::with_tabs;
 
     /// Una carpeta temporal propia de la prueba `name`, vacía.
@@ -1276,7 +1276,7 @@ pub(crate) mod tests {
                 focus: Some(3),
             },
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.preview_rect(id).expect("su rect");
         let (_, pane) = app.visible()[0];
         let cell_h = app.min_cell().1;
@@ -1384,7 +1384,7 @@ pub(crate) mod tests {
                 1.0
             };
             let _ = app.update(Message::Preview(id, 0, shown));
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
             let at = app.preview_rect(id).expect("su rect");
             let pixels = render(app.view(), size);
             // Debajo del encabezado se dibuja algo: tinta, la imagen gris o la línea tenue.
@@ -1397,7 +1397,7 @@ pub(crate) mod tests {
             assert!(above(&pixels, w, content, 60), "{label}: vacía");
             // Se cierra para que la siguiente entre sola.
             let _ = app.update(Message::CloseLayer);
-            let _ = app.update(Message::Frame(app.now + SWAP));
+            let _ = app.update(Message::Frame(app.now + LENTO));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1454,7 +1454,7 @@ pub(crate) mod tests {
         let shown = load(&dir.join("a.rs"), None);
         assert!(matches!(&shown, Shown::Text { lines, .. } if lines.is_empty()));
         let _ = app.update(Message::Preview(id, 0, shown));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.preview_rect(id).expect("su rect");
         let pixels = render(app.view(), size);
         let content = (
@@ -1498,9 +1498,9 @@ pub(crate) mod tests {
             app.now = t0 + std::time::Duration::from_millis(ms);
             assert_eq!(app.preview_drawn(id), Some(at), "al entrar, {ms} ms");
         }
-        app.now = t0 + SWAP;
+        app.now = t0 + LENTO;
         app.layers.close(app.now);
-        app.now = t0 + SWAP + std::time::Duration::from_millis(50);
+        app.now = t0 + LENTO + std::time::Duration::from_millis(50);
         assert!(app.layers.alpha(&Layer::Preview(id), app.now) < 1.0);
         assert_eq!(app.preview_drawn(id), Some(at), "al irse");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1549,10 +1549,10 @@ pub(crate) mod tests {
                 app.now = t0 + std::time::Duration::from_millis(20);
                 assert!(app.preview_drawn(id).unwrap().y < at.y, "fila {line}");
             }
-            app.now = t0 + SWAP;
+            app.now = t0 + LENTO;
             app.layers.close(app.now);
             for ms in [20, 50, 100, 150] {
-                app.now = t0 + SWAP + std::time::Duration::from_millis(ms);
+                app.now = t0 + LENTO + std::time::Duration::from_millis(ms);
                 check(&app, "al irse");
             }
         }
@@ -1736,7 +1736,7 @@ pub(crate) mod tests {
             assert!(mide < 20.0 * UI_SIZE, "{line}: {mide}");
         }
         let _ = app.update(Message::Preview(id, 0, Shown::Text { lines, focus: None }));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.preview_rect(id).expect("su rect");
         let pixels = render(app.view(), size);
         let celda = crate::font::advance(&app.family, UI_SIZE);
@@ -1787,7 +1787,7 @@ pub(crate) mod tests {
                 focus: Some(2_500),
             },
         ));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.preview_rect(id).expect("su rect");
         let x = at.x + 1.0 + PAD_X;
         let top = at.y + 1.0 + PAD_Y + UI_SIZE + HEADER_GAP;

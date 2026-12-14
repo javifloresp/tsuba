@@ -1809,7 +1809,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_active_tab_slides() {
-        use crate::look::{MOVE, ease_out};
+        use crate::look::{MEDIO, sale};
         use crate::tab_life::tests::with_tabs;
 
         crate::palette::tests::space_mono();
@@ -1822,9 +1822,9 @@ pub(crate) mod tests {
         assert_eq!(app.slide.as_ref().map(|s| s.at(app.now)), Some(from));
         let _ = app.update(Message::SelectTab(2));
         let t0 = app.now;
-        // A la mitad de los 170 ms, la pastilla va entre las dos, con `ease_out`.
-        let _ = app.update(Message::Frame(t0 + MOVE / 2));
-        let e = ease_out(0.5);
+        // A la mitad de los 180 ms, la pastilla va entre las dos, con `sale`.
+        let _ = app.update(Message::Frame(t0 + MEDIO / 2));
+        let e = sale(0.5);
         let (x, pw) = app.slide.as_ref().expect("hay pastilla").at(app.now);
         assert!((x - (from.0 + (to.0 - from.0) * e)).abs() < 0.05, "x = {x}");
         assert!(
@@ -1840,8 +1840,8 @@ pub(crate) mod tests {
         let de_terminal = |pixels: &[u8], x: f32| is(px(pixels, w, x, middle), NEGRO);
         assert!(de_terminal(&pixels, x.ceil() + 1.0));
         assert!(!de_terminal(&pixels, from.0 + 1.0));
-        // A los 170 ms, en la nueva.
-        let _ = app.update(Message::Frame(t0 + MOVE));
+        // A los 180 ms, en la nueva.
+        let _ = app.update(Message::Frame(t0 + MEDIO));
         assert_eq!(app.slide.as_ref().map(|s| s.at(app.now)), Some(to));
         let pixels = render(app.view(), size);
         assert!(de_terminal(&pixels, to.0 + 1.0));

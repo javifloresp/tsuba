@@ -954,7 +954,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::app::tests::app;
     use crate::layout::Dir;
-    use crate::look::MOVE;
+    use crate::look::MEDIO;
 
     /// Una app con pestañas sin paneles (sin PTY), con estos nombres y `active` activa, y el contorno ya en ella.
     pub(crate) fn with_tabs(names: &[&str], active: usize) -> App {
@@ -985,7 +985,7 @@ pub(crate) mod tests {
         let slide = app.slide.as_ref().expect("hay contorno");
         let still = app.header_layout(&Growth::default());
         let active = (still.xs[app.active], still.widths[app.active]);
-        (slide.at(app.now), slide.at(app.now + MOVE), active)
+        (slide.at(app.now), slide.at(app.now + MEDIO), active)
     }
 
     #[test]
@@ -1089,7 +1089,7 @@ pub(crate) mod tests {
         assert_eq!(names(&app), ["d"]);
         assert_eq!(leaving(&app), [(0, "a"), (0, "b"), (0, "c")]);
         // Terminado el encogimiento, ya no quedan, nada se mueve y el contorno está en «d».
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         assert!(app.leaving.is_empty());
         assert!(!app.moving());
         let (now, _, active) = outline(&app);
@@ -1197,7 +1197,7 @@ pub(crate) mod tests {
         // En cada cuadro la activa se dibuja, la fila no se sale y el contorno va a donde está ella en la fila quieta.
         let start = app.now;
         for k in 1..=10 {
-            let _ = app.update(Message::Frame(start + MOVE * k / 10));
+            let _ = app.update(Message::Frame(start + MEDIO * k / 10));
             let row = app.header_layout(&app.growth());
             assert_eq!(row.xs.len(), shown, "cuadro {k}");
             assert!(row.add_x + 40.0 <= right + 1e-3, "cuadro {k}");
@@ -1443,7 +1443,7 @@ pub(crate) mod tests {
         assert_eq!(notes, ["", key(1), "", key(2), key(3)]);
 
         // La vista de verdad: tres fichas y el `+` tras la tercera; donde irían las de A no hay nada.
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         let size = iced::Size::new(app.window.width, app.window.height);
         let pixels = render(app.view(), size);
         let still = app.header_layout(&Growth::default());
@@ -1583,7 +1583,7 @@ pub(crate) mod tests {
         assert!((ahora[0] - xs[1]).abs() < 0.01, "{ahora:?}");
         assert!((ahora[1] - (xs[0] + 0.7 * w)).abs() < 0.01, "{ahora:?}");
         assert!(app.moving());
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         assert_eq!(se_ven(&app).0[0], xs[0]);
         // Un temblor en la orilla no las regresa.
         mover(&mut app, x + 0.65 * w);
@@ -1595,7 +1595,7 @@ pub(crate) mod tests {
         assert_eq!(levantada, None);
         assert!((ahora[1] - antes).abs() < 0.01);
         assert!((app.slide.as_ref().unwrap().at(app.now).0 - antes).abs() < 0.01);
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         let still = app.header_layout(&Growth::default());
         assert_eq!(se_ven(&app).0, still.xs);
         assert_eq!(app.slide.as_ref().unwrap().at(app.now).0, still.xs[1]);
@@ -1633,13 +1633,13 @@ pub(crate) mod tests {
             cuadro(&app);
         }
         for _ in 0..2 {
-            let _ = app.update(Message::Frame(app.now + MOVE / 4));
+            let _ = app.update(Message::Frame(app.now + MEDIO / 4));
             cuadro(&app);
         }
         raton(&mut app, SUELTA);
-        let _ = app.update(Message::Frame(app.now + MOVE / 4));
+        let _ = app.update(Message::Frame(app.now + MEDIO / 4));
         cuadro(&app);
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         cuadro(&app);
         let color = ::image::ExtendedColorType::Rgba8;
         ::image::save_buffer(out, &todo, w, h * 8, color).unwrap();
@@ -1670,7 +1670,7 @@ pub(crate) mod tests {
         // Ninguna brinca: salen de donde estaban, y la forma va con la suya.
         let (ahora, _) = se_ven(&app);
         assert!((ahora[2] - xs[1]).abs() < 0.01 && (ahora[1] - xs[2]).abs() < 0.01);
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         assert_eq!(se_ven(&app).0, app.header_layout(&Growth::default()).xs);
         // En la punta se queda.
         let _ = app.action(MoverPestana(Lado::Despues));
@@ -1746,7 +1746,7 @@ pub(crate) mod tests {
         assert_eq!(gone, ["b1", "b2", "b3"]);
         assert!(app.tabs[0].grow.is_some() && app.tabs[1].grow.is_some());
         assert!(app.moving());
-        let _ = app.update(Message::Frame(app.now + MOVE));
+        let _ = app.update(Message::Frame(app.now + MEDIO));
         assert!(app.leaving.is_empty());
         assert!(!app.moving());
         let (now, _, active) = outline(&app);

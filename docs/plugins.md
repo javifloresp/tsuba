@@ -420,7 +420,7 @@ Cuándo la app dibuja esqueleto y error, por mitad (spec 5.1, «La carga»):
 - **`"loading"`: el esqueleto.** Es para lo que el plugin todavía no tiene guardado. La app dibuja la misma estructura
   con lo que no depende de GitHub (los `filters`, los `buttons`, estos apagados, y los bloques que traiga, como «Al
   empezar» en el `foot`, con «———» por valor) y, en lugar de los datos, «#———» y rayas finas que laten despacio. Mientras tanto, `conn` dice «pidiendo issues…» o «pidiendo PR…» con el punto hueco.
-  Al pasar a `"ready"`, el esqueleto y el contenido se cruzan en 210 ms.
+  Al pasar a `"ready"`, el esqueleto y el contenido se cruzan en 220 ms.
 - **`{"failed":{"retry":"<botón>"}}`: el error.** GitHub no contestó y no hay nada guardado. El esqueleto se detiene,
   atenuado, y la lista ofrece «GitHub no contestó.» con «Reintentar», cuyo clic llega como `clicked` con ese `retry`.
 - **`"ready"`:** lo que trae. Lo que el plugin ya tiene guardado se manda así de entrada, aunque se esté poniendo al

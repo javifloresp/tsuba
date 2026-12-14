@@ -832,7 +832,7 @@ pub(crate) mod tests {
     fn the_main_window_highlights_no_tab_without_focus() {
         crate::palette::tests::space_mono();
         let mut app = with_tabs(&["uno", "dos"], 0);
-        let _ = app.update(Message::Frame(app.now + crate::look::SWAP));
+        let _ = app.update(Message::Frame(app.now + crate::look::LENTO));
         let (x, w) = app.slide.as_ref().expect("pastilla").at(app.now);
         let y = app.chrome.header.y + PILL_Y + PILL_H / 2.0;
         let resaltada = |app: &App| {
@@ -951,7 +951,7 @@ pub(crate) mod tests {
         let mut app = app();
         let id = abierta(&mut app);
         let _ = app.update(Message::AjustesElegir(temas::tests::lugar("agentes")));
-        let _ = app.update(Message::Frame(app.now + crate::look::SWAP * 2));
+        let _ = app.update(Message::Frame(app.now + crate::look::LENTO * 2));
         assert_eq!(app.titulo(id), "Ajustes");
         let espanol = render(vista_de(&app), TAMANO);
         let _ = app.update(Message::DelSistema {
@@ -996,7 +996,7 @@ pub(crate) mod tests {
             let mut app = app();
             let _ = abierta(&mut app);
             let _ = app.update(Message::AjustesElegir(1));
-            let _ = app.update(Message::Frame(app.now + crate::look::SWAP * 2));
+            let _ = app.update(Message::Frame(app.now + crate::look::LENTO * 2));
             let quieta = tinta(&app);
             app.reducir = reducir;
             let _ = app.update(Message::AjustesElegir(2));

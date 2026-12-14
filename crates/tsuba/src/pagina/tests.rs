@@ -711,7 +711,7 @@ fn the_signal_fades_in_snap_and_jumps_with_reduced_motion() {
     clic_en_la_pagina(&mut app);
     assert!(app.pagina_moviendo() && luz(&app) < 1.0);
     let antes = app.pagina_rect();
-    let _ = app.update(Message::Frame(app.now + SNAP));
+    let _ = app.update(Message::Frame(app.now + RAPIDO));
     assert!(!app.pagina_moviendo());
     assert_eq!(luz(&app), 1.0);
     assert_eq!(app.pagina_rect(), antes, "la página no se mueve");

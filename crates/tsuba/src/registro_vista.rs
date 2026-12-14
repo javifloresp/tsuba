@@ -1233,6 +1233,8 @@ pub(crate) struct Asiento {
     filas: Option<Instant>,
     /// Desde cuándo entran fundiéndose los totales, los proyectos y los lados.
     fundido: Option<Instant>,
+    /// El alto que tenía la hoja cuando cambió lo que lleva, y desde cuándo va hacia el nuevo.
+    alto: Option<(f32, Instant)>,
     /// Cuándo queda quieto lo último que se mueve, sin la pastilla.
     hasta: Option<Instant>,
 }
@@ -1241,6 +1243,22 @@ impl Asiento {
     /// Dónde va la pastilla en `now`.
     pub(crate) fn pastilla_en(&self, now: Instant) -> Option<(f32, f32)> {
         self.pastilla.as_ref().map(|p| p.at(now))
+    }
+
+    /// El alto de la hoja en `now`, si el que le toca es `meta`: desde el que tenía, en `LENTO` con `sale`.
+    pub(crate) fn alto_en(&self, meta: f32, now: Instant) -> f32 {
+        match self.alto {
+            Some((de, desde)) => {
+                let va = paso_con(
+                    now.saturating_duration_since(desde),
+                    Duration::ZERO,
+                    LENTO,
+                    sale,
+                );
+                de + (meta - de) * va
+            }
+            None => meta,
+        }
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -1321,6 +1339,17 @@ impl App {
             .filter(|s| abierta && registro_de(s).is_some_and(|l| !l.columns.is_empty()));
         let (now, reducir) = (self.now, self.reducir);
         let destino = pastilla_de(&ahora.chips, self.ui_advance);
+        // La hoja abierta que ya era registro va de su alto de ahora al que le toque (`App::sheet_at`).
+        let era = abierta
+            && self
+                .sheets
+                .get(key)
+                .is_some_and(|(_, s)| registro_de(s).is_some());
+        let alto = era
+            .then(|| self.plugin_sheet_rect(&key.0, &key.1))
+            .flatten()
+            .filter(|_| !reducir)
+            .map(|r| (r.h, now));
         let Some(antes) = antes else {
             let desde = (!reducir).then_some(now);
             self.registros.insert(
@@ -1331,7 +1360,17 @@ impl App {
                     columnas: desde,
                     filas: desde,
                     fundido: desde,
-                    hasta: desde.map(|t| t + subida(l).max(FUNDIDO).max(entrada(ahora))),
+                    alto,
+                    hasta: desde.map(|t| {
+                        t + subida(l)
+                            .max(FUNDIDO)
+                            .max(entrada(ahora))
+                            .max(if alto.is_some() {
+                                LENTO
+                            } else {
+                                Duration::ZERO
+                            })
+                    }),
                 },
             );
             return;
@@ -1349,6 +1388,7 @@ impl App {
                 columnas: None,
                 filas: None,
                 fundido: None,
+                alto: None,
                 hasta: None,
             });
         a.pastilla = match (a.pastilla.take(), destino) {
@@ -1359,9 +1399,14 @@ impl App {
             (_, d) => d.map(|(x, w)| Slide::en(x, w, PASTILLA, sale)),
         };
         if reducir {
+            a.alto = None;
             return;
         }
         let mut hasta = a.hasta.unwrap_or(now);
+        if alto.is_some() {
+            a.alto = alto;
+            hasta = hasta.max(now + LENTO);
+        }
         if cambia_rango {
             let cifras = l
                 .totals
@@ -1545,7 +1590,7 @@ impl Widget<Message, Theme, Renderer> for Tecla<'_> {
         tree::State::new(Pulso {
             apretado: false,
             encima: Tramo::new(0.0).con(ease),
-            hundido: Tramo::new(0.0).con(sale),
+            hundido: Tramo::new(0.0),
             quiere: (0.0, 0.0),
             now: None,
         })
@@ -1759,7 +1804,7 @@ mod tests {
 
     use super::*;
     use crate::header::tests::{headless, is, px};
-    use crate::look::{self, LENTO, MEDIO, SWAP};
+    use crate::look::{self, LENTO, MEDIO};
     use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
     use crate::registro_dias::{self, columna_x};
     use crate::sheet_spec::lista;
@@ -2245,7 +2290,7 @@ mod tests {
         let (mut app, _) = abierta(hoja(registro()));
         let angosta = Size::new(700.0, ALTA.height);
         let _ = app.update(Message::Window(iced::window::Event::Resized(angosta)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        let _ = app.update(Message::Frame(app.now + LENTO));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         assert!(at.w < ANCHO, "{at:?}");
         let textos = textos(&app);
@@ -2623,6 +2668,40 @@ mod tests {
         let body = app.body();
         assert_eq!(at.y + at.h, body.y + body.h - 24.0, "{at:?}");
         assert!(!hay(&textos(&app), "6 sesiones · $42.47 · 1 sin costo"));
+    }
+
+    #[test]
+    fn the_sheet_grows_to_its_new_height_in_lento() {
+        let alta = Size::new(1400.0, 1600.0);
+        let (mut app, antes) = abierta_en(hoja_de_sesiones(registro()), alta);
+        // Otro rango con dos sesiones menos: la hoja se encoge desde donde estaba, con `sale`, sin saltar.
+        let mut menos = hoja_de_sesiones(semana());
+        menos.rows.drain(1..3);
+        for c in &mut menos.chips {
+            c.pressed = c.text == "Semana";
+        }
+        llega(&mut app, menos.clone());
+        let t0 = app.now;
+        let rect = |app: &crate::app::App| app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        assert_eq!((rect(&app).y, rect(&app).h), (antes.y, antes.h));
+        assert!(app.registro_moving());
+        cuadro(&mut app, t0 + LENTO / 2);
+        let medio = rect(&app);
+        let falta = 2.0 * FILA_H;
+        let esperado = antes.h - falta * look::sale(0.5);
+        assert!(
+            (medio.h - esperado).abs() < 0.5,
+            "{} contra {esperado}",
+            medio.h
+        );
+        assert_eq!(medio.y, antes.y, "arriba no se mueve");
+        cuadro(&mut app, t0 + LENTO);
+        assert_eq!(rect(&app).h, antes.h - falta);
+        // Con «reducir movimiento», de golpe.
+        let (mut app, antes) = abierta_en(hoja_de_sesiones(registro()), alta);
+        app.reducir = true;
+        llega(&mut app, menos);
+        assert_eq!(rect(&app).h, antes.h - falta);
     }
 
     /// Dónde acaba a lo alto lo que dibuja `r`.

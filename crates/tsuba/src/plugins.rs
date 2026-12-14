@@ -2096,7 +2096,7 @@ done
         ));
         assert_eq!(app.layers.top(), Some(&agent));
         assert_eq!(app.sheets.get(&key).map(|(_, s)| s), Some(&again));
-        assert!(!app.layers.moving(app.now + crate::look::SWAP));
+        assert!(!app.layers.moving(app.now + crate::look::LENTO));
         // La de otro plugin con el mismo id no la cierra.
         let close = |id: &str| FromPlugin::CloseLayer { id: id.into() };
         let _ = app.update(Message::Plugin("dos".into(), close("agente")));
@@ -2409,7 +2409,7 @@ done
             "mientras se funde, su hoja sigue"
         );
         // Su hoja se suelta cuando termina de irse.
-        let _ = app.update(Message::Frame(app.now + crate::look::SWAP));
+        let _ = app.update(Message::Frame(app.now + crate::look::LENTO));
         let _ = app.update(hello("dos"));
         assert!(app.sheets.is_empty(), "{:?}", app.sheets.keys());
         assert!(app.badges.is_empty());
