@@ -409,6 +409,8 @@ pub enum Message {
     VistaDePlan(String, Vista),
     /// Un clic en «Faltan» de la tarjeta de ese plan: abre o cierra la lista.
     FaltanDePlan(String),
+    /// Un clic en «Agentes» de la tarjeta de ese plan: abre o cierra sus agentes y su hilo.
+    AgentesDePlan(String),
     /// Un clic en un plan del tablero que tiene agentes o hilo, con la llave del tablero (`taisho_vista::llave`) y el id
     /// del plan: abre su bloque y cierra el que estuviera abierto en ese tablero; si era ese, lo cierra.
     AbrirPlanDelTablero(String, String),
@@ -764,6 +766,8 @@ pub struct App {
     pub(crate) vistas_de_plan: HashMap<String, Vista>,
     /// Los planes con la lista de lo que falta abierta, por su id, mientras la app siga abierta.
     pub(crate) faltan_abiertas: HashSet<String>,
+    /// Los planes con sus agentes abiertos en la tarjeta, por su id (`plan_vista.rs`).
+    pub(crate) agentes_abiertos: HashSet<String>,
     /// El plan con sus agentes abiertos en cada tablero, por la llave del tablero (`taisho_vista::llave`): uno por
     /// tablero.
     pub(crate) plan_abierto: HashMap<String, String>,
@@ -1000,6 +1004,7 @@ impl App {
             kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
             faltan_abiertas: HashSet::new(),
+            agentes_abiertos: HashSet::new(),
             plan_abierto: HashMap::new(),
             hilos_abiertos: HashSet::new(),
             mensajes_abiertos: HashSet::new(),
@@ -1400,6 +1405,7 @@ impl App {
             Message::IrAlAgente(pane) => self.ir_al_agente(&pane),
             Message::VistaDePlan(id, vista) => self.ver_plan(id, vista),
             Message::FaltanDePlan(id) => self.alternar_faltan(id),
+            Message::AgentesDePlan(id) => self.alternar_agentes(id),
             Message::AbrirPlanDelTablero(tablero, plan) => {
                 self.abrir_plan_del_tablero(tablero, plan)
             }

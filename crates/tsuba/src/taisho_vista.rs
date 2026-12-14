@@ -29,8 +29,8 @@ use crate::layers::barra;
 use crate::look::{self, UI_FONT, UI_SIZE};
 use crate::panel_vista::Fundido;
 use crate::plan_vista::{
-    CABECERA_H, CHECK, CHECK_ICONO, GAP, LINEA_MIN, MARGEN, NODO, TITULO, TITULO_H, VALOR, Vista,
-    anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
+    self, CABECERA_H, CHECK, CHECK_ICONO, GAP, LINEA_MIN, MARGEN, NODO, TITULO, TITULO_H, VALOR,
+    Vista, anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
 
@@ -335,8 +335,9 @@ impl App {
         }
     }
 
-    /// Cambiaron los tableros: se olvida lo abierto de los planes, los mensajes y los subagentes que ya no están, en
-    /// ningún tablero ni en ninguna tarjeta de plan. Aunque vuelvan, vuelven cerrados.
+    /// Cambiaron los tableros o las tarjetas de plan: se olvida lo abierto de los planes que ya no están o que se
+    /// quedaron sin agentes ni hilo, y los mensajes y los subagentes que ya no están, en ningún tablero ni en ninguna
+    /// tarjeta. Aunque vuelvan, vuelven cerrados.
     pub(crate) fn revisar_agentes(&mut self) {
         let taishos = &self.taishos;
         let tableros = taishos.values().flat_map(|(_, card)| &card.plans);
@@ -345,8 +346,13 @@ impl App {
         let tarjetas = tarjetas.map(|(_, c)| (c.id.as_str(), &c.agents[..], &c.thread[..]));
         let planes: Vec<(&str, &[PlanAgent], &[ThreadMsg])> = tableros.chain(tarjetas).collect();
         self.plan_abierto.retain(|tablero, plan| {
-            let mut cards = taishos.values().map(|(_, card)| card);
-            cards.any(|card| llave(card) == *tablero && card.plans.iter().any(|p| p.id == *plan))
+            let mut suyos = taishos.values().filter(|(_, card)| llave(card) == *tablero);
+            suyos.any(|(_, card)| card.plans.iter().any(|p| p.id == *plan && con_agentes(p)))
+        });
+        let tarjetas = &self.planes;
+        self.agentes_abiertos.retain(|plan| {
+            let mut cards = tarjetas.values().map(|(_, card)| card);
+            cards.any(|card| card.id == *plan && plan_vista::con_agentes(card))
         });
         self.hilos_abiertos
             .retain(|plan| planes.iter().any(|(id, ..)| id == plan));
@@ -1345,7 +1351,7 @@ pub(crate) mod tests {
     }
 
     /// Un subagente que trabaja en la tarea `task`: lleva 12 min y hizo algo hace 30 s.
-    fn trabaja(id: &str, role: &str, task: u32, doing: &str) -> PlanAgent {
+    pub(crate) fn trabaja(id: &str, role: &str, task: u32, doing: &str) -> PlanAgent {
         PlanAgent {
             id: id.into(),
             role: role.into(),
@@ -1788,6 +1794,20 @@ pub(crate) mod tests {
         assert!(app.plan_abierto.is_empty());
         // Y lo de la tarjeta del plan se quedó.
         assert!(suyo(&app));
+    }
+
+    #[test]
+    fn an_open_plan_left_without_agents_is_forgotten() {
+        let mut app = con(con_agentes());
+        let tablero = llave(&con_agentes());
+        let _ = app.update(Message::AbrirPlanDelTablero(tablero, QR.into()));
+        let mut card = con_agentes();
+        (card.plans[0].agents, card.plans[0].thread) = (Vec::new(), Vec::new());
+        llega(&mut app, 100, Some(card));
+        assert!(app.plan_abierto.is_empty());
+        // Si vuelven, vuelve cerrado.
+        llega(&mut app, 100, Some(con_agentes()));
+        assert!(!hay(&dice(&app), "corre cargo test --workspace"));
     }
 
     #[test]

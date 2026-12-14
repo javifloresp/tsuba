@@ -402,6 +402,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("sesion", "sesión", "sign-in"),
     ("faltan", "Faltan", "Left"),
     ("hechas", "Hechas", "Done"),
+    ("agentes-rotulo", "Agentes", "Agents"),
     ("y-mas", "y {n} más", "and {n} more"),
     (
         "solo-la-actual",

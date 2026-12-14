@@ -11,6 +11,7 @@ use iced::widget::{Column, Row, button, column, container, opaque, pin, row, spa
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{BlockedKind, PlanCard, PlanDone, PlanTask, RunState, Stuck};
 
+use crate::agentes_vista::{alto_del_bloque, bloque, quietos};
 use crate::app::{App, Message};
 use crate::chrome::{FOOT, RAIL};
 use crate::dossier::{
@@ -82,10 +83,11 @@ const ACTUAL_RADIO: f32 = 6.0;
 const AVISO_TOP: f32 = 8.0;
 const AVISO_H: f32 = 14.0;
 const AVISOS: usize = 2;
-/// «FALTAN» y «HECHAS» (`.sec`): lo de arriba, lo de abajo y lo que separa sus partes.
+/// «AGENTES», «FALTAN» y «HECHAS» (`.sec`): lo de arriba, lo de abajo, lo que separa sus partes y lo que miden.
 const SEC_TOP: f32 = 12.0;
 const SEC_BOTTOM: f32 = 4.0;
 const SEC_GAP: f32 = 10.0;
+const TITULO_DE_LISTA: f32 = SEC_TOP + ROTULO + SEC_BOTTOM;
 /// Un renglón de una hecha (`.hecha`) o de una que falta (`.fila`): su alto, el de su ✓ y lo menos que mide su línea.
 const FILA_H: f32 = 24.0;
 pub(crate) const CHECK: f32 = 14.0;
@@ -156,7 +158,7 @@ impl Renglones {
     /// Lo que mide la lista con su título.
     fn alto(self) -> f32 {
         let filas = self.vistas + usize::from(self.ocultas > 0);
-        SEC_TOP + ROTULO + SEC_BOTTOM + filas as f32 * FILA_H
+        TITULO_DE_LISTA + filas as f32 * FILA_H
     }
 }
 
@@ -165,6 +167,13 @@ impl Renglones {
 struct Listas {
     faltan: Option<Renglones>,
     hechas: Option<Renglones>,
+}
+
+/// La sección de los agentes (`agentes_vista.rs`), tras los avisos: si su bloque se ve y lo que mide, con su título.
+#[derive(Clone, Copy)]
+struct Agentes {
+    abierta: bool,
+    alto: f32,
 }
 
 /// La tarjeta como va a verse.
@@ -177,6 +186,16 @@ struct Forma<'a> {
     /// Si las hechas caben: se pueden esconder o mostrar.
     caben: bool,
     avisos: Vec<String>,
+    /// Sin agentes ni hilo, ninguna.
+    agentes: Option<Agentes>,
+}
+
+impl Forma<'_> {
+    /// Lo que mide la tarjeta, con su borde.
+    fn alto(&self) -> f32 {
+        let agentes = self.agentes.map_or(0.0, |a| a.alto);
+        alto(self.card, self.listas, self.avisos.len()) + agentes
+    }
 }
 
 impl App {
@@ -237,6 +256,13 @@ impl App {
         }
     }
 
+    /// Abre o cierra los agentes del plan `id`.
+    pub(crate) fn alternar_agentes(&mut self, id: String) {
+        if !self.agentes_abiertos.remove(&id) {
+            self.agentes_abiertos.insert(id);
+        }
+    }
+
     /// Esconde el tablero o la tarjeta del plan de la pestaña; escondido, cerrado o sin lugar, lo trae completo.
     pub(crate) fn alternar_plan(&mut self) {
         let (id, se_ve) = if let Some(card) = self.taisho_a_la_vista() {
@@ -265,24 +291,55 @@ impl App {
         let volvio = agente.and_then(|id| self.al_volver.get(&id));
         let avisos = avisos(card, volvio, self.hora, self.ui_advance, self.lang);
         let libre = self.libre();
-        if W > libre.width || alto(card, Listas::default(), avisos.len()) > libre.height {
+        // El título de los agentes siempre se ve: el resto es de lo demás.
+        let titulo = if con_agentes(card) {
+            TITULO_DE_LISTA
+        } else {
+            0.0
+        };
+        let libre_h = libre.height - titulo;
+        if W > libre.width || alto(card, Listas::default(), avisos.len()) > libre_h {
             return None;
         }
-        let listas = |abierta| caben(card, abierta, avisos.len(), libre.height);
+        let listas = |abierta, bloque| caben(card, abierta, avisos.len(), libre_h, bloque);
         // Sin hechas que esconder no se encoge: no habría pie para regresarla.
-        let encogida = vista == Vista::Encogida && listas(false).hechas.is_some();
+        let encogida = vista == Vista::Encogida && listas(false, 0.0).hechas.is_some();
         let abierta = self.faltan_abiertas.contains(&card.id);
-        let listas = if encogida {
+        let hoy = if encogida {
             Listas::default()
         } else {
-            listas(abierta)
+            listas(abierta, 0.0)
         };
+        // El bloque abierto entra con lo que dejan los avisos, la tarea y las que faltan; las hechas, con lo que sobre.
+        let sin_hechas = alto(
+            card,
+            Listas {
+                hechas: None,
+                ..hoy
+            },
+            avisos.len(),
+        );
+        let bloque = (titulo > 0.0 && self.agentes_abiertos.contains(&card.id))
+            .then(|| {
+                let (agentes, hilo, abierto) = (&card.agents, &card.thread, self.abierto(&card.id));
+                alto_del_bloque(agentes, hilo, &abierto, ROOM, self.ui_advance)
+            })
+            .filter(|b| sin_hechas + b <= libre_h);
+        let listas = match bloque {
+            Some(b) if !encogida => listas(abierta, b),
+            _ => hoy,
+        };
+        let agentes = (titulo > 0.0).then_some(Agentes {
+            abierta: bloque.is_some(),
+            alto: titulo + bloque.unwrap_or(0.0),
+        });
         Some(Forma {
             card,
             listas,
             abierta,
             caben: encogida || listas.hechas.is_some(),
             avisos,
+            agentes,
         })
     }
 
@@ -293,9 +350,7 @@ impl App {
 
     /// Dónde está la tarjeta del plan o el tablero, que va en su lugar.
     pub(crate) fn tarjeta_rect(&self) -> Option<Rect> {
-        let plan = self
-            .forma_del_plan()
-            .map(|f| Size::new(W, alto(f.card, f.listas, f.avisos.len())));
+        let plan = self.forma_del_plan().map(|f| Size::new(W, f.alto()));
         plan.or_else(|| self.tamano_del_tablero()).map(|size| Rect {
             x: self.window.width - self.lado_de_la_pagina() - DERECHA - size.width,
             y: ARRIBA,
@@ -367,9 +422,15 @@ pub(crate) fn listo(card: &PlanCard) -> bool {
     hechas(card) >= card.total as usize
 }
 
+/// Si `card` tiene un bloque que abrir: sus agentes o su hilo.
+pub(crate) fn con_agentes(card: &PlanCard) -> bool {
+    !card.agents.is_empty() || !card.thread.is_empty()
+}
+
 /// Las listas que se ven en `libre` px de alto. Las que faltan solo salen si abiertas cabe alguna: el clic siempre hace
-/// algo. Abiertas, dejan lugar para una hecha; si no hay para las dos, se ven ellas, que se pidieron con un clic.
-fn caben(card: &PlanCard, abierta: bool, avisos: usize, libre: f32) -> Listas {
+/// algo. Abiertas, dejan lugar para una hecha; si no hay para las dos, se ven ellas, que se pidieron con un clic. Las
+/// hechas van tras el bloque de los agentes abierto, que mide `bloque`.
+fn caben(card: &PlanCard, abierta: bool, avisos: usize, libre: f32, bloque: f32) -> Listas {
     let sobra = |faltan, hechas| libre - alto(card, Listas { faltan, hechas }, avisos);
     let titulo = Some(Renglones::default());
     let hay_hechas = hechas(card) > 0;
@@ -380,7 +441,7 @@ fn caben(card: &PlanCard, abierta: bool, avisos: usize, libre: f32) -> Listas {
         .filter(|_| n > 0)
         .map(|r| if abierta { r } else { Renglones::default() });
     let hechas = hay_hechas
-        .then(|| Renglones::en(card.finished.len(), sobra(faltan, titulo)))
+        .then(|| Renglones::en(card.finished.len(), sobra(faltan, titulo) - bloque))
         .flatten();
     Listas { faltan, hechas }
 }
@@ -478,16 +539,17 @@ pub(crate) fn partido(texto: &str, advance: f32, room: f32) -> Vec<String> {
     renglones.iter().map(|r| cortar(r, advance, room)).collect()
 }
 
-fn tarjeta<'a>(app: &App, forma: Forma<'_>) -> Element<'a, Message> {
+fn tarjeta<'a>(app: &'a App, forma: Forma<'a>) -> Element<'a, Message> {
     let (hora, advance, lang) = (app.hora, app.ui_advance, app.lang);
+    let alto = forma.alto();
     let Forma {
         card,
         listas,
         abierta,
         caben,
         avisos,
+        agentes,
     } = forma;
-    let alto = alto(card, listas, avisos.len());
     let mut rotulo = format!("{KANJI} · {}", t(lang, "plan"));
     if let Some(n) = &card.number {
         rotulo.push(' ');
@@ -508,6 +570,9 @@ fn tarjeta<'a>(app: &App, forma: Forma<'_>) -> Element<'a, Message> {
             .into_iter()
             .map(|s| linea(s, UI_FONT, VALOR, AVISO_H, look::ambar(), 1.0));
         c = c.push(container(column(lineas)).padding(Padding::from([0.0, MARGEN]).top(AVISO_TOP)));
+    }
+    if let Some(agentes) = agentes {
+        c = c.push(los_agentes(app, card, agentes.abierta));
     }
     if let Some(f) = listas.faltan {
         c = c.push(las_que_faltan(card, f, abierta, advance, lang));
@@ -776,24 +841,66 @@ fn actual<'a>(
     container(fila).padding([0.0, ACTUAL_X]).into()
 }
 
-/// El título de una lista, su raya y cuántas son.
-fn titulo_de_lista<'a>(clave: &'static str, n: usize, lang: &str) -> Row<'a, Message> {
+/// El título de una lista, su raya y cuántas son, con `marca` antes.
+fn titulo_de_lista<'a>(
+    clave: &'static str,
+    cuenta: String,
+    marca: Option<Element<'a, Message>>,
+    lang: &str,
+) -> Row<'a, Message> {
     row![
         rotulo(t(lang, clave).to_owned(), 1.0),
         raya(Fill, 1.0, look::linea_suave()),
-        con_halo_fuerte(
-            n.to_string(),
-            UI_FONT,
-            ROTULO,
-            ROTULO,
-            look::apagado(),
-            look::alzado()
-        ),
     ]
+    .push(marca)
+    .push(con_halo_fuerte(
+        cuenta,
+        UI_FONT,
+        ROTULO,
+        ROTULO,
+        look::apagado(),
+        look::alzado(),
+    ))
     .spacing(SEC_GAP)
     .align_y(Center)
-    .height(SEC_TOP + ROTULO + SEC_BOTTOM)
+    .height(TITULO_DE_LISTA)
     .padding(Padding::ZERO.top(SEC_TOP).bottom(SEC_BOTTOM))
+}
+
+/// «AGENTES», cuántos y, si alguno está quieto, cuántos, con el anillo; abierta, el bloque de sus agentes y su hilo. Un
+/// clic en el título la abre o la cierra.
+fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, abierta: bool) -> Element<'a, Message> {
+    let lang = app.lang;
+    let ahora = app
+        .hora
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut cuenta = card.agents.len().to_string();
+    let marca = match quietos(&card.agents, ahora) {
+        0 => None,
+        n => {
+            let cuantos = match n {
+                1 => t(lang, "un-quieto").to_owned(),
+                n => t(lang, "n-quietos").replace("{n}", &n.to_string()),
+            };
+            cuenta = format!("{cuenta} · {cuantos}");
+            Some(anillo(NODO, look::ambar()))
+        }
+    };
+    let flecha = if abierta { "caret-up" } else { "caret-down" };
+    let titulo = titulo_de_lista("agentes-rotulo", cuenta, marca, lang).push(icon(
+        flecha,
+        CHECK_ICONO,
+        look::apagado(),
+    ));
+    let bloque = abierta.then(|| {
+        let abierto = app.abierto(&card.id);
+        bloque(&card.id, &card.agents, &card.thread, &abierto, ROOM, app)
+    });
+    column![boton(titulo, Message::AgentesDePlan(card.id.clone()))]
+        .push(bloque)
+        .padding([0.0, MARGEN])
+        .into()
 }
 
 /// «y 12 más»: las que no caben.
@@ -817,7 +924,7 @@ fn las_que_faltan<'a>(
     lang: &str,
 ) -> Element<'a, Message> {
     let flecha = if abierta { "caret-up" } else { "caret-down" };
-    let titulo = titulo_de_lista("faltan", card.pending.len(), lang).push(icon(
+    let titulo = titulo_de_lista("faltan", card.pending.len().to_string(), None, lang).push(icon(
         flecha,
         CHECK_ICONO,
         look::apagado(),
@@ -856,11 +963,16 @@ fn las_hechas<'a>(
     lang: &str,
 ) -> Element<'a, Message> {
     let vistas = &card.finished[card.finished.len() - vistas..];
-    column![titulo_de_lista("hechas", hechas(card), lang)]
-        .extend(y_mas(ocultas, lang))
-        .extend(vistas.iter().map(|h| hecha(h, advance)))
-        .padding([0.0, MARGEN])
-        .into()
+    column![titulo_de_lista(
+        "hechas",
+        hechas(card).to_string(),
+        None,
+        lang
+    )]
+    .extend(y_mas(ocultas, lang))
+    .extend(vistas.iter().map(|h| hecha(h, advance)))
+    .padding([0.0, MARGEN])
+    .into()
 }
 
 /// Una hecha con lo que tardó, o una que hay que arreglar, con su ✕.
@@ -915,7 +1027,9 @@ pub(crate) mod tests {
 
     use iced::advanced::widget::Tree;
     use iced::{Color, Point, Rectangle, Size, Theme, mouse};
-    use tsuba_plugin::{BlockedKind, FromPlugin, PlanDone, PlanTask, Stuck};
+    use tsuba_plugin::{
+        AgentKind, BlockedKind, FromPlugin, PlanDone, PlanTask, Stuck, ThreadMsg, Way,
+    };
 
     use super::*;
     use crate::bindings::Action;
@@ -928,6 +1042,7 @@ pub(crate) mod tests {
     use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
     use crate::sheet_spec::tests::{click_in, widgets_click};
     use crate::tab_life::tests::with_tabs;
+    use crate::taisho_vista::tests::trabaja;
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
 
@@ -1808,6 +1923,224 @@ pub(crate) mod tests {
         assert!(ui.focused(&app, PALETTE));
         llega(&mut app, 100, None);
         assert!(ui.focused(&app, PALETTE));
+    }
+
+    /// El plan 7 con dos subagentes: el que construye la tarea que corre y el que revisa la anterior.
+    fn con_agentes() -> PlanCard {
+        let mut card = plan_7();
+        card.agents = vec![
+            trabaja("a1", "construye", 8, "corre cargo test --workspace"),
+            trabaja("a2", "revisa", 7, "lee src/pagos/qr.rs"),
+        ];
+        card
+    }
+
+    #[test]
+    fn a_card_without_agents_is_as_before() {
+        let sin = con(plan_7());
+        assert!(!hay(&textos(&sin), "AGENTES"));
+        // Con ellos, cerrados, solo se agrega su título: lo demás dice lo mismo y en su lugar.
+        let con_ellos = con(con_agentes());
+        let (a, b) = (
+            sin.tarjeta_rect().unwrap(),
+            con_ellos.tarjeta_rect().unwrap(),
+        );
+        assert_eq!(b.h - a.h, TITULO_DE_LISTA);
+        let mut dicho = dice(&con_ellos);
+        let i = dicho
+            .iter()
+            .position(|s| s == "AGENTES")
+            .expect("su título");
+        assert_eq!(dicho.remove(i + 1), "2");
+        dicho.remove(i);
+        assert_eq!(dicho, dice(&sin));
+        // Solo con el hilo, también.
+        let mut card = plan_7();
+        card.thread = vec![ThreadMsg {
+            id: "s1:1".into(),
+            at: AHORA - 60,
+            way: Way::FromAgent,
+            who: "revisa".into(),
+            text: "Aprobado.".into(),
+        }];
+        assert!(hay(&textos(&con(card)), "AGENTES"));
+    }
+
+    #[test]
+    fn the_agents_open_under_the_current_task() {
+        let mut app = con(con_agentes());
+        let id = plan_7().id;
+        assert!(!hay(&textos(&app), "construye"), "empieza cerrada");
+        let cerrada = app.tarjeta_rect().unwrap();
+        clic(&mut app, "AGENTES");
+        let t = textos(&app);
+        let y = |s: &str| donde(&t, s).y;
+        let orden = [
+            "La ventana de ajustes",
+            "AGENTES",
+            "construye",
+            "revisa",
+            "FALTAN",
+            "HECHAS",
+        ];
+        assert!(orden.map(y).is_sorted(), "{:?}", orden.map(y));
+        // Crece lo que mide el bloque, y las hechas que no caben se cuentan.
+        let card = con_agentes();
+        let abierto = app.abierto(&id);
+        let bloque = alto_del_bloque(&card.agents, &card.thread, &abierto, ROOM, app.ui_advance);
+        let abierta = app.tarjeta_rect().unwrap();
+        assert!(
+            abierta.h <= cerrada.h + bloque,
+            "{} {}",
+            abierta.h,
+            cerrada.h
+        );
+        assert!(hay(&t, "La capa partida") && !hay(&t, "El protocolo crece"));
+        assert!(abierta.y + abierta.h <= VENTANA.height - crate::chrome::FOOT);
+        // Dentro de la tarjeta, tras su sangría.
+        let izq = VENTANA.width - 22.0 - W;
+        for s in ["construye", "lee src/pagos/qr.rs", "12 min", "210 k tok"] {
+            let r = donde(&t, s);
+            assert!(r.x > izq + MARGEN + 22.0, "«{s}»: {r:?}");
+            assert!(r.x + r.width <= izq + W - MARGEN + 0.5, "«{s}»: {r:?}");
+        }
+        // Un clic en un subagente abre su detalle ahí mismo.
+        clic(&mut app, "construye");
+        assert_eq!(app.sub_abierto, Some((id.clone(), "a1".into())));
+        assert!(hay(&textos(&app), "INFORME"));
+        // Y otro clic en el título la cierra.
+        clic(&mut app, "AGENTES");
+        assert!(!hay(&textos(&app), "construye"));
+        assert_eq!(app.tarjeta_rect().unwrap(), cerrada);
+        // En una ventana alta, con todo.
+        let mut app = mesa(1, Size::new(1200.0, 900.0));
+        llega(&mut app, 100, Some(con_agentes()));
+        let cerrada = app.tarjeta_rect().unwrap();
+        clic(&mut app, "AGENTES");
+        let abierto = app.abierto(&id);
+        let bloque = alto_del_bloque(&card.agents, &card.thread, &abierto, ROOM, app.ui_advance);
+        assert_eq!(app.tarjeta_rect().unwrap().h, cerrada.h + bloque);
+        assert!(hay(&textos(&app), "El protocolo crece"));
+    }
+
+    #[test]
+    fn a_session_in_the_card_goes_to_its_tab() {
+        let mut app = mesa(3, Size::new(1200.0, 900.0));
+        let mut card = con_agentes();
+        card.agents[1].kind = AgentKind::Session;
+        card.agents[1].pane = Some(app.pane_ref(102));
+        llega(&mut app, 100, Some(card));
+        clic(&mut app, "AGENTES");
+        clic(&mut app, "revisa");
+        assert_eq!(app.active, 2);
+    }
+
+    #[test]
+    fn a_quiet_agent_rings_the_agents_title() {
+        let mut card = con_agentes();
+        card.agents[1].last = AHORA - 6 * 60;
+        let app = con(card.clone());
+        let t = dice(&app);
+        assert!(t.contains(&"2 · 1 quieto".to_owned()), "{t:?}");
+        // El anillo ámbar, antes de la cuenta: la orilla en ámbar y el centro, la hoja.
+        let r = donde(&textos(&app), "2 · 1 quieto");
+        let pixels = render(app.view(), VENTANA);
+        let at = |x: f32| px(&pixels, VENTANA.width, x, r.center_y());
+        let x = r.x - SEC_GAP - NODO;
+        let orilla: Vec<_> = (0..=NODO as u32 + 2)
+            .map(|i| at(x - 1.0 + i as f32))
+            .collect();
+        assert!(
+            orilla.iter().any(|p| cerca(*p, look::ambar())),
+            "{orilla:?}"
+        );
+        assert!(
+            cerca(at(x + NODO / 2.0), ALZADO),
+            "{:?}",
+            at(x + NODO / 2.0)
+        );
+        // Dos quietos; y sin ninguno, ni el anillo ni lo que dice.
+        card.agents[0].last = AHORA - 6 * 60;
+        assert!(hay(&textos(&con(card.clone())), "2 · 2 quietos"));
+        card.agents[0].finished = Some(AHORA - 60);
+        card.agents[1].last = AHORA - 60;
+        let app = con(card);
+        let t = dice(&app);
+        let i = t.iter().position(|s| s == "AGENTES").unwrap();
+        assert_eq!(t[i + 1], "2");
+        let r = donde(&textos(&app), "AGENTES");
+        let pixels = render(app.view(), VENTANA);
+        let ambar = (r.x as u32..VENTANA.width as u32 - 22)
+            .filter(|&x| {
+                cerca(
+                    px(&pixels, VENTANA.width, x as f32, r.center_y()),
+                    look::ambar(),
+                )
+            })
+            .count();
+        assert_eq!(ambar, 0);
+    }
+
+    #[test]
+    fn an_open_block_that_does_not_fit_shows_closed() {
+        // Con su hilo, el bloque mide más que lo que las que faltan, abiertas, dejan para las hechas.
+        let mut card = con_agentes();
+        card.thread = vec![ThreadMsg {
+            id: "s1:1".into(),
+            at: AHORA - 60,
+            way: Way::FromAgent,
+            who: "revisa".into(),
+            text: "Aprobado, con dos detalles.".into(),
+        }];
+        card.pending = faltan(9, 40);
+        let mut app = mesa(1, VENTANA);
+        llega(&mut app, 100, Some(card.clone()));
+        clic(&mut app, "FALTAN");
+        let antes = (dice(&app), app.tarjeta_rect());
+        // Ganan las que faltan: el bloque no entra y se ve cerrado.
+        clic(&mut app, "AGENTES");
+        assert!(app.agentes_abiertos.contains(&card.id));
+        assert_eq!((dice(&app), app.tarjeta_rect()), antes);
+        // Al cerrarlas, entra, y las hechas se quedan con lo que sobra.
+        clic(&mut app, "FALTAN");
+        let t = textos(&app);
+        assert!(hay(&t, "construye") && hay(&t, "Aprobado, con dos detalles."));
+        let r = app.tarjeta_rect().unwrap();
+        assert!(r.y + r.h <= VENTANA.height - crate::chrome::FOOT);
+        // En una ventana baja, solo el título, aunque esté abierto; al crecer la ventana, se ve abierto.
+        let baja = Size::new(1200.0, 330.0);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(baja)));
+        let t = textos(&app);
+        assert!(hay(&t, "AGENTES") && !hay(&t, "construye"), "{t:?}");
+        let r = app.tarjeta_rect().unwrap();
+        assert!(r.y + r.h <= baja.height - crate::chrome::FOOT);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(VENTANA)));
+        assert!(hay(&textos(&app), "construye"));
+    }
+
+    #[test]
+    fn the_open_agents_are_forgotten_with_their_plan() {
+        let mut app = con(con_agentes());
+        let id = plan_7().id;
+        clic(&mut app, "AGENTES");
+        // Se queda sin agentes: se olvida, y al volver ellos vuelven cerrados.
+        llega(&mut app, 100, Some(plan_7()));
+        assert!(app.agentes_abiertos.is_empty());
+        llega(&mut app, 100, Some(con_agentes()));
+        assert!(!hay(&textos(&app), "construye"));
+        // Se va la tarjeta: también.
+        let _ = app.update(Message::AgentesDePlan(id.clone()));
+        llega(&mut app, 100, None);
+        assert!(app.agentes_abiertos.is_empty());
+        // Lo de su bloque, al llegar la tarjeta sin ello.
+        llega(&mut app, 100, Some(con_agentes()));
+        let _ = app.update(Message::AgentesDePlan(id.clone()));
+        let _ = app.update(Message::VerSubagente(id.clone(), "a1".into()));
+        let mut card = con_agentes();
+        card.agents.remove(0);
+        llega(&mut app, 100, Some(card));
+        assert_eq!(app.sub_abierto, None);
+        assert!(app.agentes_abiertos.contains(&id));
     }
 
     /// Guarda la orilla derecha de la ventana en PNG en la ruta de `TSUBA_PLAN_PNG`, a 2x, para compararla a ojo con

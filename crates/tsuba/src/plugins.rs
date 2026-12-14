@@ -1053,6 +1053,7 @@ impl App {
                         Some(card) => _ = self.planes.insert(id, (name, *card)),
                         None => _ = self.planes.remove(&id),
                     }
+                    self.revisar_agentes();
                 }
             }
             FromPlugin::TaishoCard { pane, card } => {
