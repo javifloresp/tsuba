@@ -58,6 +58,7 @@ mod proyecto;
 mod proyectos;
 mod rail;
 mod raster;
+mod registro_vista;
 mod salir;
 mod screen;
 mod sheet_spec;

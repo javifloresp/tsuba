@@ -684,6 +684,7 @@ mod tests {
             agente: true,
             fijos: 0,
             abajo: 0.0,
+            cabeza: 0,
         }
     }
 

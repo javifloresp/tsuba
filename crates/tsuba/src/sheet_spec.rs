@@ -37,6 +37,7 @@ use crate::look::{self, LEMA_FONT, UI_FONT, UI_SIZE, fade};
 use crate::palette::palette_rect;
 use crate::preview::grid_font;
 use crate::proyecto::ProyectoId;
+use crate::registro_vista;
 
 /// A cada lado de una capa al centro más ancha que la paleta queda al menos esto del cuerpo (Ruling R24).
 const CENTER_MARGIN: f32 = 24.0;
@@ -165,7 +166,8 @@ fn content_h(s: &Sheet) -> f32 {
 ///   (la del agente), `agente_vista::AGENTE_H`, o lo que haya si no cabe;
 /// - `Center`: donde la paleta, hasta el fondo del cuerpo. Con filas de tabla, tan ancha como su contenido
 ///   (`center_w`), centrada igual: nunca menos que la paleta ni más que el cuerpo menos `CENTER_MARGIN` de cada lado
-///   (Ruling R24). Lo que aun así no cabe se corta, como siempre;
+///   (Ruling R24). Lo que aun así no cabe se corta, como siempre. Con registro (`Sheet.ledger`), del tope de la paleta
+///   al fondo del cuerpo sin mirar `max_h` ni el contenido, y al menos `registro_vista::ANCHO`, acotada igual;
 /// - `Pane`: dentro de `pane`, abajo. Sin panel a la vista (otra pestaña, o ya cerrado), mide 0 y no se dibuja.
 ///
 /// Nunca sale del cuerpo ni del panel. Un `max_h` que no es un número no cuenta; uno menor que el encabezado da
@@ -195,8 +197,19 @@ pub fn sheet_rect(
         }
         (Anchor::Center, _) => {
             let p = palette_rect(body, 0);
-            let h = want.min(body.y + body.h - p.y);
-            let (x, w) = match center_w(s, advance) {
+            let room = body.y + body.h - p.y;
+            let (h, content) = match s.ledger {
+                Some(_) => (
+                    room,
+                    Some(
+                        center_w(s, advance)
+                            .unwrap_or(0.0)
+                            .max(registro_vista::ANCHO),
+                    ),
+                ),
+                None => (want.min(room), center_w(s, advance)),
+            };
+            let (x, w) = match content {
                 Some(content) => {
                     let most = (body.w - 2.0 * CENTER_MARGIN).max(p.w);
                     let w = content.clamp(p.w, most);
@@ -295,6 +308,9 @@ pub(crate) struct Lista {
     /// Cuántos renglones van fijos al pie, fuera de la lista (`fijos`: cero o uno), y lo que miden.
     pub(crate) fijos: usize,
     pub(crate) abajo: f32,
+    /// Cuántos renglones van fijos arriba, fuera de la lista: con registro (`registro_vista`), el encabezado de la tabla
+    /// si es la primera fila; si no, ninguno. `arriba` ya los cuenta, con su raya (`cabeza_h`).
+    pub(crate) cabeza: usize,
 }
 
 /// Cuántos renglones van fijos al pie de la capa del agente, fuera de la lista, en un `cuerpo` de ese alto (Ruling R13,
@@ -313,11 +329,28 @@ fn cuerpo(at: Rect, arriba: f32) -> f32 {
     (at.h - 2.0 - arriba).max(0.0)
 }
 
-/// La lista de la capa `s` en `at`: bajo el encabezado de siempre, a todo lo ancho; o, con ficha, la de «Lo que hizo»
+/// La lista de la capa `s` en `at`: bajo el encabezado de siempre, a todo lo ancho; con registro, bajo lo de arriba
+/// (`registro_vista::alto`) y el encabezado de la tabla, fijo si es la primera fila; o, con ficha, la de «Lo que hizo»
 /// (`agente_vista`), a la derecha de la ficha si la capa mide al menos `agente_vista::MIN_W`, con el último permiso fijo
 /// al pie si cabe (`fijos`).
 pub(crate) fn lista(s: &Sheet, at: Rect) -> Lista {
     let w = (at.w - 2.0).max(0.0);
+    if let (None, Some(ledger)) = (&s.card, s.ledger.as_deref()) {
+        let cabeza = usize::from(matches!(s.rows.first(), Some(Row::Cells { .. })));
+        let fijo = cabeza_h(&s.rows[..cabeza]);
+        return Lista {
+            arriba: registro_vista::alto(ledger, at, fijo) + fijo,
+            w,
+            pad: registro_vista::PAD_X,
+            top: 0.0,
+            bottom: LIST_BOTTOM,
+            ficha: false,
+            agente: false,
+            fijos: 0,
+            abajo: 0.0,
+            cabeza,
+        };
+    }
     if s.card.is_none() {
         return Lista {
             arriba: HEAD_H,
@@ -329,6 +362,7 @@ pub(crate) fn lista(s: &Sheet, at: Rect) -> Lista {
             agente: false,
             fijos: 0,
             abajo: 0.0,
+            cabeza: 0,
         };
     }
     let ficha = at.w >= agente_vista::MIN_W;
@@ -347,6 +381,7 @@ pub(crate) fn lista(s: &Sheet, at: Rect) -> Lista {
         agente: true,
         fijos,
         abajo: s.rows[s.rows.len() - fijos..].iter().map(row_h).sum(),
+        cabeza: 0,
     }
 }
 
@@ -601,10 +636,14 @@ fn bar<'a>(
 }
 
 /// La capa `id` del plugin `name` con la hoja `s`, como diga `p`: con ficha, la del agente, partida
-/// (`agente_vista`); si no, el encabezado y, debajo, los renglones en un `scrollable`, solo los que se ven más un margen.
+/// (`agente_vista`); con registro, la alta del consumo (`registro_vista`); si no, el encabezado y, debajo, los renglones
+/// en un `scrollable`, solo los que se ven más un margen.
 pub fn sheet_view<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: Placed) -> Element<'a, Message> {
     if let Some(card) = s.card.as_deref() {
         return agente_vista::vista(name, id, s, card, p);
+    }
+    if let Some(ledger) = s.ledger.as_deref() {
+        return registro_vista::vista(name, id, s, ledger, p);
     }
     let l = lista(s, p.at);
     let content = column![
@@ -615,8 +654,8 @@ pub fn sheet_view<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: Placed) -> El
     plate(content, &p)
 }
 
-/// Los renglones de `s` en la lista `l` (`lista`), sin los fijos al pie, en un `scrollable`: solo los que se ven más un
-/// margen (`drawn`).
+/// Los renglones de `s` en la lista `l` (`lista`), sin los fijos arriba ni al pie, en un `scrollable`: solo los que se
+/// ven más un margen (`drawn`).
 /// La abierta lleva el id de su `scrollable` y, al pie, lo sigue al fondo (`BOTTOM`). En la capa del agente, su barra va
 /// oculta y su pie se desvanece mientras hay más abajo (`dossier::desvanece`).
 pub(crate) fn list_view<'a>(
@@ -628,7 +667,7 @@ pub(crate) fn list_view<'a>(
 ) -> Element<'a, Message> {
     let at = p.at;
     let seen = (at.h - 2.0 - l.arriba - l.abajo).max(0.0);
-    let listed = &s.rows[..s.rows.len() - l.fijos];
+    let listed = &s.rows[l.cabeza..s.rows.len() - l.fijos];
     let tops = tops(listed);
     let range = drawn(&tops, p.offset - l.top, seen);
     let widths = cell_widths(&s.rows, p.advance);
@@ -685,7 +724,8 @@ pub(crate) fn fijos_view<'a>(
     l: &Lista,
 ) -> Element<'a, Message> {
     let n = s.rows.len() - l.fijos;
-    let total = tops(&s.rows[..n])[n];
+    let listed = &s.rows[l.cabeza..n];
+    let total = tops(listed)[listed.len()];
     let view = Seen::new(p.at, l, p.offset, p.rise, p.grid_advance, total);
     let widths = cell_widths(&s.rows, p.advance);
     column(s.rows[n..].iter().map(|r| {
@@ -697,6 +737,38 @@ pub(crate) fn fijos_view<'a>(
     }))
     .width(Fill)
     .into()
+}
+
+/// Lo que miden los renglones fijos arriba de la lista (`Lista::cabeza`) con su raya de abajo; sin ninguno, nada.
+pub(crate) fn cabeza_h(rows: &[Row]) -> f32 {
+    if rows.is_empty() {
+        return 0.0;
+    }
+    rows.iter().map(row_h).sum::<f32>() + 1.0
+}
+
+/// Los renglones fijos arriba de la lista `l` (`Lista::cabeza`), con las columnas alineadas a las de la lista, y su raya
+/// `linea_suave` entre los márgenes (`.sesiones th { border-bottom }`). Sin ninguno, nada.
+pub(crate) fn cabeza_view<'a>(
+    name: &'a str,
+    id: &'a str,
+    s: &'a Sheet,
+    p: &Placed,
+    l: &Lista,
+) -> Element<'a, Message> {
+    if l.cabeza == 0 {
+        return space().into();
+    }
+    let widths = cell_widths(&s.rows, p.advance);
+    let rows = s.rows[..l.cabeza]
+        .iter()
+        .map(|r| row_view(name, id, r, p, l, &widths, Ready::Yes));
+    let raya = container(bar(Fill, 1.0, fade(look::linea_suave(), p.alpha))).padding(Padding {
+        left: l.pad,
+        right: l.pad,
+        ..Padding::ZERO
+    });
+    column(rows.chain([raya.into()])).width(Fill).into()
 }
 
 /// La hoja: `look::capa` con su borde (solo el de arriba, o los cuatro), escalados con `alpha`, y el contenido 1 px
@@ -1307,6 +1379,7 @@ pub(crate) fn section_row<'a>(
         agente: false,
         fijos: 0,
         abajo: 0.0,
+        cabeza: 0,
     };
     let widths = cell_widths(rows, app.ui_advance);
     row_view(plugin, id, &rows[i], &p, &l, &widths, Ready::Terminal)
@@ -1533,7 +1606,8 @@ impl App {
         })
     }
 
-    /// Lo que se ve de la lista de la capa `layer` de `name` en su rect `at` (`Seen`), ahora.
+    /// Lo que se ve de la lista de la capa `layer` de `name` en su rect `at` (`Seen`), ahora. `tops` es el de todos sus
+    /// renglones: la lista empieza tras los fijos arriba.
     fn seen(&self, name: &str, layer: &str, s: &Sheet, at: Rect, tops: &[f32]) -> Seen {
         let key = (name.to_owned(), layer.to_owned());
         let offset = self.sheet_scroll.get(&key).copied().unwrap_or(0.0);
@@ -1542,7 +1616,8 @@ impl App {
             .rise(&Layer::Plugin(key.0, key.1), self.now, self.reducir);
         let advance = crate::font::advance(&self.family, TEXT);
         let l = lista(s, at);
-        Seen::new(at, &l, offset, rise, advance, tops[s.rows.len() - l.fijos])
+        let total = tops[s.rows.len() - l.fijos] - tops[l.cabeza];
+        Seen::new(at, &l, offset, rise, advance, total)
     }
 
     /// Si el botón `button` de la capa `layer` de `name` es de un permiso, si puede contestar: lo que dibuja
@@ -1559,10 +1634,11 @@ impl App {
         };
         let tops = tops(&s.rows);
         let view = self.seen(name, layer, s, at, &tops);
-        let ready = if i >= s.rows.len() - lista(s, at).fijos {
+        let l = lista(s, at);
+        let ready = if i >= s.rows.len() - l.fijos {
             view.fijo(detail)
         } else {
-            view.ask(detail, tops[i], row_h(&s.rows[i]))
+            view.ask(detail, tops[i] - tops[l.cabeza], row_h(&s.rows[i]))
         };
         Some(ready == Ready::Yes)
     }
@@ -1633,7 +1709,7 @@ pub(crate) mod tests {
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Key, Modifiers};
     use iced::{Point, Rectangle, Size, event, mouse};
-    use tsuba_plugin::{Chip, FromPlugin, Tick, ToPlugin, Tone};
+    use tsuba_plugin::{Chip, FromPlugin, Ledger, Rest, Share, Tick, ToPlugin, Tone};
     use tsuba_term::{Mods, MouseAction, MouseButton, MouseInput};
 
     use super::*;
@@ -1932,6 +2008,254 @@ pub(crate) mod tests {
             max_h: 520.0,
             ..Sheet::default()
         }
+    }
+
+    /// Una hoja de consumo con registro, como la manda el plugin: los nombres de las columnas, `n` sesiones y el pie.
+    fn ledger_sheet(n: usize) -> Sheet {
+        let names = ["proyecto", "rama", "título", "$"];
+        let mut rows = vec![Row::Cells {
+            cells: names.iter().map(|t| ((*t).into(), Tone::Dim)).collect(),
+        }];
+        rows.extend((0..n).map(|i| {
+            Row::Cells {
+                cells: [
+                    format!("kandy-{i}"),
+                    format!("rama-{i}"),
+                    format!("sesión {i}"),
+                    format!("${i}.00"),
+                ]
+                .into_iter()
+                .map(|t| (t, Tone::Ink))
+                .collect(),
+            }
+        }));
+        rows.push(note(&format!("{n} sesiones")));
+        let share = |name: &str, ratio: f32| Share {
+            name: name.into(),
+            value: "$10.00".into(),
+            pct: "50 %".into(),
+            ratio,
+            button: Some(format!("proyecto:{name}")),
+        };
+        Sheet {
+            rows,
+            ledger: Some(Box::new(Ledger {
+                kanji: Some('費'),
+                hint: "⌘⇧U".into(),
+                dates: "15 nov – 14 dic".into(),
+                projects: vec![share("kandy", 0.6), share("kiosko-api", 0.3)],
+                rest: Some(Rest {
+                    text: "+2 más".into(),
+                    names: "notas, cartas".into(),
+                    value: "$4.00".into(),
+                    pct: "10 %".into(),
+                }),
+                sides: vec![share("casa", 0.7), share("trabajo", 0.3)],
+                rows_label: "録 · Sesiones".into(),
+                ..Ledger::default()
+            })),
+            ..usage_sheet()
+        }
+    }
+
+    /// Los px de `[x, x + w) × [y, y + h)` de una imagen de `width` de ancho, renglón por renglón.
+    fn franja(pixels: &[u8], width: f32, (x, y, w, h): (f32, f32, f32, f32)) -> Vec<u8> {
+        let width = width as usize;
+        (y as usize..(y + h) as usize)
+            .flat_map(|row| {
+                let at = (row * width + x as usize) * 4;
+                pixels[at..at + w as usize * 4].iter().copied()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ledger_sheet_takes_the_height_of_the_body() {
+        let chrome = Chrome::new(WINDOW, Os::Mac);
+        let a = ui_advance();
+        let body = Rect {
+            w: 1400.0,
+            ..chrome.body
+        };
+        let p = palette_rect(body, 0);
+        let place =
+            |s: &Sheet, body: Rect| sheet_rect(&Anchor::Center, s, body, chrome.footer, None, a);
+        // Con tres sesiones: del tope de la paleta al fondo del cuerpo, de 820 y centrada.
+        let s = ledger_sheet(3);
+        let at = place(&s, body);
+        assert_eq!((at.y, at.y + at.h), (p.y, body.y + body.h), "{at:?}");
+        assert_eq!(at.w, registro_vista::ANCHO);
+        assert_eq!(at.x, (body.x + (body.w - at.w) / 2.0).round());
+        // Ni su `max_h` ni lo largo de la tabla la cambian.
+        let long = Sheet {
+            max_h: 120.0,
+            ..ledger_sheet(200)
+        };
+        assert_eq!(place(&long, body), at);
+        // Una tabla más ancha que la hoja la ensancha, acotada como siempre.
+        let wide = Sheet {
+            rows: vec![Row::Cells {
+                cells: vec![("𝔸".repeat(500), Tone::Ink); 40],
+            }],
+            ..s.clone()
+        };
+        assert_eq!(place(&wide, body).w, body.w - 2.0 * CENTER_MARGIN);
+        // En un cuerpo angosto, el cuerpo menos sus márgenes.
+        let small = Chrome::new(Size::new(700.0, 500.0), Os::Mac);
+        assert_eq!(place(&s, small.body).w, small.body.w - 2.0 * CENTER_MARGIN);
+    }
+
+    #[test]
+    fn the_table_head_stays_while_the_rows_scroll() {
+        crate::palette::tests::space_mono();
+        let s = ledger_sheet(200);
+        let mut app = opened(s.clone(), Anchor::Center);
+        let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        let l = lista(&s, at);
+        assert_eq!(l.cabeza, 1);
+        // El encabezado, justo arriba de su raya y de la vista del `scrollable`; y el primer renglón que se ve.
+        let head_h = row_h(&s.rows[0]);
+        let head = (
+            at.x + 1.0,
+            at.y + 1.0 + l.arriba - 1.0 - head_h,
+            at.w - 2.0,
+            head_h,
+        );
+        let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, ROW_H);
+        let before = render_scrolled(&app);
+        assert!(any(&before, head, inked), "sin encabezado");
+        let _ = app.update(Message::SheetScrolled(
+            "uno".into(),
+            "agente".into(),
+            2_000.0,
+        ));
+        let _ = app.update(Message::Frame(app.now + SWAP));
+        let after = render_scrolled(&app);
+        assert_ne!(
+            franja(&before, WINDOW.width, first),
+            franja(&after, WINDOW.width, first),
+            "no se desplazó"
+        );
+        assert!(
+            franja(&before, WINDOW.width, head) == franja(&after, WINDOW.width, head),
+            "el encabezado se movió"
+        );
+        // Dibuja lo que se ve, no las 200: con diez veces más, en el mismo lugar, los mismos widgets.
+        let n = nodes(&app.layer_view(&agent()));
+        let mut more = opened(ledger_sheet(2_000), Anchor::Center);
+        let _ = more.update(Message::SheetScrolled(
+            "uno".into(),
+            "agente".into(),
+            2_000.0,
+        ));
+        let _ = more.update(Message::Frame(more.now + SWAP));
+        assert_eq!(nodes(&more.layer_view(&agent())), n);
+    }
+
+    #[test]
+    fn a_short_window_keeps_the_table_head() {
+        crate::palette::tests::space_mono();
+        let s = ledger_sheet(50);
+        let mut app = opened(s.clone(), Anchor::Center);
+        let size = Size::new(
+            WINDOW.width,
+            400.0 + crate::chrome::BAR + crate::chrome::FOOT + crate::chrome::INSET,
+        );
+        let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
+        let _ = app.update(Message::Frame(app.now + SWAP));
+        assert_eq!(app.chrome.body.h, 400.0);
+        let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        let l = lista(&s, at);
+        let ledger = s.ledger.as_deref().expect("con registro");
+        // Lo de arriba no cabe: se recorta, y a la tabla le quedan su encabezado y un renglón entero.
+        let head_h = row_h(&s.rows[0]);
+        assert_eq!(l.cabeza, 1);
+        assert!(
+            l.arriba - 1.0 - head_h < registro_vista::arriba(ledger),
+            "{l:?}"
+        );
+        assert!(l.arriba + ROW_H <= at.h - 2.0, "{l:?} {at:?}");
+        let pixels = render_scrolled_in(&app, size);
+        let head = (
+            at.x + 1.0,
+            at.y + 1.0 + l.arriba - 1.0 - head_h,
+            at.w - 2.0,
+            head_h,
+        );
+        let first = (at.x + 1.0, at.y + 1.0 + l.arriba, at.w - 2.0, ROW_H);
+        assert!(any_in(&pixels, size.width, head, inked), "sin encabezado");
+        assert!(any_in(&pixels, size.width, first, inked), "sin renglón");
+    }
+
+    #[test]
+    fn a_sheet_without_ledger_is_as_before() {
+        crate::palette::tests::space_mono();
+        let chrome = Chrome::new(WINDOW, Os::Mac);
+        let (body, footer) = (chrome.body, chrome.footer);
+        let a = ui_advance();
+        let s = usage_sheet();
+        assert!(s.ledger.is_none());
+        // El rect de siempre: tan ancha como su tabla, centrada a la altura de la paleta y tan alta como su contenido.
+        let at = sheet_rect(&Anchor::Center, &s, body, footer, None, a);
+        let w = center_w(&s, a).expect("tiene filas de tabla");
+        let h = 2.0 + HEAD_H + LIST_TOP + s.rows.iter().map(row_h).sum::<f32>() + LIST_BOTTOM;
+        let x = (body.x + (body.w - w) / 2.0).round();
+        assert_eq!(
+            at,
+            Rect {
+                x,
+                y: palette_rect(body, 0).y,
+                w,
+                h
+            }
+        );
+        // Su lista, la de siempre: bajo el encabezado, sin nada fijo arriba.
+        let want = Lista {
+            arriba: HEAD_H,
+            w: at.w - 2.0,
+            pad: PAD_X,
+            top: LIST_TOP,
+            bottom: LIST_BOTTOM,
+            ficha: false,
+            agente: false,
+            fijos: 0,
+            abajo: 0.0,
+            cabeza: 0,
+        };
+        assert_eq!(lista(&s, at), want);
+        // Cada renglón, en su franja bajo el encabezado de siempre.
+        let app = opened(s.clone(), Anchor::Center);
+        let pixels = render(app.view(), WINDOW);
+        let mut y = at.y + 1.0 + HEAD_H + LIST_TOP;
+        for r in &s.rows {
+            let band = (at.x + 1.0, y, at.w - 2.0, row_h(r));
+            assert!(any(&pixels, band, inked), "sin tinta: {r:?}");
+            y += row_h(r);
+        }
+        // Larga y sin registro, su primera fila de tabla se va con las demás: todo se desplaza junto.
+        let mut rows = ledger_sheet(200).rows;
+        rows.insert(0, note("total"));
+        let mut app = opened(Sheet { rows, ..s }, Anchor::Center);
+        let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
+        assert_eq!(at.h, 520.0);
+        let head = (
+            at.x + 1.0,
+            at.y + 1.0 + HEAD_H + LIST_TOP + row_h(&note("total")),
+            at.w - 2.0,
+            ROW_H,
+        );
+        let before = render_scrolled(&app);
+        let _ = app.update(Message::SheetScrolled(
+            "uno".into(),
+            "agente".into(),
+            2_000.0,
+        ));
+        let _ = app.update(Message::Frame(app.now + SWAP));
+        let after = render_scrolled(&app);
+        assert_ne!(
+            franja(&before, WINDOW.width, head),
+            franja(&after, WINDOW.width, head)
+        );
     }
 
     #[test]
