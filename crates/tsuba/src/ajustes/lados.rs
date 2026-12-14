@@ -591,9 +591,15 @@ impl App {
         self.escribir_lados(Some(lista), true, || Ok(()))
     }
 
-    /// «Entrar a Claude» (o a Codex) o «Cambiar cuenta»: una pestaña de «Sueltas» en el lado `id` (`None`, el de por
-    /// omisión, sin `CLAUDE_CONFIG_DIR`), con el login de la herramienta escrito.
-    pub(crate) fn lado_entrar(&mut self, id: Option<LadoId>, h: Herramienta) -> Task<Message> {
+    /// «Entrar a Claude» (o a Codex) o, con `pestana` en `lado-cambiar-pestana`, «Cambiar cuenta»: una pestaña de
+    /// «Sueltas» en el lado `id` (`None`, el de por omisión, sin `CLAUDE_CONFIG_DIR`), con el login de la herramienta
+    /// escrito.
+    pub(crate) fn lado_entrar(
+        &mut self,
+        id: Option<LadoId>,
+        h: Herramienta,
+        pestana: &'static str,
+    ) -> Task<Message> {
         let (kanji, nombre) = match &id {
             None => {
                 let o = &self.lados.omision;
@@ -611,7 +617,7 @@ impl App {
                 (lado.kanji, lado.nombre.clone())
             }
         };
-        let pestana = t(self.lang, "lado-entrar-pestana").replace("{herramienta}", h.nombre());
+        let pestana = t(self.lang, pestana).replace("{herramienta}", h.nombre());
         let name = format!("{kanji} {nombre} · {pestana}");
         self.abrir_en_lado(None, name, id, login(h))
     }
@@ -966,7 +972,7 @@ fn lado<'a>(
     acts = acts.push(if f.claude.is_none() {
         entrar(Herramienta::Claude)
     } else {
-        let clic = Message::LadoEntrar(f.id.clone(), Herramienta::Claude);
+        let clic = Message::LadoCambiar(f.id.clone());
         boton(t(lang, "lado-cambiar-cuenta").to_owned(), false, clic)
     });
     if MOSTRAR_CODEX && f.codex.is_none() {
@@ -1169,7 +1175,7 @@ mod tests {
     use std::fs;
 
     use super::super::temas::tests::{BAJA, eventos, lugar, primer_mensaje, rueda, textos};
-    use super::super::tests::{abierta, vista_de};
+    use super::super::tests::{CHICA, abierta, vista_de};
     use super::super::{SECCIONES, TAMANO};
     use super::*;
     use crate::app::App;
@@ -1740,6 +1746,23 @@ mod tests {
         assert_eq!(tab.proyecto, ProyectoId::Sueltas);
         assert_eq!(app.panes[&tab.focus].lado, None);
         assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
+        // «Cambiar cuenta» escribe lo mismo, con su nombre.
+        let _ = app.update(Message::LadoCambiar(None));
+        let tab = app.tabs.last().unwrap();
+        assert_eq!(
+            tab.name.as_deref(),
+            Some("公 Trabajo · cambiar cuenta de Claude")
+        );
+        assert_eq!(app.panes[&tab.focus].lado, None);
+        assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
+        let _ = app.update(Message::LadoCambiar(Some(personal())));
+        let tab = app.tabs.last().unwrap();
+        assert_eq!(
+            tab.name.as_deref(),
+            Some("私 Personal · cambiar cuenta de Claude")
+        );
+        assert_eq!(app.panes[&tab.focus].lado, Some(personal()));
+        assert_eq!(app.por_escribir[&tab.focus].texto, "claude auth login");
     }
 
     #[test]
@@ -1768,10 +1791,7 @@ mod tests {
         assert_eq!(ts.iter().filter(|(t, _)| t == "Cambiar cuenta").count(), 1);
         let manda = clic_en(&app, "Cambiar cuenta");
         assert!(
-            matches!(
-                manda.as_slice(),
-                [Message::LadoEntrar(None, Herramienta::Claude)]
-            ),
+            matches!(manda.as_slice(), [Message::LadoCambiar(None)]),
             "{manda:?}"
         );
         let manda = clic_en(&app, "Entrar a Claude");
@@ -1792,7 +1812,7 @@ mod tests {
         assert_eq!(cambiar.len(), 2);
         let manda = eventos(&app, &[(BAJA, cambiar[1].1.center())]);
         assert!(
-            matches!(manda.as_slice(), [Message::LadoEntrar(Some(l), Herramienta::Claude)] if *l == personal()),
+            matches!(manda.as_slice(), [Message::LadoCambiar(Some(l))] if *l == personal()),
             "{manda:?}"
         );
         // «Volver a leer» vuelve a leer la sección.
@@ -2142,13 +2162,15 @@ mod tests {
         let c = casa("hoplita-entero");
         let mut app = app();
         en_lados(&mut app, leer_en(&c, &dos_lados(), &Proyectos::default()));
-        let tamano = TAMANO;
-        let pixels = render(vista_de(&app), tamano);
-        // Debajo de la palabra fantasma y sobre el borde de abajo.
-        for x in tamano.width as u32 - 20..tamano.width as u32 - 1 {
-            for y in 160..tamano.height as u32 - 1 {
-                let p = px(&pixels, tamano.width, x as f32, y as f32);
-                assert!(is(p, look::ALZADO), "({x}, {y}): {p:?}");
+        for tamano in [TAMANO, CHICA] {
+            app.ajustes.tamano = tamano;
+            let pixels = render(vista_de(&app), tamano);
+            // Debajo de la palabra fantasma y sobre el borde de abajo.
+            for x in tamano.width as u32 - 20..tamano.width as u32 - 1 {
+                for y in 160..tamano.height as u32 - 1 {
+                    let p = px(&pixels, tamano.width, x as f32, y as f32);
+                    assert!(is(p, look::ALZADO), "{tamano:?} ({x}, {y}): {p:?}");
+                }
             }
         }
     }

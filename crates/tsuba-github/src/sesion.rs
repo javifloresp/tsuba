@@ -1689,7 +1689,7 @@ mod tests {
 
     #[test]
     fn the_barcode_gives_way_to_the_gh_buttons() {
-        // Con los botones de `gh` no cabe en los 620 px de la ventana.
+        // Con los botones de `gh` no cabe en una ventana de 620 px, la de una pantalla chica.
         let t0 = Instant::now();
         let s = Sesion::Esperando(flujo(t0));
         let d = dossier(&s, None, &["ana".into()], "es", t0);

@@ -27,8 +27,8 @@ pub const INSTALAR: &str = "instalar";
 pub const QUITAR: &str = "quitar";
 pub const COPIAR: &str = "copiar";
 
-/// Lo que la ventana de ajustes enseña sin cortar (`permissions_fit_at_620`, en la app): las letras de un renglón de la
-/// caja de código, los renglones de un cambio, y las reglas «Siempre».
+/// Lo que la ventana de ajustes enseña sin cortar aun en una pantalla chica, de 900 × 620 (`permissions_fit_at_620`,
+/// en la app): las letras de un renglón de la caja de código, los renglones de un cambio, y las reglas «Siempre».
 const LETRAS: usize = 49;
 const RENGLONES: usize = 12;
 /// De esos, los que puede ocupar la línea de estado, antes y después: con más, una sección con todos sus renglones y
@@ -1464,8 +1464,8 @@ mod tests {
         out
     }
 
-    /// La app mide estos casos en su ventana (`permissions_fit_at_620`) sin depender de este crate: lee el archivo. Con
-    /// `TSUBA_CASOS=1` se escribe otra vez, tras un cambio a propósito.
+    /// La app mide estos casos en su ventana más chica, de 900 × 620 (`permissions_fit_at_620`), sin depender de este
+    /// crate: lee el archivo. Con `TSUBA_CASOS=1` se escribe otra vez, tras un cambio a propósito.
     #[test]
     fn the_tall_cases_are_the_ones_the_app_measures() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ajustes-permisos.jsonl");

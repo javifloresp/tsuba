@@ -123,6 +123,8 @@ pub enum Message {
     AbrirAjustes,
     /// Un clic en una sección de la columna de ajustes, por su lugar en `ajustes::SECCIONES`.
     AjustesElegir(usize),
+    /// Lo que mide el monitor de la ventana de ajustes `id`, recién abierta, en Linux (`ajustes::MARGEN_LINUX`).
+    AjustesMonitor(window::Id, Option<Size>),
     /// Un clic en un botón del dossier de la sección que se ve: va a su plugin.
     AjustesClic(ButtonId),
     /// Lo escrito en el campo del token. Es un secreto: no va a ningún registro.
@@ -182,9 +184,10 @@ pub enum Message {
     LadoQuitar(LadoId),
     /// «Quitar», ya preguntado: sus proyectos pasan al de por omisión y su carpeta se queda.
     LadoQuitarSi(LadoId),
-    /// «Entrar a Claude» (o a Codex) o «Cambiar cuenta»: una pestaña del lado con el login de la herramienta; `None`, el
-    /// de por omisión.
+    /// «Entrar a Claude» (o a Codex): una pestaña del lado con el login de la herramienta; `None`, el de por omisión.
     LadoEntrar(Option<LadoId>, Herramienta),
+    /// «Cambiar cuenta» de Claude: lo mismo que entrar, con su nombre en la pestaña.
+    LadoCambiar(Option<LadoId>),
     /// «Editar CLAUDE.md» del lado; `None`, el de por omisión.
     LadoEditarMd(Option<LadoId>),
     /// «Volver a compartir» lo que dejó de compartirse en la carpeta de esa herramienta del lado.
@@ -1136,6 +1139,7 @@ impl App {
             Message::Kandy(pide) => return self.en_kandy(pide),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
+            Message::AjustesMonitor(id, monitor) => return self.ajustes_en_monitor(id, monitor),
             Message::AjustesClic(button) => return self.ajustes_clic(button),
             Message::AjustesToken(texto)
                 if !self.typed(
@@ -1184,7 +1188,10 @@ impl App {
                 self.ajustes.lados.quitar = Some(id);
             }
             Message::LadoQuitarSi(id) => return self.lado_quitar(&id),
-            Message::LadoEntrar(id, h) => return self.lado_entrar(id, h),
+            Message::LadoEntrar(id, h) => return self.lado_entrar(id, h, "lado-entrar-pestana"),
+            Message::LadoCambiar(id) => {
+                return self.lado_entrar(id, Herramienta::Claude, "lado-cambiar-pestana");
+            }
             Message::LadoEditarMd(id) => return self.lado_editar_md(id),
             Message::LadoReenlazar(id, h, nombre) => return self.lado_reenlazar(&id, h, &nombre),
             Message::LadoOmision(nombre) if !self.typed(&self.lados.omision.nombre, &nombre) => {}
