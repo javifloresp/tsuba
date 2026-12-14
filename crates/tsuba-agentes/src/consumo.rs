@@ -57,8 +57,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tsuba_plugin::{
-    Anchor, Chip, Column, FromPlugin, LayerId, Ledger, Rest, Row, Share, Sheet, ToPlugin, Tone,
-    Total,
+    Anchor, Chip, Column, Fit, FromPlugin, LayerId, Ledger, Rest, Row, Share, Sheet, ToPlugin,
+    Tone, Total,
 };
 
 use crate::codex::{self, CodexEvent};
@@ -89,10 +89,22 @@ const VERSION: u32 = 2;
 /// La lista de los lados, en la carpeta de estado; la escribe la app (`lados.rs`), en su formato `SIDES_VERSION`.
 const SIDES: &str = "lados.json";
 const SIDES_VERSION: u32 = 1;
-/// Lo más largo de cada celda, en caracteres. La hoja al centro mide lo que la paleta (520 px): las celdas van cortas.
+/// Lo más largo de cada celda, en caracteres. La hoja del registro es ancha y la app corta el título a lo que quepa
+/// (`Ledger.table`): el título va casi entero, hasta lo más que dibuja la app en una celda (64).
 const CELL_PROJECT: usize = 16;
-const CELL_BRANCH: usize = 16;
-const CELL_TITLE: usize = 28;
+const CELL_BRANCH: usize = 24;
+const CELL_TITLE: usize = 64;
+/// Cómo va cada columna de la tabla: proyecto, rama, título (el que toma lo que sobra), modelo, y las cifras.
+const TABLE: [Fit; 8] = [
+    Fit::Text,
+    Fit::Text,
+    Fit::Wide,
+    Fit::Text,
+    Fit::Number,
+    Fit::Number,
+    Fit::Number,
+    Fit::Number,
+];
 const CELL_MODEL: usize = 16;
 /// Los botones de los chips: `rango:<nombre>`.
 const CHIP: &str = "rango:";
@@ -1200,6 +1212,7 @@ fn bare_ledger(range: Range, lang: &str) -> Ledger {
         sides_label: format!("側 · {}", t(lang, "consumo-por-lado")),
         rows_label: format!("録 · {}", t(lang, "consumo-sesiones-rotulo")),
         art: Some("taisho".into()),
+        table: TABLE.to_vec(),
         ..Ledger::default()
     }
 }
@@ -1883,6 +1896,33 @@ mod tests {
         let claude_row = rows.iter().find(|r| r[0] == "tsuba").unwrap();
         assert_eq!(claude_row[6], "$1.23");
         assert_eq!(claude_row[7], "+120 −30");
+    }
+
+    #[test]
+    fn a_long_title_goes_whole_and_the_table_says_how_its_columns_fit() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let title = "Claude Code con cuenta incorrecta en el lado de trabajo";
+        let s = Session {
+            title: title.into(),
+            branch: Some("consumo-grafico-arreglos".into()),
+            ..session(
+                Agent::Claude,
+                now - Duration::from_secs(60),
+                1000,
+                Some(1.0),
+            )
+        };
+        let sheet = es(&[&s], Range::Today, now);
+        let rows = cells(&sheet);
+        // La app corta lo que no quepa en su hoja, que es ancha: el plugin ya no lo corta a 28.
+        assert_eq!(rows[1][2], title);
+        assert_eq!(rows[1][1], "consumo-grafico-arreglos");
+        // El título toma el ancho que sobra; duración, tokens, «$» y «+/−» son cifras, a la derecha.
+        use tsuba_plugin::Fit::{Number, Text, Wide};
+        assert_eq!(
+            ledger_of(&sheet).table,
+            [Text, Text, Wide, Text, Number, Number, Number, Number]
+        );
     }
 
     #[test]

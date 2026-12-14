@@ -851,6 +851,22 @@ pub struct Ledger {
     pub selected: Option<usize>,
     /// Un grabado de la app, en minúsculas: «taisho». Uno que no existe no dibuja nada.
     pub art: Option<String>,
+    /// Cómo va cada columna de la tabla (`rows`), en orden; las que no diga, `Text`.
+    pub table: Vec<Fit>,
+}
+
+/// Cómo va una columna de la tabla del registro.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Toma el ancho que sobra, y se corta con «…» si no cabe: el título. Si son varias, solo la primera.
+    Wide,
+    /// Una cifra: a lo que mida, a la derecha.
+    Number,
+    /// A lo que mida, a la izquierda. Va al final porque `serde(other)` solo se puede poner en la última variante.
+    #[default]
+    #[serde(other)]
+    Text,
 }
 
 /// Un total de arriba: «Mes», «$246.70», «+21 %» y «vs. mes previo».
@@ -2079,6 +2095,7 @@ mod tests {
             rows_label: "録 · Sesiones".into(),
             selected: Some(1),
             art: Some("taisho".into()),
+            table: vec![Fit::Text, Fit::Wide, Fit::Number],
         }
     }
 
@@ -2121,6 +2138,9 @@ mod tests {
         assert_eq!(ledger.columns[0].parts, Vec::<f32>::new());
         assert_eq!(ledger.projects[0].button, None);
         assert_eq!(ledger.rest.expect("con resto").value, "");
+        // Una columna de una clase que no se conoce va como texto.
+        let ledger: Ledger = decode(r#"{"table":["wide","number","otra"]}"#).expect("se lee");
+        assert_eq!(ledger.table, [Fit::Wide, Fit::Number, Fit::Text]);
     }
 
     #[test]

@@ -339,7 +339,9 @@ La capa (`sheet`) tiene:
   «+21 %» y `note` como «vs. mes previo»; el primero va grande y la app dibuja hasta 4), `axis` («日 · Por día»),
   `average` («prom. $8.22 al día»), `columns`, `projects_label` y `projects` (hasta 4, con botón), `rest`,
   `sides_label` y `sides` (la app los dibuja solo si son 2 o más), `rows_label` («録 · Sesiones»), `selected` (el
-  lugar en `projects` del proyecto elegido, o `null`) y `art` (un grabado de la app, como `"taisho"`, o `null`).
+  lugar en `projects` del proyecto elegido, o `null`), `art` (un grabado de la app, como `"taisho"`, o `null`) y
+  `table` (cómo va cada columna de `rows`, en orden: `"wide"` toma el ancho que sobra y se corta con «…» si no cabe,
+  `"number"` va a la derecha y `"text"` a la izquierda; las que no diga, `"text"`).
   - Una columna lleva `label` (bajo el eje; vacío, nada), `when` y `value` (lo que dice al pasar: «jue 3 dic»,
     «$19.80» o «sin uso»), `height` (de 0 a 1, contra la más alta), `parts` (las fracciones de la columna, una por
     proyecto de `projects` y al final el resto), `mark` (solo en el pico: «pico · jue 3 dic · $19.80») y `future`

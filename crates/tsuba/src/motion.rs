@@ -1,7 +1,7 @@
 //! Lo que se mueve en el marco, sin dibujar nada: la pastilla de la ficha activa (`Slide`) y el ancho de la ficha
 //! que nace o se va (`Grow`). Todo dura `MOVE` con `ease_out`, y todo se pregunta con un instante: la app guarda el
 //! del último cuadro y pide cuadros solo mientras algo se mueve. La rejilla nunca se anima. Lo del registro del consumo
-//! lleva sus propias duraciones (`Slide::en`, `paso`, `Tramo`).
+//! lleva sus propias duraciones y curvas (`Slide::en`, `paso_con`, `Tramo::con`).
 
 use std::time::{Duration, Instant};
 
@@ -25,11 +25,12 @@ impl Slide {
         }
     }
 
-    /// Quieto en `(x, w)`, y cuando se mueva, en `dura` en vez de `MOVE` (la pastilla del rango del registro, 200 ms).
-    pub fn en(x: f32, w: f32, dura: Duration) -> Slide {
+    /// Quieto en `(x, w)`, y cuando se mueva, en `dura` con `curva` en vez de `MOVE` con `ease_out` (la pastilla del
+    /// rango del registro).
+    pub fn en(x: f32, w: f32, dura: Duration, curva: fn(f32) -> f32) -> Slide {
         Slide {
-            x: animation_en(x, dura),
-            w: animation_en(w, dura),
+            x: animation_en(x, dura, curva),
+            w: animation_en(w, dura, curva),
         }
     }
 
@@ -114,34 +115,35 @@ impl Desvio {
 
 /// Un valor que se mueve en `MOVE` con `ease_out`.
 fn animation(v: f32) -> Animation<f32> {
-    animation_en(v, MOVE)
+    animation_en(v, MOVE, ease_out)
 }
 
-/// Un valor que se mueve en `dura` con `ease_out`.
-fn animation_en(v: f32, dura: Duration) -> Animation<f32> {
+/// Un valor que se mueve en `dura` con `curva`.
+fn animation_en(v: f32, dura: Duration, curva: fn(f32) -> f32) -> Animation<f32> {
     Animation::new(v)
         .duration(dura)
-        .easing(Easing::Custom(ease_out))
+        .easing(Easing::Custom(curva))
 }
 
-/// Lo que lleva, de 0 a 1 con `ease_out`, algo que empieza `retraso` después de su arranque y dura `dura`, cuando han
+/// Lo que lleva, de 0 a 1 con `curva`, algo que empieza `retraso` después de su arranque y dura `dura`, cuando han
 /// pasado `pasado` desde el arranque: lo que entra escalonado (columnas, filas, cifras), cada uno con su retraso.
-pub fn paso(pasado: Duration, retraso: Duration, dura: Duration) -> f32 {
+pub fn paso_con(pasado: Duration, retraso: Duration, dura: Duration, curva: fn(f32) -> f32) -> f32 {
     let corre = pasado.saturating_sub(retraso);
     if corre >= dura {
         return 1.0;
     }
-    ease_out(corre.as_secs_f32() / dura.as_secs_f32())
+    curva(corre.as_secs_f32() / dura.as_secs_f32())
 }
 
-/// Un valor que va hacia su destino con `ease_out`, en lo que diga cada cambio: un botón tarda 120 ms en hundirse y
-/// 200 en volver. Al cambiar de destino a medio camino sigue desde donde iba.
+/// Un valor que va hacia su destino con su curva (`ease_out` si no se dice otra), en lo que diga cada cambio: un botón
+/// tarda 120 ms en hundirse y 180 en volver. Al cambiar de destino a medio camino sigue desde donde iba.
 #[derive(Clone, Copy, Debug)]
 pub struct Tramo {
     de: f32,
     a: f32,
     desde: Option<Instant>,
     dura: Duration,
+    curva: fn(f32) -> f32,
 }
 
 impl Tramo {
@@ -152,7 +154,13 @@ impl Tramo {
             a: v,
             desde: None,
             dura: Duration::ZERO,
+            curva: ease_out,
         }
+    }
+
+    /// El mismo, con `curva` en vez de `ease_out`.
+    pub fn con(self, curva: fn(f32) -> f32) -> Tramo {
+        Tramo { curva, ..self }
     }
 
     /// Va hacia `a` en `dura` desde donde esté en `now`. Pedir el destino que ya tiene no reinicia el reloj.
@@ -165,6 +173,7 @@ impl Tramo {
             a,
             desde: Some(now),
             dura,
+            curva: self.curva,
         };
     }
 
@@ -175,10 +184,11 @@ impl Tramo {
     pub fn at(&self, now: Instant) -> f32 {
         match self.desde {
             Some(desde) => {
-                let t = paso(
+                let t = paso_con(
                     now.saturating_duration_since(desde),
                     Duration::ZERO,
                     self.dura,
+                    self.curva,
                 );
                 self.de + (self.a - self.de) * t
             }
@@ -294,17 +304,20 @@ mod tests {
     #[test]
     fn slide_with_its_own_duration() {
         let t0 = Instant::now();
-        let mut slide = Slide::en(0.0, 50.0, ms(200));
+        let mut slide = Slide::en(0.0, 50.0, ms(220), crate::look::sale);
         assert!(!slide.moving(t0));
         slide.go(100.0, 80.0, t0);
-        // Dura lo suyo, no `MOVE`.
+        // Dura lo suyo, no `MOVE`, con su curva.
         assert!(slide.moving(t0 + MOVE));
-        assert_eq!(slide.at(t0 + ms(200)), (100.0, 80.0));
-        assert!(!slide.moving(t0 + ms(200)));
+        let (x, _) = slide.at(t0 + ms(110));
+        assert!((x - 100.0 * crate::look::sale(0.5)).abs() < 0.05, "x = {x}");
+        assert_eq!(slide.at(t0 + ms(220)), (100.0, 80.0));
+        assert!(!slide.moving(t0 + ms(220)));
     }
 
     #[test]
     fn step_waits_its_delay_then_eases() {
+        let paso = |pasado, retraso, dura| paso_con(pasado, retraso, dura, ease_out);
         assert_eq!(paso(ms(10), ms(20), ms(100)), 0.0);
         assert_eq!(paso(ms(20), ms(20), ms(100)), 0.0);
         assert!((paso(ms(70), ms(20), ms(100)) - ease_out(0.5)).abs() < 1e-4);
@@ -312,6 +325,9 @@ mod tests {
         assert_eq!(paso(ms(500), ms(20), ms(100)), 1.0);
         // Sin duración, ya llegó.
         assert_eq!(paso(Duration::ZERO, Duration::ZERO, Duration::ZERO), 1.0);
+        // Con otra curva, la suya.
+        let t = paso_con(ms(70), ms(20), ms(100), crate::look::ease);
+        assert!((t - crate::look::ease(0.5)).abs() < 1e-4);
     }
 
     #[test]
@@ -339,6 +355,10 @@ mod tests {
         t.ir(0.0, Duration::ZERO, t0 + ms(600));
         assert_eq!(t.at(t0 + ms(600)), 0.0);
         assert!(!t.moving(t0 + ms(600)));
+        // Con su curva, la suya, también tras cambiar de destino.
+        let mut t = Tramo::new(0.0).con(crate::look::ease);
+        t.ir(1.0, ms(200), t0);
+        assert!((t.at(t0 + ms(100)) - crate::look::ease(0.5)).abs() < 1e-4);
     }
 
     #[test]
