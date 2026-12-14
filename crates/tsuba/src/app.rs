@@ -275,6 +275,8 @@ pub enum Message {
     EdCara(Cara),
     /// Un clic en el grabado de la hoja: uno de los quince, o `None`, «Automático».
     EdGrabado(Option<Grabado>),
+    /// Un clic en un lado de la hoja; `None`, el de por omisión.
+    EdLado(Option<LadoId>),
     /// Volvió la imagen de «Tu imagen», tramada fuera del hilo de la interfaz (`nombre_y_cara::vista`): el número de su
     /// pedido, su ruta y su cara, o `None` si no se pudo leer. La de un pedido anterior se descarta.
     EdVista(u64, PathBuf, Option<Tramada>),
@@ -1186,6 +1188,7 @@ impl App {
             Message::EdPestana(pestana) => self.ed_pestana(pestana),
             Message::EdCara(cara) => self.ed_cara(cara),
             Message::EdGrabado(grabado) => self.ed_grabado(grabado),
+            Message::EdLado(lado) => self.ed_lado(lado),
             Message::EdAbrirRuta => return self.ed_abrir_ruta(),
             Message::EdVista(pedido, ruta, vista) => self.ed_vista(pedido, ruta, vista),
             Message::EdDelRepo(id, imagen) => self.ed_del_repo(&id, imagen),

@@ -13,7 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// `(clave, español, inglés)`. `{n}` es un número, `{tema}` el nombre de un tema, `{err}` el motivo de un error,
-/// `{teclas}` un atajo, `{os}` el sistema y `{q}` lo que se buscó, que pone quien lo usa.
+/// `{teclas}` un atajo, `{os}` el sistema, `{q}` lo que se buscó y `{viejo}` y `{nuevo}` el nombre de un lado, que pone
+/// quien lo usa.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // La ventana de ajustes: su título, el tooltip de la celda del riel y su acción en la paleta.
     ("ajustes", "Ajustes", "Settings"),
@@ -534,6 +535,45 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("hace-h", "hace {n} h", "{n}h ago"),
     // La ficha de la barra de un panel cuyo lado ya no está en la lista.
     ("lado-quitado", "sin lado", "no side"),
+    // El nombre del lado por omisión mientras la persona no le ponga otro.
+    ("lado-omision", "Trabajo", "Work"),
+    // El lado en la hoja «Nombre y cara»: su rótulo, lo que dice debajo (sin Codex mientras `lados::MOSTRAR_CODEX` sea
+    // falso) y el aviso de las terminales que siguen en el lado de antes.
+    ("lado-rotulo", "LADO", "SIDE"),
+    (
+        "lado-pista",
+        "Claude entra con la cuenta del lado. Vale para las terminales que abras después.",
+        "Claude signs in with the side's account. It applies to the terminals you open next.",
+    ),
+    (
+        "lado-pista-codex",
+        "Claude y Codex entran con la cuenta del lado. Vale para las terminales que abras después.",
+        "Claude and Codex sign in with the side's account. It applies to the terminals you open next.",
+    ),
+    (
+        "lado-sigue",
+        "1 terminal sigue en {viejo}.",
+        "1 terminal is still on {viejo}.",
+    ),
+    (
+        "lado-siguen",
+        "{n} terminales siguen en {viejo}.",
+        "{n} terminals are still on {viejo}.",
+    ),
+    (
+        "lado-se-queda",
+        "Se queda como está hasta que la cierres; las nuevas abren en {nuevo}. La memoria y las conversaciones de \
+         este proyecto están en los dos lados.",
+        "It stays as it is until you close it; new ones open on {nuevo}. This project's memory and conversations \
+         are on both sides.",
+    ),
+    (
+        "lado-se-quedan",
+        "Se quedan como están hasta que las cierres; las nuevas abren en {nuevo}. La memoria y las conversaciones \
+         de este proyecto están en los dos lados.",
+        "They stay as they are until you close them; new ones open on {nuevo}. This project's memory and \
+         conversations are on both sides.",
+    ),
     // El tema de `[look] theme` que no se pudo poner al arrancar (`temas::Fallo`).
     (
         "tema-sin-nombre",
@@ -727,7 +767,7 @@ mod tests {
             // Lo que se llena va en los dos o en ninguno.
             for hueco in [
                 "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
-                "{plan}",
+                "{plan}", "{viejo}", "{nuevo}",
             ] {
                 assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
             }

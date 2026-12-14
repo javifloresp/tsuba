@@ -1,7 +1,8 @@
 //! La hoja «Nombre y cara» de un proyecto (`rail-y-caras.html`, parte 02, adaptada por el spec 4.4b): a la izquierda
 //! la cara grande y los campos «Nombre» y «Lema» (un kanji y una frase, opcional); a la derecha la cara en tres
 //! pestañas, «Del repo», «Bushidō» y «Tu imagen», bajo ellas el grabado del panel del proyecto («Automático» o uno de
-//! los once, spec principal 6.6), y los botones «Cancelar» y «Guardar». La abren «Nombre y cara del proyecto» en el
+//! los once, spec principal 6.6), y los botones «Cancelar» y «Guardar». Si hay lados además del de por omisión, bajo el
+//! lema va el del proyecto (`lados.html`, «El proyecto elige su lado»). La abren «Nombre y cara del proyecto» en el
 //! buscador y ⌘E sobre un renglón del cajón. «Sueltas» no se edita.
 //!
 //! Lo que lee el disco o trama va en hilos: al abrirla, la imagen del repo (`Message::EdDelRepo`); en «Tu imagen», la
@@ -11,14 +12,15 @@
 use std::path::{Path, PathBuf};
 
 use iced::ContentFit;
+use iced::alignment::Horizontal;
 use iced::widget::image::FilterMethod;
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::text::Wrapping;
+use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{
-    column, container, image, mouse_area, operation, pin, row, scrollable, space, stack, text,
-    text_input,
+    column, container, image, mouse_area, operation, pin, rich_text, row, scrollable, space, span,
+    stack, text, text_input,
 };
-use iced::{Border, Center, Color, Element, Fill, Padding, Task, mouse};
+use iced::{Border, Center, Color, Element, Fill, Font, Padding, Task, mouse};
 
 use crate::app::{App, Message};
 use crate::cajon::campo_estilo;
@@ -27,9 +29,11 @@ use crate::caras::{
 };
 use crate::dossier::desvanece;
 use crate::grabados::{Grabado, TODOS};
+use crate::idioma::t;
+use crate::lados::{self, LadoId, Lados};
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
+use crate::look::{self, GHOST_FONT, TEXT_BOLD, TEXT_FONT, UI_FONT, UI_SIZE, fade};
 use crate::proyecto::{ProyectoId, nombre_por_omision};
 use crate::proyectos::{Cara, Lema};
 use crate::rail::{EMPTY, cara_de};
@@ -66,7 +70,7 @@ const RIGHT_H: f32 = 2.0
 /// El pie de la hoja, con los botones: queda fijo abajo aunque lo de arriba haga scroll.
 const PIE_H: f32 = GAP_R + BUTTON_H + RIGHT_BOTTOM;
 /// Lo de arriba del pie, por dentro del borde: las dos columnas sin los botones. Si la hoja no cabe en el cuerpo de la
-/// ventana, esto hace scroll por dentro.
+/// ventana, esto hace scroll por dentro. Con el lado y su aviso puede pedir más (`arriba_h`).
 const ARRIBA_H: f32 = H - 2.0 - PIE_H;
 // La columna de la izquierda cabe entera arriba del pie.
 const _: () = assert!(LEFT_H + PIE_H <= H);
@@ -123,6 +127,20 @@ const GRABADO_H: f32 = LABEL_H + FIELD_GAP + 2.0 * (56.0 + 2.0) + THUMB_GAP;
 const SOBRA: f32 =
     2.0 * (56.0 + 2.0) + THUMB_GAP - FILAS as f32 * (THUMB + 2.0) - (FILAS - 1) as f32 * THUMB_GAP;
 const _: () = assert!(SOBRA >= 0.0);
+/// El lado, bajo el lema (`lados.html`): cada botón (`.seg span`) y la letra de su nombre, la pista de debajo (`.hint`)
+/// y el aviso (`.aviso`), con su margen por dentro y lo que su borde y su fondo llevan del óxido. Todo a lo ancho de la
+/// cara grande, con su marco (`LEFT_IN`).
+const LADO_H: f32 = 36.0;
+const LADO_SIZE: f32 = 12.0;
+const PISTA_SIZE: f32 = 12.0;
+const PISTA_RENGLON: f32 = 18.0;
+const AVISO_SIZE: f32 = 13.0;
+const AVISO_RENGLON: f32 = 19.5;
+const AVISO_PAD_Y: f32 = 10.0;
+const AVISO_PAD_X: f32 = 14.0;
+const AVISO_BORDE: f32 = 0.55;
+const AVISO_FONDO: f32 = 0.07;
+const LEFT_IN: f32 = BIG + 2.0;
 /// El lugar donde se suelta una imagen.
 const DROP_H: f32 = 180.0;
 const BUTTON_GAP: f32 = 10.0;
@@ -193,6 +211,13 @@ pub struct Edicion {
     pub actual: Tramada,
     /// Los kanji de `BUSHIDO`, en su orden: las caras genéricas.
     pub mosaico: Vec<Tramada>,
+    /// El lado elegido; `None`, el de por omisión.
+    pub lado: Option<LadoId>,
+    /// El lado del proyecto al abrir la hoja (`App::lado_de`): el que el aviso dice que dejan.
+    pub antes: Option<LadoId>,
+    /// Los paneles de las pestañas del proyecto que no están en el lado elegido (`App::ed_lado`): siguen con las
+    /// cuentas con que abrieron.
+    pub siguen: usize,
 }
 
 impl Edicion {
@@ -266,6 +291,7 @@ impl App {
             .iter()
             .map(|k| self.genericas.get(k).unwrap_or(&EMPTY).clone())
             .collect();
+        let lado = self.lado_de(&id);
         self.edicion = Some(Edicion {
             nombre: self.proyectos.nombre(&id),
             kanji: lema.as_ref().and_then(|l| l.kanji),
@@ -281,6 +307,9 @@ impl App {
             del_repo: None,
             actual: cara_de(self, &id).clone(),
             mosaico,
+            lado: lado.clone(),
+            antes: lado,
+            siguen: 0,
             id: id.clone(),
         });
         self.layers.open(Layer::NombreYCara, self.now);
@@ -351,6 +380,29 @@ impl App {
     pub(crate) fn ed_grabado(&mut self, grabado: Option<Grabado>) {
         if let Some(e) = self.abierta() {
             e.grabado = grabado;
+        }
+    }
+
+    /// Un clic en un lado (`None`, el de por omisión). Cuenta los paneles de las pestañas del proyecto cuyo lado
+    /// (`Slot::lado`) no es el elegido, también los de un lado que ya no está en la lista. Volver al lado de antes no
+    /// cuenta ninguno: no cambia nada, y el aviso diría que siguen en el mismo al que vuelven.
+    pub(crate) fn ed_lado(&mut self, lado: Option<LadoId>) {
+        let Some(e) = self.edicion.as_ref().filter(|_| self.nyc_open()) else {
+            return;
+        };
+        let siguen = if lado == e.antes {
+            0
+        } else {
+            self.tabs
+                .iter()
+                .filter(|tab| tab.proyecto == e.id)
+                .flat_map(|tab| tab.root.leaves())
+                .filter(|p| self.panes.get(p).is_some_and(|slot| slot.lado != lado))
+                .count()
+        };
+        if let Some(e) = self.abierta() {
+            e.lado = lado;
+            e.siguen = siguen;
         }
     }
 
@@ -433,10 +485,10 @@ impl App {
         e.del_repo = Some(imagen.map(|(path, t)| (en_repo(root, &path), t)));
     }
 
-    /// «Guardar»: lo de la hoja va a la lista (`Proyectos::cambiar`), la cara del riel se vuelve a pedir y la hoja se
-    /// cierra. Un nombre vacío, o el de siempre, queda como el de siempre. Si la cara es un kanji y el lema también, el
-    /// del lema es el de la cara (spec 4.2, `kanji_de_la_cara`). Un lema sin kanji ni frase no se guarda. Con ⌘, Alt o Ctrl apretados no:
-    /// los campos disparan su `on_submit` con cualquier Enter.
+    /// «Guardar»: lo de la hoja va a la lista (`Proyectos::cambiar`), con el lado elegido, la cara del riel se vuelve a
+    /// pedir y la hoja se cierra. Un nombre vacío, o el de siempre, queda como el de siempre. Si la cara es un kanji y
+    /// el lema también, el del lema es el de la cara (spec 4.2, `kanji_de_la_cara`). Un lema sin kanji ni frase no se
+    /// guarda. Con ⌘, Alt o Ctrl apretados no: los campos disparan su `on_submit` con cualquier Enter.
     pub(crate) fn ed_guardar(&mut self) {
         let m = self.modifiers;
         if m.logo() || m.alt() || m.control() || !self.nyc_open() {
@@ -456,19 +508,24 @@ impl App {
         let kanji = e.kanji.map(|k| de_la_cara.unwrap_or(k));
         let frase = e.frase.trim().to_owned();
         let lema = (kanji.is_some() || !frase.is_empty()).then_some(Lema { kanji, frase });
-        let (id, cara) = (e.id.clone(), e.cara.clone());
+        let (id, cara, lado) = (e.id.clone(), e.cara.clone(), e.lado.clone());
         self.proyectos
-            .cambiar(&id, nombre, lema, cara, e.grabado, None);
+            .cambiar(&id, nombre, lema, cara, e.grabado, lado);
         self.proyectos_changed = true;
         // `pedir_caras` la vuelve a pedir al terminar este mensaje.
         self.caras.remove(&id);
         self.layers.close(self.now);
     }
 
-    /// La hoja en px lógicos de la ventana: centrada en el cuerpo, `W` × `H` sin pasar de él.
+    /// La hoja en px lógicos de la ventana: centrada en el cuerpo, `W` × `H` (o lo que pidan el lado y su aviso, si es
+    /// más) sin pasar de él.
     pub(crate) fn nyc_rect(&self) -> Rect {
         let body = self.body();
-        let (w, h) = (W.min(body.w), H.min(body.h));
+        let alto = self
+            .edicion
+            .as_ref()
+            .map_or(H, |e| arriba_h(e, &self.lados, self.lang) + 2.0 + PIE_H);
+        let (w, h) = (W.min(body.w), alto.min(body.h));
         Rect {
             x: (body.x + (body.w - w) / 2.0).round(),
             y: (body.y + (body.h - h) / 2.0).round(),
@@ -495,6 +552,85 @@ fn kanji_de_la_cara(
     }
 }
 
+/// Lo de arriba del pie (`ARRIBA_H`), o lo que pida la columna de la izquierda con el lado y su aviso, si es más.
+fn arriba_h(e: &Edicion, lados: &Lados, lang: &str) -> f32 {
+    ARRIBA_H.max(LEFT_H - 2.0 + lado_h(e, lados, lang))
+}
+
+/// Lo que el lado suma a la columna de la izquierda: nada sin lados creados; si no, su campo (`.field`: rótulo,
+/// botones y pista) y, si hay, el aviso.
+fn lado_h(e: &Edicion, lados: &Lados, lang: &str) -> f32 {
+    if lados.otros.is_empty() {
+        return 0.0;
+    }
+    let n = 1 + lados.otros.len();
+    let botones = if n == 2 {
+        LADO_H
+    } else {
+        n as f32 * LADO_H + (n - 1) as f32
+    };
+    let pista = crate::font::alto(pista(lang), TEXT_FONT, PISTA_SIZE, PISTA_RENGLON, LEFT_IN);
+    let campo = GAP_L + LABEL_H + FIELD_GAP + botones + 2.0 + FIELD_GAP + pista;
+    campo + aviso(e, lados, lang).map_or(0.0, |(fuerte, resto)| GAP_L + aviso_h(fuerte, resto))
+}
+
+/// Lo que dice debajo de los botones: sin Codex mientras no se muestre (`lados::MOSTRAR_CODEX`).
+fn pista(lang: &str) -> &'static str {
+    if lados::MOSTRAR_CODEX {
+        t(lang, "lado-pista-codex")
+    } else {
+        t(lang, "lado-pista")
+    }
+}
+
+/// El nombre del lado `id` en la hoja: el suyo o, con `None` o uno que ya no está, el del de por omisión, que vacío es
+/// el del catálogo.
+fn nombre_lado(id: Option<&LadoId>, lados: &Lados, lang: &str) -> String {
+    match id.and_then(|id| lados.buscar(id)) {
+        Some(lado) => lado.nombre.clone(),
+        None if lados.omision.nombre.is_empty() => t(lang, "lado-omision").to_owned(),
+        None => lados.omision.nombre.clone(),
+    }
+}
+
+/// El aviso de las terminales que siguen en el lado de antes, si hay (`Edicion::siguen`): lo que va en negritas y lo
+/// demás.
+pub(crate) fn aviso(e: &Edicion, lados: &Lados, lang: &str) -> Option<(String, String)> {
+    let (fuerte, resto) = match e.siguen {
+        0 => return None,
+        1 => ("lado-sigue", "lado-se-queda"),
+        _ => ("lado-siguen", "lado-se-quedan"),
+    };
+    let fuerte = t(lang, fuerte)
+        .replace("{n}", &e.siguen.to_string())
+        .replace("{viejo}", &nombre_lado(e.antes.as_ref(), lados, lang));
+    let resto = t(lang, resto).replace("{nuevo}", &nombre_lado(e.lado.as_ref(), lados, lang));
+    Some((fuerte, resto))
+}
+
+/// Los dos tramos del aviso: el de negritas en tinta y lo demás en `suave`, como el boceto (`.aviso b`).
+fn tramos_aviso(fuerte: String, resto: String, alpha: f32) -> [Span<'static, (), Font>; 2] {
+    [
+        span(fuerte)
+            .font(TEXT_BOLD)
+            .color(fade(look::tinta(), alpha)),
+        span(format!(" {resto}")).color(fade(look::suave(), alpha)),
+    ]
+}
+
+/// Lo que mide el aviso a lo alto, con su margen y su borde.
+fn aviso_h(fuerte: String, resto: String) -> f32 {
+    let room = LEFT_IN - 2.0 - 2.0 * AVISO_PAD_X;
+    let texto = crate::font::alto_tramos(
+        &tramos_aviso(fuerte, resto, 1.0),
+        TEXT_FONT,
+        AVISO_SIZE,
+        AVISO_RENGLON,
+        room,
+    );
+    texto + 2.0 * AVISO_PAD_Y + 2.0
+}
+
 /// `path` dentro de `root`, como se lee en el repo: «.github/icon.svg».
 fn en_repo(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -505,13 +641,22 @@ fn en_repo(root: &Path, path: &Path) -> String {
 
 /// Lo de adentro de la hoja en `at` (sin su placa ni su borde, que pone `layers::sheet`), fundido con `alpha`. Abierta
 /// (`open`), sus campos se escriben; la que se va los deja como texto, sin quedarse con el foco mientras se funde.
-pub fn hoja<'a>(e: &'a Edicion, at: Rect, alpha: f32, open: bool) -> Element<'a, Message> {
+pub fn hoja<'a>(
+    e: &'a Edicion,
+    lados: &Lados,
+    lang: &str,
+    at: Rect,
+    alpha: f32,
+    open: bool,
+) -> Element<'a, Message> {
     let (w, h) = ((at.w - 2.0).max(0.0), (at.h - 2.0).max(0.0));
+    let arriba_h = arriba_h(e, lados, lang);
     let left = column![
         grande(e, alpha),
         campo(NOMBRE_LABEL, nombre(e, alpha, open), alpha),
         campo(LEMA_LABEL, lema(e, alpha, open), alpha),
     ]
+    .extend(lado(e, lados, lang, alpha, open))
     .spacing(GAP_L)
     .padding(Padding {
         top: LEFT_TOP,
@@ -520,7 +665,7 @@ pub fn hoja<'a>(e: &'a Edicion, at: Rect, alpha: f32, open: bool) -> Element<'a,
         left: PAD_X,
     })
     .width(LEFT_W)
-    .height(ARRIBA_H);
+    .height(arriba_h);
     let edge = fade(look::linea_suave(), alpha);
     let raya = || {
         container(space())
@@ -542,9 +687,9 @@ pub fn hoja<'a>(e: &'a Edicion, at: Rect, alpha: f32, open: bool) -> Element<'a,
         left: PAD_X,
     })
     .width(Fill)
-    .height(ARRIBA_H);
+    .height(arriba_h);
     let arriba = desvanece(
-        scrollable(row![left, raya(), right].width(w).height(ARRIBA_H))
+        scrollable(row![left, raya(), right].width(w).height(arriba_h))
             .direction(Direction::Vertical(Scrollbar::hidden()))
             .width(w)
             .height(Fill),
@@ -619,6 +764,135 @@ fn campo<'a>(label: &'static str, input: Element<'a, Message>, alpha: f32) -> El
     ]
     .spacing(FIELD_GAP)
     .into()
+}
+
+/// El lado del proyecto, si hay lados creados: su campo (`.field`), con un botón por lado (`.seg`), dos lado a lado y
+/// más en lista, el elegido relleno de tinta, y la pista debajo; luego, si hay, el aviso en su marco de óxido (`.aviso`).
+fn lado<'a>(
+    e: &Edicion,
+    lados: &Lados,
+    lang: &str,
+    alpha: f32,
+    open: bool,
+) -> Vec<Element<'a, Message>> {
+    if lados.otros.is_empty() {
+        return Vec::new();
+    }
+    let opciones = std::iter::once((None, lados.omision.kanji))
+        .chain(lados.otros.iter().map(|l| (Some(l.id.clone()), l.kanji)));
+    let dos = lados.otros.len() == 1;
+    let edge = fade(look::linea(), alpha);
+    let raya = move |w: iced::Length, h: iced::Length| -> Element<'a, Message> {
+        container(space())
+            .width(w)
+            .height(h)
+            .style(move |_| container::Style::default().background(edge))
+            .into()
+    };
+    let mut botones = Vec::new();
+    for (i, (id, kanji)) in opciones.enumerate() {
+        if i > 0 {
+            botones.push(if dos {
+                raya(1.0.into(), LADO_H.into())
+            } else {
+                raya(Fill, 1.0.into())
+            });
+        }
+        let on = e.lado == id;
+        let (fondo, color) = if on {
+            (Some(fade(look::tinta(), alpha)), look::negro())
+        } else {
+            (None, look::suave())
+        };
+        let nombre = format!("{kanji} {}", nombre_lado(id.as_ref(), lados, lang));
+        let body = container(
+            text(nombre)
+                .font(UI_FONT)
+                .size(LADO_SIZE)
+                .wrapping(Wrapping::None)
+                .color(fade(color, alpha)),
+        )
+        .width(Fill)
+        .height(LADO_H)
+        .padding([0.0, FIELD_PAD])
+        .align_x(if dos {
+            Horizontal::Center
+        } else {
+            Horizontal::Left
+        })
+        .align_y(Center)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: fondo.map(Into::into),
+            ..container::Style::default()
+        });
+        botones.push(if open {
+            mouse_area(body)
+                .on_press(Message::EdLado(id))
+                .interaction(mouse::Interaction::Pointer)
+                .into()
+        } else {
+            body.into()
+        });
+    }
+    let control: Element<'a, Message> = if dos {
+        row(botones).into()
+    } else {
+        column(botones).into()
+    };
+    let pista = text(pista(lang))
+        .font(TEXT_FONT)
+        .size(PISTA_SIZE)
+        .line_height(LineHeight::Absolute(PISTA_RENGLON.into()))
+        .wrapping(Wrapping::WordOrGlyph)
+        .color(fade(look::tenue(), alpha));
+    let mut piezas = vec![
+        column![
+            rotulo(t(lang, "lado-rotulo"), alpha),
+            container(control)
+                .padding(1.0)
+                .width(Fill)
+                .style(move |_| container::Style::default().border(borde(edge))),
+            pista,
+        ]
+        .spacing(FIELD_GAP)
+        .into(),
+    ];
+    if let Some((fuerte, resto)) = aviso(e, lados, lang) {
+        let oxido = look::oxido();
+        let marco = fade(
+            Color {
+                a: oxido.a * AVISO_BORDE,
+                ..oxido
+            },
+            alpha,
+        );
+        let tinte = fade(
+            Color {
+                a: oxido.a * AVISO_FONDO,
+                ..oxido
+            },
+            alpha,
+        );
+        piezas.push(
+            container(
+                rich_text(tramos_aviso(fuerte, resto, alpha))
+                    .font(TEXT_FONT)
+                    .size(AVISO_SIZE)
+                    .line_height(LineHeight::Absolute(AVISO_RENGLON.into()))
+                    .wrapping(Wrapping::WordOrGlyph),
+            )
+            .padding([AVISO_PAD_Y, AVISO_PAD_X])
+            .width(Fill)
+            .style(move |_| {
+                container::Style::default()
+                    .background(tinte)
+                    .border(borde(marco))
+            })
+            .into(),
+        );
+    }
+    piezas
 }
 
 /// Un rótulo en mayúsculas (`.label`).
@@ -1031,6 +1305,7 @@ mod tests {
     use crate::caras::{FACE_PX, Tramador, tramar_genericas};
     use crate::finder::Does;
     use crate::header::tests::{px, render};
+    use crate::lados::Lado;
     use crate::layers::Layer;
     use crate::look::{ALZADO, SWAP};
     use crate::proyecto::nombre_por_omision;
@@ -1857,6 +2132,236 @@ mod tests {
             let seen = tinta_en(&mut app, grande, a_grande, &actual);
             assert!(is(seen, t.tinta), "la de ahora: {seen:?}");
             app.edicion.as_mut().unwrap().cara = elegida;
+        }
+    }
+
+    fn lado(id: &str) -> LadoId {
+        LadoId(id.into())
+    }
+
+    /// Una app en español que conoce el lado «Personal», con `tabs` pestañas de `id` (sus paneles, desde el 100).
+    fn con_personal(id: &ProyectoId, tabs: usize) -> App {
+        let nombres: Vec<String> = (0..tabs).map(|n| format!("t{n}")).collect();
+        let tabs: Vec<(&str, &ProyectoId)> = nombres.iter().map(|n| (n.as_str(), id)).collect();
+        let mut app = with_projects(&tabs, 0);
+        app.lang = "es";
+        app.lados.otros.push(Lado {
+            id: lado("personal"),
+            nombre: "Personal".into(),
+            kanji: '私',
+        });
+        app
+    }
+
+    /// Abre en `app` el panel `id`, un `cat` que no se va, en el lado `en`.
+    fn panel(app: &mut App, id: crate::grid::PaneId, en: Option<LadoId>) {
+        let size = app.grid_size(app.body());
+        let cat = tsuba_term::CommandSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "exec cat".into()],
+        };
+        app.spawn(id, size, None, Some(cat), en).unwrap();
+    }
+
+    fn dice(app: &App, s: &str) -> bool {
+        crate::panel_proyecto::tests::textos(app)
+            .iter()
+            .any(|(t, _)| t.contains(s))
+    }
+
+    #[test]
+    fn choosing_a_side_saves_it() {
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        assert_eq!(edicion(&app).lado, None, "nace en el de por omisión");
+        let _ = app.update(Message::EdLado(Some(lado("personal"))));
+        let _ = app.update(Message::EdGuardar);
+        assert_eq!(app.proyectos.lado(&id), Some(&lado("personal")));
+        assert_eq!(app.lado_de(&id), Some(lado("personal")));
+        // Otra vez abierta, la hoja parte del lado guardado; guardar sin tocarlo no lo borra.
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        assert_eq!(edicion(&app).lado, Some(lado("personal")));
+        let _ = app.update(Message::EdNombre("Guarda".into()));
+        let _ = app.update(Message::EdGuardar);
+        assert_eq!(app.proyectos.lado(&id), Some(&lado("personal")));
+        // Y volver al de por omisión lo quita.
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let _ = app.update(Message::EdLado(None));
+        let _ = app.update(Message::EdGuardar);
+        assert_eq!(app.proyectos.lado(&id), None);
+    }
+
+    #[test]
+    fn cancelling_keeps_the_side() {
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let _ = app.update(Message::EdLado(Some(lado("personal"))));
+        let _ = app.update(Message::CloseLayer);
+        assert_eq!(app.proyectos.lado(&id), None);
+        // Con la hoja cerrada, elegir no hace nada.
+        let _ = app.update(Message::EdLado(None));
+        assert_eq!(edicion(&app).lado, Some(lado("personal")));
+    }
+
+    #[test]
+    fn open_terminals_are_counted() {
+        let id = repo_id("tsuba");
+        let otro = repo_id("otro");
+        let mut app = con_personal(&id, 2);
+        app.tabs.push(crate::tabs::Tab::new(300, otro.clone()));
+        crate::tab_life::tests::ready(&mut app);
+        // Dos paneles del proyecto en el de por omisión, y uno de otro proyecto, que no cuenta.
+        panel(&mut app, 100, None);
+        panel(&mut app, 101, None);
+        panel(&mut app, 300, None);
+        // Alta, para que la hoja quepa entera con su aviso.
+        let _ = app.update(Message::Window(iced::window::Event::Resized(Size::new(
+            1212.0, 1400.0,
+        ))));
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        assert_eq!(edicion(&app).siguen, 0);
+        let sin_aviso = app.nyc_rect().h;
+        let _ = app.update(Message::EdLado(Some(lado("personal"))));
+        assert_eq!(edicion(&app).siguen, 2);
+        let (fuerte, resto) = aviso(edicion(&app), &app.lados, app.lang).expect("el aviso");
+        assert_eq!(fuerte, "2 terminales siguen en Trabajo.");
+        assert_eq!(
+            resto,
+            "Se quedan como están hasta que las cierres; las nuevas abren en Personal. La memoria y las \
+             conversaciones de este proyecto están en los dos lados."
+        );
+        // El aviso ocupa su lugar: la hoja crece y ya no lo tapa nada.
+        assert!(app.nyc_rect().h > sin_aviso, "{sin_aviso}");
+        // Volver al lado de antes: nada cambia, no hay aviso.
+        let _ = app.update(Message::EdLado(None));
+        assert_eq!(edicion(&app).siguen, 0);
+        assert_eq!(aviso(edicion(&app), &app.lados, app.lang), None);
+        assert_eq!(app.nyc_rect().h, sin_aviso);
+    }
+
+    #[test]
+    fn a_removed_side_counts_as_different() {
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 2);
+        app.proyectos
+            .cambiar(&id, None, None, None, None, Some(lado("personal")));
+        crate::tab_life::tests::ready(&mut app);
+        panel(&mut app, 100, Some(lado("personal")));
+        panel(&mut app, 101, Some(lado("personal")));
+        // Uno volvió de la sesión con un lado que ya no está en la lista.
+        app.panes.get_mut(&101).unwrap().lado = Some(lado("quitado"));
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let _ = app.update(Message::EdLado(None));
+        assert_eq!(edicion(&app).siguen, 2);
+        let (fuerte, resto) = aviso(edicion(&app), &app.lados, app.lang).expect("el aviso");
+        assert_eq!(fuerte, "2 terminales siguen en Personal.");
+        assert!(resto.contains("las nuevas abren en Trabajo."), "{resto}");
+        // Con uno solo, en singular.
+        app.edicion.as_mut().unwrap().siguen = 1;
+        let (fuerte, resto) = aviso(edicion(&app), &app.lados, app.lang).expect("el aviso");
+        assert_eq!(fuerte, "1 terminal sigue en Personal.");
+        assert!(
+            resto.starts_with("Se queda como está hasta que la cierres;"),
+            "{resto}"
+        );
+        // En inglés.
+        let (fuerte, _) = aviso(edicion(&app), &app.lados, "en").expect("el aviso");
+        assert_eq!(fuerte, "1 terminal is still on Personal.");
+    }
+
+    #[test]
+    fn a_renamed_default_side_shows_its_name() {
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        app.lados.omision.nombre = "Oficina".into();
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        assert!(dice(&app, "公 Oficina"));
+        assert!(!dice(&app, "Trabajo"));
+        app.lados.omision.nombre = String::new();
+        assert!(dice(&app, "公 Trabajo"));
+        app.lang = "en";
+        assert!(dice(&app, "公 Work"));
+    }
+
+    #[test]
+    fn two_sides_are_two_buttons_more_are_a_list() {
+        use crate::panel_proyecto::tests::{donde, textos};
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let ts = textos(&app);
+        assert!(ts.iter().any(|(t, _)| t == "LADO"), "{ts:?}");
+        let (a, b) = (donde(&ts, "公 Trabajo"), donde(&ts, "私 Personal"));
+        assert_eq!(a.y, b.y, "lado a lado");
+        assert!(a.x < b.x);
+        // Debajo del lema.
+        assert!(a.y > donde(&ts, LEMA_LABEL).y);
+        app.lados.otros.push(Lado {
+            id: lado("casa"),
+            nombre: "Casa".into(),
+            kanji: '家',
+        });
+        let ts = textos(&app);
+        let (a, b, c) = (
+            donde(&ts, "公 Trabajo"),
+            donde(&ts, "私 Personal"),
+            donde(&ts, "家 Casa"),
+        );
+        assert!(a.y < b.y && b.y < c.y, "uno debajo del otro");
+        assert_eq!(a.x, b.x);
+    }
+
+    #[test]
+    fn no_sides_no_control() {
+        let id = repo_id("tsuba");
+        let mut app = with_projects(&[("t1", &id)], 0);
+        app.lang = "es";
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        assert!(dice(&app, NOMBRE_LABEL));
+        assert!(!dice(&app, "LADO"));
+        assert!(!dice(&app, "cuenta del lado"));
+        assert_eq!(app.nyc_rect().h, H.min(app.body().h));
+    }
+
+    #[test]
+    fn sueltas_has_no_side() {
+        let mut app = con_personal(&ProyectoId::Sueltas, 1);
+        let _ = app.update(Message::EditarProyecto(ProyectoId::Sueltas));
+        assert_eq!(app.layers.top(), None);
+        assert!(app.edicion.is_none());
+        let _ = app.update(Message::EdLado(Some(lado("personal"))));
+        assert!(app.edicion.is_none());
+        assert!(!dice(&app, "LADO"));
+    }
+
+    #[test]
+    fn codex_stays_hidden_while_it_is() {
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        crate::tab_life::tests::ready(&mut app);
+        panel(&mut app, 100, None);
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let _ = app.update(Message::EdLado(Some(lado("personal"))));
+        for lang in ["es", "en"] {
+            app.lang = lang;
+            let ts = crate::panel_proyecto::tests::textos(&app);
+            let pista = if lang == "es" {
+                "Claude entra con la cuenta del lado. Vale para las terminales que abras después."
+            } else {
+                "Claude signs in with the side's account. It applies to the terminals you open next."
+            };
+            assert_eq!(
+                ts.iter().any(|(t, _)| t == pista),
+                !crate::lados::MOSTRAR_CODEX,
+                "{lang}: {ts:?}"
+            );
+            let (fuerte, resto) = aviso(edicion(&app), &app.lados, lang).expect("el aviso");
+            let codex = ts.iter().any(|(t, _)| t.contains("Codex"))
+                || fuerte.contains("Codex")
+                || resto.contains("Codex");
+            assert_eq!(codex, crate::lados::MOSTRAR_CODEX, "{lang}: {ts:?}");
         }
     }
 

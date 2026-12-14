@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+/// Codex ya está hecho (sus variables, carpetas y enlaces, y `cuenta_codex`), pero la interfaz no lo nombra hasta que
+/// Javier lo pruebe: con `false`, ningún texto dice «Codex».
+pub const MOSTRAR_CODEX: bool = false;
+
 /// La versión del archivo: otra se ignora.
 pub const VERSION: u32 = 1;
 /// El archivo, en la carpeta de estado.
