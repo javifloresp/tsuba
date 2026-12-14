@@ -1425,8 +1425,7 @@ mod tests {
 
         let t = Recorder::new();
         let (mut app, _) = running(&t, &[("tsuba", Some(RunState::Working))]);
-        let _ = app.update(Message::AbrirAjustes);
-        let ajustes = app.ajustes.ventana.expect("abierta");
+        let ajustes = crate::ajustes::tests::abierta(&mut app);
         let principal = app.window_id.expect("la principal");
         let _ = app.update(Message::Ventana(
             ajustes,

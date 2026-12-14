@@ -618,11 +618,21 @@ pub(crate) mod tests {
 
     /// Una app con la ventana de ajustes abierta: su id. En Linux, sin saber el monitor de la principal.
     pub(crate) fn abierta(app: &mut App) -> window::Id {
-        let _ = app.update(Message::AbrirAjustes);
-        if app.ajustes.ventana.is_none() {
-            let _ = app.update(Message::AjustesPantalla(None));
-        }
+        let task = app.update(Message::AbrirAjustes);
+        let _ = hasta_abrir(app, task);
         app.ajustes.ventana.expect("abierta")
+    }
+
+    /// Lo que hace `task`, que abre la ventana de ajustes, sea cual sea el `os` de `app`: en Linux pregunta antes por
+    /// el monitor de la principal, y se le contesta que no se sabe; lo que se hace es lo de la respuesta.
+    pub(crate) fn hasta_abrir(app: &mut App, task: Task<Message>) -> Task<Message> {
+        if app.os != Os::Linux || app.ajustes.ventana.is_some() {
+            return task;
+        }
+        let principal = app.window_id.expect("la principal");
+        let hace = acciones(task);
+        assert!(pide_monitor(&hace, principal), "{hace:?}");
+        app.update(Message::AjustesPantalla(None))
     }
 
     /// Las ventanas que abren `hace`, con su tamaño.
@@ -754,8 +764,17 @@ pub(crate) mod tests {
 
     #[test]
     fn cmd_comma_opens_once() {
+        for os in [Os::Mac, Os::Linux] {
+            cmd_comma_opens_once_en(os);
+        }
+    }
+
+    fn cmd_comma_opens_once_en(os: Os) {
         let mut app = app();
-        let primera = acciones(app.update(Message::Key(cmd_coma(&app))));
+        app.os = os;
+        app.bindings = crate::bindings::Bindings::new(os);
+        let task = app.update(Message::Key(cmd_coma(&app)));
+        let primera = acciones(hasta_abrir(&mut app, task));
         let id = app.ajustes.ventana.expect("se abrió");
         let abre: Vec<_> = primera
             .iter()

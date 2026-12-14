@@ -1795,7 +1795,11 @@ pub(crate) mod tests {
         let _ = app.update(Message::AjustesElegir(lugar(ID)));
         let id = app.ajustes.ventana.unwrap();
         let _ = app.update(en(id, Message::CloseRequested));
-        assert_eq!(lee(app.update(Message::AbrirAjustes)), esperada);
+        let task = app.update(Message::AbrirAjustes);
+        assert_eq!(
+            lee(super::super::tests::hasta_abrir(&mut app, task)),
+            esperada
+        );
         // Ningún plugin se entera de las secciones de la app ni las llena.
         let vio = |(_, m): (Option<String>, tsuba_plugin::ToPlugin)| match m {
             tsuba_plugin::ToPlugin::SettingsOpened { id } => id,

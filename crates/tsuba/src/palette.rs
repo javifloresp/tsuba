@@ -1127,7 +1127,8 @@ pub(crate) mod tests {
         // Ajustes abre su ventana, como Cmd+,.
         assert_eq!(app.ajustes.ventana, None);
         let _ = open(&mut app);
-        let _ = choose(&mut app, Does::Act(Action::Ajustes));
+        let task = choose(&mut app, Does::Act(Action::Ajustes));
+        let _ = crate::ajustes::tests::hasta_abrir(&mut app, task);
         assert!(app.ajustes.ventana.is_some());
     }
 
