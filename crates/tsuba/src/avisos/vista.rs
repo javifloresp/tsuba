@@ -238,23 +238,72 @@ fn textos_en_lista(d: &Datos<'_>) -> Vec<String> {
         .collect()
 }
 
-/// Los renglones del título de `aviso`, en Fraunces a `TITULO` y de `ADENTRO`: el de un Terminó, en uno; los demás, en
-/// `TITULOS` a lo más, partido entre palabras. Lo que no cabe se corta con «…» al final del último.
+/// Los renglones del título de `aviso`, en Fraunces a `TITULO` y de `ADENTRO`, con cada salto de línea como un espacio:
+/// el de un Terminó, en uno; los demás, en `TITULOS` a lo más, partido entre palabras. Una palabra que no cabe sola
+/// (una URL, una ruta) llena lo que queda del renglón y sigue en el siguiente. Lo que no cabe se corta con «…» al final
+/// del último. Siempre hay uno, aunque sea vacío.
 fn renglones_del_titulo(aviso: &Aviso) -> Vec<String> {
-    let cabe = |t: &str| medido(t, DISPLAY_FONT, TITULO) <= ADENTRO;
-    if aviso.clase == Clase::Termino || cabe(&aviso.titulo) {
-        return vec![cortado(&aviso.titulo, TITULO, ADENTRO)];
+    if aviso.clase == Clase::Termino {
+        return vec![cortado(
+            &aviso.titulo.replace(['\n', '\r'], " "),
+            TITULO,
+            ADENTRO,
+        )];
     }
-    let mut renglones: Vec<String> = Vec::new();
-    for palabra in aviso.titulo.split_whitespace() {
-        if let Some(r) = renglones.last() {
-            let junto = format!("{r} {palabra}");
-            if renglones.len() == TITULOS || cabe(&junto) {
-                *renglones.last_mut().expect("hay uno") = junto;
-                continue;
+    let titulo = aviso
+        .titulo
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cabe = |t: &str| medido(t, DISPLAY_FONT, TITULO) <= ADENTRO;
+    if cabe(&titulo) {
+        return vec![titulo];
+    }
+    let mut renglones = vec![String::new()];
+    for palabra in titulo.split(' ') {
+        let mut resto = palabra;
+        while !resto.is_empty() {
+            let ultimo = renglones.len() == TITULOS;
+            let r = renglones.last_mut().expect("hay uno");
+            let con = |p: &str| {
+                if r.is_empty() {
+                    p.to_owned()
+                } else {
+                    format!("{r} {p}")
+                }
+            };
+            let junto = con(resto);
+            if ultimo || cabe(&junto) {
+                *r = junto;
+                break;
             }
+            if !r.is_empty() && cabe(resto) {
+                renglones.push(resto.to_owned());
+                break;
+            }
+            // No cabe ni sola: sus primeras letras llenan lo que queda, por bisección (el ancho crece con cada
+            // cluster), y al menos una en un renglón vacío.
+            let fines: Vec<usize> = resto
+                .grapheme_indices(true)
+                .map(|(at, g)| at + g.len())
+                .collect();
+            let hasta = |n: usize| n.checked_sub(1).map_or(0, |i| fines[i]);
+            let (mut bajo, mut alto) = (0, fines.len());
+            while bajo < alto {
+                let n = (bajo + alto).div_ceil(2);
+                if cabe(&con(&resto[..hasta(n)])) {
+                    bajo = n;
+                } else {
+                    alto = n - 1;
+                }
+            }
+            let corte = hasta(if r.is_empty() { bajo.max(1) } else { bajo });
+            if corte > 0 {
+                *r = con(&resto[..corte]);
+            }
+            renglones.push(String::new());
+            resto = &resto[corte..];
         }
-        renglones.push(palabra.to_owned());
     }
     // Este corte no deja espacio antes de «…» cuando cae tras una palabra.
     renglones
@@ -290,6 +339,10 @@ fn alto_del_aviso(aviso: &Aviso, celda: f32, botones: usize) -> f32 {
 /// lo mismo del rótulo al borde de arriba que de su último renglón al de abajo. Entre los dos suman lo que crece. Lo
 /// de arriba lo baja también el control, que va en el renglón del rótulo.
 fn relleno_del_termino(aviso: &Aviso, celda: f32) -> (f32, f32) {
+    // Solo un Terminó crece: así los demás no miden su título de más.
+    if aviso.clase != Clase::Termino {
+        return (0.0, 0.0);
+    }
     let sobra = alto_del_aviso(aviso, celda, 1) - alto_justo(aviso, celda, 1);
     let arriba = ((PIE + sobra - CABEZA_TOP) / 2.0).clamp(0.0, sobra.max(0.0));
     (arriba, sobra.max(0.0) - arriba)
@@ -1370,6 +1423,65 @@ mod tests {
             alto_del_aviso(&largo_t, celda, 1),
             alto_del_aviso(&termino, celda, 1)
         );
+    }
+
+    #[test]
+    fn a_word_longer_than_a_line_breaks_inside_the_title() {
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, pregunta, _] = del_boceto(&app.pane_ref(100));
+        let ancho = |t: &str| crate::font::ancho(t, DISPLAY_FONT, TITULO);
+        let url = "https://github.com/javifloresp/tsuba/pull/123 revisa esto antes de fusionar";
+        let ruta = "cd /Users/alguien/Sites/un-proyecto-con-nombre-largo/crates && cargo test";
+        for aviso in [&pregunta, &permiso] {
+            for titulo in [url, ruta] {
+                let dos = renglones_del_titulo(&Aviso {
+                    titulo: titulo.into(),
+                    ..aviso.clone()
+                });
+                // La palabra que no cabe sola llena lo que queda del primero y sigue en el segundo: «…» solo al final.
+                assert_eq!(dos.len(), 2, "{dos:?}");
+                assert!(!dos[0].contains('…'), "{dos:?}");
+                assert!(
+                    titulo.starts_with(&format!("{}{}", dos[0], dos[1].trim_end_matches('…'))),
+                    "{dos:?}"
+                );
+                let siguiente = titulo[dos[0].len()..]
+                    .graphemes(true)
+                    .next()
+                    .expect("sigue");
+                assert!(
+                    ancho(&format!("{}{siguiente}", dos[0])) > ADENTRO,
+                    "{dos:?}"
+                );
+                for r in &dos {
+                    assert!(ancho(r) <= ADENTRO, "{r}: {}", ancho(r));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_with_a_line_break_or_only_spaces_measures_what_is_drawn() {
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, pregunta, termino] = del_boceto(&app.pane_ref(100));
+        let celda = 7.5;
+        let con_titulo = |aviso: &Aviso, titulo: &str| Aviso {
+            titulo: titulo.into(),
+            ..aviso.clone()
+        };
+        for aviso in [&pregunta, &permiso, &termino] {
+            // Un salto de línea es un espacio: el que cabe va en un renglón y mide uno.
+            let con_salto = con_titulo(aviso, "Corte de caja\nlisto");
+            assert_eq!(renglones_del_titulo(&con_salto), ["Corte de caja listo"]);
+            let uno = alto_del_aviso(&con_titulo(aviso, "Corte de caja listo"), celda, 1);
+            assert_eq!(alto_del_aviso(&con_salto, celda, 1), uno, "{}", aviso.id);
+            // Uno de solo espacios ocupa su renglón, vacío.
+            let vacio = con_titulo(aviso, " \n ");
+            assert_eq!(renglones_del_titulo(&vacio).len(), 1, "{}", aviso.id);
+            assert_eq!(alto_del_aviso(&vacio, celda, 1), uno, "{}", aviso.id);
+        }
     }
 
     #[test]
