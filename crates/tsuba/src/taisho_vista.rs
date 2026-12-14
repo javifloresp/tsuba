@@ -4,6 +4,7 @@
 //! de la que toma la cabeza, el nombre y la raya. Mientras el taisho ofrece el mando, abajo va la lista de a quién
 //! pasárselo.
 
+use std::collections::HashSet;
 use std::time::UNIX_EPOCH;
 
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -18,7 +19,8 @@ use tsuba_plugin::{
 };
 
 use crate::agentes_vista::{
-    self, FLECHA_GAP, a_medias, alto_del_bloque, bloque, flecha, quieto, quietos,
+    self, FLECHA_GAP, a_medias, alto_del_bloque, bloque, con_mouse, flecha, fondo_al, quieto,
+    quietos,
 };
 use crate::app::{App, Message};
 use crate::dossier::{con_halo, con_halo_fuerte, lamina, linea, raya};
@@ -390,6 +392,24 @@ impl App {
         if !self.sub_abierto.as_ref().is_none_or(sigue) {
             self.sub_abierto = None;
         }
+        // Lo que se mueve de lo que ya no está tampoco se guarda.
+        let mut llaves: HashSet<String> = planes
+            .iter()
+            .map(|(id, ..)| agentes_vista::llave("hilo", id))
+            .collect();
+        for (_, card) in taishos.values() {
+            let tablero = llave(card);
+            let suyos = card.plans.iter().filter(|p| con_agentes(p));
+            llaves.extend(suyos.map(|p| agentes_vista::llave(&tablero, &p.id)));
+        }
+        let tarjetas = self.planes.values().map(|(_, card)| card);
+        let tarjetas = tarjetas.filter(|card| plan_vista::con_agentes(card));
+        llaves.extend(tarjetas.map(|card| agentes_vista::llave("agentes", &card.id)));
+        let agentes: HashSet<&str> = planes
+            .iter()
+            .flat_map(|(_, agentes, _)| agentes.iter().map(|a| a.id.as_str()))
+            .collect();
+        self.agentes_mov.podar(&llaves, &agentes);
     }
 
     /// «Pasar el mando» del tablero `id`: va al plugin que lo mandó. No apaga el botón: si el plugin no hace caso,
@@ -818,7 +838,15 @@ fn fila<'a>(
     } else {
         NOMBRE_H
     };
-    button(
+    // El que abre un bloque se enciende con el mouse encima y al apretarlo (`.fila:hover`); el que lleva a su agente,
+    // como siempre.
+    let llave = agentes_vista::llave(tablero, &plan.id);
+    let alfa = if abre {
+        app.agentes_mov.fondo(&llave, app.now)
+    } else {
+        0.0
+    };
+    let boton = button(
         column![container(nombre).height(alto)]
             .extend(detalles.iter().map(|d| detalle(d, advance))),
     )
@@ -826,8 +854,12 @@ fn fila<'a>(
     .width(Fill)
     .height(alto_de_plan(detalles))
     .on_press_maybe(clic)
-    .style(|_, _| button::Style::default())
-    .into()
+    .style(move |_, _| fondo_al(alfa));
+    if abre {
+        con_mouse(boton, llave, app)
+    } else {
+        boton.into()
+    }
 }
 
 /// Lo que le queda a un renglón bajo el nombre de un plan, con un valor de `valor` px a la derecha.
@@ -1637,6 +1669,25 @@ pub(crate) mod tests {
         assert!(alto > ancho, "cerrada: {ancho}×{alto}");
         let (ancho, alto) = caja(1.0);
         assert!(ancho > alto, "abierta: {ancho}×{alto}");
+        // Cerrada apunta a la derecha y no a la izquierda: su tinta, en el renglón de en medio, cae a la derecha del
+        // centro; abierta, en la columna de en medio, cae abajo.
+        let lado = CHECK_ICONO as u32;
+        let centro = CHECK_ICONO / 2.0;
+        let tinta_en = |t: f32, de: &dyn Fn(u32) -> (u32, u32)| {
+            let pixels = render(flecha(t), Size::new(CHECK_ICONO, CHECK_ICONO));
+            let hay: Vec<u32> = (0..lado)
+                .filter(|&i| {
+                    let (x, y) = de(i);
+                    px(&pixels, CHECK_ICONO, x as f32, y as f32)
+                        .iter()
+                        .any(|&c| c > 40)
+                })
+                .collect();
+            hay.iter().map(|&i| i as f32 + 0.5).sum::<f32>() / hay.len() as f32
+        };
+        let medio = lado / 2;
+        assert!(tinta_en(0.0, &|x| (x, medio)) > centro + 1.0);
+        assert!(tinta_en(1.0, &|y| (medio, y)) > centro + 1.0);
         // A medio camino, de lado.
         let (ancho, alto) = caja(0.5);
         assert!(
@@ -1670,6 +1721,79 @@ pub(crate) mod tests {
         assert_eq!(caja(&app), caja(&ya));
     }
 
+    /// Lo que mandan los widgets de la vista cuando el mouse llega a `p`, sin dárselo a la app.
+    fn al_mover(app: &App, p: Point) -> Vec<Message> {
+        let mut mandados = Vec::new();
+        let renderer = headless();
+        let mut e = app.view();
+        let mut tree = Tree::new(e.as_widget());
+        let limites = Limits::new(Size::ZERO, app.window);
+        let node = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
+        e.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(mouse::Event::CursorMoved { position: p }),
+            Layout::new(&node),
+            mouse::Cursor::Available(p),
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut mandados),
+            &Rectangle::with_size(app.window),
+        );
+        mandados
+    }
+
+    #[test]
+    fn the_plan_row_answers_the_mouse() {
+        let card = con_agentes();
+        let renglon = crate::agentes_vista::llave(&llave(&card), QR);
+        let mut app = en_alta(card);
+        let p = donde(&dice(&app), "Pagos con QR").center();
+        // Encima del que abre un bloque: avisa, y su fondo va a tinta al 6 % en `MEDIO`, más claro donde no hay letra.
+        let mandado = al_mover(&app, p);
+        assert!(
+            matches!(&mandado[..], [Message::EncimaDeRenglon(l, true)] if *l == renglon),
+            "{mandado:?}"
+        );
+        let hueco = Point::new(p.x, p.y + FILA_H / 2.0 - 2.0);
+        let claro = |app: &App| {
+            let pixels = render(app.view(), app.window);
+            px(&pixels, app.window.width, hueco.x - 30.0, hueco.y)
+                .iter()
+                .map(|&c| u32::from(c))
+                .sum::<u32>()
+        };
+        let antes = claro(&app);
+        let _ = app.update(mandado[0].clone());
+        let t0 = app.now;
+        let fondo = |app: &App, n: u64| {
+            app.agentes_mov
+                .fondo(&renglon, t0 + std::time::Duration::from_millis(n))
+        };
+        assert!((fondo(&app, 90) - crate::agentes_vista::ENCIMA * look::ease(0.5)).abs() < 1e-5);
+        asentar(&mut app);
+        assert!(claro(&app) > antes, "{} ≤ {antes}", claro(&app));
+        // Apretarlo avisa sin quitarle el clic, que abre su bloque.
+        let (mandado, _) = widgets_click(&mut app, p, ALTA);
+        assert!(
+            mandado
+                .iter()
+                .any(|m| matches!(m, Message::ApretarRenglon(l) if *l == renglon)),
+            "{mandado:?}"
+        );
+        assert!(
+            mandado
+                .iter()
+                .any(|m| matches!(m, Message::AbrirPlanDelTablero(_, plan) if plan == QR))
+        );
+        // Uno sin agentes queda como hoy: al pasar no avisa nada de sí, solo que el mouse salió del otro.
+        let impresora = donde(&dice(&app), "Impresora").center();
+        let mandado = al_mover(&app, impresora);
+        assert!(
+            matches!(&mandado[..], [Message::EncimaDeRenglon(l, false)] if *l == renglon),
+            "{mandado:?}"
+        );
+    }
+
     #[test]
     fn reduced_motion_moves_nothing() {
         let card = con_agentes();
@@ -1687,12 +1811,12 @@ pub(crate) mod tests {
         let _ = app.update(Message::AbrirHilo(QR.into()));
         assert_eq!(app.abierto(QR).hilo, 1.0);
         let renglon = crate::agentes_vista::llave(QR, "a1");
-        let _ = app.update(Message::EncimaDeAgente(renglon.clone(), true));
+        let _ = app.update(Message::EncimaDeRenglon(renglon.clone(), true));
         assert_eq!(
             app.agentes_mov.fondo(&renglon, app.now),
             crate::agentes_vista::ENCIMA
         );
-        let _ = app.update(Message::ApretarAgente(renglon.clone()));
+        let _ = app.update(Message::ApretarRenglon(renglon.clone()));
         assert_eq!(
             app.agentes_mov.fondo(&renglon, app.now),
             crate::agentes_vista::APRETADO

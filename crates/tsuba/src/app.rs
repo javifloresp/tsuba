@@ -420,11 +420,11 @@ pub enum Message {
     AbrirMensaje(String),
     /// Un clic en un subagente de ese plan, por su id: abre o cierra su detalle.
     VerSubagente(String, String),
-    /// El mouse entró (`true`) o salió del renglón de un agente, por su llave (`agentes_vista::llave`): su fondo se
-    /// enciende o se apaga.
-    EncimaDeAgente(String, bool),
-    /// Se apretó el renglón de un agente, por su llave: su fondo se enciende más hasta que se suelte el botón.
-    ApretarAgente(String),
+    /// El mouse entró (`true`) o salió de un renglón del tablero o de un bloque de agentes (un plan, un agente, un
+    /// mensaje o «N mensajes»), por su llave (`agentes_vista::llave`): se enciende o se apaga.
+    EncimaDeRenglon(String, bool),
+    /// Se apretó uno de esos renglones, por su llave: su fondo se enciende más hasta que se suelte el botón.
+    ApretarRenglon(String),
     /// Un clic en la lista del relevo: el tablero y a quién se elige, `nuevo` o una sesión (`taisho_vista.rs`).
     RelevoElegir(String, String),
     /// «Pasar el mando» de ese tablero. Va al plugin que lo mandó como `ToPlugin::Clicked` con `layer: "taisho"`.
@@ -1420,11 +1420,11 @@ impl App {
             Message::AbrirHilo(plan) => self.abrir_hilo(plan),
             Message::AbrirMensaje(id) => self.abrir_mensaje(id),
             Message::VerSubagente(plan, agente) => self.ver_subagente(plan, agente),
-            Message::EncimaDeAgente(llave, si) => {
+            Message::EncimaDeRenglon(llave, si) => {
                 let (now, reducir) = (self.now, self.reducir);
                 self.agentes_mov.encima(llave, si, now, reducir);
             }
-            Message::ApretarAgente(llave) => {
+            Message::ApretarRenglon(llave) => {
                 let (now, reducir) = (self.now, self.reducir);
                 self.agentes_mov.apretar(llave, now, reducir);
             }
