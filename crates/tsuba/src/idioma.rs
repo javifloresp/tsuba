@@ -571,8 +571,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "{n} projects point to a side that's gone",
     ),
     // Lo que se hace en Ajustes → Lados: los botones, la pregunta de quitar un lado (`{viejo}` es el que se quita y
-    // `{nuevo}` el de por omisión), el lado nuevo, el nombre de la pestaña de entrar (tras el kanji y el nombre del
-    // lado) y lo que se dice si no se pudo escribir.
+    // `{nuevo}` el de por omisión), el lado nuevo, el nombre de la pestaña de entrar o de cambiar de cuenta (tras el
+    // kanji y el nombre del lado) y lo que se dice si no se pudo escribir.
     (
         "lado-entrar",
         "Entrar a {herramienta}",
@@ -582,6 +582,12 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "lado-entrar-pestana",
         "entrar a {herramienta}",
         "sign in to {herramienta}",
+    ),
+    ("lado-cambiar-cuenta", "Cambiar cuenta", "Switch account"),
+    (
+        "lado-cambiar-pestana",
+        "cambiar cuenta de {herramienta}",
+        "switch {herramienta} account",
     ),
     ("lado-editar-md", "Editar CLAUDE.md", "Edit CLAUDE.md"),
     ("lado-quitar", "Quitar lado", "Remove side"),

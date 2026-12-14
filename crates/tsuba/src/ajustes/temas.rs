@@ -885,7 +885,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn textos(app: &App) -> Vec<(String, Rectangle)> {
-        textos_de(vista_de(app), TAMANO)
+        textos_de(vista_de(app), app.ajustes.tamano)
     }
 
     /// El texto del nombre de la carta `nombre`.
@@ -898,7 +898,7 @@ pub(crate) mod tests {
         let renderer = headless();
         let mut element = vista_de(app);
         let mut tree = Tree::new(element.as_widget());
-        let limits = Limits::new(Size::ZERO, TAMANO);
+        let limits = Limits::new(Size::ZERO, app.ajustes.tamano);
         let node = element
             .as_widget_mut()
             .layout(&mut tree, &renderer, &limits);
@@ -912,7 +912,7 @@ pub(crate) mod tests {
                 &renderer,
                 &mut clipboard::Null,
                 &mut Shell::new(&mut mandan),
-                &Rectangle::with_size(TAMANO),
+                &Rectangle::with_size(app.ajustes.tamano),
             );
         }
         mandan
@@ -954,7 +954,7 @@ pub(crate) mod tests {
         let renderer = headless();
         let mut element = vista_de(app);
         tree.diff(element.as_widget());
-        let limits = Limits::new(Size::ZERO, TAMANO);
+        let limits = Limits::new(Size::ZERO, app.ajustes.tamano);
         let node = element.as_widget_mut().layout(tree, &renderer, &limits);
         let mut opera = |op: &mut dyn Operation| {
             element
@@ -1795,7 +1795,11 @@ pub(crate) mod tests {
         let _ = app.update(Message::AjustesElegir(lugar(ID)));
         let id = app.ajustes.ventana.unwrap();
         let _ = app.update(en(id, Message::CloseRequested));
-        assert_eq!(lee(app.update(Message::AbrirAjustes)), esperada);
+        let task = app.update(Message::AbrirAjustes);
+        assert_eq!(
+            lee(super::super::tests::hasta_abrir(&mut app, task)),
+            esperada
+        );
         // Ningún plugin se entera de las secciones de la app ni las llena.
         let vio = |(_, m): (Option<String>, tsuba_plugin::ToPlugin)| match m {
             tsuba_plugin::ToPlugin::SettingsOpened { id } => id,
