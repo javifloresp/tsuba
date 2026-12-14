@@ -4,18 +4,20 @@
 //! La receta es la que pasó la prueba corta de los avisos en la Mac (13-dic): la ventana nace invisible, porque iced la
 //! abriría con `makeKeyAndOrderFront`; su clase pasa a una subclase de `NSPanel` que nunca es la ventana llave ni la
 //! principal; y se muestra con `orderFrontRegardless`.
+//!
+//! winit y AppKit observan la ventana con KVO desde que nace (`effectiveAppearance` el delegado de winit,
+//! `_windowLayerContext` AppKit), y KVO ata cada observación a la clase que tenía entonces. Al soltarla, las dos se quitan
+//! (el `Drop` del delegado y `-[NSWindow dealloc]`), y con la clase cambiada no se encuentran: la excepción tumba la app.
+//! Por eso la ventana recupera su clase de antes al cerrarse, que es lo primero que hace winit al soltarla.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
-use objc2::{ClassType, sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+use objc2::{ClassType, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSPanel, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{
-    MainThreadMarker, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-    NSObjectNSKeyValueObservingCustomization, NSPoint, NSRect, ns_string,
-};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 
 use crate::layout::Rect;
 
@@ -39,6 +41,35 @@ extern "C" fn no(_: &AnyObject, _: Sel) -> Bool {
     Bool::NO
 }
 
+/// La llave con que cada ventana guarda su clase de antes: cuenta su dirección, no su valor.
+static ANTES: u8 = 0;
+
+fn llave_de_antes() -> *const std::ffi::c_void {
+    std::ptr::from_ref(&ANTES).cast()
+}
+
+/// `-close` del panel: le devuelve a la ventana su clase de antes y la cierra con ella, para que lo que la suelta después
+/// (winit y AppKit quitando sus observadores) encuentre la clase con que la observaron.
+extern "C" fn cerrar(w: &AnyObject, _: Sel) {
+    let ptr = std::ptr::from_ref(w).cast_mut().cast();
+    // SAFETY: lee lo que guardó `flotante`, en el hilo principal.
+    let antes = unsafe { objc2::ffi::objc_getAssociatedObject(ptr, llave_de_antes()) };
+    if antes.is_null() {
+        // Un panel que no pasó por `flotante`: se cierra como panel.
+        // SAFETY: `-close` de NSPanel, sin argumentos.
+        unsafe {
+            let _: () = msg_send![super(w, NSPanel::class()), close];
+        }
+        return;
+    }
+    // SAFETY: `antes` es la clase que tenía este mismo objeto, del mismo tamaño (ver `flotante`); con ella, `-close` ya
+    // no llega aquí.
+    unsafe {
+        objc2::ffi::object_setClass(ptr, antes.cast());
+        let _: () = msg_send![w, close];
+    }
+}
+
 /// La subclase de `NSPanel` que nunca es la ventana llave ni la principal.
 fn sin_llave() -> &'static AnyClass {
     if let Some(ya) = AnyClass::get(CLASE) {
@@ -50,6 +81,8 @@ fn sin_llave() -> &'static AnyClass {
     unsafe {
         b.add_method(sel!(canBecomeKeyWindow), no as extern "C" fn(_, _) -> _);
         b.add_method(sel!(canBecomeMainWindow), no as extern "C" fn(_, _) -> _);
+        // SAFETY: `- (void)close`, sin argumentos.
+        b.add_method(sel!(close), cerrar as extern "C" fn(_, _));
     }
     b.register()
 }
@@ -57,47 +90,19 @@ fn sin_llave() -> &'static AnyClass {
 /// Vuelve `w` un panel flotante que no activa la app ni recibe el teclado, en todos los escritorios y sobre las apps a
 /// pantalla completa, fuera de ⌘` y de Mission Control. No la muestra.
 pub(crate) fn flotante(w: &NSWindow) {
-    // El delegado que winit 0.30 le pone a su ventana la observa con KVO (`effectiveAppearance`, en
-    // `WindowDelegate::new`), y KVO ata la observación a la clase de la ventana: si la clase cambia por debajo, quitarla
-    // al soltar la ventana (el `Drop` del delegado) lanza una excepción y la app aborta. Se quita antes del cambio y se
-    // vuelve a poner después, ya sobre la clase nueva. Sin observadores no hay nada que mover.
-    let llave = ns_string!("effectiveAppearance");
-    // SAFETY: solo leen, en el hilo principal.
-    let delegado = unsafe {
-        if w.observationInfo().is_null() {
-            None
-        } else {
-            w.delegate()
-        }
-    };
-    // SAFETY: el delegado es un NSObject vivo (la ventana lo tiene) y, con observadores, es el que winit registró con
-    // esta llave.
-    let delegado: Option<&NSObject> = delegado
-        .as_deref()
-        .map(|d| unsafe { &*std::ptr::from_ref(d).cast::<NSObject>() });
-    if let Some(d) = delegado {
-        // SAFETY: quita la observación que puso winit, en el hilo principal.
-        unsafe { w.removeObserver_forKeyPath(d, llave) };
-    }
+    let ptr = std::ptr::from_ref(w).cast_mut().cast();
     // SAFETY: la ventana de winit es una NSWindow sin variables propias, y NSPanel no agrega las suyas en público: el
-    // objeto mide lo mismo con cualquiera de las dos clases.
+    // objeto mide lo mismo con cualquiera de las dos clases. Su clase de antes se guarda en ella sin retenerla (las
+    // clases viven lo que el proceso) para que `cerrar` se la devuelva.
     unsafe {
-        objc2::ffi::object_setClass(
-            std::ptr::from_ref(w).cast_mut().cast(),
-            std::ptr::from_ref(sin_llave()).cast(),
+        let antes = objc2::ffi::object_getClass(ptr);
+        objc2::ffi::objc_setAssociatedObject(
+            ptr,
+            llave_de_antes(),
+            antes.cast_mut().cast(),
+            objc2::ffi::OBJC_ASSOCIATION_ASSIGN,
         );
-    }
-    if let Some(d) = delegado {
-        // SAFETY: la misma que puso winit (las mismas opciones y sin contexto), y el `Drop` de su delegado la quita.
-        unsafe {
-            w.addObserver_forKeyPath_options_context(
-                d,
-                llave,
-                NSKeyValueObservingOptions::NSKeyValueObservingOptionNew
-                    | NSKeyValueObservingOptions::NSKeyValueObservingOptionOld,
-                std::ptr::null_mut(),
-            );
-        }
+        objc2::ffi::object_setClass(ptr, std::ptr::from_ref(sin_llave()).cast());
     }
     w.setStyleMask(w.styleMask() | NSWindowStyleMask::NonactivatingPanel);
     // SAFETY: la ventana ya es un NSPanel.
