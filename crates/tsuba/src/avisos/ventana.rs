@@ -120,9 +120,12 @@ impl App {
         // Las filas salen de la misma llamada que apunta dónde quedó cada aviso: lo que se dibuja es lo que el candado
         // de los clics cree que se ve.
         self.avisos_filas = if activos {
-            let celda = self.celda_de_avisos();
-            self.avisos
-                .filas(&mirando, |aviso| vista::cabe(aviso, celda), self.now)
+            let (celda, advance) = (self.celda_de_avisos(), self.ui_advance);
+            self.avisos.filas(
+                &mirando,
+                |aviso| vista::cabe_en_la_fila(aviso, celda, advance),
+                self.now,
+            )
         } else {
             Vec::new()
         };

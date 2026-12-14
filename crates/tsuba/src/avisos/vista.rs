@@ -20,12 +20,12 @@ use tsuba_plugin::{AVISOS, Aviso, BotonAviso, ButtonId, Clase, ToPlugin};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::Fila;
 use super::ventana::{ANCHO, SEPARACION};
+use super::{Cabe, Fila, sin_los_que_aprueban};
 use crate::app::{App, Message};
 use crate::dossier::{con_halo, con_halo_fuerte, lamina_de, raya};
 use crate::grabados::{Grabado, TODOS};
-use crate::header::{cells, cortar};
+use crate::header::{cells, cortar, text_width};
 use crate::idioma::t;
 use crate::look::{self, DISPLAY_FONT, UI_FONT, UI_SIZE, fade};
 use crate::panel_vista::cortado;
@@ -168,6 +168,33 @@ fn notas(aviso: &Aviso, celda: f32) -> Vec<String> {
 /// a `DETALLE`. Depende solo del aviso y de la letra: el alto de su fila no cambia mientras sea el mismo.
 pub(crate) fn cabe(aviso: &Aviso, celda: f32) -> bool {
     renglones(aviso, celda).len() <= RENGLONES
+}
+
+/// Si `botones` y «Ir ›» caben en un renglón de `ADENTRO`, como se dibujan: cada uno con su texto a `BOTON` y
+/// `BOTON_X` a los lados, «Ir ›» con `IR_X`, y `BOTON_GAP` entre cada uno y el hueco que empuja «Ir ›» a la derecha.
+/// `advance` es lo que mide una celda de Space Mono a `UI_SIZE` (`App::ui_advance`). «Ir ›» se mide con el más largo
+/// de sus dos idiomas: así no depende del idioma.
+fn caben_los_botones<'a>(botones: impl Iterator<Item = &'a BotonAviso>, advance: f32) -> bool {
+    let a = advance * BOTON / UI_SIZE;
+    let ir = cells(t("es", "ir")).max(cells(t("en", "ir")));
+    let (mut ancho, mut n) = (text_width(ir, a) + 2.0 * IR_X, 0);
+    for b in botones {
+        ancho += text_width(cells(&b.texto), a) + 2.0 * BOTON_X;
+        n += 1;
+    }
+    // Entre los botones, el hueco e «Ir ›».
+    n == 0 || ancho + (n + 1) as f32 * BOTON_GAP <= ADENTRO
+}
+
+/// Lo que cabe de `aviso` en su fila (`Pila::filas`): el detalle, con celdas de la letra de la terminal de `celda` px
+/// a `DETALLE` (`cabe`), y los botones que quedan con «Ir ›», con celdas de Space Mono de `advance` px a `UI_SIZE`.
+/// Si los botones no caben, el aviso solo trae «Ir ›».
+pub(crate) fn cabe_en_la_fila(aviso: &Aviso, celda: f32, advance: f32) -> Cabe {
+    let detalle = cabe(aviso, celda);
+    Cabe {
+        detalle,
+        botones: caben_los_botones(sin_los_que_aprueban(aviso, detalle), advance),
+    }
 }
 
 /// Lo que mide la fila `fila`, con celdas de la letra de la terminal de `celda` px a `DETALLE`.
@@ -628,33 +655,27 @@ impl App {
         }
     }
 
-    /// Lo que se hizo en un aviso (`Message::EnAviso`).
+    /// Lo que se hizo en un aviso (`Message::EnAviso`). Todo clic espera el candado (`Pila::quieto`): uno en el aviso
+    /// que acaba de llegar o de moverse bajo el puntero no hace nada.
     pub(crate) fn en_aviso(&mut self, toque: Toque) -> Task<Message> {
+        let now = self.now;
         match toque {
             Toque::Boton(id, button) => {
-                if let Some(button) = self.avisos.clic(&id, &button, self.now) {
+                if let Some(button) = self.avisos.clic(&id, &button, now) {
                     self.al_plugin_de_avisos(button);
                 }
-                Task::none()
             }
-            Toque::Ir(id) => self.ir_al_aviso(&id),
-            Toque::Esconder(id) => {
-                self.avisos.esconder(&id);
-                Task::none()
-            }
-            Toque::Cerrar(id) => {
-                self.avisos.cerrar(&id);
-                Task::none()
-            }
-            Toque::Desplegar => {
-                self.avisos.desplegar();
-                Task::none()
-            }
+            Toque::Ir(id) if self.avisos.quieto(&id, now) => return self.ir_al_aviso(&id),
+            Toque::Esconder(id) if self.avisos.quieto(&id, now) => self.avisos.esconder(&id),
+            Toque::Cerrar(id) if self.avisos.quieto(&id, now) => self.avisos.cerrar(&id),
+            Toque::Desplegar if self.avisos.mas_quieto(now) => self.avisos.desplegar(),
+            Toque::Ir(_) | Toque::Esconder(_) | Toque::Cerrar(_) | Toque::Desplegar => {}
         }
+        Task::none()
     }
 
-    /// «Ir ›» o un clic en el cuerpo: suelta la pregunta a la terminal si lo trae (y el candado lo deja), va al panel
-    /// y trae Tsuba al frente, con la ventana principal enfocada.
+    /// «Ir ›» o un clic en el cuerpo, ya pasado el candado: suelta la pregunta a la terminal si lo trae, va al panel y
+    /// trae Tsuba al frente, con la ventana principal enfocada.
     fn ir_al_aviso(&mut self, id: &str) -> Task<Message> {
         let Some(aviso) = self.avisos_filas.iter().find_map(|f| match f {
             Fila::Aviso { aviso, .. } if aviso.id == id => Some(aviso.clone()),
@@ -676,7 +697,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
@@ -850,13 +871,90 @@ mod tests {
     }
 
     /// Lo que mide `e` a lo más `ANCHO` de ancho.
-    fn medido(mut e: Element<'_, Message>) -> Size {
+    fn medido(e: Element<'_, Message>) -> Size {
+        medido_en(e, ANCHO)
+    }
+
+    /// Lo que mide `e` a lo más `ancho` de ancho.
+    fn medido_en(mut e: Element<'_, Message>, ancho: f32) -> Size {
         let renderer = crate::header::tests::headless();
         let mut tree = Tree::new(e.as_widget());
-        let limites = Limits::new(Size::ZERO, Size::new(ANCHO, 10_000.0));
+        let limites = Limits::new(Size::ZERO, Size::new(ancho, 10_000.0));
         e.as_widget_mut()
             .layout(&mut tree, &renderer, &limites)
             .size()
+    }
+
+    /// Una pregunta de `pane` con las opciones `opciones`, la `n`-ésima de la pila.
+    fn con_opciones(pane: &str, n: u64, opciones: &[&str]) -> Aviso {
+        let [_, pregunta, _] = del_boceto(pane);
+        Aviso {
+            id: format!("{pane}:pregunta:{n}"),
+            desde: n,
+            botones: opciones
+                .iter()
+                .enumerate()
+                .map(|(i, o)| boton(o, &format!("pregunta:{i}:{n}"), false, false))
+                .collect(),
+            soltar: Some(format!("pregunta:soltar:{n}")),
+            ..pregunta
+        }
+    }
+
+    #[test]
+    fn the_options_that_do_not_fit_leave_only_go() {
+        crate::palette::tests::space_mono();
+        let app = with_tabs(&["a"], 0);
+        let pane = app.pane_ref(100);
+        let largas = con_opciones(
+            &pane,
+            1797001100,
+            &["Corte por turno", "Corte por cajas", "Corte de semana"],
+        );
+        let cortas = con_opciones(&pane, 1797001200, &["Aparte", "Dentro", "No"]);
+        let (celda, advance) = (7.5, app.ui_advance);
+        let t0 = Instant::now();
+        let mut pila = crate::avisos::Pila::default();
+        pila.poner(vec![largas.clone(), cortas.clone()], t0);
+        let filas = pila.filas(
+            &crate::avisos::Mirando::default(),
+            |a| cabe_en_la_fila(a, celda, advance),
+            t0,
+        );
+        let botones: Vec<Vec<&str>> = filas
+            .iter()
+            .map(|f| match f {
+                Fila::Aviso { botones, .. } => botones.iter().map(|b| b.texto.as_str()).collect(),
+                Fila::Mas { .. } => Vec::new(),
+            })
+            .collect();
+        // Las largas no caben con «Ir ›»: solo va «Ir ›». Las cortas, todas.
+        assert_eq!(botones, [vec![], vec!["Aparte", "Dentro", "No"]]);
+        let luego = t0 + crate::avisos::GUARDA;
+        assert_eq!(pila.clic(&largas.id, "pregunta:0:1797001100", luego), None);
+        assert!(
+            pila.clic(&cortas.id, "pregunta:0:1797001200", luego)
+                .is_some()
+        );
+        // «Ir ›» todavía suelta la pregunta a la terminal.
+        assert!(
+            pila.clic(&largas.id, "pregunta:soltar:1797001100", luego)
+                .is_some()
+        );
+        // La cuenta es la del dibujo: los botones y «Ir ›» en un renglón, con el hueco que empuja «Ir ›» a la derecha.
+        for aviso in [&largas, &cortas] {
+            let mut renglon: Row<'_, Message> = Row::new().spacing(BOTON_GAP);
+            for b in &aviso.botones {
+                renglon = renglon.push(boton_del_plugin(&aviso.id, b));
+            }
+            let ancho = medido_en(renglon.push(ir(&aviso.id, "es")).into(), 10_000.0).width;
+            assert_eq!(
+                caben_los_botones(aviso.botones.iter(), advance),
+                ancho + BOTON_GAP <= ADENTRO,
+                "{} mide {ancho}",
+                aviso.id
+            );
+        }
     }
 
     #[test]
@@ -870,6 +968,15 @@ mod tests {
         permiso.cambio = Some((14, 3));
         termino.nota = Some("y".repeat(300));
         let celda = 7.5;
+        // Una pregunta cuyas opciones no caben: solo con «Ir ›», mide lo mismo.
+        let solo_ir = Fila::Aviso {
+            aviso: Box::new(Aviso {
+                id: format!("{}:solo-ir", pregunta.id),
+                ..pregunta.clone()
+            }),
+            botones: Vec::new(),
+            queda: None,
+        };
         let filas: Vec<Fila> = [permiso, pregunta, termino]
             .into_iter()
             .map(|aviso| Fila::Aviso {
@@ -877,6 +984,7 @@ mod tests {
                 queda: (aviso.clase == Clase::Termino).then_some(0.6),
                 aviso: Box::new(aviso),
             })
+            .chain([solo_ir])
             .chain([Fila::Mas {
                 n: 2,
                 clase: Clase::Pregunta,
@@ -972,7 +1080,7 @@ mod tests {
     /// Lo que pasa por la ventana de la pila: solo se abre en la Mac (`App::avisos_activos`).
     #[cfg(target_os = "macos")]
     mod en_la_ventana {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         use iced_runtime::Action as Hace;
         use iced_runtime::window::Action as Accion;
@@ -980,6 +1088,7 @@ mod tests {
 
         use super::*;
         use crate::ajustes::tests::{acciones, mandado};
+        use crate::avisos::GUARDA;
 
         /// Los `Clicked` de los avisos que recibió cada plugin.
         fn clics(app: &App) -> Vec<String> {
@@ -992,12 +1101,34 @@ mod tests {
                 .collect()
         }
 
-        fn poner(app: &mut App, avisos: Vec<Aviso>) {
+        /// Pone `avisos` como los manda el plugin; devuelve el instante de antes y el de después, entre los que
+        /// apareció cada uno.
+        fn poner(app: &mut App, avisos: Vec<Aviso>) -> (Instant, Instant) {
+            let antes = Instant::now();
             let _ = app.update(Message::Plugin(
                 "agentes".into(),
                 FromPlugin::Avisos { avisos },
             ));
+            (antes, Instant::now())
         }
+
+        /// `toque` en el instante `at`, y la pila como queda después.
+        fn tocar(app: &mut App, toque: Toque, at: Instant) -> Vec<Hace<Message>> {
+            app.now = at;
+            let hechas = acciones(app.en_aviso(toque));
+            let _ = app.mover_avisos();
+            hechas
+        }
+
+        /// Si `hechas` le da el foco a la ventana principal.
+        fn enfoca(app: &App, hechas: &[Hace<Message>]) -> bool {
+            let principal = app.window_id.expect("la principal");
+            hechas
+                .iter()
+                .any(|a| matches!(a, Hace::Window(Accion::GainFocus(i)) if *i == principal))
+        }
+
+        const MS: Duration = Duration::from_millis(1);
 
         #[test]
         fn a_button_counts_only_after_the_guard() {
@@ -1005,16 +1136,19 @@ mod tests {
             let _ = app.update(Message::Window(window::Event::Unfocused));
             let [permiso, ..] = del_boceto(&app.pane_ref(100));
             let id = permiso.id.clone();
-            poner(&mut app, vec![permiso]);
+            let (antes, despues) = poner(&mut app, vec![permiso]);
             let si = Toque::Boton(id.clone(), "permiso:si:1797001380".into());
             // Recién llegado: el clic no cuenta.
-            let _ = app.update(Message::EnAviso(si.clone()));
+            tocar(&mut app, si.clone(), antes + GUARDA - MS);
             assert!(clics(&app).is_empty());
-            app.now = Instant::now() + Duration::from_secs(1);
-            let _ = app.en_aviso(si);
+            tocar(&mut app, si, despues + GUARDA);
             assert_eq!(clics(&app), ["permiso:si:1797001380"]);
             // Uno que no es suyo, nunca.
-            let _ = app.en_aviso(Toque::Boton(id, "permiso:si:1".into()));
+            tocar(
+                &mut app,
+                Toque::Boton(id, "permiso:si:1".into()),
+                despues + GUARDA,
+            );
             assert_eq!(clics(&app).len(), 1);
         }
 
@@ -1024,19 +1158,18 @@ mod tests {
             let _ = app.update(Message::Window(window::Event::Unfocused));
             let [_, pregunta, _] = del_boceto(&app.pane_ref(101));
             let id = pregunta.id.clone();
-            poner(&mut app, vec![pregunta]);
-            app.now = Instant::now() + Duration::from_secs(1);
-            let hechas = acciones(app.en_aviso(Toque::Ir(id)));
+            let (antes, despues) = poner(&mut app, vec![pregunta]);
+            // Dentro del candado, «Ir ›» o el cuerpo no sueltan, no van al panel ni roban el foco.
+            let hechas = tocar(&mut app, Toque::Ir(id.clone()), antes + GUARDA - MS);
+            assert!(clics(&app).is_empty());
+            assert_eq!(app.active, 0);
+            assert!(!enfoca(&app, &hechas), "{hechas:?}");
+            // A los 400 ms, las tres cosas.
+            let hechas = tocar(&mut app, Toque::Ir(id), despues + GUARDA);
             assert_eq!(clics(&app), ["pregunta:soltar:1797001200"]);
             assert_eq!(app.active, 1);
             assert_eq!(app.tabs[1].focus, 101);
-            let principal = app.window_id.expect("la principal");
-            assert!(
-                hechas
-                    .iter()
-                    .any(|a| matches!(a, Hace::Window(Accion::GainFocus(i)) if *i == principal)),
-                "{hechas:?}"
-            );
+            assert!(enfoca(&app, &hechas), "{hechas:?}");
         }
 
         #[test]
@@ -1051,7 +1184,7 @@ mod tests {
                 ..permiso.clone()
             };
             let ids = [&permiso.id, &otro.id, &pregunta.id, &termino.id].map(|i| i.clone());
-            poner(&mut app, vec![permiso, otro, pregunta, termino]);
+            let (antes, despues) = poner(&mut app, vec![permiso, otro, pregunta, termino]);
             let vistas = |app: &App| -> Vec<String> {
                 app.avisos_filas
                     .iter()
@@ -1061,14 +1194,25 @@ mod tests {
                     })
                     .collect()
             };
-            assert_eq!(
-                vistas(&app),
-                [&ids[0], &ids[1], &ids[2], "+1"].map(String::from)
-            );
-            let _ = app.update(Message::EnAviso(Toque::Desplegar));
+            let doblada = [&ids[0], &ids[1], &ids[2], "+1"].map(String::from);
+            assert_eq!(vistas(&app), doblada);
+            // Dentro del candado, «+N», «–» y «×» no hacen nada.
+            let pronto = antes + GUARDA - MS;
+            tocar(&mut app, Toque::Desplegar, pronto);
+            tocar(&mut app, Toque::Esconder(ids[0].clone()), pronto);
+            tocar(&mut app, Toque::Cerrar(ids[2].clone()), pronto);
+            assert_eq!(vistas(&app), doblada);
+            // Ya quietos, sí.
+            let t1 = despues + GUARDA;
+            tocar(&mut app, Toque::Desplegar, t1);
             assert_eq!(vistas(&app), ids);
-            let _ = app.update(Message::EnAviso(Toque::Esconder(ids[0].clone())));
-            let _ = app.update(Message::EnAviso(Toque::Cerrar(ids[3].clone())));
+            // El que acaba de salir de «+N» vuelve a esperar el candado.
+            tocar(&mut app, Toque::Cerrar(ids[3].clone()), t1);
+            assert_eq!(vistas(&app), ids);
+            let t2 = t1 + GUARDA;
+            // El último primero: esconder el de arriba sube a los demás, y subir también los vuelve a guardar.
+            tocar(&mut app, Toque::Cerrar(ids[3].clone()), t2);
+            tocar(&mut app, Toque::Esconder(ids[0].clone()), t2);
             assert_eq!(vistas(&app), [&ids[1], &ids[2]].map(String::clone));
             // Escondido sigue esperando; cerrado, no.
             assert_eq!(app.avisos.esperan(), (3, Some(Clase::Permiso)));

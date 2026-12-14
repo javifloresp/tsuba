@@ -2522,7 +2522,11 @@ done
         assert_eq!(app.avisos.esperan(), (0, None));
         assert!(
             app.avisos
-                .filas(&Mirando::default(), |_| true, Instant::now())
+                .filas(
+                    &Mirando::default(),
+                    |_| crate::avisos::Cabe::TODO,
+                    Instant::now()
+                )
                 .is_empty()
         );
     }

@@ -29,6 +29,29 @@ pub struct Mirando {
     pub panel: Option<PaneRef>,
 }
 
+/// Lo que cabe de un aviso en su fila: todo su detalle en `vista::RENGLONES` renglones, y sus botones con «Ir ›» en un
+/// renglón (`vista::cabe_en_la_fila`). Depende solo del aviso y de las letras: una fila no cambia mientras tenga su id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cabe {
+    pub detalle: bool,
+    pub botones: bool,
+}
+
+#[cfg(test)]
+impl Cabe {
+    /// Todo cabe: para las pruebas que no miden.
+    pub const TODO: Cabe = Cabe {
+        detalle: true,
+        botones: true,
+    };
+}
+
+/// Los botones de `aviso` que se ven si su detalle cabe (`detalle`) o no: sin el detalle entero no va ninguno que
+/// aprueba.
+pub fn sin_los_que_aprueban(aviso: &Aviso, detalle: bool) -> impl Iterator<Item = &BotonAviso> {
+    aviso.botones.iter().filter(move |b| detalle || !b.aprueba)
+}
+
 /// Una fila de la pila, con lo suyo: la app guarda las últimas para dibujarlas y medir la ventana.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fila {
@@ -69,6 +92,10 @@ pub struct Pila {
     orden: Vec<String>,
     /// Los que se vieron sin sus botones que aprueban: el clic en uno de esos no cuenta.
     sin_aprueba: HashSet<String>,
+    /// Los que se vieron sin ningún botón del plugin, porque no cabían: solo con «Ir ›».
+    sin_botones: HashSet<String>,
+    /// Desde cuándo está «+N» donde está: apareció o cambió lo que tiene arriba.
+    mas_desde: Option<Instant>,
     /// Los `soltar` ya mandados, por aviso y razón.
     soltados: HashSet<(String, Razon)>,
     /// «+N» se pulsó: se ven todas.
@@ -101,6 +128,7 @@ impl Pila {
         self.aparecio.retain(|id, _| ids.contains(id.as_str()));
         self.movio.retain(|id, _| ids.contains(id.as_str()));
         self.sin_aprueba.retain(|id| ids.contains(id.as_str()));
+        self.sin_botones.retain(|id| ids.contains(id.as_str()));
         self.soltados.retain(|(id, _)| ids.contains(id.as_str()));
         for aviso in &avisos {
             self.aparecio.entry(aviso.id.clone()).or_insert(now);
@@ -112,7 +140,7 @@ impl Pila {
     pub fn filas(
         &mut self,
         mirando: &Mirando,
-        cabe: impl Fn(&Aviso) -> bool,
+        cabe: impl Fn(&Aviso) -> Cabe,
         now: Instant,
     ) -> Vec<Fila> {
         let mut visibles: Vec<&Aviso> = Vec::new();
@@ -153,26 +181,35 @@ impl Pila {
                 self.movio.insert(id.clone(), now);
             }
         }
+        if resto.is_empty() {
+            self.mas_desde = None;
+        } else if self.mas_desde.is_none() || self.orden != orden {
+            self.mas_desde = Some(now);
+        }
         self.orden = orden;
 
         let mut salen = Vec::with_capacity(filas.len() + 1);
         for aviso in filas {
-            let todo = cabe(aviso);
-            if todo {
-                self.sin_aprueba.remove(&aviso.id);
-            } else {
-                self.sin_aprueba.insert(aviso.id.clone());
+            let cabe = cabe(aviso);
+            for (cabe, sin) in [
+                (cabe.detalle, &mut self.sin_aprueba),
+                (cabe.botones, &mut self.sin_botones),
+            ] {
+                if cabe {
+                    sin.remove(&aviso.id);
+                } else {
+                    sin.insert(aviso.id.clone());
+                }
             }
             let queda = (aviso.clase == Clase::Termino)
                 .then(|| 1.0 - self.vivido(aviso, now).as_secs_f32() / VIVE_TERMINO.as_secs_f32());
             salen.push(Fila::Aviso {
                 aviso: Box::new((*aviso).clone()),
-                botones: aviso
-                    .botones
-                    .iter()
-                    .filter(|b| todo || !b.aprueba)
-                    .cloned()
-                    .collect(),
+                botones: if cabe.botones {
+                    sin_los_que_aprueban(aviso, cabe.detalle).cloned().collect()
+                } else {
+                    Vec::new()
+                },
                 queda,
             });
         }
@@ -217,26 +254,34 @@ impl Pila {
         salen
     }
 
-    /// `Some(button)` si el clic cuenta: el aviso está en las filas, el botón es suyo y se vio, y ya pasó `GUARDA`
-    /// desde que apareció y desde que se movió.
+    /// `Some(button)` si el clic cuenta: el botón es suyo y se vio, y el aviso está `quieto`.
     pub fn clic(&self, id: &str, button: &str, now: Instant) -> Option<ButtonId> {
-        if !self.orden.iter().any(|o| o == id) {
-            return None;
-        }
         let aviso = self.avisos.iter().find(|a| a.id == id)?;
-        let suyo = aviso
-            .botones
-            .iter()
-            .any(|b| b.id == button && !(b.aprueba && self.sin_aprueba.contains(id)))
+        let se_vio = |b: &BotonAviso| {
+            !self.sin_botones.contains(id) && !(b.aprueba && self.sin_aprueba.contains(id))
+        };
+        let suyo = aviso.botones.iter().any(|b| b.id == button && se_vio(b))
             || aviso.soltar.as_deref() == Some(button);
-        if !suyo {
-            return None;
+        (suyo && self.quieto(id, now)).then(|| button.to_owned())
+    }
+
+    /// Si un clic en el aviso `id` cuenta, sea en un botón, en «Ir ›», en su cuerpo, «–» o «×»: está en las filas y
+    /// ya pasó `GUARDA` desde que apareció y desde que se movió.
+    pub fn quieto(&self, id: &str, now: Instant) -> bool {
+        if !self.orden.iter().any(|o| o == id) {
+            return false;
         }
-        let desde = [self.aparecio.get(id), self.movio.get(id)]
+        [self.aparecio.get(id), self.movio.get(id)]
             .into_iter()
             .flatten()
-            .max()?;
-        (now.saturating_duration_since(*desde) >= GUARDA).then(|| button.to_owned())
+            .max()
+            .is_some_and(|desde| now.saturating_duration_since(*desde) >= GUARDA)
+    }
+
+    /// Si un clic en «+N» cuenta: está en las filas y ya pasó `GUARDA` desde que apareció o cambió lo de arriba.
+    pub fn mas_quieto(&self, now: Instant) -> bool {
+        self.mas_desde
+            .is_some_and(|desde| now.saturating_duration_since(desde) >= GUARDA)
     }
 
     /// «–»: deja de verse, pero sigue esperando (y contando para Kandy).
@@ -335,8 +380,8 @@ mod tests {
         }
     }
 
-    fn siempre(_: &Aviso) -> bool {
-        true
+    fn siempre(_: &Aviso) -> Cabe {
+        Cabe::TODO
     }
 
     /// Los ids de las filas, y «+N» para la doblada.
@@ -561,7 +606,11 @@ mod tests {
         let t0 = Instant::now();
         let mut pila = Pila::default();
         pila.poner(vec![aviso("4127-3", Clase::Permiso, 100)], t0);
-        let filas = pila.filas(&nadie(), |_| false, t0);
+        let no_cabe = |_: &Aviso| Cabe {
+            detalle: false,
+            botones: true,
+        };
+        let filas = pila.filas(&nadie(), no_cabe, t0);
         let [Fila::Aviso { botones, .. }] = filas.as_slice() else {
             panic!("{filas:?}");
         };
