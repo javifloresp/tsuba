@@ -2,10 +2,14 @@
 
 use std::sync::PoisonError;
 
-use cosmic_text::{Attrs, Buffer, FamilyOwned, Shaping, Style, SwashContent, Weight};
+use cosmic_text::{
+    Attrs, Buffer, Family, FamilyOwned, Shaping, Style, SwashContent, Weight, fontdb,
+};
+use ttf_parser::Tag;
+use unicode_width::UnicodeWidthChar;
 
 use crate::atlas::GlyphKey;
-use crate::font::{FONTS, Fonts};
+use crate::font::{FONTS, Fonts, nombre};
 use crate::metrics::Metrics;
 
 /// Un glifo rasterizado: `w × h` píxeles RGBA8 sin premultiplicar, fila por fila.
@@ -18,8 +22,9 @@ pub struct Bitmap {
 
 /// El cluster de `key` en una caja de `span·cell_w × cell_h`, con su origen sobre la línea base de `m`; lo que se
 /// sale de la caja se recorta. El tamaño de la fuente sale de la llave, para que la llave decida todo el dibujo.
-/// Si la familia no tiene el glifo, cosmic-text busca otra fuente que sí. `None` si no queda tinta (un espacio). Los
-/// bloques no salen de la fuente (`bloque`).
+/// Si la familia no tiene el glifo, cosmic-text busca otra fuente que sí; si la que encuentra lo trae en color y el
+/// carácter es de texto (`de_texto`), se dibuja con la primera sin color que lo tenga (`monocroma`). `None` si no queda
+/// tinta (un espacio). Los bloques no salen de la fuente (`bloque`).
 pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bitmap> {
     let w = m.cell_w * u32::from(key.span.max(1));
     let h = m.cell_h;
@@ -41,10 +46,78 @@ pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bi
     }
 
     // Un pánico en otro hilo no deja inservibles las fuentes: el FontSystem no queda a medias por eso.
-    let mut guard = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Fonts { system, swash } = &mut *guard;
+    let mut fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut rgba, mut colored) = dibujar(&mut fonts, &key.text, &attrs, px, w, m);
+    // Si la familia no trae un carácter de texto como «⏺», cosmic-text lo puede tomar de la fuente de emoji, que lo
+    // trae en color (Javier, 14-dic, en los pasos de Claude Code con MesloLGS Nerd Font Mono).
+    if colored
+        && de_texto(&key.text)
+        && let Some(name) = monocroma(fonts.system.db(), &key.text)
+    {
+        let attrs = attrs.clone().family(Family::Name(&name));
+        (rgba, colored) = dibujar(&mut fonts, &key.text, &attrs, px, w, m);
+    }
+    drop(fonts);
+
+    rgba.chunks_exact(4).any(|t| t[3] > 0).then_some(Bitmap {
+        w,
+        h,
+        rgba,
+        colored,
+    })
+}
+
+/// Si `text` se dibuja como texto: su primer carácter no es de presentación emoji y no trae un VS16 (U+FE0F) que la
+/// pida. Unicode les da ancho 2 a todos los de presentación emoji (UAX #11), menos a las letras de las banderas, que
+/// miden una celda cada una.
+fn de_texto(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|c| c.width() == Some(1) && !('\u{1F1E6}'..='\u{1F1FF}').contains(&c))
+        && !text.contains('\u{FE0F}')
+}
+
+/// La familia de la primera fuente sin color que trae todos los caracteres de `text`. «.LastResort» los trae todos,
+/// como cajitas.
+fn monocroma(db: &fontdb::Database, text: &str) -> Option<String> {
+    db.faces()
+        .filter(|face| nombre(face).is_some_and(|n| n != ".LastResort"))
+        .find(|face| {
+            db.with_face_data(face.id, |data, index| sin_color(data, index, text)) == Some(true)
+        })
+        .and_then(nombre)
+}
+
+/// Si la cara no tiene imágenes de color (`sbix`, `CBDT`, `COLR`) y trae los caracteres de `text`, menos el VS15
+/// (U+FE0E), que solo pide la presentación de texto.
+fn sin_color(data: &[u8], index: u32, text: &str) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    let color = [b"sbix", b"CBDT", b"COLR"]
+        .into_iter()
+        .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some());
+    !color
+        && text
+            .chars()
+            .filter(|&c| c != '\u{FE0E}')
+            .all(|c| face.glyph_index(c).is_some())
+}
+
+/// `text` en `attrs` a `px`, en una caja de `w × cell_h` con el origen sobre la línea base de `m`: los píxeles RGBA y si
+/// alguno salió en color.
+fn dibujar(
+    fonts: &mut Fonts,
+    text: &str,
+    attrs: &Attrs,
+    px: f32,
+    w: u32,
+    m: &Metrics,
+) -> (Vec<u8>, bool) {
+    let Fonts { system, swash } = fonts;
+    let h = m.cell_h;
     let mut buffer = Buffer::new(system, cosmic_text::Metrics::new(px, h as f32));
-    buffer.set_text(system, &key.text, &attrs, Shaping::Advanced, None);
+    buffer.set_text(system, text, attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(system, false);
     let glyphs: Vec<_> = buffer
         .layout_runs()
@@ -92,14 +165,7 @@ pub fn rasterize(key: &GlyphKey, m: &Metrics, family: &FamilyOwned) -> Option<Bi
             }
         }
     }
-    drop(guard);
-
-    rgba.chunks_exact(4).any(|t| t[3] > 0).then_some(Bitmap {
-        w,
-        h,
-        rgba,
-        colored,
-    })
+    (rgba, colored)
 }
 
 /// Los bloques (U+2580 a U+259F), dibujados a la medida de la celda: el glifo de una fuente mide lo que su diseño dice,
@@ -301,5 +367,20 @@ mod tests {
                 "aviso: el sistema no tiene fuente de emoji; emoji_is_colored no comprobó nada"
             ),
         }
+    }
+
+    #[test]
+    fn text_presentation_is_not_colored() {
+        // Space Mono no trae «⏺» (U+23FA), con el que Claude Code marca cada paso. Es de presentación de texto: sin
+        // VS16 sale de una fuente sin color y se tiñe como el resto; con VS16 sale en color.
+        let family = FamilyOwned::Name(crate::look::UI_FONT_NAME.into());
+        let m = Metrics::new(&family, 13.5, 2.0);
+        let texto = rasterize(&key("⏺", 1, &m), &m, &family).expect("«⏺» tiene tinta");
+        assert!(!texto.colored, "«⏺» sale como texto");
+        let emoji = rasterize(&key("⏺\u{FE0F}", 2, &m), &m, &family).expect("«⏺️» tiene tinta");
+        assert!(emoji.colored, "«⏺️» sale en color");
+        // Las letras de una bandera son de presentación emoji, aunque una sola mida una celda.
+        let bandera = rasterize(&key("🇲🇽", 2, &m), &m, &family).expect("la bandera tiene tinta");
+        assert!(bandera.colored, "la bandera sale en color");
     }
 }
