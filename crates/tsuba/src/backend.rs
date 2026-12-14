@@ -384,6 +384,16 @@ impl App {
         }
         let (tabs, active, _) =
             acomodo::rehacer(&acomodo.unwrap_or_else(Acomodo::vacio), &vivos, ubicados);
+        // `tsuba-sesion` no devuelve el entorno de sus paneles: el lado que vale es el que su proyecto tiene ahora. Si
+        // el lado cambió con terminales abiertas y la app se reinició, esas cuentan en el nuevo.
+        for tab in &tabs {
+            let lado = self.lado_de(&tab.proyecto);
+            for id in tab.root.leaves() {
+                if let Some(slot) = self.panes.get_mut(&id) {
+                    slot.lado = lado.clone();
+                }
+            }
+        }
         // Rehacer la sesión no es usar sus proyectos (Ruling R18): se conocen, con su `origin`, sin tocarlos.
         for (ubicacion, origin) in ubicados.values() {
             if tabs.iter().any(|t| t.proyecto == ubicacion.proyecto) {
@@ -1206,12 +1216,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// Escribe en la shell de `pane` la línea que deja sus dos variables de cuentas en `out`, hasta que el archivo
+    /// aparece (una shell de verdad puede perder lo que llega antes de su prompt).
+    fn cuentas_de_la_shell(app: &App, pane: PaneId, out: &Path) -> Option<String> {
+        let linea = format!(
+            "printf '%s %s' \"$CLAUDE_CONFIG_DIR\" \"$CODEX_HOME\" > '{}'\n",
+            out.display()
+        );
+        let antes = Instant::now();
+        while antes.elapsed() < WITHIN {
+            app.send_to(Some(pane), Cmd::Input(linea.clone().into_bytes()));
+            let escribio = Instant::now();
+            while escribio.elapsed() < Duration::from_secs(2) {
+                if let Ok(leido) = std::fs::read_to_string(out)
+                    && !leido.is_empty()
+                {
+                    return Some(leido);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        None
+    }
+
     #[test]
-    fn a_split_keeps_its_side() {
+    fn a_split_opens_in_the_projects_side() {
+        // Una división es una terminal nueva: abre en el lado que el proyecto tiene ahora, no en el de su panel.
         let t = Fixture::new();
         let base = t.dir.join("lados");
         let mut app = con_lados(Err(ConnectError::NoBinary), &base, Some("personal"));
-        // Una pestaña del proyecto abre en su lado.
         let tab = app
             .abrir_arbol(&NodoGuardado::Leaf(None), proyecto_a(), None, None, None)
             .unwrap()
@@ -1222,6 +1255,18 @@ pub(crate) mod tests {
         let nuevo = app.tabs[tab].focus;
         assert_ne!(nuevo, primero);
         assert_eq!(app.panes[&nuevo].lado, Some(lado("personal")));
+        let out = t.dir.join("division");
+        assert_eq!(
+            cuentas_de_la_shell(&app, nuevo, &out),
+            Some(en_el_lado(&base, "personal"))
+        );
+        // Un panel sin lado anotado (uno que volvió con la sesión, por ejemplo) de un proyecto en «personal»: la
+        // división abre igual en «personal».
+        app.panes.get_mut(&nuevo).unwrap().lado = None;
+        app.split(Dir::Down);
+        let tercero = app.tabs[tab].focus;
+        assert_ne!(tercero, nuevo);
+        assert_eq!(app.panes[&tercero].lado, Some(lado("personal")));
     }
 
     /// Una «P» en el rojo de la paleta y una «D» en un RGB directo.

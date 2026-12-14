@@ -1029,6 +1029,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reattached_panes_take_their_projects_side() {
+        use crate::lados::{Lado, LadoId, Lados};
+        use crate::proyecto::Ubicacion;
+        use crate::proyectos::Proyectos;
+
+        // `tsuba-sesion` no devuelve el entorno de sus paneles: el lado que vale es el que su proyecto tiene ahora.
+        let (a, b) = (
+            ProyectoId::Repo("/x/a".into()),
+            ProyectoId::Repo("/x/b".into()),
+        );
+        let personal = LadoId("personal".into());
+        let mut lados = Lados::default();
+        lados.otros.push(Lado {
+            id: personal.clone(),
+            nombre: "Personal".into(),
+            kanji: '私',
+        });
+        let mut lista = Proyectos::default();
+        lista.cambiar(&a, None, None, None, None, Some(personal.clone()));
+        lista.tocar(&b, None, 10);
+        let t = Fixture::new();
+        let (before, _) = t.session();
+        let kept = [1, 2].map(|p| before.spawn(sh(p, "exec cat")));
+        before.detach();
+        drop((kept, before));
+        let en = |proyecto: &ProyectoId| {
+            let ubicacion = Ubicacion {
+                proyecto: proyecto.clone(),
+                worktree: None,
+            };
+            (ubicacion, None)
+        };
+        let ubicados = HashMap::from([(1, en(&a)), (2, en(&b))]);
+        let mut app = connecting(None);
+        let _ = app.update(Message::Connected(Connected::found(
+            Ok(t.next_session()),
+            None,
+            ubicados,
+            Vec::new(),
+            Some(lista),
+            Some(lados),
+        )));
+        assert_eq!(app.panes[&1].lado, Some(personal));
+        assert_eq!(app.panes[&2].lado, None);
+    }
+
+    #[test]
     fn the_layout_keeps_projects() {
         let (a, b) = (
             ProyectoId::Repo("/x/a".into()),

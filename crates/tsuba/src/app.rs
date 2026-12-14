@@ -396,7 +396,8 @@ pub struct Slot {
     active: bool,
     /// Px de la rueda que todavía no suman una línea.
     pub wheel: f32,
-    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Una división hereda este.
+    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Uno que volvió con la sesión lleva el
+    /// que su proyecto tiene al volver (`App::reattach`): `tsuba-sesion` no devuelve el entorno.
     pub lado: Option<LadoId>,
 }
 
@@ -1571,8 +1572,8 @@ impl App {
         }))
     }
 
-    /// Divide el panel con foco; el nuevo nace en la misma carpeta y en el mismo lado (`Slot::lado`), y se queda con el
-    /// foco. No divide si alguna mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían
+    /// Divide el panel con foco; el nuevo nace en la misma carpeta y en el lado del proyecto (`App::lado_de`), y se queda
+    /// con el foco. No divide si alguna mitad quedaría de menos de una celda: varias divisiones encadenadas terminarían
     /// encimando paneles.
     pub fn split(&mut self, dir: Dir) {
         let (body, min) = (self.cuerpo(), self.min_cell());
@@ -1600,7 +1601,8 @@ impl App {
                 self.grid_size(snap(r, self.metrics.scale))
             });
         let cwd = self.cwd_of(focus);
-        let lado = self.panes.get(&focus).and_then(|s| s.lado.clone());
+        // Una terminal nueva: el lado que el proyecto tiene ahora, aunque el panel dividido abriera en otro.
+        let lado = self.lado_de(&self.tabs[self.active].proyecto);
         match self.spawn(id, size, cwd, None, lado) {
             Ok(()) => {
                 let tab = &mut self.tabs[self.active];
