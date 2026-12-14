@@ -179,11 +179,12 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
                 {
                     None => {
                         doc.append(&[Seg::K("hooks"), Seg::K("PermissionRequest")], None, &hook)?;
-                        // Ruling R7: con los dos hooks, la misma pregunta puede salir en Raccoon y en Tsuba.
+                        // Ruling R7: con los dos hooks, la misma pregunta puede salir en Raccoon y en Tsuba; uno que
+                        // se salta Tsuba no cuenta.
                         if asks
                             .iter()
                             .flat_map(commands)
-                            .any(|c| c.contains("agent-ask"))
+                            .any(|c| c.contains("agent-ask") && !salta_tsuba(c))
                         {
                             doc.notes.push(
                                 "Raccoon (`mask agent-ask`) también contesta permisos: con los dos, la misma pregunta \
@@ -534,6 +535,13 @@ fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
         },
     };
     (line_command(&path, original.as_deref()) == cmd).then_some((path, original))
+}
+
+/// Si `command` se salta Tsuba: empieza con la guarda `if [ -n "${TSUBA_PANE-}" ]` (o `"$TSUBA_PANE"`), así que dentro
+/// de un panel de Tsuba no hace nada.
+pub(crate) fn salta_tsuba(command: &str) -> bool {
+    let c = command.trim_start();
+    c.starts_with(r#"if [ -n "${TSUBA_PANE-}" ]"#) || c.starts_with(r#"if [ -n "$TSUBA_PANE" ]"#)
 }
 
 /// Los `command` de una entrada de `hooks.<evento>`.
@@ -1461,6 +1469,30 @@ mod tests {
             let weird = Path::new(std::ffi::OsStr::from_bytes(b"/x/\xff/tsuba-agentes"));
             assert!(plan_install(Some("{}"), weird).is_err());
         }
+    }
+
+    #[test]
+    fn a_wrapped_raccoon_hook_is_not_warned() {
+        let con = |cmd: &str| {
+            serde_json::json!({"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+                .to_string()
+        };
+        let tambien = |plan: &Plan| {
+            plan.notes
+                .iter()
+                .any(|n| n.contains("también contesta permisos"))
+        };
+        let envuelto = r#"if [ -n "${TSUBA_PANE-}" ]; then cat >/dev/null; else '/Users/ana/.local/bin/mask' agent-ask; fi"#;
+        assert!(!tambien(&install(&con(envuelto))));
+        assert!(tambien(&install(&con(
+            "'/Users/ana/.local/bin/mask' agent-ask"
+        ))));
+        assert!(salta_tsuba(
+            r#"  if [ -n "$TSUBA_PANE" ]; then :; else mask agent-ask; fi"#
+        ));
+        assert!(!salta_tsuba(
+            r#"mask agent-ask; if [ -n "${TSUBA_PANE-}" ]; then :; fi"#
+        ));
     }
 
     #[test]

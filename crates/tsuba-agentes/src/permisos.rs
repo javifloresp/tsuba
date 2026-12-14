@@ -337,8 +337,8 @@ pub fn raccoon_asks(settings: &str) -> bool {
         .filter_map(|m| m.get("hooks")?.as_array())
         .flatten()
         .filter_map(|h| h.get("command")?.as_str())
-        // Raccoon escribe su ruta entre comillas: `'/…/mask' agent-ask`.
-        .any(|c| c.replace(['\'', '"'], "").contains(RACCOON))
+        // Raccoon escribe su ruta entre comillas: `'/…/mask' agent-ask`. Uno que se salta Tsuba no pregunta aquí.
+        .any(|c| !crate::instalar::salta_tsuba(c) && c.replace(['\'', '"'], "").contains(RACCOON))
 }
 
 /// Si Raccoon también pregunta, según el `settings.json`; se vuelve a leer solo si cambió su fecha.
@@ -1709,5 +1709,16 @@ mod tests {
         assert!(!raccoon_asks(&con(
             "'/Users/ana/.local/bin/mask' agent-hook"
         )));
+    }
+
+    #[test]
+    fn a_wrapped_hook_does_not_ask_in_tsuba() {
+        let con = |cmd: &str| {
+            json!({"hooks": {"PermissionRequest": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+                .to_string()
+        };
+        let envuelto = r#"if [ -n "${TSUBA_PANE-}" ]; then cat >/dev/null; else '/Users/ana/.local/bin/mask' agent-ask; fi"#;
+        assert!(!raccoon_asks(&con(envuelto)));
+        assert!(raccoon_asks(&con("'/Users/ana/.local/bin/mask' agent-ask")));
     }
 }
