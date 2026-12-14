@@ -467,10 +467,10 @@ pub const MAX_MSG: usize = 4096;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
-    /// Uno que lanzó el taisho con la herramienta `Agent`.
+    /// Uno que se lanzó con la herramienta `Agent`: lo lanza el taisho o, en un plan sin mando, la sesión del plan.
     #[default]
     Subagent,
-    /// Una sesión de Claude en otra pestaña que corre un plan del mando.
+    /// Una sesión de Claude que corre el plan.
     Session,
 }
 
@@ -478,10 +478,10 @@ pub enum AgentKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Way {
-    /// Del taisho al agente: un encargo o un mensaje (`→ construye`).
+    /// Al agente: un encargo o un mensaje (`→ construye`).
     #[default]
     ToAgent,
-    /// Del agente al taisho: su informe o su respuesta (`← construye`).
+    /// Del agente: su informe o su respuesta (`← construye`).
     FromAgent,
 }
 

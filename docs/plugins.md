@@ -600,7 +600,8 @@ se cerró, y se borra cuando el panel se cierra o el plugin se apaga o se reinic
 - `stuck`: por qué está parado, o `null`: `waiting`, si su agente espera algo de la persona (`kind` es un `BlockedKind`),
   o `note`, con lo que dice la tarea detenida;
 - `agents`: los agentes que lo trabajan por dentro. Cada uno con `id`, el `agent_id` del subagente o la sesión; `kind`,
-  `subagent` (lo lanzó el taisho con `Agent`) o `session` (una sesión de Claude en otra pestaña que corre el plan);
+  `subagent` (se lanzó con `Agent`: lo lanza el taisho o, en un plan sin mando, la sesión del plan) o `session` (una
+  sesión de Claude que corre el plan);
   `role`, su papel («construye», «revisa», «sesión»); `task`, la tarea que trabaja, o `null`; `doing`, lo que hace ahora
   en una línea («corre cargo test --workspace», «terminó: aprobado»); `stalled`, lo que dice si queda quieto con una
   herramienta abierta («espera cargo test»); `started` y `last`, cuándo empezó y su última actividad; `finished`, cuándo
@@ -843,6 +844,51 @@ FIN
   plan sin terminar o sin avisos; la que dirige un plan sin terminar que cambió en las últimas 24 h y que no entregó; y la
   que se eligió para otro mando, hasta que pasan 10 minutos o se retira esa oferta. Si lo toma, sigue ocupada, porque ya lo
   dirige. Su nombre sale de `sessions/*.json`, en la carpeta de Claude Code; sin él, es el de su carpeta.
+
+**Lo que hacen los agentes, por dentro.** `tsuba-agentes dentro` es un hook de Claude Code: guarda qué hace cada
+sesión y cada uno de sus subagentes, lo que les encarga y lo que le contestan. El plugin lo vuelve los `agents` y el
+`thread` de `plan_card` y `taisho_card`. Lo pone `tsuba-agentes instalar` al final de `PreToolUse`, `PostToolUse`,
+`SubagentStart` y `SubagentStop`, sin matcher, en segundo plano (`"async": true`, `"timeout": 10`: no detiene a Claude
+Code) y con una guarda, para que fuera de un panel de Tsuba no arranque el binario:
+
+```sh
+if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi
+```
+
+- **Salida:** siempre 0, sin escribir nada y callando sus pánicos. Sin `TSUBA_PANE`, o vacía, tampoco guarda nada.
+- **Ruta:** `<carpeta de estado>/agentes/dentro/<session_id>.json`, uno por sesión, con la carpeta de estado de arriba.
+  El archivo es 0600 y la carpeta 0700. Los hooks llegan a la vez, cada uno en su proceso: con la carpeta bloqueada van
+  uno tras otro, y cada uno escribe el archivo entero o nada (un temporal y `rename`).
+- **Qué guarda:** de la sesión, su panel, su carpeta, su transcript y cuánto medía al verla (los tokens se cuentan desde
+  ahí), cuándo empezó y su última actividad. De ella y de cada subagente, lo que hace ahora: un verbo (`corre`, `lee`,
+  `escribe`, `busca`, `encarga`, `manda`, `entrega` o `usa`) y su argumento en una línea de hasta 120 caracteres: el
+  primer renglón de un comando, una ruta (relativa a su carpeta si está dentro), un patrón, el host de una dirección. De
+  cada subagente, además, su tipo, su nombre y su descripción, de hasta 120 bytes; su etiqueta; sus horas; su
+  transcript; y su encargo y su informe, de hasta 1 KB cada uno. Y el hilo: los encargos (`Agent.prompt`), los
+  mensajes (`SendMessage.message`) y los informes (`SubagentHandback.message`, el `last_assistant_message` del
+  `SubagentStop` o el resultado de `Agent`), cada uno de hasta `MAX_MSG` (4096) bytes, con quién lo manda y a quién
+  (hasta 120 bytes). Los topes incluyen el «…» del corte.
+- **Qué no guarda:** nada más de las herramientas. Ni lo que se escribe (`content`, `new_string`, `old_string`…), ni sus
+  respuestas (salvo la de `Agent`, que es el informe), ni el resto de un comando, ni el usuario, la contraseña, el
+  puerto o la ruta de una dirección. Tampoco caracteres de control, salvo los saltos de línea y los tabuladores.
+- **Topes:** hasta 40 mensajes en el hilo, los últimos; 48 subagentes, y al pasar se van primero los terminados más
+  viejos; 16 encargos. Una sesión que pasaría de 1 MiB no se escribe: se queda la de antes. Del stdin se leen hasta
+  16 MiB, y un evento más grande se descarta.
+- **Al instante:** después de guardar, el hook se conecta a `agentes/avance.sock`, como `avance`, y el plugin relee. Si
+  nadie contesta en 200 ms, sigue.
+- **Cuánto se ve:** el plugin lee las sesiones que cambiaron en las últimas 24 h. Al empezar a leer borra las que llevan
+  más de 7 días sin cambios, también los temporales que dejó un hook que murió a media escritura.
+- **A qué plan va cada agente:** una sesión, a los planes que dirige (su `session` en `avance`). Un subagente, al plan
+  de su etiqueta: la línea `plan: <id> · tarea: <n>` de su encargo, con el id de `tsuba-agentes avance --plan` y su
+  tarea. El skill `skills/tsuba-taisho` la pide en el primer renglón; se lee en cualquiera. Es solo etiqueta: lo que
+  hace sale de los hooks. Si el archivo lleva varios planes, va al único que tiene la tarea `<n>`; una etiqueta que no
+  da con un plan no lo pone en ninguno. Sin etiqueta, va al único plan vivo (le falta algo y cambió en las últimas
+  24 h) que dirige su sesión, y si dirige varios, a ninguno: no se adivina.
+
+  ```text
+  plan: 2026-12-12-corte · tarea: 4
+  Cuenta el efectivo al cerrar la caja…
+  ```
 
 **Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
 `skills/tsuba-pagina` le dice cuándo usarlo. No da clics ni escribe en la página.

@@ -43,7 +43,9 @@ No son razones para fusionar sin su sí:
 1. **Antes de empezar,** contrasta cada plan con el código. Pregunta en un solo mensaje, una línea por pregunta, lo que
    cambia algo que la persona ve o decide. Lo técnico lo anotas.
 2. **Al repartir,** un worktree por plan, creado al empezarlo. Quien construye una tarea no la revisa. Dos planes van a la
-   vez solo si no tocan los mismos archivos.
+   vez solo si no tocan los mismos archivos. Al lanzar un subagente, la primera línea de su encargo es
+   `plan: <id> · tarea: <n>`, con el id de `avance`: solo etiqueta, el tablero ve ahí lo que hace. Por ejemplo:
+   `plan: 2026-12-12-corte · tarea: 4`.
 3. **Mientras corre,** avisa cada cambio como dice el skill `tsuba-avance`.
 4. **Si algo falla,** di qué pasó y qué sigue. Si depende de ti, arréglalo; si no, déjalo en `blocked` con su pregunta y
    sigue con lo demás.
