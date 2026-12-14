@@ -24,6 +24,10 @@ pub(crate) const ARRIBA: f32 = 34.0;
 pub(crate) const ABAJO: f32 = 24.0;
 /// Lo ancho de cada columna (`.col .pila { width: 3px }`).
 pub(crate) const COL_W: f32 = 3.0;
+/// Lo más de columnas (un mes y un día) y de partes por columna (cuatro proyectos y el resto) que se dibujan: la
+/// entrada del plugin no es de fiar.
+pub(crate) const MAX_COLUMNAS: usize = 31;
+pub(crate) const MAX_PARTES: usize = 5;
 /// La letra de los textos (`.dia`, `.val`, `.marca`: 11 px) y lo que los separa de la base o de la columna (8 px).
 const LETRA: f32 = 11.0;
 const HUECO: f32 = 8.0;
@@ -133,6 +137,7 @@ pub(crate) fn partes(c: &Column) -> Vec<(Option<usize>, f32)> {
     let limpias: Vec<f32> = c
         .parts
         .iter()
+        .take(MAX_PARTES)
         .map(|&f| if f.is_finite() { f.max(0.0) } else { 0.0 })
         .collect();
     let suma: f32 = limpias.iter().sum();
@@ -148,15 +153,21 @@ pub(crate) fn partes(c: &Column) -> Vec<(Option<usize>, f32)> {
 }
 
 impl Dias<'_> {
+    /// Las columnas que se dibujan: las primeras `MAX_COLUMNAS`.
+    fn columnas(&self) -> &[Column] {
+        &self.columnas[..self.columnas.len().min(MAX_COLUMNAS)]
+    }
+
     /// La columna bajo el puntero en `p` (relativo al lienzo de `w`): la de su parte, si no es futura.
     fn bajo(&self, p: Point, w: f32) -> Option<usize> {
-        let n = self.columnas.len();
+        let columnas = self.columnas();
+        let n = columnas.len();
         let parte = (w - 2.0 * PAD_X) / n.max(1) as f32;
         if n == 0 || parte <= 0.0 || p.x < PAD_X {
             return None;
         }
         let i = ((p.x - PAD_X) / parte) as usize;
-        (i < n && !self.columnas[i].future).then_some(i)
+        (i < n && !columnas[i].future).then_some(i)
     }
 
     fn adv(&self) -> f32 {
@@ -233,7 +244,8 @@ impl canvas::Program<Message> for Dias<'_> {
             Size::new(ancho, 1.0),
             fade(look::linea_fuerte(), a),
         );
-        let n = self.columnas.len();
+        let columnas = self.columnas();
+        let n = columnas.len();
         let encima = cursor.position_in(bounds).and_then(|p| self.bajo(p, w));
         let tinta = look::tinta();
         let reposo = Color { a: REPOSO, ..tinta };
@@ -241,7 +253,7 @@ impl canvas::Program<Message> for Dias<'_> {
             a: REPOSO * FUERA,
             ..tinta
         };
-        for (i, c) in self.columnas.iter().enumerate() {
+        for (i, c) in columnas.iter().enumerate() {
             let x = columna_x(i, n, w);
             // Sube desde la base (`transform-origin: bottom`) y aparece.
             let (escala, se_ve) = asienta(retraso(i), self.subida);
@@ -293,7 +305,7 @@ impl canvas::Program<Message> for Dias<'_> {
         }
         // Lo de encima de las columnas va después, sobre las columnas vecinas. Sobre su columna mientras sube, con su
         // escala y su tinta: la marca del pico no se adelanta a ella.
-        for (i, c) in self.columnas.iter().enumerate() {
+        for (i, c) in columnas.iter().enumerate() {
             if c.future {
                 continue;
             }

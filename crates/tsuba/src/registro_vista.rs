@@ -74,6 +74,8 @@ pub(crate) const DIAS: f32 = 160.0;
 pub(crate) const PROY_TOP: f32 = 10.0;
 pub(crate) const PROY_H: f32 = 28.0;
 pub(crate) const MAX_PROYECTOS: usize = 4;
+/// Lo más de lados que se dibujan: la entrada del plugin no es de fiar, y cada uno es un renglón.
+pub(crate) const MAX_LADOS: usize = 8;
 /// Los lados, a la derecha de los proyectos y bajo su rótulo: la barra partida de 8 con 14 arriba y 4 abajo
 /// (`.partida`), y cada lado con 12 arriba y su monto en Fraunces 20 (`.lado`).
 const PARTIDA_TOP: f32 = 14.0;
@@ -176,7 +178,7 @@ fn abajo(l: &Ledger) -> f32 {
     if l.sides.len() < 2 {
         return proyectos;
     }
-    proyectos.max(SECCION + PARTIDA + l.sides.len() as f32 * LADO)
+    proyectos.max(SECCION + PARTIDA + l.sides.len().min(MAX_LADOS) as f32 * LADO)
 }
 
 /// Lo que se ve de lo de arriba en la capa `at`, sobre la tabla con su encabezado fijo de `fijo` px
@@ -926,10 +928,11 @@ fn resto<'a>(r: &Rest, hay_elegido: bool, room: f32, p: &Placed) -> Element<'a, 
 fn lados<'a>(l: &Ledger, p: &Placed) -> Element<'a, Message> {
     let alpha = p.alpha;
     let room = LADOS_W - PAD_X;
-    let n = l.sides.len();
+    // Los mismos que cuenta `abajo`.
+    let lados = &l.sides[..l.sides.len().min(MAX_LADOS)];
+    let n = lados.len();
     let libre = (room - PARTIDA_GAP * n.saturating_sub(1) as f32).max(0.0);
-    let pesos: Vec<f32> = l
-        .sides
+    let pesos: Vec<f32> = lados
         .iter()
         .map(|s| {
             if s.ratio.is_finite() {
@@ -956,7 +959,7 @@ fn lados<'a>(l: &Ledger, p: &Placed) -> Element<'a, Message> {
         row(partes).spacing(PARTIDA_GAP),
         space().height(PARTIDA - PARTIDA_TOP - BARRA_H),
     ];
-    for s in &l.sides {
+    for s in lados {
         c = c.push(lado(s, room, p));
     }
     c.width(LADOS_W).into()
@@ -1235,8 +1238,11 @@ impl App {
 
 /// Lo que tardan en subir las columnas y las marcas de `l`, desde que empiezan.
 fn subida(l: &Ledger) -> Duration {
-    fin_de(l.columns.len(), registro_dias::retraso(1))
-        .max(fin_de(l.projects.len().min(MAX_PROYECTOS), MARCAS_PASO))
+    fin_de(
+        l.columns.len().min(registro_dias::MAX_COLUMNAS),
+        registro_dias::retraso(1),
+    )
+    .max(fin_de(l.projects.len().min(MAX_PROYECTOS), MARCAS_PASO))
 }
 
 /// Las capas que guardan su registro.
@@ -2167,6 +2173,63 @@ mod tests {
             name: name.into(),
             ..Share::default()
         }
+    }
+
+    #[test]
+    fn what_the_plugin_sends_has_a_ceiling() {
+        // La entrada del plugin no es de fiar: 300 lados y 1000 columnas de 50 partes se dibujan sin pánico, lo de
+        // arriba cuenta 8 lados y el árbol no crece con ellos.
+        let muchos = |lados: usize| Ledger {
+            sides: (0..lados)
+                .map(|i| Share {
+                    ratio: 0.5,
+                    ..lado(&format!("l{i}"))
+                })
+                .collect(),
+            columns: (0..1000)
+                .map(|_| Column {
+                    height: 0.5,
+                    parts: vec![0.02; 50],
+                    ..Column::default()
+                })
+                .collect(),
+            ..registro()
+        };
+        let ocho = CABEZA
+            + TITULO
+            + ASIENTO
+            + SECCION
+            + DIAS
+            + SECCION
+            + PARTIDA
+            + MAX_LADOS as f32 * LADO
+            + SECCION
+            + MESA_TOP;
+        assert_eq!(arriba(&muchos(MAX_LADOS)), ocho);
+        assert_eq!(arriba(&muchos(300)), ocho);
+        fn nodos(t: &Tree) -> usize {
+            1 + t.children.iter().map(nodos).sum::<usize>()
+        }
+        let arbol = |l: Ledger| {
+            let (app, at) = abierta(hoja(l));
+            let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+            (nodos(&Tree::new(app.view().as_widget())), pixels, at)
+        };
+        let (pocos, _, _) = arbol(muchos(MAX_LADOS));
+        let (n, pixels, at) = arbol(muchos(300));
+        assert_eq!(n, pocos);
+        // En el lienzo, a lo más `MAX_COLUMNAS`, cada una con su hueco a los lados.
+        let k = registro_dias::MAX_COLUMNAS;
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        let en = suma(en_columna(&pixels, at, k / 2, k, 2.0));
+        let (_, base) = dias_en(at);
+        let hueco_x = at.x + 1.0 + columna_x(k / 2, k, at.w - 2.0) + 8.0;
+        let fuera = suma(px(&pixels, ALTA.width, hueco_x, base - 2.0));
+        assert!(en > fuera + 60, "{en} {fuera}");
+        assert_eq!(
+            registro_dias::partes(&muchos(1).columns[0]).len(),
+            registro_dias::MAX_PARTES
+        );
     }
 
     #[test]
