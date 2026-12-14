@@ -218,7 +218,7 @@ taisho (`layer: "taisho"`), o se pulsó un botón de un aviso (`layer: "avisos"`
 {"t":"clicked","layer":"settings:github","button":"copiar"}
 {"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:nuevo"}
 {"t":"clicked","layer":"taisho","button":"relevo:2026-12-12-kiosko:00000000-0000-4000-8000-000000000002"}
-{"t":"clicked","layer":"avisos","button":"4127-3:permiso:1797001380:si"}
+{"t":"clicked","layer":"avisos","button":"permiso:si:7"}
 ```
 
 **`layer_closed`.** La capa del plugin dejó de estar abierta sin que el plugin lo pidiera: la persona la cerró con Esc
@@ -624,13 +624,18 @@ decide cuáles se ven y cuándo. Cada aviso lleva:
 - `agente`: `"claude"` o `"codex"`, y `desde`, desde cuándo, en segundos desde la época (UTC);
 - `botones`: cada uno con `texto`, `id`, `aprueba` (aprueba lo que dice `detalle`: la app lo quita si el detalle no cabe
   entero) y `relleno` (el único con relleno: «Sí», «Aprobar» o la opción recomendada);
-- `soltar`: el id del botón que suelta la pregunta a la terminal («Ir ›»), o `null`.
+- `soltar`: el id que suelta la pregunta a la terminal, o `null`. La app lo manda como `clicked` con `layer: "avisos"`
+  cuando se pulsa «Ir ›», cuando la persona se pone a ver ese panel (la ventana y el panel con el foco) y cuando no puede
+  mostrar los avisos (apagados en `tsuba.toml`, en Linux o sin la ventana flotante). El plugin entonces deja que la
+  pregunta vuelva a la terminal.
 
-El clic en un botón llega como `clicked` con `layer: "avisos"` y solo el `id` del botón: que ese `id` diga de qué aviso
-es. Se pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `aprueba` y `relleno`.
+El clic en un botón llega como `clicked` con `layer: "avisos"` y solo el `id` del botón: ese `id`, solo, le dice al plugin
+de qué aviso es. Los de `tsuba-agentes` llevan el número de su pregunta (`<n>`): `permiso:si:<n>`, `permiso:siempre:<n>` y
+`permiso:no:<n>` en un permiso; `pregunta:<i>:<n>` (la opción `i`), `pregunta:aprobar:<n>`, `pregunta:seguir:<n>` y, de
+`soltar`, `pregunta:soltar:<n>` en una pregunta. Se pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `aprueba` y `relleno`.
 
 ```json
-{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"4127-3:permiso:1797001380:si","aprueba":true,"relleno":true},{"texto":"Siempre","id":"4127-3:permiso:1797001380:siempre","aprueba":true,"relleno":false},{"texto":"No","id":"4127-3:permiso:1797001380:no","aprueba":false,"relleno":false}],"soltar":"4127-3:permiso:1797001380:ir"},{"id":"4127-5:pregunta:1797001400","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"4127-5:pregunta:1797001400:0","aprueba":false,"relleno":true},{"texto":"Postgres","id":"4127-5:pregunta:1797001400:1","aprueba":false,"relleno":false}],"soltar":"4127-5:pregunta:1797001400:ir"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
+{"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null},{"id":"4127-5:pregunta:1797001400","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null}]}
 {"t":"avisos","avisos":[]}
 ```
 
