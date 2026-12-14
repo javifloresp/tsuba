@@ -64,7 +64,8 @@ const PASAR_BOTTOM: f32 = 16.0;
 const RADIO: f32 = 6.0;
 
 pub(crate) const KANJI: char = '将';
-/// El samurái detrás (`.arte`): lo que se sale por la derecha, desde dónde va, su alto y su opacidad.
+/// El samurái detrás (`.arte`): lo que se sale por la derecha y por abajo, lo más arriba que llega, su alto y su
+/// opacidad.
 const ARTE: Grabado = Grabado::Taisho;
 const ARTE_FUERA: f32 = 52.0;
 const ARTE_TOP: f32 = 8.0;
@@ -361,7 +362,8 @@ impl App {
                 .padding(Padding::from([0.0, MARGEN]).top(ULTIMA_TOP)),
             ),
         };
-        placa(size, fondo(), c)
+        let dentro = Size::new(size.width - 2.0, size.height - 2.0);
+        placa(size, fondo(dentro), c)
     }
 
     /// Lo que el tablero de quien manda en `panel` necesita de ti: lo que te espera desde hace más, sea él o uno de sus
@@ -534,13 +536,18 @@ pub(crate) fn queda(ctx: f32, lang: &str) -> String {
     t(lang, "queda").replace("{n}", &(100.0 - por_ciento(ctx)).to_string())
 }
 
-/// El samurái, que se va hacia abajo y hacia las letras.
-fn fondo<'a>() -> Element<'a, Message> {
+/// El samurái, anclado abajo a la derecha como el de la tarjeta del plan, que se va hacia abajo y hacia las letras. En
+/// un tablero bajo se achica, para que no se le corte el casco.
+fn fondo<'a>(dentro: Size) -> Element<'a, Message> {
     let (iw, ih) = ARTE.tamano();
-    let w = ARTE_H * iw / ih;
+    let h = ARTE_H.min(dentro.height + ARTE_FUERA - ARTE_TOP);
+    let w = h * iw / ih;
     let lugar = Rectangle::new(
-        Point::new(W - 2.0 + ARTE_FUERA - w, ARTE_TOP),
-        Size::new(w, ARTE_H),
+        Point::new(
+            dentro.width + ARTE_FUERA - w,
+            dentro.height + ARTE_FUERA - h,
+        ),
+        Size::new(w, h),
     );
     stack![
         space(),
@@ -1122,6 +1129,38 @@ pub(crate) mod tests {
         impresora.updated = AHORA - 40 * 60;
         impresora.last = hecha("El cierre", 10);
         card
+    }
+
+    #[test]
+    fn the_samurai_stands_on_the_bottom_edge() {
+        // Los px del tablero de `app` en `r`, contados desde su esquina de arriba a la derecha, que no son el fondo.
+        let tinta = |app: &App, r: Rectangle| {
+            let t = app.tarjeta_rect().unwrap();
+            let pixels = render(app.view(), app.window);
+            let en = |x: u32, y: u32| {
+                let (x, y) = (t.x + t.w - r.x - x as f32, t.y + r.y + y as f32);
+                px(&pixels, app.window.width, x, y)
+            };
+            (0..r.width as u32)
+                .flat_map(|x| (0..r.height as u32).map(move |y| (x, y)))
+                .filter(|&(x, y)| !cerca(en(x, y), ALZADO))
+                .count()
+        };
+        // Como el de la tarjeta del plan, anclado abajo a la derecha: en un tablero alto llega a su orilla de abajo, a la
+        // derecha de la última línea.
+        let mut app = mesa(1, Size::new(1200.0, 600.0));
+        llega(&mut app, 100, Some(con_detalles()));
+        let alto = app.tarjeta_rect().unwrap().h;
+        let pie = Rectangle::new(Point::new(10.0, alto - 30.0), Size::new(100.0, 24.0));
+        assert!(tinta(&app, pie) > 100, "{}", tinta(&app, pie));
+        // En uno bajo se achica: el casco no se corta arriba y llega a donde llega en uno alto, a la izquierda de «– ×».
+        let mut card = al_mando();
+        card.plans.truncate(1);
+        let app = con(card);
+        let cielo = Rectangle::new(Point::new(2.0, 1.0), Size::new(200.0, ARTE_TOP - 2.0));
+        let casco = Rectangle::new(Point::new(50.0, ARTE_TOP), Size::new(150.0, 30.0));
+        assert_eq!(tinta(&app, cielo), 0);
+        assert!(tinta(&app, casco) > 30, "{}", tinta(&app, casco));
     }
 
     #[test]
