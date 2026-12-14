@@ -14,21 +14,37 @@
 //!
 //! Las medidas salen del CSS del boceto (px lógicos; la letra de `.hoja` es de 12 con `line-height: 1`, así que cada
 //! texto mide lo que su letra).
+//!
+//! «Tinta que se asienta»: lo que se mueve, corto y con `ease_out`, nunca con rebote. Al abrir la hoja, las columnas y
+//! las marcas suben; al cambiar de rango, además, la pastilla se desliza y los totales ruedan como odómetro; al cambiar
+//! de proyecto elegido, las filas de la tabla se asientan; los botones responden al pasar y al presionar (`Tecla`). Lo
+//! que se mueve de cada capa va en su `Asiento`; la vista lo lee en un `Momento`. Con «reducir movimiento», nada.
 
-use iced::widget::{button, canvas, column, container, pin, row, space, stack};
-use iced::{Bottom, Center, Color, Element, Fill, Padding, Point, Rectangle, Right, Size};
-use tsuba_plugin::{Chip, Ledger, Rest, Share, Sheet, Total};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use crate::app::Message;
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
+use iced::widget::text::{LineHeight, Wrapping};
+use iced::widget::{canvas, column, container, pin, row, space, stack, text};
+use iced::{
+    Border, Bottom, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle,
+    Renderer, Right, Size, Theme, Vector, mouse, touch, window,
+};
+use tsuba_plugin::{Chip, LayerId, Ledger, Rest, Row, Share, Sheet, Total};
+
+use crate::app::{App, Message};
 use crate::dossier::{ROTULO, ROW_H, enmascarado, lamina_de, linea, raya, rotulo};
 use crate::font::{ancho, cortado};
 use crate::grabados::{Grabado, de_nombre};
 use crate::header::{cells, cortar, text_width};
+use crate::layers::Layer;
 use crate::layout::Rect;
 use crate::look::{self, DISPLAY_FONT, UI_FONT, UI_SIZE, fade};
-use crate::registro_dias::Dias;
+use crate::motion::{Slide, Tramo, paso};
+use crate::registro_dias::{self, Dias, asienta, fin_de};
 use crate::sheet_spec::{
-    MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, bare, cabeza_h, cabeza_view, cut, list_view,
+    MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, cabeza_h, cabeza_view, cut, list_view,
     lista, on, plate,
 };
 
@@ -124,6 +140,29 @@ const ARTE_FUERA: f32 = 30.0;
 const ARTE_TOP: f32 = 60.0;
 const ARTE_ALPHA: f32 = 0.3;
 
+/// La pastilla del rango se desliza en 200 ms (`.rango .pastilla { transition: 200ms }`).
+const PASTILLA: Duration = Duration::from_millis(200);
+/// Cada cifra de un total rueda en 220 ms, la i-ésima 18 ms después (`.rueda > span`).
+const RUEDA: Duration = Duration::from_millis(220);
+const RUEDA_PASO: Duration = Duration::from_millis(18);
+/// Las marcas de cada proyecto suben como las columnas, el n-ésimo 30 ms después (`.proy .barra i`).
+const MARCAS_PASO: Duration = Duration::from_millis(30);
+/// Las filas de la tabla se funden y bajan 3 px a su lugar en 180 ms, la n-ésima 24 ms después (`@keyframes entra`).
+const FILAS: Duration = Duration::from_millis(180);
+const FILA_PASO: Duration = Duration::from_millis(24);
+pub(crate) const FILA_BAJA: f32 = 3.0;
+/// Hasta cuántas filas se cuentan para saber cuándo terminan de asentarse: más no caben en una ventana.
+const FILAS_MAX: usize = 40;
+/// Un botón (`.hoja button`): al pasar y al soltar, 200 ms; al presionar, 120, y se hunde 1 px. Presionado, el fondo
+/// en tinta al 8 %.
+const PULSO: Duration = Duration::from_millis(200);
+const HUNDE: Duration = Duration::from_millis(120);
+const HUNDE_PX: f32 = 1.0;
+const PRESIONADO: f32 = 0.08;
+/// «quitar filtro» (`.quitar`): 24 de alto, 8 a los lados y su borde.
+pub(crate) const QUITAR_X: f32 = 8.0;
+pub(crate) const QUITAR_H: f32 = 24.0;
+
 /// Lo que mide todo lo de arriba de la tabla (cabeza, título, asiento, días, abajo y «録 · Sesiones»), con o sin la
 /// columna de los lados (que no se dibuja con menos de dos).
 pub(crate) fn arriba(l: &Ledger) -> f32 {
@@ -159,6 +198,7 @@ pub(crate) fn vista<'a>(
     let t = lista(s, p.at);
     let fijo = cabeza_h(&s.rows[..t.cabeza]);
     let (w, h) = ((p.at.w - 2.0).max(0.0), (p.at.h - 2.0).max(0.0));
+    let m = p.momento.clone().unwrap_or_default();
     // Un elegido que no se dibuja no marca nada.
     let sel = l
         .selected
@@ -168,14 +208,22 @@ pub(crate) fn vista<'a>(
         elegido: sel,
         advance: p.advance,
         alpha: p.alpha,
+        subida: m.columnas,
+        reducir: m.reducir,
     };
+    // El «×» se sale de la cabeza hacia el título, como en el boceto: va encima de las dos, en su lugar.
+    let (equis, equis_en) = equis(w, &p, &m);
     let arriba = column![
-        cabeza(s, l, w, &p),
-        titulo(name, id, s, l, w, &p),
-        asiento(l, w, &p),
+        stack![
+            column![cabeza(s, l, w, &p), titulo(name, id, s, l, w, &p, &m)],
+            pin(equis).position(equis_en),
+        ]
+        .width(w)
+        .height(CABEZA + TITULO),
+        asiento(l, w, &p, &m),
         seccion(&l.axis, &l.average, w, PAD_X, &p),
         canvas(dias).width(w).height(DIAS),
-        abajo_view(name, id, l, sel, w, &p),
+        abajo_view(name, id, l, sel, w, &p, &m),
         seccion(&l.rows_label, "", w, PAD_X, &p),
     ];
     let content = column![
@@ -228,8 +276,29 @@ fn texto<'a>(s: String, size: f32, color: Color, alpha: f32) -> Element<'a, Mess
     linea(s, UI_FONT, size, size, color, alpha)
 }
 
-/// La cabeza (`.cabeza`): «費 · CONSUMO», el atajo y el «×», que cierra la capa como Esc. El «×» se sale de la fila,
-/// como en el boceto: va encima, en su lugar.
+/// El «×» de la cabeza (`.ctl`), que cierra la capa como Esc, y dónde va: 24 × 24 centrado en la fila de la cabeza,
+/// `EQUIS_FUERA` más allá del margen derecho. Al pasar, su letra en tinta y su borde; presionado, se hunde y se tiñe.
+fn equis<'a>(w: f32, p: &Placed, m: &Momento) -> (Element<'a, Message>, Point) {
+    let alpha = p.alpha;
+    let fila_h = CABEZA - CABEZA_TOP;
+    let x = w - PAD_X + EQUIS_FUERA - EQUIS;
+    // Arriba a la derecha el grabado aún no empieza (su máscara lo funde arriba): su letra va sin halo y toma el color
+    // de la tecla.
+    let tecla = Tecla::new(container(sin_color("×".into(), LETRA)).center(EQUIS))
+        .width(EQUIS)
+        .height(EQUIS)
+        .on_press(p.open.then_some(Message::CloseLayer))
+        .letra(fade(look::suave(), alpha), fade(look::tinta(), alpha))
+        .borde(Color::TRANSPARENT, fade(look::linea_suave(), alpha))
+        .fondo(fade(look::tinta(), PRESIONADO * alpha))
+        .reducir(m.reducir);
+    (
+        tecla.into(),
+        Point::new(x, CABEZA_TOP + (fila_h - EQUIS) / 2.0),
+    )
+}
+
+/// La cabeza (`.cabeza`): «費 · CONSUMO» y el atajo, sin pisar el «×» (`equis`), que va encima.
 fn cabeza<'a>(s: &Sheet, l: &Ledger, w: f32, p: &Placed) -> Element<'a, Message> {
     let alpha = p.alpha;
     let fila_h = CABEZA - CABEZA_TOP;
@@ -251,27 +320,16 @@ fn cabeza<'a>(s: &Sheet, l: &Ledger, w: f32, p: &Placed) -> Element<'a, Message>
     .spacing(GAP)
     .align_y(Center)
     .height(fila_h);
-    let equis = button(container(texto("×".into(), LETRA, look::suave(), alpha)).center(EQUIS))
-        .padding(0)
-        .width(EQUIS)
-        .height(EQUIS)
-        .on_press_maybe(p.open.then_some(Message::CloseLayer))
-        .style(|_, _| button::Style::default());
-    stack![
-        container(fila)
-            .padding(Padding {
-                top: CABEZA_TOP,
-                left: PAD_X,
-                right: (w - fin).max(0.0),
-                bottom: 0.0,
-            })
-            .width(w)
-            .height(CABEZA),
-        pin(equis).position(Point::new(equis_x, CABEZA_TOP + (fila_h - EQUIS) / 2.0)),
-    ]
-    .width(w)
-    .height(CABEZA)
-    .into()
+    container(fila)
+        .padding(Padding {
+            top: CABEZA_TOP,
+            left: PAD_X,
+            right: (w - fin).max(0.0),
+            bottom: 0.0,
+        })
+        .width(w)
+        .height(CABEZA)
+        .into()
 }
 
 /// El título (`.titulo`): `Sheet.title` en Fraunces, las fechas y, a la derecha, el rango. Si no caben, se corta el
@@ -283,9 +341,10 @@ fn titulo<'a>(
     l: &Ledger,
     w: f32,
     p: &Placed,
+    m: &Momento,
 ) -> Element<'a, Message> {
     let alpha = p.alpha;
-    let (rango, rango_w) = rango(name, id, &s.chips, p);
+    let (rango, rango_w) = rango(name, id, &s.chips, p, m);
     let libre = (w - 2.0 * PAD_X - rango_w - 2.0 * GAP).max(0.0);
     let fechas_w = mono_w(&cut(&l.dates, MAX_CHARS), p.advance, CHICA);
     let room = libre - fechas_w.min(libre / 2.0);
@@ -318,54 +377,72 @@ fn titulo<'a>(
         .into()
 }
 
-/// El rango (`.rango`): los chips como un control de un borde, la letra `apagado` y la del elegido en tinta, con su
-/// pastilla detrás. Cada uno manda su `Chip.button`. Con lo que mide.
+/// Lo ancho de cada chip del rango (los primeros `MAX_CHIPS`): su texto y 12 a los lados.
+fn anchos_de<'c>(chips: impl IntoIterator<Item = &'c Chip>, advance: f32) -> Vec<f32> {
+    chips
+        .into_iter()
+        .take(MAX_CHIPS)
+        .map(|c| mono_w(&cut(&c.text, MAX_CHIP), advance, LETRA) + 2.0 * BOTON_X)
+        .collect()
+}
+
+/// Dónde va la pastilla dentro del rango: la x y el ancho del chip oprimido; sin ninguno, ninguna.
+pub(crate) fn pastilla_de(chips: &[Chip], advance: f32) -> Option<(f32, f32)> {
+    let anchos = anchos_de(chips, advance);
+    let i = chips.iter().take(MAX_CHIPS).position(|c| c.pressed)?;
+    Some((anchos[..i].iter().sum(), anchos[i]))
+}
+
+/// El rango (`.rango`): los chips como un control de un borde, la letra `apagado` (`suave` al pasar) y la del elegido
+/// en tinta, con su pastilla detrás, donde diga `m` mientras se desliza. Cada uno manda su `Chip.button` y se hunde al
+/// presionarlo. Con lo que mide.
 fn rango<'a>(
     name: &'a str,
     id: &'a str,
     chips: &'a [Chip],
     p: &Placed,
+    m: &Momento,
 ) -> (Element<'a, Message>, f32) {
     let chips: Vec<&'a Chip> = chips.iter().take(MAX_CHIPS).collect();
     if chips.is_empty() {
         return (space().into(), 0.0);
     }
     let alpha = p.alpha;
-    let textos: Vec<String> = chips
-        .iter()
-        .map(|c| cut(&c.text, MAX_CHIP).into_owned())
-        .collect();
-    let anchos: Vec<f32> = textos
-        .iter()
-        .map(|t| mono_w(t, p.advance, LETRA) + 2.0 * BOTON_X)
-        .collect();
+    let anchos = anchos_de(chips.iter().copied(), p.advance);
     let dentro: f32 = anchos.iter().sum();
-    let botones = row(chips.iter().zip(textos).zip(&anchos).map(|((c, t), &bw)| {
-        let color = if c.pressed {
-            look::tinta()
+    let botones = row(chips.iter().zip(&anchos).map(|(c, &bw)| {
+        let t = cut(&c.text, MAX_CHIP).into_owned();
+        let (reposo, encima) = if c.pressed {
+            (look::tinta(), look::tinta())
         } else {
-            look::apagado()
+            (look::apagado(), look::suave())
         };
-        bare(
-            container(texto(t, LETRA, color, alpha))
+        // El rango cae arriba del grabado, donde su máscara lo funde: sin halo.
+        Tecla::new(
+            container(sin_color(t, LETRA))
                 .center_x(bw)
                 .center_y(BOTON_H),
         )
         .width(bw)
         .height(BOTON_H)
-        .on_press_with(on(name, id, &c.button))
+        .on_press(Some(on(name, id, &c.button)()))
+        .letra(fade(reposo, alpha), fade(encima, alpha))
+        .reducir(m.reducir)
         .into()
     }));
     let mut capa = stack![space().width(dentro).height(BOTON_H)];
-    if let Some(i) = chips.iter().position(|c| c.pressed) {
-        let x: f32 = anchos[..i].iter().sum();
+    let quieta = chips
+        .iter()
+        .position(|c| c.pressed)
+        .map(|i| (anchos[..i].iter().sum(), anchos[i]));
+    if let Some((x, pw)) = m.pastilla.or(quieta) {
         let fondo = Color {
             a: PASTILLA_FONDO,
             ..look::tinta()
         };
         let pastilla = column![
-            raya(anchos[i], BOTON_H - PASTILLA_RAYA, fade(fondo, alpha)),
-            raya(anchos[i], PASTILLA_RAYA, fade(look::tinta(), alpha)),
+            raya(pw, BOTON_H - PASTILLA_RAYA, fade(fondo, alpha)),
+            raya(pw, PASTILLA_RAYA, fade(look::tinta(), alpha)),
         ];
         capa = capa.push(pin(pastilla).position(Point::new(x, 0.0)));
     }
@@ -383,7 +460,7 @@ fn rango<'a>(
 }
 
 /// El asiento (`.registro .asiento`): hasta cuatro totales y la doble raya que los cierra.
-fn asiento<'a>(l: &Ledger, w: f32, p: &Placed) -> Element<'a, Message> {
+fn asiento<'a>(l: &Ledger, w: f32, p: &Placed, m: &Momento) -> Element<'a, Message> {
     let alpha = p.alpha;
     let ancho = (w - 2.0 * PAD_X).max(0.0);
     let total_h = CHICA + TOTAL_GAP + MAYOR + TOTAL_GAP + CHICA;
@@ -399,8 +476,13 @@ fn asiento<'a>(l: &Ledger, w: f32, p: &Placed) -> Element<'a, Message> {
     let columnas = anchos.into_iter().enumerate().map(|(i, cw)| {
         let (izq, raya_w) = if i == 0 { (0.0, 0.0) } else { (TOTAL_PAD, 1.0) };
         let room = (cw - raya_w - izq - TOTAL_PAD).max(0.0);
+        // Al cambiar de rango, cada valor rueda desde el de antes en su lugar.
+        let antes = m
+            .totales
+            .as_ref()
+            .and_then(|(v, pasado)| Some((v.get(i)?.as_str(), *pasado)));
         let dentro: Element<'a, Message> = match l.totals.get(i) {
-            Some(t) => total(t, i == 0, room, p),
+            Some(t) => total(t, i == 0, room, p, antes),
             None => space().into(),
         };
         let mut c = row![];
@@ -490,8 +572,15 @@ fn pistas(minimos: [f32; 4], ancho: f32) -> [f32; 4] {
 }
 
 /// Un total (`.total`) en `room`: su rótulo, su valor en Fraunces (grande, el `mayor`) alineado abajo y su cambio, con
-/// el signo en `suave` y la nota en `apagado`.
-fn total<'a>(t: &Total, mayor: bool, room: f32, p: &Placed) -> Element<'a, Message> {
+/// el signo en `suave` y la nota en `apagado`. Con `antes` (el valor de antes y lo que lleva rodando), sus cifras ruedan
+/// desde las de antes (`odometro`).
+fn total<'a>(
+    t: &Total,
+    mayor: bool,
+    room: f32,
+    p: &Placed,
+    antes: Option<(&str, Duration)>,
+) -> Element<'a, Message> {
     let alpha = p.alpha;
     let size = if mayor { MAYOR } else { MENOR };
     let label = cortar(
@@ -515,10 +604,96 @@ fn total<'a>(t: &Total, mayor: bool, room: f32, p: &Placed) -> Element<'a, Messa
     column![
         rotulo(label, alpha),
         space().height(TOTAL_GAP),
-        container(linea(valor, DISPLAY_FONT, size, size, look::tinta(), alpha)).align_bottom(MAYOR),
+        container(valor_view(valor, size, alpha, antes)).align_bottom(MAYOR),
         space().height(TOTAL_GAP),
         linea_cambio,
     ]
+    .into()
+}
+
+/// Las cifras de un total, de izquierda a derecha: lo que no es cifra va fijo; cada cifra rueda de la de antes a la de
+/// ahora.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cifra {
+    Fija(char),
+    /// De la cifra `de` a la `a`, con `va` del camino (de 0 a 1, ya con `ease_out`).
+    Rueda {
+        de: u8,
+        a: u8,
+        va: f32,
+    },
+}
+
+/// Las cifras de `ahora` rodando desde las de `antes`, cuando han pasado `pasado` desde el cambio (`odometro` del
+/// boceto): se alinean por la derecha; una cifra frente a otra rueda de ella, frente a otra cosa o a nada no rueda. La
+/// i-ésima cifra empieza `RUEDA_PASO` después de la anterior y tarda `RUEDA`.
+pub(crate) fn odometro(antes: &str, ahora: &str, pasado: Duration) -> Vec<Cifra> {
+    let viejo: Vec<char> = antes.chars().collect();
+    let nuevo: Vec<char> = ahora.chars().collect();
+    let corre = viejo.len() as isize - nuevo.len() as isize;
+    let mut i = 0;
+    nuevo
+        .iter()
+        .enumerate()
+        .map(|(k, &c)| {
+            let Some(a) = c.to_digit(10) else {
+                return Cifra::Fija(c);
+            };
+            let de = usize::try_from(k as isize + corre)
+                .ok()
+                .and_then(|j| viejo.get(j)?.to_digit(10))
+                .unwrap_or(a);
+            let va = paso(pasado, RUEDA_PASO * i, RUEDA);
+            i += 1;
+            Cifra::Rueda {
+                de: de as u8,
+                a: a as u8,
+                va,
+            }
+        })
+        .collect()
+}
+
+/// El valor de un total en Fraunces a `size`: de una pieza, o, mientras sus cifras ruedan, letra por letra, cada cifra
+/// en su ventana de una letra de alto (`.rueda`) con la de antes saliendo y la nueva entrando.
+fn valor_view<'a>(
+    valor: String,
+    size: f32,
+    alpha: f32,
+    antes: Option<(&str, Duration)>,
+) -> Element<'a, Message> {
+    let cifras = antes.map(|(a, pasado)| odometro(&cut(a, MAX_CHARS), &valor, pasado));
+    let rueda = cifras.as_ref().is_some_and(|c| {
+        c.iter()
+            .any(|c| matches!(c, Cifra::Rueda { de, a, va } if de != a && *va < 1.0))
+    });
+    let (Some(cifras), true) = (cifras, rueda) else {
+        return linea(valor, DISPLAY_FONT, size, size, look::tinta(), alpha);
+    };
+    let letra = |c: String| linea(c, DISPLAY_FONT, size, size, look::tinta(), alpha);
+    row(cifras.into_iter().map(|c| match c {
+        Cifra::Fija(c) => letra(c.to_string()),
+        Cifra::Rueda { de, a, va } if de == a || va >= 1.0 => letra(a.to_string()),
+        Cifra::Rueda { de, a, va } => {
+            // La ventana pasa del ancho de la cifra de antes al de la nueva; cada cifra, centrada en ella.
+            let ancho_de = |d: u8| ancho(&d.to_string(), DISPLAY_FONT, size);
+            let w = ancho_de(de) + (ancho_de(a) - ancho_de(de)) * va;
+            let donde = f32::from(de) + (f32::from(a) - f32::from(de)) * va;
+            let abajo = donde.floor();
+            let corrido = donde - abajo;
+            let cifra = |d: u8| container(letra(d.to_string())).center_x(w);
+            let d = abajo as u8;
+            let mut ventana = stack![
+                space().width(w).height(size),
+                pin(cifra(d)).position(Point::new(0.0, -corrido * size)),
+            ];
+            if corrido > 0.0 && d < 9 {
+                ventana = ventana
+                    .push(pin(cifra(d + 1)).position(Point::new(0.0, (1.0 - corrido) * size)));
+            }
+            container(ventana).width(w).height(size).clip(true).into()
+        }
+    }))
     .into()
 }
 
@@ -558,6 +733,7 @@ fn abajo_view<'a>(
     sel: Option<usize>,
     w: f32,
     p: &Placed,
+    m: &Momento,
 ) -> Element<'a, Message> {
     let izq = (w - LADOS_W - ABAJO_GAP).max(0.0);
     let room = (izq - PAD_X).max(0.0);
@@ -566,7 +742,7 @@ fn abajo_view<'a>(
         .iter()
         .take(MAX_PROYECTOS)
         .enumerate()
-        .map(|(i, s)| proyecto(name, id, s, sel.map(|e| e == i), room, p));
+        .map(|(i, s)| proyecto(name, id, i, s, sel.map(|e| e == i), room, p, m));
     let mut renglones = column(filas);
     if let Some(r) = &l.rest {
         renglones = renglones.push(resto(r, sel.is_some(), room, p));
@@ -591,15 +767,24 @@ fn abajo_view<'a>(
         .into()
 }
 
-/// Un proyecto (`.registro .proy`) en `room`: nombre, barra en marcas, monto y porcentaje. `elegido` dice si hay uno
-/// elegido y si es este: el elegido va en óxido, los otros al 42 %. El renglón entero es su botón.
+/// Cuánto miden (en partes de su alto) y cuánto se ven las marcas del proyecto `n` (`.proy .barra i`).
+pub(crate) fn asienta_marcas(n: usize, pasado: Option<Duration>) -> (f32, f32) {
+    asienta(MARCAS_PASO * u32::try_from(n).unwrap_or(u32::MAX), pasado)
+}
+
+/// El proyecto `n` (`.registro .proy`) en `room`: nombre, barra en marcas, monto y porcentaje. `elegido` dice si hay
+/// uno elegido y si es este: el elegido va en óxido, los otros al 42 %. El renglón entero es su botón: al pasar, sus
+/// marcas se encienden en tinta (las del elegido siguen en óxido); presionado, se hunde.
+#[allow(clippy::too_many_arguments)]
 fn proyecto<'a>(
     name: &'a str,
     id: &'a str,
+    n: usize,
     s: &'a Share,
     elegido: Option<bool>,
     room: f32,
     p: &Placed,
+    m: &Momento,
 ) -> Element<'a, Message> {
     let alpha = p.alpha * if elegido == Some(false) { OTROS } else { 1.0 };
     let (tinta, marcas) = if elegido == Some(true) {
@@ -616,6 +801,20 @@ fn proyecto<'a>(
     };
     let [nombre_w, monto_w, pct_w] = PROY_COLS;
     let barra_w = (room - nombre_w - monto_w - pct_w - 3.0 * PROY_GAP).max(0.0);
+    // Las marcas las pinta la tecla, que sabe cuánto está encima; suben al abrir y al cambiar de rango.
+    let (alto, se_ve) = asienta_marcas(n, m.columnas);
+    let marcas_en = barra(s.ratio, barra_w, alto)
+        .into_iter()
+        .map(|r| Rectangle {
+            x: r.x + nombre_w + PROY_GAP,
+            ..r
+        })
+        .collect();
+    let encendidas = if elegido == Some(true) {
+        marcas
+    } else {
+        look::tinta()
+    };
     let fila = row![
         container(texto(
             cabe(&s.name, p.advance, LETRA, nombre_w),
@@ -624,7 +823,7 @@ fn proyecto<'a>(
             alpha
         ))
         .width(nombre_w),
-        container(barra(s.ratio, barra_w, fade(marcas, alpha))).width(barra_w),
+        space().width(barra_w),
         container(texto(
             cabe(&s.value, p.advance, LETRA, monto_w),
             LETRA,
@@ -646,24 +845,34 @@ fn proyecto<'a>(
     .align_y(Center)
     .width(room)
     .height(PROY_H);
-    match &s.button {
-        Some(b) => bare(fila).on_press_with(on(name, id, b)).into(),
-        None => fila.into(),
-    }
+    let a = alpha * se_ve;
+    Tecla::new(fila)
+        .width(room)
+        .height(PROY_H)
+        .on_press(s.button.as_deref().map(|b| on(name, id, b)()))
+        .marcas(marcas_en, fade(marcas, a), fade(encendidas, a))
+        .reducir(m.reducir)
+        .into()
 }
 
-/// La barra de un proyecto de `w`: `ratio` de ella, redondeado hacia abajo a `MARCA_PASO`, en marcas de `MARCA`. Un
-/// `ratio` que no es un número, ninguna.
-fn barra<'a>(ratio: f32, w: f32, color: Color) -> Element<'a, Message> {
+/// Las marcas de la barra de un proyecto de `w`, en un renglón de `PROY_H`: `ratio` de ella, redondeado hacia abajo a
+/// `MARCA_PASO`, en marcas de `MARCA` de `alto` partes de su alto, centradas. Un `ratio` que no es un número, ninguna.
+fn barra(ratio: f32, w: f32, alto: f32) -> Vec<Rectangle> {
     let r = if ratio.is_finite() {
         ratio.clamp(0.0, 1.0)
     } else {
         0.0
     };
     let n = (r * w / MARCA_PASO).floor() as usize;
-    row((0..n).map(|_| raya(MARCA, BARRA_H, color)))
-        .spacing(MARCA_PASO - MARCA)
-        .into()
+    let h = BARRA_H * alto;
+    (0..n)
+        .map(|k| Rectangle {
+            x: k as f32 * MARCA_PASO,
+            y: (PROY_H - h) / 2.0,
+            width: MARCA,
+            height: h,
+        })
+        .collect()
 }
 
 /// El resto (`.proy.resto`) en `room`: todo en `apagado`, sus nombres en lugar de la barra y sin botón; al 42 % si hay
@@ -788,25 +997,594 @@ fn lado<'a>(s: &Share, room: f32, p: &Placed) -> Element<'a, Message> {
         .into()
 }
 
+/// `s` en Space Mono a `size`, de un renglón, sin color propio: toma el de la `Tecla` que lo lleva.
+fn sin_color<'a>(s: String, size: f32) -> Element<'a, Message> {
+    text(s)
+        .font(UI_FONT)
+        .size(size)
+        .line_height(LineHeight::Absolute(size.into()))
+        .wrapping(Wrapping::None)
+        .into()
+}
+
+/// «quitar filtro» (`.quitar`) con su texto `nota`, que mide `nota_w`: una caja de `QUITAR_H` con su borde, que manda
+/// `al_presionar`. Al pasar, su letra y su borde se avivan; presionado, se hunde y se tiñe. Con lo que mide.
+pub(crate) fn quitar<'a>(
+    nota: String,
+    nota_w: f32,
+    size: f32,
+    al_presionar: Message,
+    alpha: f32,
+    reducir: bool,
+) -> (Element<'a, Message>, f32) {
+    let w = nota_w + 2.0 * QUITAR_X + 2.0;
+    let caja = Tecla::new(
+        container(sin_color(nota, size))
+            .center_y(QUITAR_H)
+            .padding(Padding::from([0.0, QUITAR_X + 1.0])),
+    )
+    .width(w)
+    .height(QUITAR_H)
+    .on_press(Some(al_presionar))
+    .letra(fade(look::suave(), alpha), fade(look::tinta(), alpha))
+    .borde(
+        fade(look::linea_suave(), alpha),
+        fade(look::linea_fuerte(), alpha),
+    )
+    .fondo(fade(look::tinta(), PRESIONADO * alpha))
+    .reducir(reducir);
+    (caja.into(), w)
+}
+
+/// Lo que lleva de asentarse la fila `n` de las que se ven, de 0 a 1, cuando han pasado `pasado` desde que cambió el
+/// elegido.
+pub(crate) fn asienta_fila(n: usize, pasado: Duration) -> f32 {
+    paso(
+        pasado,
+        FILA_PASO * u32::try_from(n).unwrap_or(u32::MAX),
+        FILAS,
+    )
+}
+
+/// La fila `fila` de `h` de alto, con `va` de asentarse: `FILA_BAJA` px más arriba al empezar, en su lugar al terminar.
+/// Su tinta ya la fundió quien la dibujó.
+pub(crate) fn fila_asentada<'a>(
+    fila: Element<'a, Message>,
+    h: f32,
+    va: f32,
+) -> Element<'a, Message> {
+    container(stack![
+        space().width(Fill).height(h),
+        pin(fila).position(Point::new(0.0, -FILA_BAJA * (1.0 - va))),
+    ])
+    .width(Fill)
+    .height(h)
+    .clip(true)
+    .into()
+}
+
+/// Lo que se mueve del registro de una capa, con el instante en que empezó cada cosa. Se guarda por capa
+/// (`App::registros`) y se suelta cuando la capa se va: al volver a abrirse, sube otra vez.
+pub(crate) struct Asiento {
+    /// La pastilla del rango: su x y su ancho dentro del control. Sin chip oprimido, ninguna.
+    pastilla: Option<Slide>,
+    /// Los valores de los totales de antes del cambio de rango y desde cuándo ruedan.
+    totales: Option<(Vec<String>, Instant)>,
+    /// Desde cuándo suben las columnas y las marcas de los proyectos.
+    columnas: Option<Instant>,
+    /// Desde cuándo se asientan las filas de la tabla.
+    filas: Option<Instant>,
+    /// Cuándo queda quieto lo último que se mueve, sin la pastilla.
+    hasta: Option<Instant>,
+}
+
+impl Asiento {
+    /// Dónde va la pastilla en `now`.
+    pub(crate) fn pastilla_en(&self, now: Instant) -> Option<(f32, f32)> {
+        self.pastilla.as_ref().map(|p| p.at(now))
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.pastilla.as_ref().is_some_and(|p| p.moving(now)) || self.hasta.is_some_and(|h| now < h)
+    }
+
+    /// Lo que se mueve en `now`, como lo dibuja la vista.
+    fn momento(&self, now: Instant, reducir: bool) -> Momento {
+        let desde = |t: Instant| now.saturating_duration_since(t);
+        Momento {
+            pastilla: self.pastilla_en(now),
+            totales: self.totales.as_ref().map(|(v, t)| (v.clone(), desde(*t))),
+            columnas: self.columnas.map(desde),
+            filas: self.filas.map(desde),
+            reducir,
+        }
+    }
+}
+
+/// Lo que se mueve de un registro en el instante del último cuadro, como lo lee la vista (`Placed::momento`): sin nada,
+/// todo quieto en su lugar.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Momento {
+    /// Dónde va la pastilla del rango; sin ella, en el chip oprimido.
+    pub(crate) pastilla: Option<(f32, f32)>,
+    /// Los valores de antes de los totales y lo que llevan rodando hacia los de ahora.
+    pub(crate) totales: Option<(Vec<String>, Duration)>,
+    /// Lo que llevan subiendo las columnas y las marcas.
+    pub(crate) columnas: Option<Duration>,
+    /// Lo que llevan asentándose las filas de la tabla.
+    pub(crate) filas: Option<Duration>,
+    /// «Reducir movimiento»: los botones y el valor de un día, sin transición.
+    pub(crate) reducir: bool,
+}
+
+/// El texto del chip oprimido: cambiarlo es cambiar de rango.
+fn oprimido(s: &Sheet) -> Option<&str> {
+    s.chips.iter().find(|c| c.pressed).map(|c| c.text.as_str())
+}
+
+/// El registro de `s`, si se dibuja como registro (`sheet_spec::sheet_view`).
+fn registro_de(s: &Sheet) -> Option<&Ledger> {
+    s.ledger.as_deref().filter(|_| s.card.is_none())
+}
+
+impl App {
+    /// Compara el registro que había en la capa `key` con el de la hoja `ahora` que llega y echa a andar lo que cambió.
+    /// Va antes de guardarla. Si la capa no estaba abierta, o no traía registro, se abre: suben las columnas y las
+    /// marcas, y la pastilla empieza en su lugar. Si cambió el chip oprimido, además rueda el asiento y se desliza la
+    /// pastilla; si cambió el elegido, se asientan las filas. Con «reducir movimiento», nada se mueve.
+    pub(crate) fn registro_llega(&mut self, key: &(String, LayerId), ahora: &Sheet) {
+        let sheets = &self.sheets;
+        self.registros.retain(|k, _| sheets.contains_key(k));
+        let Some(l) = registro_de(ahora) else {
+            self.registros.remove(key);
+            return;
+        };
+        let abierta = self.layers.top() == Some(&Layer::Plugin(key.0.clone(), key.1.clone()));
+        let antes = self
+            .sheets
+            .get(key)
+            .map(|(_, s)| s)
+            .filter(|s| abierta && registro_de(s).is_some());
+        let (now, reducir) = (self.now, self.reducir);
+        let destino = pastilla_de(&ahora.chips, self.ui_advance);
+        let Some(antes) = antes else {
+            let columnas = (!reducir).then_some(now);
+            self.registros.insert(
+                key.clone(),
+                Asiento {
+                    pastilla: destino.map(|(x, w)| Slide::en(x, w, PASTILLA)),
+                    totales: None,
+                    columnas,
+                    filas: None,
+                    hasta: columnas.map(|t| t + subida(l)),
+                },
+            );
+            return;
+        };
+        let viejo = registro_de(antes).expect("con registro");
+        let cambia_rango = oprimido(antes) != oprimido(ahora);
+        let filtra = viejo.selected != l.selected;
+        let valores: Vec<String> = viejo.totals.iter().map(|t| t.value.clone()).collect();
+        let a = self
+            .registros
+            .entry(key.clone())
+            .or_insert_with(|| Asiento {
+                pastilla: None,
+                totales: None,
+                columnas: None,
+                filas: None,
+                hasta: None,
+            });
+        a.pastilla = match (a.pastilla.take(), destino) {
+            (Some(mut p), Some((x, w))) if !reducir => {
+                p.go(x, w, now);
+                Some(p)
+            }
+            (_, d) => d.map(|(x, w)| Slide::en(x, w, PASTILLA)),
+        };
+        if reducir {
+            return;
+        }
+        let mut hasta = a.hasta.unwrap_or(now);
+        if cambia_rango {
+            let cifras = l
+                .totals
+                .iter()
+                .map(|t| t.value.chars().filter(char::is_ascii_digit).count())
+                .max()
+                .unwrap_or(0);
+            a.totales = Some((valores, now));
+            a.columnas = Some(now);
+            let rueda = RUEDA_PASO * u32::try_from(cifras.saturating_sub(1)).unwrap_or(0) + RUEDA;
+            hasta = hasta.max(now + rueda).max(now + subida(l));
+        }
+        if filtra {
+            let n = ahora
+                .rows
+                .iter()
+                .filter(|r| matches!(r, Row::Cells { .. }))
+                .count()
+                .min(FILAS_MAX);
+            a.filas = Some(now);
+            let filas = FILA_PASO * u32::try_from(n.saturating_sub(1)).unwrap_or(0) + FILAS;
+            hasta = hasta.max(now + filas);
+        }
+        a.hasta = Some(hasta);
+    }
+
+    /// Si algo de algún registro se mueve en `now`: mientras tanto se piden cuadros.
+    pub(crate) fn registro_moving(&self) -> bool {
+        self.registros.values().any(|a| a.moving(self.now))
+    }
+
+    /// Lo que se mueve del registro de la capa `key` en el instante del último cuadro.
+    pub(crate) fn registro_momento(&self, key: &(String, LayerId)) -> Momento {
+        self.registros
+            .get(key)
+            .map(|a| a.momento(self.now, self.reducir))
+            .unwrap_or(Momento {
+                reducir: self.reducir,
+                ..Momento::default()
+            })
+    }
+}
+
+/// Lo que tardan en subir las columnas y las marcas de `l`, desde que empiezan.
+fn subida(l: &Ledger) -> Duration {
+    fin_de(l.columns.len(), registro_dias::retraso(1))
+        .max(fin_de(l.projects.len().min(MAX_PROYECTOS), MARCAS_PASO))
+}
+
+/// Las capas que guardan su registro.
+pub(crate) type Registros = HashMap<(String, LayerId), Asiento>;
+
+/// Un botón del registro que responde con su tiempo (`.hoja button` del boceto): al pasar el puntero, su letra, su
+/// borde y sus marcas pasan de las de reposo a las de encima en `PULSO`; al presionarlo se hunde `HUNDE_PX` y se tiñe
+/// su fondo en `HUNDE`, y vuelve en `PULSO` al soltarlo. Su letra es la del contenido que no trae color propio
+/// (`renderer::Style::text_color`). El estilo de un `button` de iced no sabe del tiempo ni mueve su contenido: este lo
+/// corre al dibujarlo (`with_translation`), sin cambiar dónde recibe el clic, como un `transform` en CSS. Cada cambio
+/// arranca en el cuadro siguiente (`RedrawRequested`), con su instante.
+pub(crate) struct Tecla<'a> {
+    content: Element<'a, Message>,
+    on_press: Option<Message>,
+    width: Length,
+    height: Length,
+    letra: [Color; 2],
+    borde: Option<[Color; 2]>,
+    fondo: Option<Color>,
+    marcas: Vec<Rectangle>,
+    marca: [Color; 2],
+    reducir: bool,
+}
+
+/// Lo que recuerda una `Tecla` entre cuadros.
+struct Pulso {
+    apretado: bool,
+    /// Lo encendido y lo hundido, de 0 a 1.
+    encima: Tramo,
+    hundido: Tramo,
+    /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
+    quiere: (f32, f32),
+    now: Option<Instant>,
+}
+
+impl<'a> Tecla<'a> {
+    fn new(content: impl Into<Element<'a, Message>>) -> Tecla<'a> {
+        Tecla {
+            content: content.into(),
+            on_press: None,
+            width: Length::Shrink,
+            height: Length::Shrink,
+            letra: [Color::TRANSPARENT; 2],
+            borde: None,
+            fondo: None,
+            marcas: Vec::new(),
+            marca: [Color::TRANSPARENT; 2],
+            reducir: false,
+        }
+    }
+
+    fn on_press(mut self, m: Option<Message>) -> Self {
+        self.on_press = m;
+        self
+    }
+
+    fn width(mut self, w: impl Into<Length>) -> Self {
+        self.width = w.into();
+        self
+    }
+
+    fn height(mut self, h: impl Into<Length>) -> Self {
+        self.height = h.into();
+        self
+    }
+
+    /// La letra del contenido en reposo y encima.
+    fn letra(mut self, reposo: Color, encima: Color) -> Self {
+        self.letra = [reposo, encima];
+        self
+    }
+
+    /// Su borde de 1 px en reposo y encima.
+    fn borde(mut self, reposo: Color, encima: Color) -> Self {
+        self.borde = Some([reposo, encima]);
+        self
+    }
+
+    /// Su fondo, presionado.
+    fn fondo(mut self, c: Color) -> Self {
+        self.fondo = Some(c);
+        self
+    }
+
+    /// Rectángulos (desde su esquina) que pinta en `reposo` y, encima, en `encima`: las marcas de un proyecto.
+    fn marcas(mut self, r: Vec<Rectangle>, reposo: Color, encima: Color) -> Self {
+        self.marcas = r;
+        self.marca = [reposo, encima];
+        self
+    }
+
+    fn reducir(mut self, r: bool) -> Self {
+        self.reducir = r;
+        self
+    }
+}
+
+/// De `a` a `b` en `t`, canal por canal.
+fn mezcla(a: Color, b: Color, t: f32) -> Color {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    Color {
+        r: m(a.r, b.r),
+        g: m(a.g, b.g),
+        b: m(a.b, b.b),
+        a: m(a.a, b.a),
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for Tecla<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(self.width, self.height)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Pulso>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Pulso {
+            apretado: false,
+            encima: Tramo::new(0.0),
+            hundido: Tramo::new(0.0),
+            quiere: (0.0, 0.0),
+            now: None,
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::padded(limits, self.width, self.height, Padding::ZERO, |limits| {
+            self.content
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, limits)
+        })
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.children().next().expect("su contenido"),
+                renderer,
+                operation,
+            );
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.children().next().expect("su contenido"),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        let pulso = tree.state.downcast_mut::<Pulso>();
+        let sobre = self.on_press.is_some() && cursor.is_over(layout.bounds());
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if sobre =>
+            {
+                pulso.apretado = true;
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. })
+                if pulso.apretado =>
+            {
+                pulso.apretado = false;
+                if let Some(m) = self.on_press.clone().filter(|_| sobre) {
+                    shell.publish(m);
+                }
+                shell.capture_event();
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => pulso.apretado = false,
+            _ => {}
+        }
+        pulso.quiere = (
+            f32::from(u8::from(sobre)),
+            f32::from(u8::from(sobre && pulso.apretado)),
+        );
+        if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            let at = *at;
+            pulso.now = Some(at);
+            let (encima, hundido) = pulso.quiere;
+            let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
+            pulso.encima.ir(encima, dura(PULSO), at);
+            let baja = hundido > pulso.hundido.destino();
+            pulso
+                .hundido
+                .ir(hundido, dura(if baja { HUNDE } else { PULSO }), at);
+            if pulso.encima.moving(at) || pulso.hundido.moving(at) {
+                shell.request_redraw();
+            }
+        } else if pulso.quiere != (pulso.encima.destino(), pulso.hundido.destino()) {
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let pulso = tree.state.downcast_ref::<Pulso>();
+        let (encima, hundido) = match pulso.now {
+            Some(now) => (pulso.encima.at(now), pulso.hundido.at(now)),
+            None => (pulso.encima.destino(), pulso.hundido.destino()),
+        };
+        let b = layout.bounds();
+        if let Some(f) = self.fondo.filter(|_| hundido > 0.0) {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: b,
+                    ..renderer::Quad::default()
+                },
+                fade(f, hundido),
+            );
+        }
+        if let Some([reposo, sobre]) = self.borde {
+            let c = mezcla(reposo, sobre, encima);
+            if c.a > 0.0 {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: b,
+                        border: Border {
+                            color: c,
+                            width: 1.0,
+                            radius: 0.0.into(),
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    Color::TRANSPARENT,
+                );
+            }
+        }
+        let letra = mezcla(self.letra[0], self.letra[1], encima);
+        let marca = mezcla(self.marca[0], self.marca[1], encima);
+        renderer.with_translation(Vector::new(0.0, hundido * HUNDE_PX), |r| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                r,
+                theme,
+                &renderer::Style { text_color: letra },
+                layout.children().next().expect("su contenido"),
+                cursor,
+                viewport,
+            );
+            for m in &self.marcas {
+                r.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: b.x + m.x,
+                            y: b.y + m.y,
+                            ..*m
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    marca,
+                );
+            }
+        });
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if self.on_press.is_some() && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+impl<'a> From<Tecla<'a>> for Element<'a, Message> {
+    fn from(t: Tecla<'a>) -> Self {
+        Element::new(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iced::advanced::Layout as Placement;
     use iced::advanced::layout::Limits;
     use iced::advanced::renderer::{Headless, Style};
     use iced::advanced::widget::Tree;
+    use std::time::{Duration, Instant};
+
+    use iced::advanced::{Shell, clipboard};
     use iced::{Color, Point, Rectangle, Size, Theme, mouse};
-    use tsuba_plugin::{Anchor, Chip, Column, Rest, Row, Share, ToPlugin, Tone, Total};
+    use tsuba_plugin::{Anchor, Chip, Column, FromPlugin, Rest, Row, Share, ToPlugin, Tone, Total};
 
     use super::*;
     use crate::header::tests::{headless, is, px};
     use crate::look::{self, SWAP};
-    use crate::panel_proyecto::tests::{donde, hay, textos};
+    use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
     use crate::registro_dias::{self, columna_x};
     use crate::sheet_spec::lista;
     use crate::sheet_spec::tests::{bright, click_in, opened, to_uno};
+    use crate::tab_life::tests::with_tabs;
 
     /// Una ventana alta: lo de arriba cabe entero sobre la tabla.
     const ALTA: Size = Size::new(1200.0, 1000.0);
+    /// Lo que tarda en quedar quieto todo lo que se mueve de una hoja recién abierta, con margen.
+    const ASENTADA: Duration = Duration::from_millis(1000);
 
     /// El gasto por día del boceto (`MES`), del dom 15 nov al lun 14 dic: el pico, el jue 3 dic.
     const MES: [f32; 30] = [
@@ -974,7 +1752,8 @@ mod tests {
         crate::palette::tests::fraunces();
         let mut app = opened(s, Anchor::Center);
         let _ = app.update(Message::Window(iced::window::Event::Resized(ALTA)));
-        let _ = app.update(Message::Frame(app.now + SWAP));
+        // Ya entrada y ya asentada: las columnas y las marcas terminaron de subir.
+        let _ = app.update(Message::Frame(app.now + ASENTADA));
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         (app, at)
     }
@@ -1382,5 +2161,596 @@ mod tests {
         assert_eq!(alto(&l, at(2_000.0), 26.0), arriba(&l));
         assert_eq!(alto(&l, at(300.0), 26.0), 300.0 - 2.0 - 26.0 - ROW_H);
         assert_eq!(alto(&l, at(20.0), 26.0), 0.0);
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn clave() -> (String, String) {
+        ("uno".into(), "agente".into())
+    }
+
+    /// La hoja de `hoja` con `rango` oprimido en vez de «Mes».
+    fn hoja_en(l: Ledger, rango: &str) -> Sheet {
+        let mut s = hoja(l);
+        for c in &mut s.chips {
+            c.pressed = c.text == rango;
+        }
+        s
+    }
+
+    /// El registro de la semana: otros totales.
+    fn semana() -> Ledger {
+        Ledger {
+            totals: vec![
+                total("Gasto", "$58.20", "+9 %", "vs. semana previa"),
+                total("Tokens", "14.6 M", "+12 %", ""),
+                total("Con agente", "21 h 15 min", "−3 %", ""),
+                total("Sesiones", "38", "+6 %", ""),
+            ],
+            ..registro()
+        }
+    }
+
+    /// `s` llega a la capa `agente` de `uno`, en el instante de ahora.
+    fn llega(app: &mut crate::app::App, s: Sheet) {
+        let _ = app.update(Message::Plugin(
+            "uno".into(),
+            FromPlugin::Layer {
+                id: "agente".into(),
+                anchor: Anchor::Center,
+                sheet: s,
+            },
+        ));
+    }
+
+    fn cuadro(app: &mut crate::app::App, t: Instant) {
+        let _ = app.update(Message::Frame(t));
+    }
+
+    /// Un cuadro `d` después del último.
+    fn despues(app: &mut crate::app::App, d: Duration) {
+        let t = app.now + d;
+        cuadro(app, t);
+    }
+
+    /// Una app con su ventana `ALTA` y las letras cargadas, sin capa todavía.
+    fn sin_abrir() -> crate::app::App {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let mut app = with_tabs(&["uno", "dos"], 0);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(ALTA)));
+        app
+    }
+
+    /// Dónde va la pastilla del chip `rango` de la hoja `s`.
+    fn pastilla_en(app: &crate::app::App, s: &Sheet, rango: &str) -> (f32, f32) {
+        let chips: Vec<Chip> = s
+            .chips
+            .iter()
+            .map(|c| Chip {
+                pressed: c.text == rango,
+                ..c.clone()
+            })
+            .collect();
+        pastilla_de(&chips, app.ui_advance).expect("un chip oprimido")
+    }
+
+    #[test]
+    fn changing_range_rolls_the_totals_and_slides_the_pill() {
+        let s = hoja(registro());
+        let (mut app, _) = abierta(s.clone());
+        let mes = pastilla_en(&app, &s, "Mes");
+        let sem = pastilla_en(&app, &s, "Semana");
+        assert!(sem.0 < mes.0);
+        // Recién abierta, en su lugar y quieta, y los totales no ruedan: no hay de dónde.
+        let a = &app.registros[&clave()];
+        assert_eq!(a.pastilla_en(app.now), Some(mes));
+        assert!(app.registro_momento(&clave()).totales.is_none());
+        assert!(!app.registro_moving());
+        llega(&mut app, hoja_en(semana(), "Semana"));
+        let t0 = app.now;
+        cuadro(&mut app, t0 + ms(100));
+        let (x, w) = app.registros[&clave()].pastilla_en(app.now).unwrap();
+        assert!(x > sem.0 && x < mes.0, "{x} entre {} y {}", sem.0, mes.0);
+        assert!(w > mes.1 && w < sem.1, "{w} entre {} y {}", mes.1, sem.1);
+        assert!(app.registro_moving());
+        // Las cifras ruedan: de «$246.70» a «$58.20», alineadas a la derecha; alguna va a medio camino.
+        let m = app.registro_momento(&clave());
+        let (antes, pasado) = m.totales.clone().expect("ruedan");
+        assert_eq!(antes[0], "$246.70");
+        assert_eq!(pasado, ms(100));
+        let cifras = odometro(&antes[0], "$58.20", pasado);
+        assert!(
+            cifras
+                .iter()
+                .any(|c| matches!(c, Cifra::Rueda { va, .. } if *va > 0.0 && *va < 1.0)),
+            "{cifras:?}"
+        );
+        // Mientras ruedan, el total no se dibuja de una pieza.
+        assert!(!hay(&textos(&app), "$58.20"));
+        cuadro(&mut app, t0 + ms(400));
+        assert_eq!(app.registros[&clave()].pastilla_en(app.now), Some(sem));
+        assert!(!app.registro_moving());
+        let (antes, pasado) = app.registro_momento(&clave()).totales.expect("rodaron");
+        assert!(
+            odometro(&antes[0], "$58.20", pasado)
+                .iter()
+                .all(|c| !matches!(c, Cifra::Rueda { va, .. } if *va < 1.0))
+        );
+        assert!(hay(&textos(&app), "$58.20"));
+    }
+
+    #[test]
+    fn the_odometer_rolls_digits_only_aligned_right() {
+        // «$246.70» → «$58.20»: se alinean por la derecha; `$` y `.` cambian de golpe, y una cifra sin otra enfrente
+        // (o frente a algo que no es cifra) no rueda.
+        let c = odometro("$246.70", "$58.20", Duration::ZERO);
+        assert_eq!(
+            c,
+            vec![
+                Cifra::Fija('$'),
+                Cifra::Rueda {
+                    de: 4,
+                    a: 5,
+                    va: 0.0
+                },
+                Cifra::Rueda {
+                    de: 6,
+                    a: 8,
+                    va: 0.0
+                },
+                Cifra::Fija('.'),
+                Cifra::Rueda {
+                    de: 7,
+                    a: 2,
+                    va: 0.0
+                },
+                Cifra::Rueda {
+                    de: 0,
+                    a: 0,
+                    va: 0.0
+                },
+            ]
+        );
+        let c = odometro("152", "38", Duration::ZERO);
+        assert_eq!(
+            c,
+            vec![
+                Cifra::Rueda {
+                    de: 5,
+                    a: 3,
+                    va: 0.0
+                },
+                Cifra::Rueda {
+                    de: 2,
+                    a: 8,
+                    va: 0.0
+                },
+            ]
+        );
+        // Más largo que el de antes: lo que sobra a la izquierda no tiene de dónde rodar.
+        let c = odometro("9", "$12", Duration::ZERO);
+        assert_eq!(
+            c,
+            vec![
+                Cifra::Fija('$'),
+                Cifra::Rueda {
+                    de: 1,
+                    a: 1,
+                    va: 0.0
+                },
+                Cifra::Rueda {
+                    de: 9,
+                    a: 2,
+                    va: 0.0
+                },
+            ]
+        );
+        // La i-ésima cifra, 18 ms después de la anterior; cada una en 220 ms.
+        let c = odometro("$246.70", "$58.20", ms(18));
+        let va: Vec<f32> = c
+            .iter()
+            .filter_map(|c| match c {
+                Cifra::Rueda { va, .. } => Some(*va),
+                Cifra::Fija(_) => None,
+            })
+            .collect();
+        assert!(va[0] > 0.0 && va[1] == 0.0, "{va:?}");
+        let c = odometro("$246.70", "$58.20", ms(220 + 3 * 18));
+        assert!(
+            c.iter()
+                .all(|c| !matches!(c, Cifra::Rueda { va, .. } if *va < 1.0))
+        );
+    }
+
+    #[test]
+    fn columns_rise_on_open() {
+        let mut app = sin_abrir();
+        llega(&mut app, hoja(registro()));
+        let t0 = app.now;
+        let n = registro().columns.len();
+        // Recién abierta, la primera columna mide menos que su alto y no se ve entera; las marcas, igual.
+        let m = app.registro_momento(&clave());
+        assert_eq!(m.columnas, Some(Duration::ZERO));
+        let (alto, tinta) = registro_dias::asienta(registro_dias::retraso(0), m.columnas);
+        assert!(alto < 1.0 && tinta < 1.0, "{alto} {tinta}");
+        let (alto, _) = asienta_marcas(0, m.columnas);
+        assert!(alto < 1.0);
+        assert!(app.registro_moving());
+        // A los 400 ms, todas en su alto, y nada se mueve.
+        cuadro(&mut app, t0 + ms(400));
+        let m = app.registro_momento(&clave());
+        assert_eq!(
+            registro_dias::asienta(registro_dias::retraso(n - 1), m.columnas),
+            (1.0, 1.0)
+        );
+        assert_eq!(asienta_marcas(MAX_PROYECTOS - 1, m.columnas), (1.0, 1.0));
+        assert!(!app.registro_moving());
+        // Otro rango las vuelve a subir.
+        llega(&mut app, hoja_en(semana(), "Semana"));
+        let m = app.registro_momento(&clave());
+        assert_eq!(m.columnas, Some(Duration::ZERO));
+        // La misma hoja otra vez, no.
+        let subian = app.registros[&clave()].columnas;
+        llega(&mut app, hoja_en(semana(), "Semana"));
+        assert_eq!(app.registros[&clave()].columnas, subian);
+    }
+
+    #[test]
+    fn a_reopened_sheet_rises_again() {
+        let (mut app, _) = abierta(hoja(registro()));
+        let _ = app.update(Message::CloseLayer);
+        despues(&mut app, ASENTADA);
+        // Vuelve con otro rango: se abre, no cambia de rango; sube y no rueda.
+        llega(&mut app, hoja_en(semana(), "Semana"));
+        let m = app.registro_momento(&clave());
+        assert_eq!(m.columnas, Some(Duration::ZERO));
+        assert!(m.totales.is_none());
+        let s = hoja(registro());
+        let sem = pastilla_en(&app, &s, "Semana");
+        assert_eq!(app.registros[&clave()].pastilla_en(app.now), Some(sem));
+    }
+
+    #[test]
+    fn filtering_settles_the_rows() {
+        let (mut app, at) = abierta(hoja(registro()));
+        assert!(app.registro_momento(&clave()).filas.is_none());
+        let elegido = Ledger {
+            selected: Some(1),
+            ..registro()
+        };
+        llega(&mut app, hoja(elegido.clone()));
+        let t0 = app.now;
+        assert_eq!(app.registro_momento(&clave()).filas, Some(Duration::ZERO));
+        assert!(app.registro_moving());
+        // Recién filtrada, la primera fila de la tabla no se ve y va `FILA_BAJA` más arriba (contra el encabezado de
+        // la tabla, que no se mueve: la capa misma puede estar subiendo, porque el reloj de un mensaje es el de verdad);
+        // ya asentada, se ve en su lugar.
+        let sobre = |app: &crate::app::App| {
+            let t = textos(app);
+            (donde(&t, "Reloj con segundos"), donde(&t, "proyecto"))
+        };
+        let (fila, cabeza) = sobre(&app);
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        assert!(!entintado(&pixels, ALTA.width, fila), "{fila:?}");
+        cuadro(&mut app, t0 + ASENTADA);
+        assert!(!app.registro_moving());
+        let (quieta, cabeza_quieta) = sobre(&app);
+        assert_eq!(quieta.y - cabeza_quieta.y, fila.y - cabeza.y + FILA_BAJA);
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        assert!(entintado(&pixels, ALTA.width, quieta));
+        assert!(quieta.y > at.y);
+        // Otro rango con el mismo elegido no las mueve.
+        llega(&mut app, hoja_en(Ledger { ..elegido }, "Semana"));
+        let m = app.registro_momento(&clave());
+        assert!(m.filas.is_none_or(|p| p >= ASENTADA), "{:?}", m.filas);
+        despues(&mut app, ms(10));
+        assert!(app.registro_moving(), "las columnas sí suben");
+        let fila = donde(&textos(&app), "Reloj con segundos");
+        assert_eq!(fila.y, quieta.y);
+    }
+
+    #[test]
+    fn reduce_motion_moves_nothing() {
+        let mut app = sin_abrir();
+        app.reducir = true;
+        let s = hoja(registro());
+        llega(&mut app, s.clone());
+        let mes = pastilla_en(&app, &s, "Mes");
+        // Todo en su lugar desde el primer cuadro.
+        let m = app.registro_momento(&clave());
+        assert!(m.columnas.is_none() && m.totales.is_none() && m.filas.is_none());
+        assert!(m.reducir);
+        assert_eq!(
+            registro_dias::asienta(Duration::ZERO, m.columnas),
+            (1.0, 1.0)
+        );
+        assert_eq!(app.registros[&clave()].pastilla_en(app.now), Some(mes));
+        assert!(!app.registro_moving());
+        // Otro rango y otro elegido: tampoco.
+        llega(
+            &mut app,
+            hoja_en(
+                Ledger {
+                    selected: Some(1),
+                    ..semana()
+                },
+                "Semana",
+            ),
+        );
+        let sem = pastilla_en(&app, &s, "Semana");
+        let m = app.registro_momento(&clave());
+        assert!(m.columnas.is_none() && m.totales.is_none() && m.filas.is_none());
+        assert_eq!(app.registros[&clave()].pastilla_en(app.now), Some(sem));
+        assert!(!app.registro_moving());
+        assert!(hay(&textos(&app), "$58.20"));
+    }
+
+    #[test]
+    fn hovering_a_day_lights_the_part_that_is_not_faded() {
+        let l = Ledger {
+            selected: Some(1),
+            ..registro()
+        };
+        let n = l.columns.len();
+        let (app, at) = abierta(hoja(l));
+        let (_, base) = dias_en(at);
+        let i = 10;
+        let x = at.x + 1.0 + columna_x(i, n, at.w - 2.0) + 1.0;
+        let alto = MES[i] / MES[PICO] * (DIAS - registro_dias::ARRIBA - registro_dias::ABAJO);
+        let medio_de = |k: usize| {
+            let antes: f32 = PARTES[..k].iter().sum();
+            alto * (antes + PARTES[k] / 2.0)
+        };
+        let quieta = dibujada(&app, mouse::Cursor::Unavailable);
+        let encima = dibujada(&app, mouse::Cursor::Available(Point::new(x, base - 4.0)));
+        // La elegida, en óxido; al pasar, en tinta entera. Las atenuadas se quedan atenuadas.
+        assert!(oxido(en_columna(&quieta, at, i, n, medio_de(1))));
+        let lit = en_columna(&encima, at, i, n, medio_de(1));
+        assert!(bright(&lit) && !oxido(lit), "{lit:?}");
+        assert!(!bright(&en_columna(&encima, at, i, n, medio_de(0))));
+    }
+
+    /// Una vista de `app` con su árbol de widgets, para mandarle eventos y ver cómo queda.
+    struct Viva<'a> {
+        element: Element<'a, Message>,
+        tree: Tree,
+        node: iced::advanced::layout::Node,
+        renderer: iced::Renderer,
+        mensajes: Vec<Message>,
+    }
+
+    impl<'a> Viva<'a> {
+        fn de(app: &'a crate::app::App) -> Viva<'a> {
+            let renderer = headless();
+            let mut element = app.view();
+            let mut tree = Tree::new(element.as_widget());
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, ALTA),
+            );
+            Viva {
+                element,
+                tree,
+                node,
+                renderer,
+                mensajes: Vec::new(),
+            }
+        }
+
+        fn manda(&mut self, ev: iced::Event, cursor: mouse::Cursor) {
+            let mut shell = Shell::new(&mut self.mensajes);
+            self.element.as_widget_mut().update(
+                &mut self.tree,
+                &ev,
+                Placement::new(&self.node),
+                cursor,
+                &self.renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(ALTA),
+            );
+        }
+
+        fn cuadro(&mut self, t: Instant, cursor: mouse::Cursor) {
+            self.manda(
+                iced::Event::Window(iced::window::Event::RedrawRequested(t)),
+                cursor,
+            );
+        }
+
+        fn raton(&mut self, ev: mouse::Event, cursor: mouse::Cursor) {
+            self.manda(iced::Event::Mouse(ev), cursor);
+        }
+
+        /// Cada vez en un renderer nuevo: el de pruebas junta lo dibujado antes.
+        fn pixeles(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
+            self.renderer = headless();
+            self.element.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &Theme::Dark,
+                &Style::default(),
+                Placement::new(&self.node),
+                cursor,
+                &Rectangle::with_size(ALTA),
+            );
+            let shot = iced::Size::new(ALTA.width as u32, ALTA.height as u32);
+            Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
+        }
+    }
+
+    /// Lo más claro de `r`: la suma de los canales del px más claro.
+    fn lo_mas_claro(pixels: &[u8], r: Rectangle) -> u32 {
+        let mut max = 0;
+        for y in r.y as usize..(r.y + r.height).ceil() as usize {
+            for x in r.x as usize..(r.x + r.width).ceil() as usize {
+                let p = px(pixels, ALTA.width, x as f32, y as f32);
+                max = max.max(p.iter().map(|&c| u32::from(c)).sum());
+            }
+        }
+        max
+    }
+
+    /// La primera fila de px de `r` con algo más claro que `umbral`.
+    fn primera_fila(pixels: &[u8], r: Rectangle, umbral: u32) -> Option<usize> {
+        (r.y as usize..(r.y + r.height).ceil() as usize).find(|&y| {
+            (r.x as usize..(r.x + r.width).ceil() as usize).any(|x| {
+                let p = px(pixels, ALTA.width, x as f32, y as f32);
+                p.iter().map(|&c| u32::from(c)).sum::<u32>() > umbral
+            })
+        })
+    }
+
+    #[test]
+    fn a_button_lights_on_hover_and_sinks_when_pressed() {
+        let (app, _) = abierta(hoja(registro()));
+        let equis = donde(&textos(&app), "×");
+        let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
+        // La caja del «×»: 24 × 24 alrededor de su letra.
+        let caja = Rectangle::new(
+            Point::new(centro.x - EQUIS / 2.0, centro.y - EQUIS / 2.0),
+            Size::new(EQUIS, EQUIS),
+        );
+        let encima = mouse::Cursor::Available(centro);
+        let mut v = Viva::de(&app);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        let quieta = v.pixeles(mouse::Cursor::Unavailable);
+        // Al pasar, la letra se enciende poco a poco: a los 100 ms, entre las dos; a los 200, en tinta.
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0 + ms(10), encima);
+        v.cuadro(t0 + ms(110), encima);
+        let medio = v.pixeles(encima);
+        v.cuadro(t0 + ms(400), encima);
+        let lit = v.pixeles(encima);
+        let (q, m, l) = (
+            lo_mas_claro(&quieta, equis),
+            lo_mas_claro(&medio, equis),
+            lo_mas_claro(&lit, equis),
+        );
+        assert!(q < m && m < l, "{q} {m} {l}");
+        // Y su borde sale en `linea_suave`: la orilla de la caja ya no es la hoja.
+        let orilla = Rectangle::new(caja.position(), Size::new(EQUIS, 1.0));
+        assert!(lo_mas_claro(&lit, orilla) > lo_mas_claro(&quieta, orilla));
+        // Presionado, se hunde 1 px y su fondo se tiñe.
+        let umbral = q.max(200);
+        let arriba = primera_fila(&lit, caja, umbral).expect("la letra");
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.cuadro(t0 + ms(500), encima);
+        v.cuadro(t0 + ms(800), encima);
+        let hundida = v.pixeles(encima);
+        assert_eq!(primera_fila(&hundida, caja, umbral), Some(arriba + 1));
+        let esquina = Rectangle::new(Point::new(caja.x + 2.0, caja.y + 2.0), Size::new(2.0, 2.0));
+        assert!(lo_mas_claro(&hundida, esquina) > lo_mas_claro(&lit, esquina));
+        // Al soltar, cierra la capa, como el clic de siempre.
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(v.mensajes.as_slice(), [Message::CloseLayer]),
+            "{:?}",
+            v.mensajes.len()
+        );
+    }
+
+    #[test]
+    fn with_reduce_motion_a_button_lights_at_once() {
+        let mut app = sin_abrir();
+        app.reducir = true;
+        llega(&mut app, hoja(registro()));
+        despues(&mut app, ASENTADA);
+        let equis = donde(&textos(&app), "×");
+        let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
+        let encima = mouse::Cursor::Available(centro);
+        let mut v = Viva::de(&app);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        let quieta = v.pixeles(mouse::Cursor::Unavailable);
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0 + ms(10), encima);
+        let ya = v.pixeles(encima);
+        v.cuadro(t0 + ms(400), encima);
+        let despues = v.pixeles(encima);
+        assert!(lo_mas_claro(&ya, equis) > lo_mas_claro(&quieta, equis));
+        assert_eq!(lo_mas_claro(&ya, equis), lo_mas_claro(&despues, equis));
+    }
+
+    #[test]
+    fn a_day_value_fades_in_under_the_pointer() {
+        let l = registro();
+        let n = l.columns.len();
+        let (app, at) = abierta(hoja(l));
+        let (_, base) = dias_en(at);
+        let i = 10;
+        let x = at.x + 1.0 + columna_x(i, n, at.w - 2.0) + 1.0;
+        let alto = MES[i] / MES[PICO] * (DIAS - registro_dias::ARRIBA - registro_dias::ABAJO);
+        let arriba = Rectangle::new(
+            Point::new(x - 60.0, base - alto - 8.0 - 11.0 - 4.0),
+            Size::new(120.0, 11.0 + 8.0),
+        );
+        let p = Point::new(x, base - 4.0);
+        let encima = mouse::Cursor::Available(p);
+        let mut v = Viva::de(&app);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        v.raton(mouse::Event::CursorMoved { position: p }, encima);
+        v.cuadro(t0 + ms(10), encima);
+        let recien = v.pixeles(encima);
+        v.cuadro(t0 + ms(60), encima);
+        let medio = v.pixeles(encima);
+        v.cuadro(t0 + ms(400), encima);
+        let ya = v.pixeles(encima);
+        let (r, m, y) = (
+            lo_mas_claro(&recien, arriba),
+            lo_mas_claro(&medio, arriba),
+            lo_mas_claro(&ya, arriba),
+        );
+        assert!(r < m && m < y, "{r} {m} {y}");
+    }
+
+    #[test]
+    fn clearing_the_filter_is_a_button_of_its_own() {
+        let mut s = hoja(Ledger {
+            selected: Some(1),
+            ..registro()
+        });
+        s.rows.pop();
+        s.rows.push(Row::Item {
+            icon: String::new(),
+            text: "3 sesiones de kandy".into(),
+            note: "quitar filtro ×".into(),
+            tone: Tone::Dim,
+            button: Some("quitar-filtro".into()),
+        });
+        let (mut app, _) = abierta(s);
+        let quitar = donde(&textos(&app), "quitar filtro ×");
+        let texto = donde(&textos(&app), "3 sesiones de kandy");
+        // Lleva su borde, como `.quitar`: justo afuera de su letra, a los lados, la raya.
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        let lado = Rectangle::new(
+            Point::new(quitar.x - QUITAR_X - 1.0, quitar.y),
+            Size::new(1.0, quitar.height),
+        );
+        let adentro = Rectangle::new(
+            Point::new(quitar.x - QUITAR_X / 2.0, quitar.y),
+            Size::new(1.0, quitar.height),
+        );
+        assert!(
+            lo_mas_claro(&pixels, lado) > lo_mas_claro(&pixels, adentro),
+            "{quitar:?}"
+        );
+        // Un clic en él quita el filtro; en el resto del renglón, nada.
+        let medio = |r: Rectangle| Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+        click_in(&mut app, medio(texto), ALTA);
+        click_in(&mut app, medio(quitar), ALTA);
+        assert_eq!(
+            to_uno(&app),
+            [ToPlugin::Clicked {
+                layer: "agente".into(),
+                button: "quitar-filtro".into(),
+            }]
+        );
     }
 }

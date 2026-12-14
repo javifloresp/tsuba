@@ -633,6 +633,7 @@ mod tests {
             stick: false,
             open: false,
             top_only: true,
+            momento: None,
         }
     }
 

@@ -1,15 +1,21 @@
 //! Las columnas por día del registro (boceto `consumo.html`, propuesta 1, `.dias` y `.registro .dias::before`): un
 //! lienzo de `registro_vista::DIAS` de alto, con la base y sus rayas, una columna fina por `Column` partida por
 //! proyecto, el rótulo bajo la base, la marca del pico y, al pasar el puntero, lo que dice la columna.
+//!
+//! Al abrir la hoja o cambiar de rango, las columnas suben desde la base, una tras otra (`asienta`); al pasar el
+//! puntero, el valor del día sale en 160 ms. Con «reducir movimiento», todo de golpe.
+
+use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path};
 use iced::widget::text::LineHeight;
-use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, mouse};
+use iced::{Color, Pixels, Point, Rectangle, Renderer, Size, Theme, mouse, window};
 use tsuba_plugin::Column;
 
 use crate::app::Message;
 use crate::header::{cells, cortar, text_width};
 use crate::look::{self, UI_FONT, UI_SIZE, fade};
+use crate::motion::paso;
 use crate::registro_vista::PAD_X;
 use crate::sheet_spec::{MAX_CHARS, cut};
 
@@ -32,6 +38,14 @@ const FUERA: f32 = 0.22;
 /// (`.col.ini`, `.col.fin` del boceto).
 const INI: f32 = 0.2;
 const FIN: f32 = 0.75;
+/// Lo que sube una columna o una marca (`@keyframes asienta`): de 0.86 de su alto y sin verse a entera, en 220 ms; cada
+/// columna 5 ms después de la anterior.
+const ASIENTA: Duration = Duration::from_millis(220);
+const DESDE: f32 = 0.86;
+const COL_PASO: Duration = Duration::from_millis(5);
+/// El valor de un día (`.col .val`): sale en 160 ms y baja 3 px a su lugar.
+const VALOR: Duration = Duration::from_millis(160);
+const VALOR_BAJA: f32 = 3.0;
 
 /// El lienzo de las columnas: `columnas` con el proyecto `elegido` (su lugar en `Ledger.projects`) marcado.
 pub(crate) struct Dias<'a> {
@@ -40,6 +54,60 @@ pub(crate) struct Dias<'a> {
     /// El avance de Space Mono a `UI_SIZE`.
     pub(crate) advance: f32,
     pub(crate) alpha: f32,
+    /// Lo que llevan subiendo las columnas (`Momento::columnas`); sin eso, quietas.
+    pub(crate) subida: Option<Duration>,
+    /// «Reducir movimiento»: el valor de un día sale de golpe.
+    pub(crate) reducir: bool,
+}
+
+/// Cuándo empieza a subir la columna `n`.
+pub(crate) fn retraso(n: usize) -> Duration {
+    COL_PASO * u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Lo que mide (en partes de su alto) y lo que se ve algo que sube `retraso` después del arranque, cuando han pasado
+/// `pasado` desde él; sin arranque, entero.
+pub(crate) fn asienta(retraso: Duration, pasado: Option<Duration>) -> (f32, f32) {
+    let Some(pasado) = pasado else {
+        return (1.0, 1.0);
+    };
+    let t = paso(pasado, retraso, ASIENTA);
+    (DESDE + (1.0 - DESDE) * t, t)
+}
+
+/// Cuándo termina de subir la última de `n` cosas que suben una cada `cada`.
+pub(crate) fn fin_de(n: usize, cada: Duration) -> Duration {
+    cada * u32::try_from(n.saturating_sub(1)).unwrap_or(u32::MAX) + ASIENTA
+}
+
+/// Lo que recuerda el lienzo entre cuadros: la columna bajo el puntero y desde cuándo, para que su valor salga poco a
+/// poco. El instante es el del último cuadro (`RedrawRequested`): el cambio arranca en el siguiente.
+#[derive(Debug, Default)]
+pub(crate) struct Pase {
+    col: Option<usize>,
+    /// Cambió de columna y su valor aún no empieza a salir.
+    pendiente: bool,
+    desde: Option<Instant>,
+    now: Option<Instant>,
+}
+
+impl Pase {
+    /// Lo que lleva de salir el valor de la columna `encima`, de 0 a 1. Si no es la que recuerda (se dibuja sin haber
+    /// pasado por `update`), ya salió.
+    fn va(&self, encima: Option<usize>, reducir: bool) -> f32 {
+        if reducir || self.col != encima {
+            return 1.0;
+        }
+        if self.pendiente {
+            return 0.0;
+        }
+        match (self.desde, self.now) {
+            (Some(desde), Some(now)) => {
+                paso(now.saturating_duration_since(desde), Duration::ZERO, VALOR)
+            }
+            _ => 1.0,
+        }
+    }
 }
 
 /// El x de la columna `i` de `n` en un lienzo de `w`: centrada en su parte (`.col { flex: 1 }`), en un px entero para
@@ -102,32 +170,44 @@ impl Dias<'_> {
 }
 
 impl canvas::Program<Message> for Dias<'_> {
-    /// La columna bajo el puntero la última vez: si cambia, se vuelve a dibujar.
-    type State = Option<usize>;
+    /// La columna bajo el puntero la última vez: si cambia, se vuelve a dibujar, y mientras su valor sale, también.
+    type State = Pase;
 
     fn update(
         &self,
-        antes: &mut Option<usize>,
+        pase: &mut Pase,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        if !matches!(event, Event::Mouse(_)) {
-            return None;
+        match event {
+            Event::Window(window::Event::RedrawRequested(at)) => {
+                pase.now = Some(*at);
+                if pase.pendiente {
+                    pase.pendiente = false;
+                    pase.desde = Some(*at);
+                }
+                let sale = pase.col.is_some() && pase.va(pase.col, self.reducir) < 1.0;
+                sale.then(Action::request_redraw)
+            }
+            Event::Mouse(_) => {
+                let ahora = cursor
+                    .position_in(bounds)
+                    .and_then(|p| self.bajo(p, bounds.width));
+                if ahora == pase.col {
+                    return None;
+                }
+                pase.col = ahora;
+                pase.pendiente = ahora.is_some();
+                Some(Action::request_redraw())
+            }
+            _ => None,
         }
-        let ahora = cursor
-            .position_in(bounds)
-            .and_then(|p| self.bajo(p, bounds.width));
-        if ahora == *antes {
-            return None;
-        }
-        *antes = ahora;
-        Some(Action::request_redraw())
     }
 
     fn draw(
         &self,
-        _: &Option<usize>,
+        pase: &Pase,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -163,6 +243,9 @@ impl canvas::Program<Message> for Dias<'_> {
         };
         for (i, c) in self.columnas.iter().enumerate() {
             let x = columna_x(i, n, w);
+            // Sube desde la base (`transform-origin: bottom`) y aparece.
+            let (escala, se_ve) = asienta(retraso(i), self.subida);
+            let a = a * se_ve;
             if c.future {
                 // Aún no llega: una raya de 1 px (`.col.futuro .pila`).
                 frame.fill_rectangle(
@@ -171,15 +254,19 @@ impl canvas::Program<Message> for Dias<'_> {
                     fade(look::linea_suave(), a),
                 );
             } else {
-                let ch = columna_h(c.height, h);
+                let ch = columna_h(c.height, h) * escala;
                 let pico = !c.mark.is_empty();
+                let lit = encima == Some(i);
                 let mut y = base;
                 for (k, f) in partes(c) {
+                    // Al pasar, lo que no está atenuado se enciende en tinta (`.col:hover .pila i:not(.fuera)`); el
+                    // pico se queda en óxido.
                     let color = match self.elegido {
+                        Some(e) if k == Some(e) && lit && !pico => tinta,
                         Some(e) if k == Some(e) => look::oxido(),
                         Some(_) => fuera,
                         None if pico => look::oxido(),
-                        None if encima == Some(i) => tinta,
+                        None if lit => tinta,
                         None => reposo,
                     };
                     let ph = f * ch;
@@ -213,7 +300,8 @@ impl canvas::Program<Message> for Dias<'_> {
             if !c.mark.is_empty() {
                 self.marca(&mut frame, i, n, w, tope, &c.mark);
             } else if encima == Some(i) {
-                self.valor(&mut frame, i, n, w, tope, c);
+                let va = pase.va(encima, self.reducir);
+                self.valor(&mut frame, i, n, w, tope + VALOR_BAJA * (1.0 - va), c, va);
             }
         }
         vec![frame.into_geometry()]
@@ -257,8 +345,10 @@ impl Dias<'_> {
         self.texto(frame, &texto, texto_x, tope, look::oxido());
     }
 
-    /// Lo que dice la columna bajo el puntero (`.col .val`): su `when` en `apagado` y su `value` en tinta.
-    fn valor(&self, frame: &mut Frame, i: usize, n: usize, w: f32, tope: f32, c: &Column) {
+    /// Lo que dice la columna bajo el puntero (`.col .val`): su `when` en `apagado` y su `value` en tinta, con `va` de
+    /// su tinta (sale poco a poco).
+    #[allow(clippy::too_many_arguments)]
+    fn valor(&self, frame: &mut Frame, i: usize, n: usize, w: f32, tope: f32, c: &Column, va: f32) {
         let cuando = cut(&c.when, MAX_CHARS);
         let valor = cut(&c.value, MAX_CHARS);
         let espacio = if cuando.is_empty() || valor.is_empty() {
@@ -268,13 +358,19 @@ impl Dias<'_> {
         };
         let (cw, vw) = (self.ancho(&cuando), self.ancho(&valor));
         let x = self.lugar(i, n, w, cw + espacio + vw);
-        self.texto(frame, &cuando, x, tope, look::apagado());
-        self.texto(frame, &valor, x + cw + espacio, tope, look::tinta());
+        let a = self.alpha * va;
+        self.letras(frame, &cuando, x, tope, look::apagado(), a);
+        self.letras(frame, &valor, x + cw + espacio, tope, look::tinta(), a);
     }
 
     /// `s` en Space Mono a 11 px desde `(x, y)`, en `color`, con su halo del color de la hoja: puede caer sobre el
     /// grabado (`dossier::con_halo`, el `text-shadow` de `.hoja`).
     fn texto(&self, frame: &mut Frame, s: &str, x: f32, y: f32, color: Color) {
+        self.letras(frame, s, x, y, color, self.alpha);
+    }
+
+    /// `texto` con su tinta y su halo fundidos con `alpha`.
+    fn letras(&self, frame: &mut Frame, s: &str, x: f32, y: f32, color: Color, alpha: f32) {
         if s.is_empty() {
             return;
         }
@@ -287,7 +383,7 @@ impl Dias<'_> {
             font: UI_FONT,
             ..canvas::Text::default()
         };
-        let fondo = fade(look::alzado(), self.alpha);
+        let fondo = fade(look::alzado(), alpha);
         for (dx, dy) in [
             (-1.0, -1.0),
             (0.0, -1.0),
@@ -300,6 +396,6 @@ impl Dias<'_> {
         ] {
             frame.fill_text(letra(Point::new(x + dx, y + dy), fondo));
         }
-        frame.fill_text(letra(Point::new(x, y), fade(color, self.alpha)));
+        frame.fill_text(letra(Point::new(x, y), fade(color, alpha)));
     }
 }

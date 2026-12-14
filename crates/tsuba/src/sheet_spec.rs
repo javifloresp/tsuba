@@ -268,6 +268,7 @@ fn center_w(s: &Sheet, advance: f32) -> Option<f32> {
 }
 
 /// Cómo se dibuja una capa en el instante del último cuadro.
+#[derive(Clone)]
 pub struct Placed {
     /// Su rect, ya en su lugar (`sheet_rect`).
     pub at: Rect,
@@ -289,6 +290,8 @@ pub struct Placed {
     pub open: bool,
     /// Solo el borde de arriba, como `.agent` al pie; si no, los cuatro, como la paleta.
     pub top_only: bool,
+    /// Con registro, lo que se mueve de él (`registro_vista::Momento`); sin registro, nada.
+    pub(crate) momento: Option<registro_vista::Momento>,
 }
 
 /// Dónde va la lista de renglones de una capa y cómo se acomodan en ella.
@@ -677,15 +680,36 @@ pub(crate) fn list_view<'a>(
     let above = gap(l.top + tops[range.start]);
     let below = gap(tops[listed.len()] - tops[range.end] + l.bottom);
     let view = Seen::new(at, l, p.offset, p.rise, p.grid_advance, tops[listed.len()]);
+    // Con registro, al cambiar de elegido, las filas de la tabla se asientan una tras otra desde la primera que se ve.
+    let filas = p.momento.as_ref().and_then(|m| m.filas);
+    let primera = tops
+        .partition_point(|&y| y <= (p.offset - l.top).max(0.0))
+        .saturating_sub(1);
     let rows = listed[range.clone()]
         .iter()
         .zip(&tops[range.clone()])
-        .map(|(r, &top)| {
+        .enumerate()
+        .map(move |(k, (r, &top))| {
             let ready = match r {
                 Row::Ask { detail, .. } => view.ask(detail, top, row_h(r)),
                 _ => Ready::Yes,
             };
-            row_view(name, id, r, p, l, &widths, ready)
+            let va = match (filas, r) {
+                (Some(pasado), Row::Cells { .. }) => {
+                    registro_vista::asienta_fila((range.start + k).saturating_sub(primera), pasado)
+                }
+                _ => 1.0,
+            };
+            if va < 1.0 {
+                let q = Placed {
+                    alpha: p.alpha * va,
+                    ..p.clone()
+                };
+                let fila = row_view(name, id, r, &q, l, &widths, ready);
+                registro_vista::fila_asentada(fila, row_h(r), va)
+            } else {
+                row_view(name, id, r, p, l, &widths, ready)
+            }
         });
     let list = column(std::iter::once(above).chain(rows).chain([below])).width(Fill);
     let alpha = p.alpha;
@@ -1326,6 +1350,23 @@ pub(crate) fn row_view<'a>(
             ..
         } => {
             let note_w = chars(note, 40) as f32 * a12;
+            // En el registro, el botón es solo «quitar filtro», en su caja (`.quitar`).
+            if let (Some(b), Some(m)) = (b, &p.momento) {
+                let (caja, caja_w) = registro_vista::quitar(
+                    cut(note, 40).into_owned(),
+                    note_w,
+                    TEXT,
+                    on(name, id, b)(),
+                    alpha,
+                    m.reducir,
+                );
+                let n = fit(l.w - 2.0 * l.pad - SCROLLBAR_W - GAP - caja_w, a12);
+                let content = row![fill(line(cut(text, n), TEXT, LINE, ink)), caja]
+                    .spacing(GAP)
+                    .align_y(Center);
+                let y = ((h - registro_vista::QUITAR_H) / 2.0).max(0.0);
+                return band(content.into(), sides(y, l.pad)).into();
+            }
             let n = fit(l.w - 2.0 * l.pad - SCROLLBAR_W - GAP - note_w, a12);
             let content = row![
                 fill(line(cut(text, n), TEXT, LINE, ink)),
@@ -1370,6 +1411,7 @@ pub(crate) fn section_row<'a>(
         stick: false,
         open: false,
         top_only: false,
+        momento: None,
     };
     let l = Lista {
         arriba: 0.0,
@@ -1548,6 +1590,8 @@ impl App {
                 stick: *anchor == Anchor::Footer,
                 open: self.layers.top() == Some(&layer),
                 top_only: *anchor == Anchor::Footer,
+                momento: (s.card.is_none() && s.ledger.is_some())
+                    .then(|| self.registro_momento(&(name.to_owned(), id.to_owned()))),
             },
         )
     }
