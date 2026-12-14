@@ -212,12 +212,13 @@ fn dentro() -> ! {
             &state_dir,
             SystemTime::now(),
         );
+        // Fuera de un panel no se guardó nada que releer. El aviso va dentro: si no puede abrir su hilo, también se
+        // calla.
+        if pane.is_some() {
+            avisar::tocar(&state_dir.join(avisar::SOCK));
+        }
     });
     panic::set_hook(hook);
-    // Fuera de un panel no se guardó nada que releer.
-    if pane.is_some() {
-        avisar::tocar(&state_dir.join(avisar::SOCK));
-    }
     std::process::exit(0)
 }
 

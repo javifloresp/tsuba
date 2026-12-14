@@ -30,7 +30,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tsuba_plugin::{AgentKind, MAX_MSG, PlanAgent, PlanCard, TaishoCard, ThreadMsg, Way, encode};
+use tsuba_plugin::{
+    AgentKind, MAX_MSG, PlanAgent, PlanCard, QUIETO, TaishoCard, ThreadMsg, Way, encode,
+};
 
 use crate::avance::{Plan, corre, epoca};
 use crate::consumo::{DEPTH, tokens_de_linea, walk};
@@ -427,9 +429,11 @@ impl<'a> Dentro<'a> {
                 }
             }
         }
-        // Los que se quedan: primero los que trabajan y, de cada lado, los que se movieron al último. Se ven en el orden
-        // en que empezaron, para que no cambien de lugar a cada paso.
-        agentes.sort_by_key(|a| (a.finished.is_some(), Reverse(a.last)));
+        // Los que se quedan: primero los que trabajan, de ellos los quietos (son los que hay que ver) y, de cada lado, los
+        // que se movieron al último. Se ven en el orden en que empezaron, para que no cambien de lugar a cada paso.
+        let quieto =
+            |a: &PlanAgent| a.finished.is_none() && self.ahora.saturating_sub(a.last) >= QUIETO;
+        agentes.sort_by_key(|a| (a.finished.is_some(), !quieto(a), Reverse(a.last)));
         agentes.truncate(MAX_AGENTES);
         agentes.sort_by_key(|a| (a.finished.is_some(), a.started));
         (agentes, self.hilo(atados, manda))
@@ -1329,6 +1333,19 @@ mod tests {
         let (agentes, _) = de(&sesiones, &planes, 0, Some("s-1"), &mesa);
         assert_eq!(agentes.len(), MAX_AGENTES);
         assert_eq!(ids(&agentes), ["a4", "a5", "a6", "a7", "a8", "a2"]);
+
+        // Siete sin terminar: el quieto (a1, el que lleva más sin moverse) no es el que se esconde.
+        let mut subs: Vec<Subagente> = (1..=7)
+            .map(|i| Subagente {
+                started: T0 + i,
+                last: T0 + 10 + i,
+                ..agente(&format!("a{i}"), None)
+            })
+            .collect();
+        subs[0].last = AHORA - QUIETO;
+        let sesiones = mapa(vec![sesion("s-1", subs)]);
+        let (agentes, _) = de(&sesiones, &planes, 0, Some("s-1"), &mesa);
+        assert_eq!(ids(&agentes), ["a1", "a3", "a4", "a5", "a6", "a7"]);
     }
 
     #[test]

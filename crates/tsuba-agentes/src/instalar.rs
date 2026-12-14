@@ -1874,12 +1874,15 @@ mod tests {
                 sh.env("TSUBA_PANE", pane);
             }
             let mut child = sh.spawn().unwrap();
-            child
+            let escrito = child
                 .stdin
                 .take()
                 .unwrap()
-                .write_all(br#"{"hook_event_name":"PreToolUse"}"#)
-                .unwrap();
+                .write_all(br#"{"hook_event_name":"PreToolUse"}"#);
+            // Con la variable, la shell puede salir antes de leer (tubo roto): no importa. Sin ella, `cat` lo lee.
+            if pane.is_none_or(str::is_empty) {
+                escrito.unwrap();
+            }
             child.wait_with_output().unwrap()
         };
         // Fuera de Tsuba (sin la variable, o vacía): se traga el JSON y sale bien, sin decir nada.
