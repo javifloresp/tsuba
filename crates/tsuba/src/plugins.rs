@@ -1077,8 +1077,7 @@ impl App {
                     }
                 }
             }
-            // Los dibuja la app en una tarea posterior.
-            FromPlugin::Avisos { .. } => {}
+            FromPlugin::Avisos { avisos } => self.avisos.poner(avisos, Instant::now()),
         }
         Task::none()
     }

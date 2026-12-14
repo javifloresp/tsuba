@@ -6,6 +6,7 @@ mod agente_vista;
 mod ajustes;
 mod app;
 mod atlas;
+mod avisos;
 mod backend;
 mod bindings;
 mod cajon;
