@@ -382,15 +382,18 @@ impl App {
             // Como en `wake`: un estado de programa pudo cambiar el primer plano.
             self.tell_where(id);
         }
-        let (tabs, active, _) =
-            acomodo::rehacer(&acomodo.unwrap_or_else(Acomodo::vacio), &vivos, ubicados);
-        // `tsuba-sesion` no devuelve el entorno de sus paneles: el lado que vale es el que su proyecto tiene ahora. Si
-        // el lado cambió con terminales abiertas y la app se reinició, esas cuentan en el nuevo.
+        let acomodo = acomodo.unwrap_or_else(Acomodo::vacio);
+        let (tabs, active, _) = acomodo::rehacer(&acomodo, &vivos, ubicados);
+        // `tsuba-sesion` no devuelve el entorno de sus paneles: cada uno sigue en el lado con que nació, que guardó el
+        // acomodo, aunque su proyecto haya cambiado de lado o ese lado ya no esté (sus cuentas son las de esa carpeta,
+        // y la barra lo dice). Uno sin lado guardado, como los que el acomodo no tenía, toma el que su proyecto tiene
+        // ahora.
+        let guardados = acomodo::lados_guardados(&acomodo);
         for tab in &tabs {
             let lado = self.lado_de(&tab.proyecto);
             for id in tab.root.leaves() {
                 if let Some(slot) = self.panes.get_mut(&id) {
-                    slot.lado = lado.clone();
+                    slot.lado = guardados.get(&id).cloned().or_else(|| lado.clone());
                 }
             }
         }
@@ -1180,7 +1183,7 @@ pub(crate) mod tests {
         app.spawn(901, size, None, Some(cuentas(&out)), None)
             .unwrap();
         app.focused = Some(900);
-        assert_eq!(app.pie().lado, Some(('私', "Personal")));
+        assert_eq!(app.pie().lado, Some((Some('私'), "Personal")));
         app.focused = Some(901);
         assert_eq!(app.pie().lado, None);
         app.focused = None;

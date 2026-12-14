@@ -15,6 +15,7 @@ use crate::dividers::Dividers;
 use crate::frame::Plate;
 use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
+use crate::idioma::t;
 use crate::keys::mods;
 use crate::layout::{Dir, Rect};
 use crate::look;
@@ -250,11 +251,14 @@ impl App {
             clock: &self.clock,
             hora: self.hora,
             al_volver: self.focused.and_then(|id| self.al_volver.get(&id)),
+            // Un lado que ya no está en la lista se anuncia igual: el panel sigue con las cuentas de su carpeta.
             lado: self
                 .focused
                 .and_then(|id| self.panes.get(&id)?.lado.as_ref())
-                .and_then(|id| self.lados.buscar(id))
-                .map(|l| (l.kanji, l.nombre.as_str())),
+                .map(|id| match self.lados.buscar(id) {
+                    Some(l) => (Some(l.kanji), l.nombre.as_str()),
+                    None => (None, t(self.lang, "lado-quitado")),
+                }),
             lang: self.lang,
             advance: self.ui_advance,
         }

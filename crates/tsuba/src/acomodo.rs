@@ -1,13 +1,13 @@
-//! El acomodo de la ventana: las pestañas, sus divisiones, el panel con foco de cada una, sus nombres y su proyecto, y
-//! el proyecto activo. Se guarda en `<estado>/ventana.json` y, al reconectarse con `tsuba-sesion`, se rehace con los
-//! paneles que siguen vivos.
+//! El acomodo de la ventana: las pestañas, sus divisiones, el panel con foco de cada una, sus nombres, su proyecto y el
+//! lado de sus paneles, y el proyecto activo. Se guarda en `<estado>/ventana.json` y, al reconectarse con
+//! `tsuba-sesion`, se rehace con los paneles que siguen vivos.
 //!
 //! Solo lo guarda una app con sesión (`Terminals::Remote`): con paneles locales nada sobrevive, y una segunda Tsuba que
 //! recibió `Busy` no debe pisar el acomodo de la primera. Ni leer ni escribir pasan por el hilo de la interfaz: se lee
 //! junto con `Session::connect` (`App::connect`) y se escribe en el hilo de `Saver`, un segundo después del cambio, o
 //! ya al salir.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -18,6 +18,7 @@ use tsuba_sesion::PaneInfo;
 
 use crate::app::App;
 use crate::grid::PaneId;
+use crate::lados::LadoId;
 use crate::layout::{Dir, Node};
 use crate::proyecto::{ProyectoId, Ubicacion, ubicar_con_origin};
 use crate::tabs::Tab;
@@ -59,6 +60,11 @@ pub struct TabGuardada {
     pub proyecto: Option<ProyectoId>,
     #[serde(default)]
     pub rama: Option<String>,
+    /// El lado con que nació cada panel que no está en el de por omisión (`Slot::lado`): `tsuba-sesion` no devuelve el
+    /// entorno, y un panel sigue con las cuentas con que abrió aunque su proyecto cambie de lado. Vacío no se escribe,
+    /// y un archivo de antes, sin él, se lee vacío.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lados: BTreeMap<PaneId, LadoId>,
 }
 
 /// Un árbol de divisiones guardado, con `H` en cada hoja: el id del panel en `ventana.json`; la carpeta, el programa y
@@ -137,7 +143,8 @@ impl From<&Node> for NodoGuardado {
     }
 }
 
-/// Lo que se guarda de la app: sus pestañas tal cual, sin el zoom ni lo que se está animando.
+/// Lo que se guarda de la app: sus pestañas tal cual, con el lado de sus paneles, sin el zoom ni lo que se está
+/// animando.
 pub fn guardar(app: &App) -> Acomodo {
     Acomodo {
         version: VERSION,
@@ -151,6 +158,12 @@ pub fn guardar(app: &App) -> Acomodo {
                 focus: tab.focus,
                 proyecto: Some(tab.proyecto.clone()),
                 rama: tab.rama.clone(),
+                lados: tab
+                    .root
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|id| Some((id, app.panes.get(&id)?.lado.clone()?)))
+                    .collect(),
             })
             .collect(),
         proyecto_activo: Some(app.proyecto_activo.clone()),
@@ -182,6 +195,23 @@ pub fn ubicar_paneles(
             Some((p.pane, found.clone()))
         })
         .collect()
+}
+
+/// El lado guardado de cada panel del acomodo: el de la pestaña donde está, que es donde `rehacer` lo pone (un id
+/// repetido cuenta la primera vez).
+pub fn lados_guardados(a: &Acomodo) -> HashMap<PaneId, LadoId> {
+    let mut vistos = HashSet::new();
+    let mut lados = HashMap::new();
+    for tab in &a.tabs {
+        for id in tab.root.leaves() {
+            if vistos.insert(id)
+                && let Some(lado) = tab.lados.get(&id)
+            {
+                lados.insert(id, lado.clone());
+            }
+        }
+    }
+    lados
 }
 
 /// Las pestañas del acomodo con los paneles `vivos`, la activa y los vivos que el acomodo no tenía:
@@ -528,6 +558,7 @@ pub(crate) mod tests {
                     focus: 1,
                     proyecto: Some(ProyectoId::Sueltas),
                     rama: None,
+                    lados: BTreeMap::new(),
                 },
                 TabGuardada {
                     name: None,
@@ -535,6 +566,7 @@ pub(crate) mod tests {
                     focus: 5,
                     proyecto: Some(ProyectoId::Sueltas),
                     rama: None,
+                    lados: BTreeMap::new(),
                 },
             ],
         }
@@ -682,6 +714,7 @@ pub(crate) mod tests {
             focus,
             proyecto: Some(ProyectoId::Sueltas),
             rama: None,
+            lados: BTreeMap::new(),
         };
         let saved = Acomodo {
             version: VERSION,
@@ -694,6 +727,7 @@ pub(crate) mod tests {
                     focus: 5,
                     proyecto: Some(ProyectoId::Sueltas),
                     rama: None,
+                    lados: BTreeMap::new(),
                 },
                 recuperadas(Leaf(3), 3),
             ],
@@ -795,6 +829,7 @@ pub(crate) mod tests {
                 focus: 4,
                 proyecto: Some(ProyectoId::Sueltas),
                 rama: None,
+                lados: BTreeMap::new(),
             }],
         };
         let mut app = reattached((session, welcome), Some(saved));
@@ -1075,6 +1110,134 @@ pub(crate) mod tests {
         assert_eq!(app.panes[&2].lado, None);
     }
 
+    /// El proyecto «a», en el lado `en` de la lista; «personal» es el único lado que la app conoce.
+    fn con_el_lado(
+        en: Option<&str>,
+    ) -> (ProyectoId, crate::proyectos::Proyectos, crate::lados::Lados) {
+        use crate::lados::{Lado, LadoId, Lados};
+
+        let a = ProyectoId::Repo("/x/a".into());
+        let mut lados = Lados::default();
+        lados.otros.push(Lado {
+            id: LadoId("personal".into()),
+            nombre: "Personal".into(),
+            kanji: '私',
+        });
+        let mut lista = crate::proyectos::Proyectos::default();
+        lista.cambiar(&a, None, None, None, None, en.map(|l| LadoId(l.into())));
+        (a, lista, lados)
+    }
+
+    /// La app tras un reinicio: vuelven el 1 y el 2, en una pestaña de `proyecto` con `lados` guardados y el foco en
+    /// el 1, con la lista y los lados de `con_el_lado`.
+    fn reinicia(
+        con: (ProyectoId, crate::proyectos::Proyectos, crate::lados::Lados),
+        guardados: &[(PaneId, &str)],
+    ) -> App {
+        use crate::lados::LadoId;
+
+        let (proyecto, lista, lados) = con;
+        let t = Fixture::new();
+        let (before, _) = t.session();
+        let kept = [1, 2].map(|p| before.spawn(sh(p, "exec cat")));
+        before.detach();
+        drop((kept, before));
+        let acomodo = Acomodo {
+            version: VERSION,
+            active: 0,
+            proyecto_activo: Some(proyecto.clone()),
+            tabs: vec![TabGuardada {
+                name: None,
+                root: split(Dir::Right, 0.5, Leaf(1), Leaf(2)),
+                focus: 1,
+                proyecto: Some(proyecto),
+                rama: None,
+                lados: guardados
+                    .iter()
+                    .map(|(p, l)| (*p, LadoId((*l).into())))
+                    .collect(),
+            }],
+        };
+        let mut app = connecting(None);
+        let _ = app.update(Message::Connected(Connected::found(
+            Ok(t.next_session()),
+            Some(acomodo),
+            HashMap::new(),
+            Vec::new(),
+            Some(lista),
+            Some(lados),
+        )));
+        app
+    }
+
+    #[test]
+    fn a_saved_file_without_sides_reads() {
+        // Un `ventana.json` de antes de los lados.
+        let dir = scratch("sin-lados");
+        let path = dir.join(FILE);
+        std::fs::write(&path, VENTANA_6A).unwrap();
+        let a = leer(&path).expect("se lee");
+        assert!(a.tabs.iter().all(|t| t.lados.is_empty()), "{a:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sides_round_trip_in_the_layout() {
+        use crate::lados::LadoId;
+
+        let mut saved = two_tabs();
+        saved.tabs[1].root = Leaf(901);
+        saved.tabs[1].focus = 901;
+        saved.tabs[1].lados = BTreeMap::from([(901, LadoId("personal".into()))]);
+        let dir = scratch("lados");
+        let path = dir.join(FILE);
+        escribir(&path, &saved).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""lados":{"901":"personal"}"#), "{text}");
+        assert_eq!(leer(&path), Some(saved));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reattached_pane_keeps_the_side_it_was_born_in() {
+        use crate::lados::LadoId;
+
+        // El 1 nació en «personal»; luego el proyecto pasó al de por omisión, con la terminal abierta, y la app se
+        // reinició. Esa terminal sigue con las cuentas de «personal».
+        let app = reinicia(con_el_lado(None), &[(1, "personal")]);
+        let personal = LadoId("personal".into());
+        assert_eq!(app.panes[&1].lado, Some(personal.clone()));
+        // El 2 no trae lado guardado: el de su proyecto.
+        assert_eq!(app.panes[&2].lado, None);
+        assert_eq!(app.focused, Some(1));
+        assert_eq!(app.pie().lado, Some((Some('私'), "Personal")));
+        // Y se vuelve a guardar, para el siguiente reinicio.
+        let otra_vez = guardar(&app);
+        assert_eq!(otra_vez.tabs[0].lados, BTreeMap::from([(1, personal)]));
+    }
+
+    #[test]
+    fn a_reattached_pane_of_a_removed_side_says_so() {
+        use crate::lados::LadoId;
+
+        // «borrado» ya no está en `lados.json`, pero la terminal sigue corriendo con su carpeta.
+        let app = reinicia(con_el_lado(None), &[(1, "borrado")]);
+        assert_eq!(app.panes[&1].lado, Some(LadoId("borrado".into())));
+        assert_eq!(app.focused, Some(1));
+        assert_eq!(app.pie().lado, Some((None, "sin lado")));
+    }
+
+    #[test]
+    fn a_pane_without_saved_side_takes_the_projects() {
+        use crate::lados::LadoId;
+
+        let app = reinicia(con_el_lado(Some("personal")), &[]);
+        let personal = Some(LadoId("personal".into()));
+        assert_eq!(app.panes[&1].lado, personal);
+        assert_eq!(app.panes[&2].lado, personal);
+        assert_eq!(app.pie().lado, Some((Some('私'), "Personal")));
+    }
+
     #[test]
     fn the_layout_keeps_projects() {
         let (a, b) = (
@@ -1088,6 +1251,7 @@ pub(crate) mod tests {
                 focus: pane,
                 proyecto: Some(proyecto.clone()),
                 rama: rama.map(str::to_owned),
+                lados: BTreeMap::new(),
             };
         // Dos de A (una de un worktree) y una de B, activa la de B.
         let saved = Acomodo {

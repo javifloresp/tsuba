@@ -532,6 +532,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("hace-s", "hace {n} s", "{n}s ago"),
     ("hace-min", "hace {n} min", "{n} min ago"),
     ("hace-h", "hace {n} h", "{n}h ago"),
+    // La ficha de la barra de un panel cuyo lado ya no está en la lista.
+    ("lado-quitado", "sin lado", "no side"),
     // El tema de `[look] theme` que no se pudo poner al arrancar (`temas::Fallo`).
     (
         "tema-sin-nombre",

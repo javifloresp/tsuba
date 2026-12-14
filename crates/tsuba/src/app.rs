@@ -396,7 +396,8 @@ pub struct Slot {
     active: bool,
     /// Px de la rueda que todavía no suman una línea.
     pub wheel: f32,
-    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Uno que volvió con la sesión lleva el
+    /// El lado con cuyas cuentas abrió (`App::spawn`); `None` es el de por omisión. Puede ser uno que ya no está en la
+    /// lista: el panel sigue con su carpeta. Uno que volvió con la sesión lleva el que guardó el acomodo o, sin él, el
     /// que su proyecto tiene al volver (`App::reattach`): `tsuba-sesion` no devuelve el entorno.
     pub lado: Option<LadoId>,
 }
