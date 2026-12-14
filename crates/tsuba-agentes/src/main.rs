@@ -13,6 +13,8 @@
 //! `tsuba-agentes avance` dice en qué va el plan que corre un agente (avisar.rs), y `tsuba-agentes taisho`, quién dirige
 //! varios y a quién le pasa el mando (mando.rs).
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
+//! `tsuba-agentes dentro` es el hook de lo que hacen por dentro los agentes: guarda la sesión y sus subagentes, y el
+//! plugin la lee (dentro.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 
 mod ajustes;
@@ -23,7 +25,6 @@ mod avisos;
 mod codex;
 mod consumo;
 mod cuentas;
-#[expect(dead_code, reason = "lo usa el hook `dentro` (Tasks 4 y 5)")]
 mod dentro;
 mod estado;
 mod hoy;
@@ -67,12 +68,13 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
+  dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
@@ -87,6 +89,7 @@ fn main() {
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "pregunta" => pregunta(),
         Some(cmd) if cmd == "contestada" => contestada(),
+        Some(cmd) if cmd == "dentro" => dentro(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
@@ -190,6 +193,49 @@ fn contestada() -> ! {
     });
     panic::set_hook(hook);
     std::process::exit(0)
+}
+
+/// `tsuba-agentes dentro`: el hook `PreToolUse`, `PostToolUse`, `SubagentStart` y `SubagentStop` de lo que hacen los
+/// agentes por dentro (dentro.rs). Guarda la sesión y avisa al plugin. Como `contestada`: sale siempre con 0, no
+/// imprime nada, y un pánico se atrapa y se calla.
+fn dentro() -> ! {
+    let pane = env::var("TSUBA_PANE").ok().filter(|p| !p.is_empty());
+    let state_dir = pane_state_dir();
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let _ = panic::catch_unwind(|| {
+        por_dentro(
+            io::stdin().lock(),
+            pane.clone(),
+            &state_dir,
+            SystemTime::now(),
+        );
+    });
+    panic::set_hook(hook);
+    // Fuera de un panel no se guardó nada que releer.
+    if pane.is_some() {
+        avisar::tocar(&state_dir.join(avisar::SOCK));
+    }
+    std::process::exit(0)
+}
+
+/// Lee hasta MAX_STDIN y vacía lo que sobre (Claude Code no recibe un tubo roto); fuera de un panel (`pane` None) no
+/// guarda nada. Uno de más de MAX_STDIN se descarta.
+fn por_dentro(mut stdin: impl Read, pane: Option<String>, state_dir: &Path, ahora: SystemTime) {
+    let mut bytes = Vec::new();
+    let leido = match pane {
+        Some(_) => (&mut stdin)
+            .take(dentro::MAX_STDIN + 1)
+            .read_to_end(&mut bytes),
+        None => Ok(0),
+    };
+    let _ = io::copy(&mut stdin, &mut io::sink());
+    let Some(pane) = pane else {
+        return;
+    };
+    if leido.is_ok() && bytes.len() as u64 <= dentro::MAX_STDIN {
+        let _ = dentro::registrar(&bytes, Some(&pane), state_dir, ahora);
+    }
 }
 
 const USO_AVANCE: &str = "uso: tsuba-agentes avance --plan <id> < contrato.json

@@ -22,14 +22,35 @@
 //!
 //! Se guarda: el verbo y su argumento, de hasta `MAX_ARG` caracteres; el encargo y el informe, de hasta `MAX_DETALLE`
 //! bytes; cada mensaje del hilo, de hasta `MAX_MENSAJE` bytes. Los tres topes incluyen el «…» del corte.
+//!
+//! El hook (`tsuba-agentes dentro`) guarda cada sesión en `<carpeta de estado>/DIR/<sesión>.json` (`registrar`), y el
+//! plugin lo lee (`Lector`). Los hooks `async` llegan a la vez, cada uno en su proceso: con la carpeta bloqueada van
+//! uno tras otro, y cada uno escribe el archivo entero o nada.
 
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::lineas::{file_name, read_upto};
+use crate::avance::{MAX_FILE, VIDA, archivos, epoca};
+use crate::lineas::{file_name, read_upto, write_json};
 use crate::transcripcion::one_line;
+
+/// La carpeta de las sesiones, en la carpeta de estado de Tsuba.
+pub const DIR: &str = "agentes/dentro";
+/// Lo más que lee el hook de su stdin; uno más grande se descarta.
+pub const MAX_STDIN: u64 = 16 << 20;
+/// Lo que dura el archivo de una sesión que ya no cambia.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+pub const LIMPIA: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Lo más que lleva un mensaje del hilo, en bytes, con el «…» del corte incluido.
 pub const MAX_MENSAJE: usize = tsuba_plugin::MAX_MSG;
@@ -745,10 +766,158 @@ fn texto_de(content: &Value) -> String {
     }
 }
 
+/// Guarda el evento de `stdin` en `<state_dir>/DIR/<session>.json`, con la carpeta bloqueada (`File::lock`, como
+/// avisar.rs) y entero o nada. Al crear la sesión, `inicio` es lo que mide su transcript. Un archivo de más de MAX_FILE
+/// no se escribe. No toca el socket.
+pub fn registrar(
+    stdin: &[u8],
+    pane: Option<&str>,
+    state_dir: &Path,
+    ahora: SystemTime,
+) -> Result<(), String> {
+    let ev =
+        evento(stdin).ok_or("no es un evento de Claude Code con una sesión que sirva de nombre")?;
+    let dir = state_dir.join(DIR);
+    let guardar = |err: io::Error| format!("no pude guardar en {}: {err}", dir.display());
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(guardar)?;
+    let candado = File::open(&dir).map_err(guardar)?;
+    candado.lock().map_err(guardar)?;
+    let ahora = epoca(ahora);
+    let path = dir.join(format!("{}.json", ev.session_id));
+    // Un archivo que no se entiende, o de otra sesión, vuelve a empezar.
+    let guardada = read_upto(&path, MAX_FILE)
+        .and_then(|bytes| serde_json::from_slice::<Sesion>(&bytes).ok())
+        .filter(|s| s.session == ev.session_id);
+    let mut sesion = guardada.unwrap_or_else(|| {
+        let inicio = ev
+            .transcript_path
+            .as_deref()
+            .and_then(|t| fs::metadata(t).ok());
+        Sesion {
+            inicio: inicio.map_or(0, |m| m.len()),
+            ..Sesion::nueva(&ev.session_id, ahora)
+        }
+    });
+    sesion.aplicar(&ev, pane, ahora);
+    let bytes = serde_json::to_vec(&sesion).map_err(|e| guardar(e.into()))?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(format!(
+            "la sesión {} pasa de 1 MiB, y no se leería",
+            ev.session_id
+        ));
+    }
+    write_json(&dir, &ev.session_id, &bytes).map_err(guardar)
+}
+
+/// Lee las sesiones que guarda el hook. Un archivo se abre solo si cambió su fecha o su tamaño.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+pub struct Lector {
+    carpeta: PathBuf,
+    leidas: BTreeMap<PathBuf, Leida>,
+}
+
+/// Lo último que se leyó de un archivo.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+struct Leida {
+    /// Su fecha y su tamaño.
+    sello: (SystemTime, u64),
+    sesion: Option<Sesion>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+impl Lector {
+    pub fn new(state_dir: &Path) -> Lector {
+        Lector {
+            carpeta: state_dir.join(DIR),
+            leidas: BTreeMap::new(),
+        }
+    }
+
+    /// Las sesiones que cambiaron en las últimas 24 h (`VIDA`); de cada archivo, solo si cambió. De uno que no se
+    /// entiende se queda lo último bueno.
+    pub fn vivas(&mut self, ahora: SystemTime) -> BTreeMap<String, Sesion> {
+        let mut leidas = BTreeMap::new();
+        let mut vivas = BTreeMap::new();
+        for (path, sello) in archivos(&self.carpeta) {
+            let vieja = ahora.duration_since(sello.0).is_ok_and(|hace| hace > VIDA);
+            if vieja || sello.1 > MAX_FILE {
+                continue;
+            }
+            let leida = match self.leidas.remove(&path) {
+                Some(antes) if antes.sello == sello => antes,
+                antes => match read_upto(&path, MAX_FILE) {
+                    Some(bytes) => Leida {
+                        sello,
+                        sesion: sesion_de(&bytes, &path).or(antes.and_then(|a| a.sesion)),
+                    },
+                    // No se pudo abrir: con el sello de antes, o sin ninguno, se intenta otra vez.
+                    None => match antes {
+                        Some(antes) => antes,
+                        None => continue,
+                    },
+                },
+            };
+            if let Some(s) = &leida.sesion {
+                vivas.insert(s.session.clone(), s.clone());
+            }
+            leidas.insert(path, leida);
+        }
+        self.leidas = leidas;
+        vivas
+    }
+}
+
+/// La sesión de `bytes`, si es la que dice el nombre de su archivo.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+fn sesion_de(bytes: &[u8], path: &Path) -> Option<Sesion> {
+    let s: Sesion = serde_json::from_slice(bytes).ok()?;
+    (path.file_stem()?.to_str()? == s.session).then_some(s)
+}
+
+/// Borra los de más de LIMPIA. Cuántos.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el plugin lo lee desde la Task 8")
+)]
+pub fn limpiar(state_dir: &Path, ahora: SystemTime) -> usize {
+    let dir = state_dir.join(DIR);
+    // Con la carpeta bloqueada: un hook no reescribe una sesión justo antes de que se borre.
+    let Ok(candado) = File::open(&dir) else {
+        return 0;
+    };
+    if candado.lock().is_err() {
+        return 0;
+    }
+    archivos(&dir)
+        .into_iter()
+        .filter(|(_, (at, _))| ahora.duration_since(*at).is_ok_and(|hace| hace > LIMPIA))
+        .filter(|(path, _)| fs::remove_file(path).is_ok())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+    use std::time::Instant;
 
     fn e(v: serde_json::Value) -> Entrada {
         serde_json::from_value(v).unwrap()
@@ -1024,12 +1193,27 @@ mod tests {
         (m.de.as_str(), m.para.as_str(), m.texto.as_str())
     }
 
-    /// Una carpeta propia y vacía: las pruebas corren en paralelo.
-    fn scratch(name: &str) -> std::path::PathBuf {
+    /// Una carpeta propia y vacía, que se borra al terminar aunque la prueba falle: las pruebas corren en paralelo.
+    struct Carpeta(PathBuf);
+
+    impl Drop for Carpeta {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Carpeta {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn scratch(name: &str) -> Carpeta {
         let dir = std::env::temp_dir().join(format!("tsuba-dentro-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("s-1/subagents")).unwrap();
-        dir
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("s-1/subagents")).unwrap();
+        Carpeta(dir)
     }
 
     fn meta(dir: &Path, agente: &str, tool_use_id: &str) {
@@ -1330,7 +1514,6 @@ mod tests {
         assert_eq!(sub(&s, "a1").description, "uno");
         assert_eq!(sub(&s, "a2").enlace.as_deref(), Some("t2"));
         assert_eq!(sub(&s, "a1").enlace, None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1375,7 +1558,6 @@ mod tests {
         assert_eq!(par(&s.hilo[0]), ("", "tool:t1", "Uno"));
         nace(&mut s, "a2", T0 + 4);
         assert_eq!(sub(&s, "a2").description, "uno");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1407,7 +1589,6 @@ mod tests {
         );
         assert_eq!(sub(&s, "a1").description, "uno");
         assert_eq!(s.encargos[0].agente, None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1607,5 +1788,229 @@ mod tests {
         )
         .unwrap();
         assert!(e.tool_response.agent_id.is_none() && e.tool_response.content.is_none());
+    }
+
+    /// El stdin de un hook `PreToolUse` de `Bash` en la sesión `session`, de `agente` si es de un subagente.
+    fn bash(session: &str, agente: Option<&str>, id: &str) -> Vec<u8> {
+        let mut v = json!({"hook_event_name": "PreToolUse", "session_id": session, "tool_name": "Bash",
+            "tool_use_id": id, "tool_input": {"command": "cargo test"}});
+        if let Some(a) = agente {
+            v["agent_id"] = a.into();
+            v["agent_type"] = "general-purpose".into();
+        }
+        v.to_string().into_bytes()
+    }
+
+    fn atras(path: &Path, cuanto: Duration) {
+        let f = fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - cuanto).unwrap();
+    }
+
+    const DIA: Duration = Duration::from_secs(24 * 60 * 60);
+
+    #[test]
+    fn the_hook_writes_its_session_file() {
+        let estado = scratch("escribe");
+        let ahora = SystemTime::now();
+        registrar(&bash("s-1", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        let modo = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(modo(&estado.join(DIR).join("s-1.json")), 0o600);
+        assert_eq!(modo(&estado.join(DIR)), 0o700);
+        let vivas = Lector::new(&estado).vivas(ahora);
+        let s = &vivas["s-1"];
+        assert_eq!(s.pane.as_deref(), Some("4127-3"));
+        assert_eq!(s.session, "s-1");
+        let hace = s.hace.as_ref().unwrap();
+        assert_eq!(
+            (hace.verbo, hace.arg.as_str()),
+            (Verbo::Corre, "cargo test")
+        );
+        // Lo que no deja el escribir a medias.
+        let sobras: Vec<_> = fs::read_dir(estado.join(DIR)).unwrap().collect();
+        assert_eq!(sobras.len(), 1, "{sobras:?}");
+    }
+
+    #[test]
+    fn the_session_starts_where_its_transcript_was() {
+        let estado = scratch("inicio");
+        let transcript = estado.join("s-1.jsonl");
+        fs::write(&transcript, [b'x'; 123]).unwrap();
+        let evento = |id: &str| {
+            json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "tool_name": "Read",
+                "tool_use_id": id, "transcript_path": transcript, "tool_input": {"file_path": "/a"}})
+            .to_string()
+        };
+        let ahora = SystemTime::now();
+        registrar(evento("u1").as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        fs::write(&transcript, [b'x'; 500]).unwrap();
+        registrar(evento("u2").as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        let s = &Lector::new(&estado).vivas(ahora)["s-1"];
+        assert_eq!(s.inicio, 123);
+        assert_eq!(s.transcript.as_deref(), Some(transcript.as_path()));
+    }
+
+    #[test]
+    fn a_bad_session_id_writes_nothing() {
+        let estado = scratch("mala");
+        let malo = br#"{"hook_event_name": "PreToolUse", "session_id": "../x", "tool_name": "Bash",
+            "tool_use_id": "u1", "tool_input": {"command": "ls"}}"#;
+        assert!(registrar(malo, Some("4127-3"), &estado, SystemTime::now()).is_err());
+        assert!(registrar(b"{roto", Some("4127-3"), &estado, SystemTime::now()).is_err());
+        let dir = estado.join(DIR);
+        assert!(fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()));
+        assert!(!estado.join("agentes/x.json").exists());
+    }
+
+    #[test]
+    fn a_file_of_another_session_starts_again() {
+        let estado = scratch("otra");
+        let mut otra = Sesion::nueva("s-2", T0);
+        otra.aplicar(
+            &ev(serde_json::from_slice(&bash("s-2", Some("a9"), "u9")).unwrap()),
+            None,
+            T0,
+        );
+        fs::create_dir_all(estado.join(DIR)).unwrap();
+        fs::write(
+            estado.join(DIR).join("s-1.json"),
+            serde_json::to_vec(&otra).unwrap(),
+        )
+        .unwrap();
+        let ahora = SystemTime::now();
+        registrar(&bash("s-1", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        let s = &Lector::new(&estado).vivas(ahora)["s-1"];
+        assert_eq!(s.session, "s-1");
+        assert!(s.subagentes.is_empty(), "{:?}", s.subagentes);
+    }
+
+    #[test]
+    fn two_hooks_at_once_both_count() {
+        let estado = scratch("a-la-vez");
+        let hilos: Vec<_> = (0..8)
+            .map(|i| {
+                let estado = estado.to_path_buf();
+                thread::spawn(move || {
+                    let stdin = bash("s-1", Some(&format!("a{i}")), &format!("u{i}"));
+                    registrar(&stdin, Some("4127-3"), &estado, SystemTime::now()).unwrap();
+                })
+            })
+            .collect();
+        for hilo in hilos {
+            hilo.join().unwrap();
+        }
+        let vivas = Lector::new(&estado).vivas(SystemTime::now());
+        let mut ids: Vec<_> = vivas["s-1"]
+            .subagentes
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, (0..8).map(|i| format!("a{i}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_hook_writes_even_without_the_plugin() {
+        let estado = scratch("sin-plugin");
+        let t = Instant::now();
+        registrar(
+            &bash("s-1", None, "u1"),
+            Some("4127-3"),
+            &estado,
+            SystemTime::now(),
+        )
+        .unwrap();
+        crate::avisar::tocar(&estado.join(crate::avisar::SOCK));
+        assert!(
+            t.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(estado.join(DIR).join("s-1.json").exists());
+    }
+
+    #[test]
+    fn a_huge_write_still_says_what_it_writes() {
+        let estado = scratch("enorme");
+        let content = format!("SECRETO{}", "x".repeat(2 << 20));
+        let stdin = json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "cwd": "/r/kiosko",
+            "tool_name": "Write", "tool_use_id": "u1",
+            "tool_input": {"file_path": "/r/kiosko/src/x.rs", "content": content}});
+        let ahora = SystemTime::now();
+        registrar(stdin.to_string().as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        let s = &Lector::new(&estado).vivas(ahora)["s-1"];
+        let hace = s.hace.as_ref().unwrap();
+        assert_eq!(
+            (hace.verbo, hace.arg.as_str()),
+            (Verbo::Escribe, "src/x.rs")
+        );
+        let guardado = fs::read_to_string(estado.join(DIR).join("s-1.json")).unwrap();
+        assert!(!guardado.contains("SECRETO"));
+    }
+
+    #[test]
+    fn the_file_never_passes_a_mib() {
+        let estado = scratch("mib");
+        let ahora = SystemTime::now();
+        for i in 0..200 {
+            let stdin = json!({"hook_event_name": "PreToolUse", "session_id": "s-1", "agent_id": "a1",
+                "agent_type": "general-purpose", "tool_name": "SendMessage", "tool_use_id": format!("m{i}"),
+                "tool_input": {"to": "main", "message": "\"".repeat(4096)}});
+            registrar(stdin.to_string().as_bytes(), Some("4127-3"), &estado, ahora).unwrap();
+        }
+        let largo = fs::metadata(estado.join(DIR).join("s-1.json"))
+            .unwrap()
+            .len();
+        assert!(largo <= MAX_FILE, "{largo}");
+        let s = &Lector::new(&estado).vivas(ahora)["s-1"];
+        assert_eq!(s.hilo.len(), MAX_HILO);
+        assert_eq!(s.hilo.last().unwrap().seq, 200);
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_when_it_changes() {
+        let estado = scratch("sello");
+        let path = estado.join(DIR).join("s-1.json");
+        let ahora = SystemTime::now();
+        registrar(&bash("s-1", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        let mut lector = Lector::new(&estado);
+        assert_eq!(lector.vivas(ahora)["s-1"].pane.as_deref(), Some("4127-3"));
+        // Otro texto del mismo largo y con la misma fecha: no se vuelve a abrir.
+        let fecha = fs::metadata(&path).unwrap().modified().unwrap();
+        let otro = fs::read_to_string(&path)
+            .unwrap()
+            .replace("4127-3", "4127-4");
+        fs::write(&path, &otro).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(fecha)
+            .unwrap();
+        assert_eq!(lector.vivas(ahora)["s-1"].pane.as_deref(), Some("4127-3"));
+        // Con otra fecha, sí.
+        atras(&path, Duration::from_secs(60));
+        assert_eq!(lector.vivas(ahora)["s-1"].pane.as_deref(), Some("4127-4"));
+        // Uno que ya no se entiende se queda con lo último bueno.
+        fs::write(&path, b"{roto").unwrap();
+        assert_eq!(lector.vivas(ahora)["s-1"].pane.as_deref(), Some("4127-4"));
+    }
+
+    #[test]
+    fn old_sessions_are_not_read_and_are_cleaned() {
+        let estado = scratch("viejas");
+        let ahora = SystemTime::now();
+        registrar(&bash("s-1", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        registrar(&bash("s-2", None, "u1"), Some("4127-3"), &estado, ahora).unwrap();
+        let vieja = estado.join(DIR).join("s-1.json");
+        atras(&vieja, 2 * DIA);
+        let vivas = Lector::new(&estado).vivas(SystemTime::now());
+        assert_eq!(vivas.keys().collect::<Vec<_>>(), ["s-2"]);
+        assert_eq!(limpiar(&estado, SystemTime::now()), 0);
+        atras(&vieja, 8 * DIA);
+        assert_eq!(limpiar(&estado, SystemTime::now()), 1);
+        assert!(!vieja.exists());
+        assert!(estado.join(DIR).join("s-2.json").exists());
+        // Sin carpeta, nada.
+        assert_eq!(limpiar(&estado.join("no-hay"), SystemTime::now()), 0);
     }
 }
