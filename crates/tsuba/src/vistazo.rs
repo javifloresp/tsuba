@@ -20,7 +20,7 @@ use crate::ajustes::atajos::junto;
 use crate::app::{App, Message};
 use crate::bindings::{Action, Os};
 use crate::cajon::{self, carpeta, nombre_wt};
-use crate::dossier::{enmascarado, fantasma, lamina_de};
+use crate::dossier::{fantasma, lamina};
 use crate::grabados::Grabado;
 use crate::header::{cells, cortar, text_width};
 use crate::idioma::t;
@@ -467,8 +467,8 @@ fn lugar_del_grabado(g: Grabado, dentro: Size) -> Rectangle {
     )
 }
 
-/// El fondo de un vistazo que mide `dentro` sin su borde: el grabado, tenue, que se funde hacia la izquierda y hacia
-/// abajo para no tapar las cifras, y el kanji fantasma arriba a la derecha. Todo con el alfa de la capa; no se toca.
+/// El fondo de un vistazo que mide `dentro` sin su borde: el grabado, tenue, que solo funde `Fundido::vistazo` (como
+/// la `mask` del boceto) hacia la izquierda y hacia abajo para no tapar las cifras, y el kanji fantasma arriba a la derecha. Todo con el alfa de la capa; no se toca.
 fn fondo<'a>((g, kanji): (Grabado, Option<char>), dentro: Size, alfa: f32) -> Element<'a, Message> {
     let lugar = lugar_del_grabado(g, dentro);
     let radio = VISTAZO_RADIO - BORDE;
@@ -476,7 +476,7 @@ fn fondo<'a>((g, kanji): (Grabado, Option<char>), dentro: Size, alfa: f32) -> El
     stack![
         // Un `stack` no corta su primera capa.
         space(),
-        lamina_de(enmascarado(g, look::tinta()), lugar, ARTE_ALFA * alfa),
+        lamina(g, lugar, ARTE_ALFA * alfa),
         canvas(Fundido::vistazo(lugar, radio, alfa))
             .width(Fill)
             .height(Fill),
