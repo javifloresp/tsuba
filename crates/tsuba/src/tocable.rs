@@ -507,11 +507,16 @@ fn borde_de(color: Color, radio: f32) -> Border {
 }
 
 /// El anillo del foco alrededor de `b`: 1 px de tinta con `alfa`, a `FOCO_HUECO` por fuera, sin encogerse con la pieza.
-/// Va en su propia capa, encima de lo que se dibuje después (un vecino relleno), y recortado a `viewport`: donde un
-/// desplazable recorta, se corta en su orilla.
+/// Sin `radio`, cuadrado (un `outline` sobre una caja sin `border-radius`); con él, el radio de su orilla de afuera
+/// sigue al de la pieza. Va en su propia capa, encima de lo que se dibuje después (un vecino relleno), y recortado a
+/// `viewport` (con 1 px de holgura, para que el redondeo a px enteros no se coma la línea): donde un desplazable
+/// recorta, se corta en su orilla.
 fn anillo(renderer: &mut Renderer, b: Rectangle, radio: f32, alfa: f32, viewport: &Rectangle) {
+    if alfa <= 0.0 {
+        return;
+    }
     let r = b.expand(FOCO_HUECO + FOCO_ANCHO);
-    let Some(visible) = r.intersection(viewport) else {
+    let Some(visible) = r.expand(1.0).intersection(viewport) else {
         return;
     };
     renderer.with_layer(visible, |renderer| {
@@ -521,7 +526,12 @@ fn anillo(renderer: &mut Renderer, b: Rectangle, radio: f32, alfa: f32, viewport
                 border: Border {
                     color: fade(look::tinta(), alfa),
                     width: FOCO_ANCHO,
-                    radius: (radio + FOCO_HUECO).into(),
+                    radius: if radio > 0.0 {
+                        radio + FOCO_HUECO + FOCO_ANCHO
+                    } else {
+                        0.0
+                    }
+                    .into(),
                 },
                 ..renderer::Quad::default()
             },
@@ -667,9 +677,13 @@ impl Pulso {
                 shell.capture_event();
             }
             Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if self.foco && modifiers.is_empty() =>
-            {
+            // Una tecla que ya venía abajo (se repite) no empieza a apretar: el foco llegó con ella apretada.
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) if self.foco && modifiers.is_empty() && (!repeat || self.tecla.is_some()) => {
                 if let Some(t) = Tecla::de(key) {
                     self.tecla.get_or_insert(t);
                     shell.capture_event();
@@ -761,8 +775,11 @@ pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
 
     impl<T> Operation<T> for Enfoca {
         fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            // Al que ya lo tiene no se lo vuelve a dar: a un campo le movería el cursor al final.
             if self.i == self.destino {
-                state.focus();
+                if !state.is_focused() {
+                    state.focus();
+                }
             } else {
                 state.unfocus();
             }
@@ -974,11 +991,14 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_mut::<Pulso>();
-        // Un clic en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si es suyo.
+        // Un clic (o un dedo) en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si es suyo.
         // Apagado lo pierde al instante; inerte lo conserva para fundirse con su hoja, y lo pierde al volver a
         // responder (su hoja se reabre sobre el mismo árbol).
-        if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
-            || self.on_press.is_none()
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+        ) || self.on_press.is_none()
             || pulso.inerte && !self.inerte
         {
             pulso.desenfoca(shell);

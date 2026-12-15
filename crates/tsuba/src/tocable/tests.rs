@@ -6,7 +6,7 @@ use iced::advanced::overlay::Nested;
 use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::Tree;
 use iced::advanced::widget::operation::focusable::count;
-use iced::advanced::widget::operation::{Operation, Outcome, black_box};
+use iced::advanced::widget::operation::{Focusable, Operation, Outcome, black_box};
 use iced::advanced::{Shell, clipboard};
 use iced::event::Status;
 use iced::keyboard::key::{Code, Named, Physical};
@@ -1611,6 +1611,15 @@ fn a_click_puts_the_ring_away() {
     tab(&mut v, false);
     v.raton(mouse::Event::ButtonPressed(mouse::Button::Right), afuera);
     assert_eq!(enfocada(&mut v), None);
+    // Y un dedo, como un clic.
+    tab(&mut v, false);
+    let dedo = iced::touch::Event::FingerPressed {
+        id: iced::touch::Finger(0),
+        position: Point::new(5.0, 45.0),
+    };
+    let (_, status) = v.manda(Event::Touch(dedo), afuera);
+    assert_eq!(status, Status::Ignored);
+    assert_eq!(enfocada(&mut v), None);
 }
 
 #[test]
@@ -1688,4 +1697,93 @@ fn an_inert_one_keeps_its_ring_until_it_answers_again() {
     v.cuadro(t0 + ms(10), SIN_PUNTERO);
     assert_eq!(enfocada(&mut v), None);
     assert!(vacio_en(&v.pixeles(SIN_PUNTERO), x));
+}
+
+#[test]
+fn with_no_radius_the_ring_is_square() {
+    let mut v = fila(vec![boton(0)]);
+    tab(&mut v, false);
+    let p = v.pixeles(SIN_PUNTERO);
+    // Las cuatro esquinas de afuera del anillo llevan tinta, como un `outline` sobre una caja sin `border-radius`. El
+    // renderer de pruebas (tiny-skia) traza la línea de 1 px y deja sus esquinas al 75 %; con esquinas redondeadas no
+    // llegaban ni al 5 %.
+    let suma = |c: [u8; 3]| c.iter().map(|&c| u32::from(c)).sum::<u32>();
+    let [r, g, b, _] = look::tinta().into_rgba8();
+    let tinta = suma([r, g, b]);
+    let (x0, y0) = (x_de(0) - 3.0, LEJOS - 3.0);
+    let (x1, y1) = (x_de(0) + W + 2.0, LEJOS + H + 2.0);
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let esquina = px(&p, FILA.width, x, y);
+        assert!(suma(esquina) * 10 >= tinta * 7, "{x},{y}: {esquina:?}");
+    }
+}
+
+#[test]
+fn a_focus_lost_between_press_and_release_sends_nothing() {
+    let t0 = Instant::now();
+    let mut v = fila(vec![boton(0), boton(1)]);
+    tab(&mut v, false);
+    let (key, code) = enter();
+    v.manda(
+        tecla(key.clone(), code, Modifiers::empty(), None),
+        SIN_PUNTERO,
+    );
+    // Con Enter abajo, Tab pasa a la otra; la tecla sigue repitiendo y luego se suelta.
+    tab(&mut v, false);
+    let repite = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key.clone(),
+        physical_key: Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: true,
+    });
+    let (_, status) = v.manda(repite, SIN_PUNTERO);
+    assert_eq!(status, Status::Ignored);
+    v.manda(suelta(key, code), SIN_PUNTERO);
+    assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+    v.cuadro(t0, SIN_PUNTERO);
+    assert_eq!(pulso_de(&v, 0).presionado.destino(), 0.0);
+    assert_eq!(pulso_de(&v, 1).presionado.destino(), 0.0);
+}
+
+/// Un enfocable de prueba que cuenta cuántas veces le piden el foco.
+struct Campo {
+    foco: bool,
+    pedidas: usize,
+}
+
+impl Focusable for Campo {
+    fn is_focused(&self) -> bool {
+        self.foco
+    }
+
+    fn focus(&mut self) {
+        self.foco = true;
+        self.pedidas += 1;
+    }
+
+    fn unfocus(&mut self) {
+        self.foco = false;
+    }
+}
+
+#[test]
+fn tab_does_not_refocus_the_only_one() {
+    // Con un solo enfocable que ya tiene el foco (un campo), Tab no se lo vuelve a dar: a un `text_input` le movería
+    // el cursor al final.
+    let mut campo = Campo {
+        foco: true,
+        pedidas: 0,
+    };
+    let mut op = rodea::<()>(false);
+    let lugar = Rectangle::with_size(Size::new(10.0, 10.0));
+    op.focusable(None, lugar, &mut campo);
+    let Outcome::Chain(mut sigue) = op.finish() else {
+        panic!("rodea encadena la que enfoca");
+    };
+    sigue.focusable(None, lugar, &mut campo);
+    assert!(campo.foco);
+    assert_eq!(campo.pedidas, 0);
 }
