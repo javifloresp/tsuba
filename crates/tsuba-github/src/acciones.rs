@@ -998,8 +998,8 @@ mod tests {
             "issue/304-reembolsos-parciales"
         );
         assert_eq!(
-            rama_del_issue(287, "El QR no carga en Android 12"),
-            "issue/287-el-qr-no-carga-en-android-12"
+            rama_del_issue(287, "La impresora no corta el ticket de 80 mm"),
+            "issue/287-la-impresora-no-corta-el-ticket-de-80-mm"
         );
         // Acentos fuera, y lo que no es letra ni número separa.
         assert_eq!(

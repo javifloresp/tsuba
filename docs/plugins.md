@@ -524,7 +524,7 @@ secciones se borran.
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"hoy","slot":"bottom","title":"Uso","summary":{"text":"Hoy","note":"$4.10 · 600.0 k tokens","tone":"dim"},"rows":[{"t":"cells","cells":[["Uso","dim"],["Hoy","dim"],["Semana","dim"]]},{"t":"cells","cells":[["Costo","dim"],["$4.10","ink"],["$61.20","dim"]]}]}
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub"}
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"pruebas","slot":"middle","title":"Pruebas","rows":[{"t":"metric","value":"1 328","label":"pasan","tone":"green"},{"t":"note","text":"La última corrida fue hace 12 min.","tone":"dim"}]}
-{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub","rows":[{"t":"item","icon":"git-pull-request","text":"#1551 El lineup muestra los retratos","note":"CI falla","tone":"rust","button":"ver:ana/tsuba:f:prs:1551"},{"t":"item","icon":"record","text":"#1548 El scanner muestra la fila","note":"tuyo","tone":"dim","button":"ver:ana/tsuba:f:asignados:1548"}],"action":["Ver todos","ver:todos"]}
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub","rows":[{"t":"item","icon":"git-pull-request","text":"#2151 El catálogo lleva las portadas","note":"CI falla","tone":"rust","button":"ver:ana/tsuba:f:prs:2151"},{"t":"item","icon":"record","text":"#2148 El mostrador muestra la fecha de regreso real","note":"tuyo","tone":"dim","button":"ver:ana/tsuba:f:asignados:2148"}],"action":["Ver todos","ver:todos"]}
 ```
 
 **`relaunch`.** Cómo se relanza el programa del panel, como `claude --resume <id>` para retomar su conversación; `null`

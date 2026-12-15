@@ -762,7 +762,7 @@ mod tests {
         fs::write(
             root.join("composer.json"),
             r#"{"name": "x/y", "scripts": {"test": "pest", "pint:test": ["@php a", "b"], "a b": "x",
-                "post-autoload-dump": ["x"], "pre-install-cmd": "y", "check": "x"}}"#,
+                "post-autoload-dump": ["x"], "pre-install-cmd": "y", "lint": "x"}}"#,
         )
         .unwrap();
         fs::write(root.join("package.json"), r#"{"scripts": {"dev": "vite"}}"#).unwrap();
@@ -780,7 +780,7 @@ mod tests {
                 ("composer run test", "composer.json"),
                 ("composer run pint:test", "composer.json"),
                 ("composer run 'a b'", "composer.json"),
-                ("composer run check", "composer.json"),
+                ("composer run lint", "composer.json"),
                 ("just test", "justfile"),
             ]
         );

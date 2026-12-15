@@ -2097,8 +2097,8 @@ mod tests {
                 ),
             ],
             comandos: vec![
-                comando("composer run check", "composer.json", None),
-                comando("composer run test", "composer.json", None),
+                comando("make check", "Makefile", None),
+                comando("make test", "Makefile", None),
             ],
         };
         (app, id, leido)
@@ -3342,7 +3342,7 @@ mod tests {
             ("#2151", "git-pull-request", acercado),
             ("#2148", "record", acercado),
             ("uno", "terminal-window", MUTED),
-            ("composer run check", "play", acercado),
+            ("make check", "play", acercado),
         ] {
             assert!(parecido(t, icon(icono, 14.0, color)), "{t}: {icono}");
         }
