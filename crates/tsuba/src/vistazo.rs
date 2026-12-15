@@ -105,10 +105,6 @@ const SOMBRA: Shadow = Shadow {
 
 /// Lo que abre un vistazo: una pieza del pie.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "las piezas del pie las abren en la tarea 5")
-)]
 pub enum Mira {
     Carpeta,
     Rama,
@@ -639,12 +635,16 @@ fn fila<'a>(
 }
 
 impl App {
-    /// Abre el vistazo `m`; si ya estaba abierto, lo cierra, y si había otro, lo cambia. Al de un plugin se le dice que
-    /// se abrió, con las carpetas del proyecto de la pestaña (`ToPlugin::Vistazo`), para que lea lo que lee al abrir.
+    /// Abre el vistazo `m`; si ya estaba abierto, lo cierra, y si había otro, lo cambia. Sin nada que mostrar no se
+    /// abre: sería una capa invisible que se come Tab, Esc y el primer clic. Al de un plugin se le dice que se abrió,
+    /// con las carpetas del proyecto de la pestaña (`ToPlugin::Vistazo`), para que lea lo que lee al abrir.
     pub(crate) fn mirar(&mut self, m: Mira) -> Task<Message> {
         let capa = Layer::Vistazo(m.clone());
         if self.layers.top() == Some(&capa) {
             self.layers.close(self.now);
+            return Task::none();
+        }
+        if self.contenido(&m).is_none() {
             return Task::none();
         }
         self.layers.open(capa, self.now);
@@ -703,12 +703,12 @@ impl App {
         self.cerrar_vistazo();
     }
 
-    /// Cierra el vistazo de arriba si ya no tiene qué mostrar: su plugin lo quitó (`Vistazos []`, otro id) o se apagó.
-    /// Arriba e invisible se comería Tab, Esc y el primer clic. Cuando su pieza se va del pie (`status::sitios`) se
-    /// cierra en la tarea 5: hasta entonces `sitios` no tiene ninguna.
-    pub(crate) fn vistazo_sin_contenido(&mut self) {
+    /// Cierra el vistazo de arriba si ya no se puede pintar (`vistazo_rect`): su plugin lo quitó (`Vistazos []`, otro
+    /// id) o se apagó, o su pieza se fue del pie (`status::sitios`): el campo dejó de llegar o no cupo en la ventana.
+    /// Arriba e invisible se comería Tab, Esc y el primer clic.
+    pub(crate) fn vistazo_sin_lugar(&mut self) {
         if let Some(Layer::Vistazo(m)) = self.layers.top()
-            && self.contenido(m).is_none()
+            && self.vistazo_rect(m).is_none()
         {
             self.layers.close(self.now);
         }
@@ -1174,21 +1174,63 @@ mod tests {
         assert_eq!(app.vistazo_rect(&ctx()), None);
     }
 
+    /// Los vistazos de `agentes` para el panel 100: ctx y `otro`, que abre el campo 1, anclados en `PIEZA` y 100 px
+    /// más allá.
+    fn con_otro(app: &mut App, otro: &str) -> Mira {
+        let pane = app.pane_ref(100);
+        let vistazos = vec![
+            de_ctx(),
+            Vistazo {
+                id: otro.into(),
+                campos: vec![1],
+                ..de_ctx()
+            },
+        ];
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Vistazos { pane, vistazos },
+        ));
+        let otro = Mira::Plugin {
+            plugin: "agentes".into(),
+            id: otro.into(),
+        };
+        let mas_alla = Rect {
+            x: PIEZA.x + 100.0,
+            ..PIEZA
+        };
+        app.sitios_de_prueba = vec![(ctx(), PIEZA), (otro.clone(), mas_alla)];
+        otro
+    }
+
     #[test]
     fn the_same_piece_closes_another_switches() {
         let mut app = with_tabs(&["kiosko-api"], 0);
-        let _ = app.update(Message::Mirar(Mira::Carpeta));
-        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Carpeta)));
-        let _ = app.update(Message::Mirar(Mira::Carpeta));
+        let modelo = con_otro(&mut app, "modelo");
+        let _ = app.update(Message::Mirar(ctx()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+        let _ = app.update(Message::Mirar(ctx()));
         assert_eq!(app.layers.top(), None);
-        let _ = app.update(Message::Mirar(Mira::Carpeta));
-        let _ = app.update(Message::Mirar(Mira::Rama));
-        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Rama)));
+        let _ = app.update(Message::Mirar(ctx()));
+        let _ = app.update(Message::Mirar(modelo.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(modelo.clone())));
         assert_eq!(
             app.layers.visible(app.now),
-            [Layer::Vistazo(Mira::Carpeta), Layer::Vistazo(Mira::Rama)],
-            "la de la carpeta se va fundiéndose"
+            [Layer::Vistazo(ctx()), Layer::Vistazo(modelo)],
+            "el de ctx se va fundiéndose"
         );
+    }
+
+    #[test]
+    fn mirar_without_content_opens_nothing() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let antes = app.plugins.sent.borrow().len();
+        // Lo de la app (hasta la tarea 6) y un vistazo que su plugin no mandó: no hay qué mostrar.
+        for m in [Mira::Carpeta, Mira::Rama, Mira::Lado, ctx()] {
+            let _ = app.update(Message::Mirar(m.clone()));
+            assert_eq!(app.layers.top(), None, "{m:?}");
+        }
+        // Ni se le dice al plugin que se abrió.
+        assert_eq!(app.plugins.sent.borrow().len(), antes);
     }
 
     #[test]
@@ -1319,7 +1361,7 @@ mod tests {
         let root = PathBuf::from("/Users/ana/kiosko-api");
         let proyecto = ProyectoId::Repo(root.clone());
         let mut app = with_projects(&[("kiosko-api", &proyecto)], 0);
-        con_vistazo(&mut app, vec![renglon("Abrir el consumo", "consumo")]);
+        let gasto = con_otro(&mut app, "gasto");
         let _ = app.update(Message::Mirar(ctx()));
         let _ = app.update(Message::VistazoClic("agentes".into(), "consumo".into()));
         assert_eq!(
@@ -1335,10 +1377,6 @@ mod tests {
         assert_eq!(app.layers.top(), None);
 
         // Al abrirse, el del gasto se lo dice a su plugin, con las carpetas del proyecto.
-        let gasto = Mira::Plugin {
-            plugin: "agentes".into(),
-            id: "gasto".into(),
-        };
         let _ = app.update(Message::Mirar(gasto.clone()));
         let abierto = |dirs: Vec<PathBuf>, app: &App| {
             Some((
@@ -1357,6 +1395,7 @@ mod tests {
         assert_eq!(app.plugins.sent.borrow().len(), antes);
         // Fuera de un proyecto y sin saber la carpeta de la pestaña, sin carpetas.
         let mut app = with_tabs(&["suelta"], 0);
+        con_otro(&mut app, "gasto");
         let _ = app.update(Message::Mirar(gasto));
         assert_eq!(al_plugin(&app), abierto(Vec::new(), &app));
     }
@@ -1413,7 +1452,9 @@ mod tests {
             Ir::AjustesLados,
         ] {
             let mut app = with_tabs(&["kiosko-api"], 0);
-            let _ = app.update(Message::Mirar(Mira::Carpeta));
+            con_vistazo(&mut app, Vec::new());
+            let _ = app.update(Message::Mirar(ctx()));
+            assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())), "{ir:?}");
             let _ = app.update(Message::VistazoIr(ir.clone()));
             assert_eq!(app.layers.top(), None, "{ir:?}");
         }

@@ -992,7 +992,7 @@ impl App {
                         self.fields.remove(&id);
                     }
                 }
-                self.vistazo_sin_contenido();
+                self.vistazo_sin_lugar();
             }
             // Se guardan junto a los campos del panel, aunque lleguen antes que ellos.
             FromPlugin::Vistazos { pane, vistazos } => {
@@ -1003,7 +1003,7 @@ impl App {
                         self.fields.remove(&id);
                     }
                 }
-                self.vistazo_sin_contenido();
+                self.vistazo_sin_lugar();
             }
             FromPlugin::Layer {
                 id,
@@ -1184,7 +1184,7 @@ impl App {
             campos.poner_vistazos(name.to_owned(), Vec::new());
         }
         self.fields.retain(|_, campos| !campos.vacio());
-        self.vistazo_sin_contenido();
+        self.vistazo_sin_lugar();
         self.insignias.retain(|_, (by, _)| by != name);
         for lista in self.secciones.values_mut() {
             lista.retain(|s| s.plugin != name);
@@ -1346,10 +1346,6 @@ impl App {
     }
 
     /// El vistazo que abre el campo `i` de `footer_fields()`, con el nombre de su plugin.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "lo usa el pie tocable (tarea 5)")
-    )]
     pub fn vistazo_del_campo(&self, i: usize) -> Option<(&str, &Vistazo)> {
         self.focused
             .and_then(|id| self.fields.get(&id))?

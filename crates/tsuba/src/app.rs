@@ -371,10 +371,6 @@ pub enum Message {
     PluginClick(String, LayerId, ButtonId),
     /// Abre el vistazo de esa pieza del pie; si ya estaba abierto, lo cierra; si había otro, lo cambia
     /// (`App::mirar`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "lo mandan las piezas del pie (tarea 5)")
-    )]
     Mirar(Mira),
     /// Un renglón con botón del vistazo de un plugin: el plugin y el botón. Va al plugin como `ToPlugin::Clicked` con
     /// `layer: "vistazo"`, y el vistazo se cierra.

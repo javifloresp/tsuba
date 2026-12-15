@@ -322,6 +322,8 @@ impl App {
                 self.window = size;
                 self.chrome = Chrome::new(size, self.os);
                 self.sync();
+                // En una más angosta, la pieza del vistazo puede ya no caber.
+                self.vistazo_sin_lugar();
             }
             window::Event::Rescaled(scale) => {
                 if scale != self.metrics.scale {
