@@ -155,6 +155,13 @@ pub enum ToPlugin {
         field: String,
         text: String,
     },
+    /// Se abrió el vistazo `id` del plugin, el de una pieza del pie de `pane`. `dirs` son las carpetas del proyecto de
+    /// la pestaña, como en `ProjectOpened` (la raíz y sus worktrees vivos), o ninguna.
+    Vistazo {
+        pane: PaneRef,
+        id: String,
+        dirs: Vec<PathBuf>,
+    },
 }
 
 /// El idioma de un `hello` que no trae `lang`: el español, el único de la app de antes.
@@ -265,6 +272,12 @@ pub enum FromPlugin {
     /// La lista entera de avisos del plugin; otra la reemplaza. Vacía, ninguno.
     Avisos {
         avisos: Vec<Aviso>,
+    },
+    /// Lo que abren las piezas del pie de ese panel: otra lista del mismo plugin reemplaza a esta entera, y una vacía
+    /// quita las suyas. Los de otro plugin para el mismo panel se quedan.
+    Vistazos {
+        pane: PaneRef,
+        vistazos: Vec<Vistazo>,
     },
 }
 
@@ -679,6 +692,48 @@ pub enum Field {
 /// El valor por omisión de `Field::Meter::bar`.
 fn si() -> bool {
     true
+}
+
+/// Lo que abre una pieza del pie de un plugin, encima de ella. `campos` son índices en los `fields` de su último
+/// `Status` para el mismo panel; los que no existen se ignoran.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Vistazo {
+    pub id: String,
+    #[serde(default)]
+    pub campos: Vec<u8>,
+    pub rotulo: String,
+    pub titulo: String,
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub medidor: Option<f32>,
+    #[serde(default)]
+    pub cifras: Vec<Cifra>,
+    #[serde(default)]
+    pub renglones: Vec<Renglon>,
+    #[serde(default)]
+    pub pista: String,
+    /// La app pone debajo el plan o el tablero de la pestaña (el de ctx).
+    #[serde(default)]
+    pub avance: bool,
+}
+
+/// Una cifra de un vistazo: su nombre y su valor, como «libre · 106 k».
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cifra {
+    pub nombre: String,
+    pub valor: String,
+}
+
+/// Un renglón de un vistazo, con lo que va a su derecha. Con `button`, tocarlo manda
+/// `ToPlugin::Clicked { layer: "vistazo", button }`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Renglon {
+    pub texto: String,
+    #[serde(default)]
+    pub der: String,
+    #[serde(default)]
+    pub button: Option<ButtonId>,
 }
 
 /// Una capa descrita. Las listas vacías se pueden omitir.
@@ -1223,6 +1278,11 @@ mod tests {
                 field: "token".into(),
                 text: "ghp_ejemplo".into(),
             },
+            ToPlugin::Vistazo {
+                pane: pane(),
+                id: "ctx".into(),
+                dirs: vec!["/Users/ana/Sites/kiosko-api".into()],
+            },
             ToPlugin::Bye,
         ];
         let seen: BTreeSet<usize> = all
@@ -1245,9 +1305,10 @@ mod tests {
                 ToPlugin::ProjectOpened { .. } => 14,
                 ToPlugin::SettingsOpened { .. } => 15,
                 ToPlugin::Typed { .. } => 16,
+                ToPlugin::Vistazo { .. } => 17,
             })
             .collect();
-        assert_eq!(seen, (0..17).collect(), "falta un ejemplo de ToPlugin");
+        assert_eq!(seen, (0..18).collect(), "falta un ejemplo de ToPlugin");
         all
     }
 
@@ -1643,6 +1704,10 @@ mod tests {
                 card: Some(Box::new(taisho())),
             },
             FromPlugin::Avisos { avisos: avisos() },
+            FromPlugin::Vistazos {
+                pane: pane(),
+                vistazos: vec![vistazo()],
+            },
         ];
         let seen: BTreeSet<usize> = all
             .iter()
@@ -1664,10 +1729,41 @@ mod tests {
                 FromPlugin::PlanCard { .. } => 14,
                 FromPlugin::TaishoCard { .. } => 15,
                 FromPlugin::Avisos { .. } => 16,
+                FromPlugin::Vistazos { .. } => 17,
             })
             .collect();
-        assert_eq!(seen, (0..17).collect(), "falta un ejemplo de FromPlugin");
+        assert_eq!(seen, (0..18).collect(), "falta un ejemplo de FromPlugin");
         all
+    }
+
+    /// Un vistazo con todo: el del contexto, con su medidor, sus cifras, un renglón con botón y otro sin él.
+    fn vistazo() -> Vistazo {
+        Vistazo {
+            id: "ctx".into(),
+            campos: vec![0],
+            rotulo: "Contexto".into(),
+            titulo: "47 % usado".into(),
+            sub: "kiosko-api · claude".into(),
+            medidor: Some(0.47),
+            cifras: vec![Cifra {
+                nombre: "libre".into(),
+                valor: "106 k".into(),
+            }],
+            renglones: vec![
+                Renglon {
+                    texto: "Abrir el panel del agente".into(),
+                    der: "⌘J".into(),
+                    button: Some("agent-panel".into()),
+                },
+                Renglon {
+                    texto: "estudio-ana".into(),
+                    der: String::new(),
+                    button: None,
+                },
+            ],
+            pista: "Una sesión de Claude Code en la terminal.".into(),
+            avance: true,
+        }
     }
 
     /// Un aviso de cada clase: el permiso con su detalle y sus botones, la pregunta que se suelta y el que terminó.
@@ -2653,6 +2749,43 @@ mod tests {
             "{\"t\":\"avisos\",\"avisos\":[]}\n"
         );
         assert_eq!(AVISOS, "avisos");
+    }
+
+    #[test]
+    fn vistazos_round_trip() {
+        let completo = FromPlugin::Vistazos {
+            pane: pane(),
+            vistazos: vec![vistazo()],
+        };
+        assert_eq!(decode::<FromPlugin>(&encode(&completo)), Ok(completo));
+        // Lo demás se puede omitir: un vistazo solo con id, rótulo y título se lee con todo vacío.
+        let linea = r#"{"t":"vistazos","pane":"4127-3","vistazos":[{"id":"modelo","rotulo":"Modelo","titulo":"Opus 5.5"}]}"#;
+        assert_eq!(
+            decode::<FromPlugin>(linea),
+            Ok(FromPlugin::Vistazos {
+                pane: pane(),
+                vistazos: vec![Vistazo {
+                    id: "modelo".into(),
+                    campos: Vec::new(),
+                    rotulo: "Modelo".into(),
+                    titulo: "Opus 5.5".into(),
+                    sub: String::new(),
+                    medidor: None,
+                    cifras: Vec::new(),
+                    renglones: Vec::new(),
+                    pista: String::new(),
+                    avance: false,
+                }],
+            })
+        );
+        let renglon: Renglon = decode(r#"{"texto":"aquí"}"#).expect("se lee");
+        assert_eq!((renglon.der.as_str(), renglon.button), ("", None));
+        let abre = ToPlugin::Vistazo {
+            pane: pane(),
+            id: "ctx".into(),
+            dirs: vec!["/Users/ana/Sites/kiosko-api".into()],
+        };
+        assert_eq!(decode::<ToPlugin>(&encode(&abre)), Ok(abre));
     }
 
     #[test]

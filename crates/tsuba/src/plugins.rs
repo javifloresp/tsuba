@@ -11,7 +11,7 @@
 
 #[cfg(test)]
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -33,7 +33,7 @@ use iced::{Subscription, Task};
 use serde::Deserialize;
 use tsuba_plugin::{
     Anchor, Bad, Field, FromPlugin, MAX_LINE, PaneRef, PlanAgent, TaishoCard, ToPlugin, VERSION,
-    decode, encode,
+    Vistazo, decode, encode,
 };
 use tsuba_term::{Event, Foreground};
 
@@ -877,11 +877,15 @@ fn note_dropped(log: &Option<Arc<File>>, dropped: &AtomicUsize) {
 /// Los campos del pie de un panel: los que mandó cada plugin y todos juntos, como se dibujan. Juntos van primero los
 /// que no son eventos y al final los eventos, que el pie pone a la derecha; entre plugins, por su nombre, para que el
 /// orden no dependa de quién habló primero. Si un plugin manda el evento de un agente, el pie es suyo: juntos van solo
-/// sus campos.
+/// sus campos. `origen` dice, para cada uno de `juntos`, de qué plugin es y su índice en la lista de ese plugin: así un
+/// vistazo, que nombra los campos por ese índice, sigue a su campo tras el reordenamiento.
 #[derive(Default)]
 pub struct Campos {
     de: BTreeMap<String, Vec<Field>>,
     pub juntos: Vec<Field>,
+    origen: Vec<(String, usize)>,
+    /// Los vistazos de cada plugin, sin ids repetidos.
+    vistazos: BTreeMap<String, Vec<Vistazo>>,
 }
 
 impl Campos {
@@ -892,14 +896,51 @@ impl Campos {
         } else {
             self.de.insert(plugin, fields);
         }
-        let evento = |f: &&Field| matches!(f, Field::Event { .. });
+        let evento = |f: &Field| matches!(f, Field::Event { .. });
         let se_ven = self.se_ven();
-        let todos = || se_ven.iter().flat_map(|(_, fields)| *fields);
-        self.juntos = todos()
-            .filter(|f| !evento(f))
-            .chain(todos().filter(evento))
-            .cloned()
-            .collect();
+        let todos = || {
+            se_ven.iter().flat_map(|(plugin, fields)| {
+                fields.iter().enumerate().map(move |(k, f)| (*plugin, k, f))
+            })
+        };
+        (self.juntos, self.origen) = todos()
+            .filter(|(_, _, f)| !evento(f))
+            .chain(todos().filter(|(_, _, f)| evento(f)))
+            .map(|(plugin, k, f)| (f.clone(), (plugin.clone(), k)))
+            .unzip();
+    }
+
+    /// Los vistazos de `plugin`; una lista vacía quita los suyos. De dos con el mismo id, gana el primero.
+    fn poner_vistazos(&mut self, plugin: String, mut vistazos: Vec<Vistazo>) {
+        let mut vistos = HashSet::new();
+        vistazos.retain(|v| vistos.insert(v.id.clone()));
+        if vistazos.is_empty() {
+            self.vistazos.remove(&plugin);
+        } else {
+            self.vistazos.insert(plugin, vistazos);
+        }
+    }
+
+    /// Sin campos ni vistazos: el panel ya no necesita los suyos.
+    fn vacio(&self) -> bool {
+        self.juntos.is_empty() && self.vistazos.is_empty()
+    }
+
+    /// El vistazo que abre el campo `i` de `juntos`, con el nombre de su plugin.
+    fn vistazo_del_campo(&self, i: usize) -> Option<(&str, &Vistazo)> {
+        let (plugin, k) = self.origen.get(i)?;
+        let k = u8::try_from(*k).ok()?;
+        let vistazo = self
+            .vistazos
+            .get(plugin)?
+            .iter()
+            .find(|v| v.campos.contains(&k))?;
+        Some((plugin, vistazo))
+    }
+
+    /// El vistazo `id` de `plugin`.
+    fn vistazo_de(&self, plugin: &str, id: &str) -> Option<&Vistazo> {
+        self.vistazos.get(plugin)?.iter().find(|v| v.id == id)
     }
 
     /// Los plugins cuyos campos se ven, con los suyos.
@@ -947,7 +988,17 @@ impl App {
                 if let Some(id) = self.our_pane(&pane) {
                     let campos = self.fields.entry(id).or_default();
                     campos.poner(name, fields);
-                    if campos.juntos.is_empty() {
+                    if campos.vacio() {
+                        self.fields.remove(&id);
+                    }
+                }
+            }
+            // Se guardan junto a los campos del panel, aunque lleguen antes que ellos.
+            FromPlugin::Vistazos { pane, vistazos } => {
+                if let Some(id) = self.our_pane(&pane) {
+                    let campos = self.fields.entry(id).or_default();
+                    campos.poner_vistazos(name, vistazos);
+                    if campos.vacio() {
                         self.fields.remove(&id);
                     }
                 }
@@ -1112,9 +1163,10 @@ impl App {
     }
 
     /// Lo que puso `name`, que se apagó o se reinició, se quita: sus marcas en las fichas, sus planes, sus tableros,
-    /// sus campos del pie, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto, sus insignias
-    /// de worktree, cómo relanzar sus paneles y sus avisos. Si no, un panel marcado `blocked` se quedaría en ámbar para siempre. El
-    /// arranque nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se sueltan.
+    /// sus campos del pie y sus vistazos, su capa abierta, que se va fundiéndose, sus secciones del panel del proyecto,
+    /// sus insignias de worktree, cómo relanzar sus paneles y sus avisos. Si no, un panel marcado `blocked` se quedaría
+    /// en ámbar para siempre. El arranque nuevo vuelve a mandar sus marcas tras `replay`. Las hojas que ya no se ven se
+    /// sueltan.
     fn drop_marks(&mut self, name: &str) {
         self.badges.retain(|_, (by, _)| by != name);
         self.planes.retain(|_, (by, _)| by != name);
@@ -1127,8 +1179,9 @@ impl App {
         }
         for campos in self.fields.values_mut() {
             campos.poner(name.to_owned(), Vec::new());
+            campos.poner_vistazos(name.to_owned(), Vec::new());
         }
-        self.fields.retain(|_, campos| !campos.juntos.is_empty());
+        self.fields.retain(|_, campos| !campos.vacio());
         self.insignias.retain(|_, (by, _)| by != name);
         for lista in self.secciones.values_mut() {
             lista.retain(|s| s.plugin != name);
@@ -1287,6 +1340,28 @@ impl App {
         self.focused
             .and_then(|id| self.fields.get(&id))
             .map_or(&[], |campos| campos.juntos.as_slice())
+    }
+
+    /// El vistazo que abre el campo `i` de `footer_fields()`, con el nombre de su plugin.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "lo usa el pie tocable (tarea 5)")
+    )]
+    pub fn vistazo_del_campo(&self, i: usize) -> Option<(&str, &Vistazo)> {
+        self.focused
+            .and_then(|id| self.fields.get(&id))?
+            .vistazo_del_campo(i)
+    }
+
+    /// El vistazo `id` del plugin `plugin`, si sigue.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "lo usa la capa del vistazo (tarea 4)")
+    )]
+    pub fn vistazo_de(&self, plugin: &str, id: &str) -> Option<&Vistazo> {
+        self.focused
+            .and_then(|pane| self.fields.get(&pane))?
+            .vistazo_de(plugin, id)
     }
 
     /// Un clic en el campo `event` del pie con este botón: va al plugin que mandó ese evento, como
@@ -1972,6 +2047,220 @@ done
         app.plugin_off("github", "github se apagó".into());
         assert_eq!(app.footer_fields(), [text("Opus")]);
         assert_eq!(app.pane_ref(100), pane);
+    }
+
+    /// Un vistazo de prueba: con ese id, ese rótulo y los campos que abren.
+    fn vistazo(id: &str, rotulo: &str, campos: &[u8]) -> Vistazo {
+        Vistazo {
+            id: id.into(),
+            campos: campos.to_vec(),
+            rotulo: rotulo.into(),
+            titulo: "47 % usado".into(),
+            sub: String::new(),
+            medidor: None,
+            cifras: Vec::new(),
+            renglones: Vec::new(),
+            pista: String::new(),
+            avance: false,
+        }
+    }
+
+    /// Lo que manda `name` para el panel 100: sus campos del pie o sus vistazos.
+    fn manda(app: &mut App, name: &str, msg: impl FnOnce(PaneRef) -> FromPlugin) {
+        let msg = msg(app.pane_ref(100));
+        let _ = app.update(Message::Plugin(name.into(), msg));
+    }
+
+    /// Los campos del pie de un agente: el contexto, el modelo y su evento.
+    fn del_agente() -> Vec<Field> {
+        vec![
+            Field::Meter {
+                label: "CTX".into(),
+                ratio: 0.47,
+                text: "47 %".into(),
+                bar: true,
+                tip: String::new(),
+                keep: 6,
+            },
+            Field::Text {
+                text: "Opus 5.5".into(),
+                tone: Tone::Ink,
+                pill: true,
+                icon: None,
+                keep: 4,
+            },
+            Field::Event {
+                state: Some(RunState::Working),
+                text: "Trabajando".into(),
+                time: "14:02".into(),
+                button: "agent-panel".into(),
+                agent: String::new(),
+                since: None,
+                kind: BlockedKind::None,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_field_finds_its_glance() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        manda(&mut app, "agentes", |pane| FromPlugin::Status {
+            pane,
+            fields: del_agente(),
+        });
+        manda(&mut app, "agentes", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![
+                vistazo("ctx", "Contexto", &[0]),
+                vistazo("modelo", "Modelo", &[1]),
+            ],
+        });
+        let abre = |app: &App, i: usize| {
+            app.vistazo_del_campo(i)
+                .map(|(p, v)| (p.to_owned(), v.id.clone()))
+        };
+        let de = |p: &str, id: &str| Some((p.to_owned(), id.to_owned()));
+        assert_eq!(abre(&app, 0), de("agentes", "ctx"));
+        assert_eq!(abre(&app, 1), de("agentes", "modelo"));
+        assert_eq!(abre(&app, 2), None, "el evento no abre nada");
+        assert_eq!(
+            app.vistazo_de("agentes", "modelo")
+                .map(|v| v.rotulo.as_str()),
+            Some("Modelo")
+        );
+        assert!(app.vistazo_de("github", "modelo").is_none());
+
+        // Otro plugin, cuyo nombre va antes: su texto queda primero en el pie y su evento, al final. Los índices de
+        // cada vistazo son de la lista de su plugin, y siguen apuntando bien.
+        manda(&mut app, "a-ci", |pane| FromPlugin::Status {
+            pane,
+            fields: vec![
+                Field::Event {
+                    state: Some(RunState::Blocked),
+                    text: "PR #318 espera tu revisión".into(),
+                    time: "17:00".into(),
+                    button: "github-prs".into(),
+                    agent: String::new(),
+                    since: None,
+                    kind: BlockedKind::None,
+                },
+                Field::Text {
+                    text: "CI pasa".into(),
+                    tone: Tone::Green,
+                    pill: false,
+                    icon: None,
+                    keep: 4,
+                },
+            ],
+        });
+        manda(&mut app, "a-ci", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![vistazo("ci", "CI", &[1])],
+        });
+        assert!(matches!(&app.footer_fields()[0], Field::Text { text, .. } if text == "CI pasa"));
+        assert_eq!(abre(&app, 0), de("a-ci", "ci"));
+        assert_eq!(abre(&app, 1), de("agentes", "ctx"));
+        assert_eq!(abre(&app, 2), de("agentes", "modelo"));
+        assert_eq!(abre(&app, 3), None);
+        assert_eq!(
+            abre(&app, 4),
+            None,
+            "el evento de a-ci es su campo 0, que no abre nada"
+        );
+        assert_eq!(abre(&app, 5), None);
+
+        // Una lista vacía quita los de ese plugin para ese panel; los del otro se quedan.
+        manda(&mut app, "a-ci", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: Vec::new(),
+        });
+        assert_eq!(abre(&app, 0), None);
+        assert_eq!(abre(&app, 1), de("agentes", "ctx"));
+    }
+
+    #[test]
+    fn campos_out_of_range_are_ignored() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let dos = del_agente()[..2].to_vec();
+        manda(&mut app, "agentes", |pane| FromPlugin::Status {
+            pane,
+            fields: dos,
+        });
+        manda(&mut app, "agentes", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![
+                vistazo("lejos", "Lejos", &[9, 255]),
+                vistazo("ctx", "uno", &[0]),
+                vistazo("ctx", "dos", &[1]),
+            ],
+        });
+        assert_eq!(
+            app.vistazo_del_campo(0).map(|(_, v)| v.rotulo.as_str()),
+            Some("uno")
+        );
+        // El segundo «ctx» no cuenta: gana el primero, también para el campo que solo él abría.
+        assert!(app.vistazo_del_campo(1).is_none());
+        assert!(app.vistazo_del_campo(9).is_none());
+        assert!(app.vistazo_del_campo(255).is_none());
+        assert!(app.vistazo_del_campo(usize::MAX).is_none());
+        assert_eq!(
+            app.vistazo_de("agentes", "ctx").map(|v| v.rotulo.as_str()),
+            Some("uno")
+        );
+        assert!(
+            app.vistazo_de("agentes", "lejos").is_some(),
+            "sigue, aunque no lo abra ningún campo"
+        );
+    }
+
+    #[test]
+    fn a_plugin_that_quits_takes_its_glances() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        // Los vistazos que llegan antes que sus campos se guardan igual.
+        manda(&mut app, "agentes", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![vistazo("ctx", "Contexto", &[0])],
+        });
+        assert!(app.vistazo_de("agentes", "ctx").is_some());
+        manda(&mut app, "agentes", |pane| FromPlugin::Status {
+            pane,
+            fields: del_agente(),
+        });
+        assert!(app.vistazo_del_campo(0).is_some());
+
+        // Se apaga: sus campos y sus vistazos se van.
+        app.plugin_off("agentes", "agentes se apagó".into());
+        assert!(app.vistazo_de("agentes", "ctx").is_none());
+        assert!(app.vistazo_del_campo(0).is_none());
+        assert!(app.fields.is_empty());
+
+        // Se reinicia (un segundo `hello`): lo mismo.
+        let hello = || {
+            Message::Plugin(
+                "agentes".into(),
+                FromPlugin::Hello {
+                    version: VERSION,
+                    name: "agentes".into(),
+                    shortcuts: Vec::new(),
+                },
+            )
+        };
+        let _ = app.update(hello());
+        manda(&mut app, "agentes", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![vistazo("ctx", "Contexto", &[0])],
+        });
+        assert!(app.vistazo_de("agentes", "ctx").is_some());
+        let _ = app.update(hello());
+        assert!(app.vistazo_de("agentes", "ctx").is_none());
+
+        // Al cerrar su panel, también.
+        manda(&mut app, "agentes", |pane| FromPlugin::Vistazos {
+            pane,
+            vistazos: vec![vistazo("ctx", "Contexto", &[0])],
+        });
+        app.close(100);
+        assert!(app.fields.is_empty());
     }
 
     #[test]

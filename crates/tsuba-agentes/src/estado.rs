@@ -413,6 +413,7 @@ impl Panes {
             | ToPlugin::ProjectOpened { .. }
             | ToPlugin::SettingsOpened { .. }
             | ToPlugin::Typed { .. }
+            | ToPlugin::Vistazo { .. }
             | ToPlugin::Bye => return Vec::new(),
         };
         self.refresh(pane, now)
