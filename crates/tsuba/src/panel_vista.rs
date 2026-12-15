@@ -1076,8 +1076,10 @@ impl<'a> Renglon<'a> {
                 })
                 .into();
         };
-        // Lo único sin color propio es el «›»: en reposo, apagado, como el boceto, y en tinta encendido.
+        // Lo único sin color propio es el «›»: en reposo, apagado, como el boceto, y en tinta encendido. Presionar sigue
+        // encendido: si volviera a apagado, parpadearía entre encima y presionado.
         let mut estilo = tocable::renglon(look::apagado(), look::tinta());
+        estilo.presionado.tinta = look::tinta();
         if self.pide {
             for a in [
                 &mut estilo.reposo,
@@ -3005,6 +3007,33 @@ mod tests {
         assert_eq!(primera_letra(&pixels, w, de_plugin), None, "{de_plugin:?}");
         let nota = donde(&textos(&app), "CI falla");
         assert!(primera_letra(&pixels, w, nota).is_some(), "{nota:?}");
+    }
+
+    #[test]
+    fn a_pressed_row_keeps_its_arrow_lit() {
+        use crate::tocable::FONDO_PRESION;
+
+        let t0 = Instant::now();
+        let (mut app, id, _, mut ui, antes) = encima_de("claude en main", t0);
+        let caja = tras_la_nota(&app, &id, "claude en main");
+        let (_, apagada) = letra_en(&antes, app.window.width, caja);
+        // Presionar sigue encendido: el «›» se queda en tinta, sobre el fondo al 16 %. Si volviera a `apagado`,
+        // parpadearía entre encima y presionado (Ruling del controlador).
+        let t1 = t0 + Duration::from_millis(500);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        );
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        let (_, presionada) = letra_en(&ui.pixeles(&app), app.window.width, caja);
+        let rojo = |c: Color| f32::from(c.into_rgba8()[0]);
+        let fondo = sobre(INK, FONDO_PRESION, ALZADO);
+        let espera = (rojo(INK) - rojo(fondo)) / (rojo(MUTED) - rojo(ALZADO));
+        let k = presionada / apagada;
+        // En `apagado` daría (MUTED − fondo)/(MUTED − ALZADO), unos 0.77.
+        assert!((k - espera).abs() < 0.15, "{k} contra {espera}");
     }
 
     #[test]
