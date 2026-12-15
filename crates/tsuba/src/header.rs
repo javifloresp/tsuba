@@ -981,8 +981,8 @@ fn trazo(b: &mut canvas::path::Builder, d: &str, en: impl Fn(f32, f32) -> Point)
     }
 }
 
-/// El «+», que abre una pestaña: un texto en la letra de la × de las fichas, que responde como un ícono
-/// (`tocable::icono`): en `tenue` en reposo y en tinta encima, con tiempo.
+/// El «+», que abre una pestaña: un texto en la letra de la × de las fichas, que se mueve como ella (`tocable::cruz`, D5):
+/// sin caja, en `tenue` en reposo, en tinta encima, con tiempo, y en `suave` y encogido al presionarlo.
 fn mas<'a>(reducir: bool) -> Element<'a, Message> {
     let mas = container(
         text("+")
@@ -994,8 +994,7 @@ fn mas<'a>(reducir: bool) -> Element<'a, Message> {
     .center_x(ADD)
     .center_y(PILL_H);
     Element::new(
-        Tocable::new(mas, tocable::icono())
-            .radio(MARCO_RADIO)
+        Tocable::new(mas, tocable::cruz(look::tenue()))
             .on_press(Some(Message::NewTab))
             .reducir(reducir),
     )
@@ -1211,12 +1210,21 @@ pub(crate) mod tests {
         };
         assert!(cerca(q, look::tenue()), "{q:?}");
         assert!(cerca(l, look::tinta()), "{l:?}");
+        // Sin caja, como la ×: a su orilla izquierda, lejos de la letra y de las esquinas, sigue negro encima y
+        // presionado (aun encogido, ese px cae dentro).
+        let esquina = |p: &[u8]| px(p, size.width, 2.0, PILL_H / 2.0);
+        assert!(is(esquina(&lit), Color::BLACK), "{:?}", esquina(&lit));
         // Asentado, no pide cuadros; un clic abre una pestaña al soltar.
         assert_eq!(
             v.cuadro(t0 + MEDIO, mouse::Cursor::Available(centro)).0,
             iced::window::RedrawRequest::Wait
         );
-        let _ = v.aprieta(centro, t0 + MEDIO * 2);
+        let apretado = v.aprieta(centro, t0 + MEDIO * 2);
+        assert!(
+            is(esquina(&apretado), Color::BLACK),
+            "{:?}",
+            esquina(&apretado)
+        );
         v.raton(
             mouse::Event::ButtonReleased(mouse::Button::Left),
             mouse::Cursor::Available(centro),

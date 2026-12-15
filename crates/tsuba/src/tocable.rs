@@ -189,7 +189,7 @@ pub(crate) fn cruz(reposo: Color) -> Estilo {
     }
 }
 
-/// Un ícono sin caja (el engrane, la campana, una cara, «+N», el «+»): la letra en `tenue`. Encima, el fondo de tinta
+/// Un ícono sin caja (el engrane, la campana, una cara, «+N»): la letra en `tenue`. Encima, el fondo de tinta
 /// al 6 % y la letra en tinta; presionado, el fondo al 16 %, la letra en `suave` y se encoge a `ENCOGE_ICONO`. Lo
 /// dibujado en canvas conserva su color.
 pub(crate) fn icono() -> Estilo {

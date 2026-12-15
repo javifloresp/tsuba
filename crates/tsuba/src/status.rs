@@ -861,16 +861,19 @@ impl Pastilla {
         .spacing(PLAN_GAP)
         .align_y(Center)
         .height(Fill);
-        // Su borde de hoy en reposo y la tinta al 70 % encima; su letra trae su color.
-        let boton = Tocable::new(
-            container(dentro).padding([0.0, PILL_PAD]),
-            tocable::opcion(borde, letra, letra),
-        )
-        .width(w)
-        .height(PLAN_H)
-        .radio(PILL_RADIUS)
-        .on_press(Some(Message::VistaDePlan(self.id, Vista::Completa)))
-        .reducir(reducir);
+        // Su borde de hoy en reposo y la tinta al 70 % encima; su letra trae su color. La de ámbar conserva su ámbar:
+        // encima y presionada, su borde sube a su tono entero.
+        let mut estilo = tocable::opcion(borde, letra, letra);
+        if self.ambar {
+            estilo.encima.borde = look::ambar();
+            estilo.presionado.borde = look::ambar();
+        }
+        let boton = Tocable::new(container(dentro).padding([0.0, PILL_PAD]), estilo)
+            .width(w)
+            .height(PLAN_H)
+            .radio(PILL_RADIUS)
+            .on_press(Some(Message::VistaDePlan(self.id, Vista::Completa)))
+            .reducir(reducir);
         hint(Element::new(boton), self.asoma, Position::Top)
     }
 }
@@ -2266,7 +2269,12 @@ mod tests {
                 "{ambar}: {:?}",
                 en(&reposo, borde)
             );
-            let encima = sobre(tinta, BORDE_ENCIMA, seis);
+            // La de ámbar conserva su ámbar encima: su borde sube a su tono entero.
+            let encima = if ambar {
+                look::ambar()
+            } else {
+                sobre(tinta, BORDE_ENCIMA, seis)
+            };
             assert!(
                 is(en(&lit, borde), encima),
                 "{ambar}: {:?} {encima:?}",
