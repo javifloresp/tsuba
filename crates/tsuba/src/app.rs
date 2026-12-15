@@ -31,6 +31,7 @@ use crate::ajustes::{Ajustes, Carta, Secreto};
 use crate::avisos::Pila;
 use crate::backend::{Backend, Connected, Terminals};
 use crate::bindings::{Action, Bindings, Os};
+use crate::brillo::{CUADRO, Ritmo};
 use crate::cajon::Cajon;
 use crate::capa_partida::Partida;
 use crate::caras::{Tramada, Tramador};
@@ -1117,6 +1118,7 @@ impl App {
         let panel = self.leer_panel_nuevo(before.as_ref());
         self.layer_left(before, by.as_deref());
         self.settle();
+        self.brillos();
         self.save_layout();
         self.save_proyectos();
         self.tick_aviso();
@@ -1518,13 +1520,18 @@ impl App {
             subs.push(time::every(Duration::from_secs(1)).map(|_| Message::Hace));
         }
         // Cuadros solo mientras algo se mueve: cada `Frame` es un mensaje, y tras cada mensaje iced vuelve a pedir un
-        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Mientras se mide, sin parar: sin esto el intervalo entre
-        // cuadros no mide nada.
-        let frames = self.moving();
+        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Si solo brilla alguna ficha, a `CUADRO`: el haz no necesita
+        // uno por refresco. Mientras se mide, sin parar y solo los de la pantalla: sin esto el intervalo entre cuadros
+        // no mide nada, y con los del brillo mezclados lo mediría mal.
+        let ritmo = self.ritmo();
         #[cfg(feature = "medir")]
-        let frames = frames || self.bench.is_some();
-        if frames {
+        let midiendo = self.bench.is_some();
+        #[cfg(not(feature = "medir"))]
+        let midiendo = false;
+        if ritmo == Ritmo::Todo || midiendo {
             subs.push(window::frames().map(Message::Frame));
+        } else if ritmo == Ritmo::Brillo {
+            subs.push(time::every(CUADRO).map(Message::Frame));
         }
         Subscription::batch(subs)
     }

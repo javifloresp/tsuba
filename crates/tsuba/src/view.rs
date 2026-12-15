@@ -12,7 +12,7 @@ use crate::bindings::Os;
 use crate::cajon::carpeta;
 use crate::chrome::{BAR, FOOT};
 use crate::dividers::Dividers;
-use crate::frame::Plate;
+use crate::frame::{self, Plate};
 use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::idioma::t;
@@ -91,6 +91,19 @@ impl App {
             .iter()
             .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
+        // El haz de la activa va en la placa si la placa dibuja su ficha; si no, en una pastilla como las demás.
+        let pagina = self.pagina_en_la_placa();
+        let haz = self.tabs.get(self.active).and_then(|tab| self.haz_de(tab));
+        let en_la_placa =
+            haz.is_some() && frame::camino_de_la_ficha(self.window, slide, pagina).is_some();
+        let haz = haz.filter(|_| en_la_placa);
+        let brillos: Vec<_> = fila
+            .iter()
+            .map(|&t| {
+                let en_la_placa = t == self.active && en_la_placa;
+                (!en_la_placa).then(|| self.haz_de(&self.tabs[t])).flatten()
+            })
+            .collect();
         let controls = self.controles(&geometry);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
         #[cfg(target_os = "macos")]
@@ -107,8 +120,8 @@ impl App {
         let plate = Plate {
             opacity: self.opacidad(),
             tab: slide,
-            pagina: self.pagina_en_la_placa(),
-            haz: None,
+            pagina,
+            haz,
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -145,7 +158,7 @@ impl App {
                 panes: &panes,
                 badges: &badges,
                 agentes: &agentes,
-                brillos: &[],
+                brillos: &brillos,
                 // Sin pestañas en la fila, ninguna ficha es la activa.
                 active: self.en_fila(self.active).unwrap_or(usize::MAX),
                 // Las que pasan bajo la levantada no enseñan su ×.
