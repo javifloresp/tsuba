@@ -867,8 +867,8 @@ impl App {
 
     /// Tras cada mensaje: suelta las fichas que terminaron de nacer o de irse, apunta el marco (`apuntar_el_marco`) y
     /// lleva la pastilla a la ficha activa de la fila ya quieta. La pastilla se desliza si cambió la ficha activa, si
-    /// alguna ficha nace o se va, o si ya se movía (nunca salta a medio camino). Cualquier otro cambio de la fila, como una etiqueta nueva o el
-    /// renombrado, mueve las fichas al instante, y la pastilla va con ellas.
+    /// alguna ficha nace o se va, o si ya se movía (nunca salta a medio camino). Cualquier otro cambio de la fila, como
+    /// una etiqueta nueva o el renombrado, mueve las fichas al instante, y la pastilla va con ellas.
     ///
     /// Una ficha oculta (`header::layout`) no tiene campo ni pastilla: si es la que se renombra, el renombrado
     /// termina; si es la activa, no hay pastilla hasta que vuelva a verse.
@@ -973,7 +973,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::app::tests::app;
     use crate::layout::Dir;
-    use crate::look::MEDIO;
+    use crate::look::{LENTO, MEDIO, ease};
 
     /// Una app con pestañas sin paneles (sin PTY), con estos nombres y `active` activa, y el contorno ya en ella.
     pub(crate) fn with_tabs(names: &[&str], active: usize) -> App {
@@ -2069,9 +2069,35 @@ pub(crate) mod tests {
         let _ = app.update(Message::Frame(t + MEDIO / 2));
         let (en, _, alfa) = app.marco.at(app.now).expect("aún se ve");
         assert_eq!(en, x, "se funde donde estaba");
-        assert!(alfa < 1.0, "{alfa}");
+        assert!((alfa - (1.0 - ease(0.5))).abs() < 1e-3, "{alfa}");
         let _ = app.update(Message::Frame(t + MEDIO));
         assert_eq!(app.marco.at(app.now), None);
+    }
+
+    #[test]
+    fn a_ficha_born_before_the_pointed_one_glides_the_frame_with_the_row() {
+        let mut app = with_tabs(&["a", "bbbb", "c"], 0);
+        let _ = app.update(Message::HoverTab(2));
+        let t = app.now + MEDIO;
+        let _ = app.update(Message::Frame(t));
+        let (antes, w) = quieta(&app, 2);
+        assert_eq!(app.marco.at(t), Some((antes, w, 1.0)));
+        // Nace una ficha antes de la apuntada: la fila se acomoda y el marco la sigue deslizándose (`ConLaFila`), no
+        // salta a donde termina.
+        let mut tab = Tab::new(103, ProyectoId::Sueltas);
+        tab.name = Some("nueva".to_owned());
+        let (_, ancho) = ficha_width(&app.label_of(&tab), app.ui_advance);
+        tab.grow = Some(Grow::birth(ancho, t));
+        app.tabs.insert(1, tab);
+        let _ = app.update(Message::Frame(t));
+        let (despues, w) = quieta(&app, 2);
+        assert!(despues > antes);
+        let _ = app.update(Message::Frame(t + MEDIO / 2));
+        let (x, _, alfa) = app.marco.at(app.now).expect("se ve");
+        assert_eq!(alfa, 1.0);
+        assert!(x > antes && x < despues, "{antes} < {x} < {despues}");
+        let _ = app.update(Message::Frame(t + LENTO));
+        assert_eq!(app.marco.at(app.now), Some((despues, w, 1.0)));
     }
 
     #[test]

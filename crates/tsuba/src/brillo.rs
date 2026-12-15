@@ -762,13 +762,15 @@ mod tests {
         assert!((alfa(&app, medio) - ease(0.5)).abs() < 1e-3);
         let _ = app.handle(Message::SeVe(false));
         assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // Pasa tiempo tapada: un giro que se congelara al taparse quedaría 50 ms atrás al volver.
+        let _ = app.update(Message::Frame(medio + ms(50)));
         let _ = app.handle(Message::SeVe(true));
         assert_eq!(app.ritmo(), Ritmo::Brillo);
         // Al volver, el alfa sigue donde iba, sin saltos: el mismo en `medio` y luego sube hasta entero.
-        let vuelve = medio + ms(100);
+        let vuelve = medio + ms(150);
         let _ = app.update(Message::Frame(vuelve));
         assert!((alfa(&app, medio) - ease(0.5)).abs() < 1e-3);
-        assert!((alfa(&app, vuelve) - ease(400.0 / 600.0)).abs() < 1e-3);
+        assert!((alfa(&app, vuelve) - ease(450.0 / 600.0)).abs() < 1e-3);
         let _ = app.update(Message::Frame(t0 + ms(3000)));
         let haz = brillo(&app, 1).haz(t0 + ms(3000), false);
         assert_eq!(haz.alfa, 1.0);
