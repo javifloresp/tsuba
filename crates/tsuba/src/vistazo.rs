@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use cosmic_text::FamilyOwned;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Row, column, container, opaque, pin, row, space, text};
-use iced::{Border, Center, Color, Element, Fill, Padding, Point, Shadow, Task, Vector};
+use iced::widget::{Column, Row, canvas, column, container, opaque, pin, row, space, stack, text};
+use iced::{
+    Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Shadow, Size, Task, Vector,
+};
 use tsuba_plugin::{ButtonId, ToPlugin, Vistazo};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,6 +20,8 @@ use crate::ajustes::atajos::junto;
 use crate::app::{App, Message};
 use crate::bindings::{Action, Os};
 use crate::cajon::{self, carpeta, nombre_wt};
+use crate::dossier::{enmascarado, fantasma, lamina_de};
+use crate::grabados::Grabado;
 use crate::header::{cells, cortar, text_width};
 use crate::idioma::t;
 use crate::input::shortcut;
@@ -26,6 +30,7 @@ use crate::layout::Rect;
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_FONT_NAME, UI_SIZE, fade};
 use crate::nombre_y_cara::nombre_lado;
 use crate::panel_proyecto::{Leido, carpetas, leido};
+use crate::panel_vista::Fundido;
 use crate::plan_vista::{Vista, hechas};
 use crate::preview::tilde;
 use crate::proyecto::ProyectoId;
@@ -106,6 +111,15 @@ const PISTA_HUECO: f32 = 10.0;
 const FLECHA: &str = "›";
 /// Cuántos worktrees se ven en el de la rama; los demás, en el cajón.
 const WORKTREES: usize = 5;
+/// El grabado (`.sube .arte`): lo que mide del alto, lo que se sale por la derecha y por abajo, y su opacidad.
+const ARTE_ALTO: f32 = 0.92;
+const ARTE_DERECHA: f32 = 6.0;
+const ARTE_ABAJO: f32 = 8.0;
+const ARTE_ALFA: f32 = 0.15;
+/// El kanji fantasma (`.sube .kanji`): su tamaño y lo que lo separa de la derecha y de arriba.
+const KANJI: f32 = 64.0;
+const KANJI_DERECHA: f32 = 16.0;
+const KANJI_ARRIBA: f32 = 6.0;
 
 /// La sombra (`box-shadow: 0 18px 40px rgba(0, 0, 0, .55)`), sin el alfa de la capa.
 const SOMBRA: Shadow = Shadow {
@@ -205,6 +219,8 @@ pub(crate) struct Contenido {
     pub tareas: Vec<Tarea>,
     pub filas: Vec<Fila>,
     pub pista: String,
+    /// El grabado y el kanji de su fondo (`fondo_de`); sin kanji, solo el grabado.
+    pub fondo: Option<(Grabado, Option<char>)>,
 }
 
 /// Una parte del vistazo, de arriba abajo, con lo que mide y lo que deja libre arriba y abajo: entre dos va lo mayor de
@@ -239,11 +255,7 @@ fn a(advance: f32, size: f32) -> f32 {
 impl Contenido {
     /// Lo que mide de alto la vista, para su rect.
     pub(crate) fn alto(&self, advance: f32) -> f32 {
-        let partes = self.partes(advance, VISTAZO_ANCHO);
-        2.0 * BORDE
-            + 2.0 * PAD_Y
-            + entre(&partes).iter().sum::<f32>()
-            + partes.iter().map(|p| p.alto).sum::<f32>()
+        medida(&self.partes(advance, VISTAZO_ANCHO))
     }
 
     /// El de un plugin: sus renglones con botón mandan VistazoClic(plugin, button).
@@ -274,6 +286,7 @@ impl Contenido {
                 })
                 .collect(),
             pista: v.pista.clone(),
+            fondo: None,
         }
     }
 
@@ -342,6 +355,14 @@ impl Contenido {
     }
 }
 
+/// Lo que mide de alto un vistazo con `partes`, con su borde y su margen.
+fn medida(partes: &[Parte]) -> f32 {
+    2.0 * BORDE
+        + 2.0 * PAD_Y
+        + entre(partes).iter().sum::<f32>()
+        + partes.iter().map(|p| p.alto).sum::<f32>()
+}
+
 /// Lo que va entre cada parte y la siguiente: lo mayor de lo que deja una abajo y la otra arriba.
 fn entre(partes: &[Parte]) -> Vec<f32> {
     partes
@@ -393,19 +414,30 @@ fn caja<'a>(c: Contenido, w: f32, alfa: f32, abierta: bool, reducir: bool) -> El
         };
         col = col.push(pieza);
     }
+    let col = container(col)
+        .padding(Padding {
+            top: PAD_Y,
+            bottom: PAD_Y,
+            left: PAD_X - RENGLON_PAD_X,
+            right: PAD_X - RENGLON_PAD_X,
+        })
+        .width(Fill);
+    // Debajo de todo, su grabado y su kanji.
+    let adentro: Element<'a, Message> = match c.fondo {
+        Some(f) => {
+            let dentro = Size::new(w - 2.0 * BORDE, medida(&partes) - 2.0 * BORDE);
+            stack![fondo(f, dentro, alfa), col].into()
+        }
+        None => col.into(),
+    };
     let fondo = fade(look::alzado(), alfa);
     let borde = fade(look::borde(), alfa);
     let sombra = Shadow {
         color: fade(SOMBRA.color, alfa),
         ..SOMBRA
     };
-    container(col)
-        .padding(Padding {
-            top: BORDE + PAD_Y,
-            bottom: BORDE + PAD_Y,
-            left: BORDE + PAD_X - RENGLON_PAD_X,
-            right: BORDE + PAD_X - RENGLON_PAD_X,
-        })
+    container(adentro)
+        .padding(BORDE)
         .width(w)
         .style(move |_| container::Style {
             background: Some(fondo.into()),
@@ -418,6 +450,61 @@ fn caja<'a>(c: Contenido, w: f32, alfa: f32, abierta: bool, reducir: bool) -> El
             ..container::Style::default()
         })
         .into()
+}
+
+/// Dónde va el grabado `g` en un vistazo que mide `dentro` sin su borde: `ARTE_ALTO` de su alto, sin deformarse, y
+/// salido `ARTE_DERECHA` por la derecha y `ARTE_ABAJO` por abajo (`.sube .arte`).
+fn lugar_del_grabado(g: Grabado, dentro: Size) -> Rectangle {
+    let (iw, ih) = g.tamano();
+    let h = ARTE_ALTO * dentro.height;
+    let w = h * iw / ih;
+    Rectangle::new(
+        Point::new(
+            dentro.width + ARTE_DERECHA - w,
+            dentro.height + ARTE_ABAJO - h,
+        ),
+        Size::new(w, h),
+    )
+}
+
+/// El fondo de un vistazo que mide `dentro` sin su borde: el grabado, tenue, que se funde hacia la izquierda y hacia
+/// abajo para no tapar las cifras, y el kanji fantasma arriba a la derecha. Todo con el alfa de la capa; no se toca.
+fn fondo<'a>((g, kanji): (Grabado, Option<char>), dentro: Size, alfa: f32) -> Element<'a, Message> {
+    let lugar = lugar_del_grabado(g, dentro);
+    let radio = VISTAZO_RADIO - BORDE;
+    let kanji_en = [dentro.width - KANJI_DERECHA - KANJI, KANJI_ARRIBA, KANJI];
+    stack![
+        // Un `stack` no corta su primera capa.
+        space(),
+        lamina_de(enmascarado(g, look::tinta()), lugar, ARTE_ALFA * alfa),
+        canvas(Fundido::vistazo(lugar, radio, alfa))
+            .width(Fill)
+            .height(Fill),
+        fantasma(kanji, kanji_en, alfa),
+    ]
+    .width(dentro.width)
+    .height(dentro.height)
+    .clip(true)
+    .into()
+}
+
+/// El grabado y el kanji de cada vistazo (`.sube .arte`, `.sube .kanji`). Son de la app aunque el contenido venga de
+/// un plugin, que no conoce los grabados: los de un plugin van por su id, y uno que la app no conoce no lleva. El de la
+/// cuenta lleva el kanji de su lado, `lado`; sin él, solo el grabado.
+pub(crate) fn fondo_de(m: &Mira, lado: Option<char>) -> Option<(Grabado, Option<char>)> {
+    let (g, k) = match m {
+        Mira::Carpeta => (Grabado::Casco, '家'),
+        Mira::Rama => (Grabado::Katana, '枝'),
+        Mira::Lado => return Some((Grabado::Menpo, lado)),
+        Mira::Plugin { id, .. } => match id.as_str() {
+            "ctx" => (Grabado::Taisho, '心'),
+            "modelo" => (Grabado::Seneca, '智'),
+            "limites" => (Grabado::Hoplita, '時'),
+            "gasto" => (Grabado::Ronin, '金'),
+            _ => return None,
+        },
+    };
+    Some((g, Some(k)))
 }
 
 /// Un texto de un renglón en `font` a `size`, con renglón de `alto`, sin partirse, en `color` o, sin él, en el del que
@@ -709,18 +796,28 @@ impl App {
     /// Lo que muestra el vistazo `m`, si lo hay: el de un plugin, con el avance de la pestaña si lo pide, o el de la
     /// carpeta, la rama o la cuenta.
     pub(crate) fn contenido(&self, m: &Mira) -> Option<Contenido> {
-        match m {
+        let mut c = match m {
             Mira::Plugin { plugin, id } => {
                 let v = self.vistazo_de(plugin, id)?;
                 let mut c = Contenido::de_plugin(plugin, v);
                 if v.avance {
                     self.con_el_avance(&mut c);
                 }
-                Some(c)
+                c
             }
-            Mira::Carpeta => self.de_la_carpeta(),
-            Mira::Rama => self.de_la_rama(),
-            Mira::Lado => self.de_la_cuenta(),
+            Mira::Carpeta => self.de_la_carpeta()?,
+            Mira::Rama => self.de_la_rama()?,
+            Mira::Lado => self.de_la_cuenta()?,
+        };
+        c.fondo = fondo_de(m, self.kanji_del_lado());
+        Some(c)
+    }
+
+    /// El kanji del lado del panel con foco: el de por omisión o el de uno de la lista. Uno que ya no está, ninguno.
+    fn kanji_del_lado(&self) -> Option<char> {
+        match self.focused.and_then(|p| self.panes.get(&p)?.lado.clone()) {
+            None => Some(self.lados.omision.kanji),
+            Some(id) => self.lados.buscar(&id).map(|l| l.kanji),
         }
     }
 
@@ -754,6 +851,7 @@ impl App {
                 Ir::Finder(dir.to_path_buf()),
             )],
             pista: String::new(),
+            fondo: None,
         };
         if *id == ProyectoId::Sueltas {
             return Some(c);
@@ -839,6 +937,7 @@ impl App {
             tareas: Vec::new(),
             filas,
             pista: String::new(),
+            fondo: None,
         })
     }
 
@@ -899,6 +998,7 @@ impl App {
             tareas: Vec::new(),
             filas,
             pista: String::new(),
+            fondo: None,
         })
     }
 
@@ -1355,6 +1455,7 @@ pub(crate) mod tests {
                 },
             ],
             pista: "Tocar una rama la abre en una pestaña nueva.".into(),
+            fondo: None,
         };
         let at = en(&c);
         let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
@@ -2332,6 +2433,139 @@ pub(crate) mod tests {
                     mouse::Interaction::Pointer
                 };
                 assert_eq!(mano(&v, sobre), espera, "{m:?}: {}", f.texto);
+            }
+        }
+    }
+
+    #[test]
+    fn each_glance_has_its_engraving_and_kanji() {
+        let mut app = kiosko();
+        app.lados = tres_lados();
+        let fondo = |app: &App, m: &Mira| app.contenido(m).expect("con contenido").fondo;
+        assert_eq!(
+            fondo(&app, &Mira::Carpeta),
+            Some((Grabado::Casco, Some('家')))
+        );
+        assert_eq!(
+            fondo(&app, &Mira::Rama),
+            Some((Grabado::Katana, Some('枝')))
+        );
+        // Los del plugin, por su id: la app los pone, el plugin no conoce los grabados.
+        for (id, g, k) in [
+            ("ctx", Grabado::Taisho, '心'),
+            ("modelo", Grabado::Seneca, '智'),
+            ("limites", Grabado::Hoplita, '時'),
+            ("gasto", Grabado::Ronin, '金'),
+        ] {
+            let m = con_otro(&mut app, id);
+            assert_eq!(fondo(&app, &m), Some((g, Some(k))), "{id}");
+        }
+        let otro = con_otro(&mut app, "otro");
+        assert_eq!(fondo(&app, &otro), None);
+        // La cuenta, con el kanji del lado del panel; el de por omisión tiene el suyo. Uno que ya no está en la
+        // lista no tiene kanji: grabado sin fantasma.
+        for (lado, k) in [
+            (Some("personal"), Some('私')),
+            (None, Some('公')),
+            (Some("quitado"), None),
+        ] {
+            app.panes.get_mut(&100).expect("el panel").lado = lado.map(|l| LadoId(l.into()));
+            assert_eq!(
+                fondo(&app, &Mira::Lado),
+                Some((Grabado::Menpo, k)),
+                "{lado:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_engraving_does_not_cover_the_figures() {
+        fuentes();
+        crate::caras::tests::ghost_font_installed();
+        let ctx = Contenido::de_plugin("agentes", &de_ctx());
+        let con = |fondo| Contenido {
+            fondo,
+            ..ctx.clone()
+        };
+        let c = con(fondo_de(&self::ctx(), None));
+        assert_eq!(c.fondo, Some((Grabado::Taisho, Some('心'))));
+        let at = en(&c);
+        let pinta = |c: &Contenido, alfa| {
+            Viva::de(vista(c.clone(), at, alfa, 0.0, true, false), VENTANA)
+                .pixeles(mouse::Cursor::Unavailable)
+        };
+        let (todo, sin_kanji, nada) = (
+            pinta(&c, 1.0),
+            pinta(&con(Some((Grabado::Taisho, None))), 1.0),
+            pinta(&con(None), 1.0),
+        );
+        // Cuántos px de `zona` (x, y, ancho, alto, en la ventana) cambian de `b` a `a`, más que el redondeo.
+        let cambian = |a: &[u8], b: &[u8], [x, y, w, h]: [f32; 4]| {
+            let mut n = 0;
+            for yy in y as usize..(y + h) as usize {
+                for xx in x as usize..(x + w) as usize {
+                    let (pa, pb) = (
+                        px(a, VENTANA.width, xx as f32, yy as f32),
+                        px(b, VENTANA.width, xx as f32, yy as f32),
+                    );
+                    if pa.iter().zip(pb).any(|(&u, v)| u.abs_diff(v) > 2) {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let dentro = Size::new(at.w - 2.0 * BORDE, at.h - 2.0 * BORDE);
+        let lugar = lugar_del_grabado(Grabado::Taisho, dentro);
+        // El grabado: el 92 % del alto, 6 px fuera por la derecha y 8 por abajo.
+        assert!(
+            (lugar.height - 0.92 * dentro.height).abs() < 0.01,
+            "{lugar:?}"
+        );
+        assert!((lugar.x + lugar.width - dentro.width - 6.0).abs() < 0.01);
+        assert!((lugar.y + lugar.height - dentro.height - 8.0).abs() < 0.01);
+        let (ox, oy) = (X + BORDE, Y + BORDE);
+        // En el cuarto de abajo a la derecha se ve: entre el 70 % y el 95 % de su ancho, de la mitad del vistazo al
+        // 55 % de su alto, donde ninguna máscara lo borra.
+        let abajo = oy + dentro.height / 2.0;
+        let hasta = (oy + lugar.y + 0.55 * lugar.height).min(Y + at.h);
+        let derecha = [
+            ox + lugar.x + 0.70 * lugar.width,
+            abajo,
+            0.25 * lugar.width,
+            hasta - abajo,
+        ];
+        assert!(hasta > abajo, "{lugar:?}");
+        assert!(cambian(&todo, &nada, derecha) > 20, "no se ve el grabado");
+        // Se funde: en el tercio izquierdo, bajo las cifras, y en el 10 % izquierdo del grabado no queda nada.
+        let izquierda = [ox, abajo, dentro.width / 3.0, Y + at.h - abajo];
+        assert_eq!(cambian(&todo, &nada, izquierda), 0);
+        let orilla = [
+            ox + lugar.x.max(0.0),
+            abajo,
+            0.10 * lugar.width,
+            Y + at.h - abajo,
+        ];
+        assert_eq!(cambian(&todo, &nada, orilla), 0);
+        // Abajo a la derecha, la esquina sigue redonda: el fundido no pinta fuera de ella.
+        let esquina = [X + at.w - 2.0, Y + at.h - 2.0, 1.0, 1.0];
+        assert_eq!(cambian(&todo, &nada, esquina), 0);
+        // El kanji, de 64 px, a 16 de la derecha y 6 de arriba.
+        let kanji = [ox + dentro.width - 16.0 - 64.0, oy + 6.0, 64.0, 64.0];
+        assert!(cambian(&todo, &sin_kanji, kanji) > 20, "no se ve el kanji");
+        let fuera = [ox, oy, dentro.width - 16.0 - 64.0 - 2.0, 64.0];
+        assert_eq!(cambian(&todo, &sin_kanji, fuera), 0);
+        // Con la capa en 0, nada: ni grabado ni kanji, solo la ventana.
+        let cero = pinta(&c, 0.0);
+        let ventana = px(&cero, VENTANA.width, 2.0, 2.0);
+        for zona in [derecha, izquierda, kanji] {
+            let [x, y, w, h] = zona;
+            for (xx, yy) in [
+                (x, y),
+                (x + w - 1.0, y + h - 1.0),
+                (x + w / 2.0, y + h / 2.0),
+            ] {
+                assert_eq!(px(&cero, VENTANA.width, xx, yy), ventana, "({xx}, {yy})");
             }
         }
     }
