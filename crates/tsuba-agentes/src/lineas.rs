@@ -53,7 +53,7 @@ const MAX_SAVED: u64 = 64 << 10;
 
 /// Las ventanas de Claude Code, en minutos.
 const FIVE_HOURS: u32 = 300;
-const SEVEN_DAYS: u32 = 7 * 24 * 60;
+pub(crate) const SEVEN_DAYS: u32 = 7 * 24 * 60;
 
 /// Lo que se guarda de una corrida de la línea de estado. `pane` es el `TSUBA_PANE` del panel donde corre Claude Code;
 /// `ctx_used` va de 0 a 1; `at` es cuándo se leyó (la hora del archivo, al cargarla).
@@ -62,8 +62,14 @@ pub struct Capture {
     pub session: String,
     pub pane: Option<String>,
     pub model: String,
+    /// El `model.id`: el nombre que dio el agente, como `claude-opus-5-5`.
+    pub model_id: String,
     pub ctx_used: Option<f32>,
+    /// La ventana de contexto, en tokens.
+    pub ctx_size: Option<u64>,
     pub cost_usd: Option<f64>,
+    /// Lo que lleva la sesión (`cost.total_duration_ms`).
+    pub duration: Option<Duration>,
     pub five_hour: Option<Limit>,
     pub seven_day: Option<Limit>,
     pub transcript: Option<PathBuf>,
@@ -75,9 +81,9 @@ pub struct Capture {
 
 /// La captura del JSON que Claude Code manda a la línea de estado. Solo se leen las claves documentadas
 /// (investigacion-fuentes.md, tema 2): `session_id`, `model.{display_name,id}`, `context_window.{used_percentage,
-/// total_input_tokens, context_window_size}`, `cost.total_cost_usd`, `rate_limits.{five_hour,seven_day}.
-/// {used_percentage,resets_at}`, `transcript_path` y `workspace.current_dir` o `cwd`. Sin `session_id` no hay captura;
-/// una clave que falta o trae otro tipo solo pierde ese dato.
+/// total_input_tokens, context_window_size}`, `cost.{total_cost_usd,total_duration_ms}`,
+/// `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`, `transcript_path` y `workspace.current_dir` o
+/// `cwd`. Sin `session_id` no hay captura; una clave que falta o trae otro tipo solo pierde ese dato.
 pub fn parse(stdin: &[u8]) -> Option<Capture> {
     if stdin.len() > MAX_STDIN {
         return None;
@@ -121,8 +127,15 @@ pub fn parse(stdin: &[u8]) -> Option<Capture> {
             .or_else(|| text("/model/id"))
             .unwrap_or_default()
             .to_owned(),
+        model_id: text("/model/id").unwrap_or_default().to_owned(),
         ctx_used,
+        ctx_size: number("/context_window/context_window_size")
+            .filter(|s| *s >= 1.0)
+            .map(|s| s as u64),
         cost_usd: number("/cost/total_cost_usd"),
+        duration: number("/cost/total_duration_ms")
+            .filter(|ms| *ms >= 0.0)
+            .map(|ms| Duration::from_millis(ms as u64)),
         five_hour: limit("five_hour", FIVE_HOURS),
         seven_day: limit("seven_day", SEVEN_DAYS),
         transcript: text("/transcript_path").map(PathBuf::from),
@@ -182,8 +195,11 @@ pub fn load(bytes: &[u8], at: SystemTime) -> Option<Capture> {
         session: s.session,
         pane: s.pane,
         model: s.model,
+        model_id: s.model_id,
         ctx_used: s.ctx_used,
+        ctx_size: s.ctx_size,
         cost_usd: s.cost_usd,
+        duration: s.duration,
         five_hour: limit(s.five_hour, FIVE_HOURS),
         seven_day: limit(s.seven_day, SEVEN_DAYS),
         transcript: s.transcript,
@@ -289,29 +305,41 @@ fn spooled(bytes: &[u8]) -> Option<File> {
     Some(file)
 }
 
-/// Los campos del pie de una captura, con el costo de la sesión. Los límites son de la cuenta: salen de
-/// `newest_limits`, la lectura más nueva entre todas las sesiones, o de la misma captura.
+/// Los campos del pie de una captura, con el costo de la sesión y los límites de `limits`.
 pub fn fields(
     c: &Capture,
     newest_limits: Option<&Capture>,
     now: SystemTime,
     lang: &str,
 ) -> Vec<Field> {
-    let l = newest_limits.unwrap_or(c);
-    let limits: Vec<Limit> = [&l.five_hour, &l.seven_day]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
     usage_fields(
         &c.model,
         c.ctx_used,
         c.cost_usd.map(money),
-        &limits,
+        &limits(c, newest_limits),
         now,
         lang,
     )
 }
+
+/// Los límites de una captura. Son de la cuenta: salen de `newest_limits`, la lectura más nueva entre todas las
+/// sesiones, o de la misma captura.
+pub fn limits(c: &Capture, newest_limits: Option<&Capture>) -> Vec<Limit> {
+    let l = newest_limits.unwrap_or(c);
+    [&l.five_hour, &l.seven_day]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// Lo que conserva cada campo del uso cuando falta lugar (`keep`). También dice qué vistazo abre (vistazos.rs).
+pub const KEEP_CTX: u8 = 6;
+pub const KEEP_MODELO: u8 = 4;
+/// La ventana más corta de los límites, y la más larga, en su anillo.
+pub const KEEP_VENTANA: u8 = 3;
+pub const KEEP_ANILLO: u8 = 2;
+pub const KEEP_COSTO: u8 = 1;
 
 /// Los campos del pie de un agente, de Claude Code o de Codex (que no tiene costo en dinero), en su orden:
 /// - `Meter` «CTX» con su barrita y el contexto usado;
@@ -340,7 +368,7 @@ pub fn usage_fields(
             text: used(ratio * 100.0),
             bar: true,
             tip: String::new(),
-            keep: 6,
+            keep: KEEP_CTX,
         });
     }
     if !model.is_empty() {
@@ -349,7 +377,7 @@ pub fn usage_fields(
             tone: Tone::Ink,
             pill: true,
             icon: None,
-            keep: 4,
+            keep: KEEP_MODELO,
         });
     }
     let mut limits: Vec<&Limit> = limits.iter().collect();
@@ -364,7 +392,7 @@ pub fn usage_fields(
                 before: name,
                 after: text,
                 tip,
-                keep: 2,
+                keep: KEEP_ANILLO,
             }
         } else {
             Field::Meter {
@@ -373,7 +401,7 @@ pub fn usage_fields(
                 text,
                 bar: false,
                 tip,
-                keep: 3,
+                keep: KEEP_VENTANA,
             }
         });
     }
@@ -383,7 +411,7 @@ pub fn usage_fields(
             tone: Tone::Ink,
             pill: false,
             icon: None,
-            keep: 1,
+            keep: KEEP_COSTO,
         });
     }
     out
@@ -551,8 +579,15 @@ struct Saved {
     session: String,
     pane: Option<String>,
     model: String,
+    /// Las capturas de antes no traen el id, el tamaño de la ventana ni la duración.
+    #[serde(default)]
+    model_id: String,
     ctx_used: Option<f32>,
+    #[serde(default)]
+    ctx_size: Option<u64>,
     cost_usd: Option<f64>,
+    #[serde(default)]
+    duration: Option<Duration>,
     five_hour: Option<SavedLimit>,
     seven_day: Option<SavedLimit>,
     transcript: Option<PathBuf>,
@@ -585,8 +620,11 @@ impl From<&Capture> for Saved {
             session: c.session.clone(),
             pane: c.pane.clone(),
             model: c.model.clone(),
+            model_id: c.model_id.clone(),
             ctx_used: c.ctx_used,
+            ctx_size: c.ctx_size,
             cost_usd: c.cost_usd,
+            duration: c.duration,
             five_hour: limit(&c.five_hour),
             seven_day: limit(&c.seven_day),
             transcript: c.transcript.clone(),
@@ -708,6 +746,35 @@ mod tests {
         ] {
             assert_eq!(parse(bad.as_bytes()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn parse_reads_size_id_and_duration() {
+        let json = r#"{"session_id":"s-1","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"context_window":{"context_window_size":1000000},"cost":{"total_duration_ms":4320000}}"#;
+        let c = parse(json.as_bytes()).unwrap();
+        assert_eq!(c.model_id, "claude-opus-5-5");
+        assert_eq!(c.ctx_size, Some(1_000_000));
+        assert_eq!(c.duration, Some(Duration::from_secs(72 * 60)));
+        // Se guardan y se vuelven a leer.
+        let dir = scratch("tamano");
+        assert!(save(&c, &dir).unwrap());
+        assert_eq!(
+            load(&fs::read(dir.join("s-1.json")).unwrap(), c.at),
+            Some(c)
+        );
+        // Sin esas claves, o con otro tipo, no se saben.
+        let c = parse(br#"{"session_id":"s-2","context_window":{"context_window_size":0},"cost":{"total_duration_ms":"mucho"}}"#).unwrap();
+        assert_eq!(
+            (c.model_id.as_str(), c.ctx_size, c.duration),
+            ("", None, None)
+        );
+        // Una captura guardada de antes no las trae.
+        let old = br#"{"session":"s-3","pane":null,"model":"Opus","ctx_used":null,"cost_usd":null,"five_hour":null,"seven_day":null,"transcript":null,"cwd":null}"#;
+        let c = load(old, SystemTime::now()).expect("la captura de antes");
+        assert_eq!(
+            (c.model_id.as_str(), c.ctx_size, c.duration),
+            ("", None, None)
+        );
     }
 
     #[test]
@@ -861,8 +928,11 @@ mod tests {
             session: "s-1".into(),
             pane: Some("4127-3".into()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: Some(0.47),
+            ctx_size: None,
             cost_usd: Some(17.54),
+            duration: None,
             five_hour: Some(limit(77.0, 300, Some(local_at(12, 11, 18, 40)))),
             seven_day: Some(limit(57.0, 10080, Some(local_at(12, 14, 9, 0)))),
             transcript: None,

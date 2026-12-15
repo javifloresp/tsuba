@@ -39,6 +39,7 @@ mod permisos;
 mod preguntas;
 mod taisho;
 mod transcripcion;
+mod vistazos;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -755,7 +756,13 @@ fn run(
                 let open = panel.open_pane().map(str::to_owned);
                 let mut out = panes.apply(&msg, now);
                 out.extend(panel.apply(&msg, &panes));
-                let (closed, read) = usage.apply(&msg);
+                // «Abrir el consumo» de un vistazo es su atajo.
+                let atajo = ToPlugin::Shortcut {
+                    name: consumo::SHORTCUT.into(),
+                };
+                let al_consumo = matches!(&msg, ToPlugin::Clicked { layer, button }
+                    if layer == vistazos::CAPA && button == vistazos::CONSUMO);
+                let (closed, read) = usage.apply(if al_consumo { &atajo } else { &msg });
                 out.extend(closed);
                 if let Some(ask) = &usage_ask {
                     if read {
@@ -2323,8 +2330,11 @@ mod tests {
             session: "antes".into(),
             pane: Some(pane.clone()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: None,
+            ctx_size: None,
             cost_usd: None,
+            duration: None,
             five_hour: None,
             seven_day: None,
             transcript: None,
@@ -2384,8 +2394,11 @@ mod tests {
             session: session.into(),
             pane: Some(pane.into()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: None,
+            ctx_size: None,
             cost_usd: None,
+            duration: None,
             five_hour: None,
             seven_day: None,
             transcript: None,
@@ -2511,8 +2524,11 @@ mod tests {
             session: "s".into(),
             pane: Some(pane.clone()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: None,
+            ctx_size: None,
             cost_usd: None,
+            duration: None,
             five_hour: None,
             seven_day: None,
             transcript: Some(transcript.clone()),
@@ -2613,8 +2629,11 @@ mod tests {
                 session: "s3".into(),
                 pane: None,
                 model: "Opus".into(),
+                model_id: String::new(),
                 ctx_used: None,
+                ctx_size: None,
                 cost_usd: Some(0.75),
+                duration: None,
                 five_hour: None,
                 seven_day: None,
                 transcript: Some(projects.join("-r-tsuba/s3.jsonl")),
@@ -2703,6 +2722,64 @@ mod tests {
         assert_eq!(index.sessions().len(), 3);
         // De la más nueva a la más vieja: `s1` es la de 2026-12-10.
         assert_eq!(index.sessions()[2].tokens, 1520);
+    }
+
+    #[test]
+    fn the_spend_row_opens_the_usage() {
+        // «Abrir el consumo», en el vistazo de los límites o del gasto, hace lo mismo que ⌘⇧U.
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::scratch;
+
+        let dir = scratch("vistazo-consumo");
+        let projects = dir.join("claude/projects");
+        fs::create_dir_all(&projects).unwrap();
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let roots = (dir.join("codex/sessions"), projects);
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some(roots.0),
+                Some(roots.1),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: dir.join("estado"),
+            lang: "es".into(),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        let clic = ToPlugin::Clicked {
+            layer: vistazos::CAPA.into(),
+            button: vistazos::CONSUMO.into(),
+        };
+        send(clic.clone());
+        match heard.next(wait) {
+            Some(FromPlugin::Layer { id, .. }) => assert_eq!(id, consumo::LAYER),
+            other => panic!("la hoja del consumo: {other:?}"),
+        }
+        // Como el atajo: con la hoja abierta, la cierra. Antes pueden llegar otras hojas (ya leídas las sesiones).
+        send(clic);
+        let close = std::iter::from_fn(|| heard.next(wait))
+            .find(|m| !matches!(m, FromPlugin::Layer { .. }));
+        assert_eq!(
+            close,
+            Some(FromPlugin::CloseLayer {
+                id: consumo::LAYER.into()
+            })
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
     }
 
     #[test]

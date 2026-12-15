@@ -37,6 +37,15 @@ pub struct Hoy {
     pub commits: [Option<u32>; 2],
 }
 
+/// Lo que gastaron los agentes, para el vistazo del gasto: de todas las sesiones (hoy y la semana) y de las del
+/// proyecto de la pestaña (hoy). `None`: ninguna sesión lo dijo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gasto {
+    pub hoy: Option<f64>,
+    pub semana: Option<f64>,
+    pub proyecto_hoy: Option<f64>,
+}
+
 /// Lo de las sesiones de `sessions` que corrieron en alguna de `dirs`, visto en `now`. Sin commits.
 pub fn sumar(sessions: &[&Session], dirs: &[PathBuf], now: SystemTime) -> Hoy {
     let starts = [Range::Today.start(now), Range::Week.start(now)];

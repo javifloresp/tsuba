@@ -5,7 +5,8 @@
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
-/// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo).
+/// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo);
+/// `{agente}`, su nombre («Claude Code»).
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -407,6 +408,51 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("termino-solo", "terminó", "done"),
     ("sesion", "sesión", "session"),
     ("agente", "agente", "agent"),
+    // Los vistazos de las piezas del pie.
+    (
+        "vistazo-ctx-rotulo",
+        "Contexto y avance",
+        "Context and progress",
+    ),
+    ("vistazo-ctx-titulo", "Contexto", "Context"),
+    ("vistazo-ctx-usado", "contexto usado", "context used"),
+    ("vistazo-queda", "queda {n} %", "{n}% left"),
+    ("vistazo-modelo-rotulo", "Modelo del agente", "Agent model"),
+    (
+        "vistazo-ventana-ctx",
+        "ventana de contexto",
+        "context window",
+    ),
+    ("vistazo-modelo", "modelo", "model"),
+    ("vistazo-en-esta-sesion", "en esta sesión", "this session"),
+    (
+        "vistazo-pista-modelo",
+        "Una sesión de {agente} en la terminal.",
+        "A {agente} session in the terminal.",
+    ),
+    ("vistazo-limites-rotulo", "Consumo", "Usage"),
+    (
+        "vistazo-limites-titulo",
+        "Límites de la cuenta",
+        "Account limits",
+    ),
+    ("vistazo-ventana-de", "ventana de {v}", "{v} window"),
+    ("vistazo-semana", "semana", "week"),
+    ("vistazo-se-renueva", "se renueva", "renews"),
+    ("vistazo-gasto-rotulo", "Gasto", "Spent"),
+    (
+        "vistazo-gasto-titulo",
+        "{usd} en esta sesión",
+        "{usd} this session",
+    ),
+    ("vistazo-hoy", "hoy", "today"),
+    ("vistazo-esta-semana", "esta semana", "this week"),
+    (
+        "vistazo-proyecto-hoy",
+        "este proyecto, hoy",
+        "this project, today",
+    ),
+    ("vistazo-abrir-consumo", "Abrir el consumo", "Open usage"),
 ];
 
 /// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.

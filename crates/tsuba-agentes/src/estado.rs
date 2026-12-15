@@ -1,17 +1,18 @@
 //! El estado de cada panel: qué agente corre, en qué anda y cuánto lleva usado. Puro: recibe los mensajes de la app,
 //! lo que se leyó del rollout de Codex y las capturas de la línea de estado de Claude Code, y devuelve las fichas
-//! (`Badge`) y los campos del pie (`Status`) que cambiaron. No toca el disco.
+//! (`Badge`), los campos del pie (`Status`) y sus vistazos (`Vistazos`) que cambiaron. No toca el disco.
 
 use std::collections::BTreeMap;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone};
+use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone, Vistazo};
 
 use crate::codex::{CodexEvent, CodexUsage};
 use crate::idioma::t;
 use crate::lineas::{self, Capture};
+use crate::vistazos::{self, Datos};
 
 /// El botón del `Event` del pie: su clic llega como `Clicked { layer: "footer", button: PANEL }` y abre el panel del
 /// agente (Task 9), igual que el atajo del mismo nombre (⌘J).
@@ -79,6 +80,8 @@ pub struct PaneState {
     shown: Option<RunState>,
     /// Los campos del pie que ya se mandaron.
     shown_fields: Vec<Field>,
+    /// Los vistazos de esos campos que ya se mandaron.
+    shown_vistazos: Vec<Vistazo>,
     /// Cuándo olvidó a su agente por última vez: una captura escrita antes es de ese agente y llegó tarde (M7.1).
     forgot: SystemTime,
     /// El permiso que espera en el panel del agente.
@@ -107,6 +110,7 @@ impl PaneState {
             codex_usage: CodexUsage::default(),
             shown: None,
             shown_fields: Vec::new(),
+            shown_vistazos: Vec::new(),
             forgot: SystemTime::UNIX_EPOCH,
             waiting: None,
             question: None,
@@ -181,6 +185,49 @@ impl PaneState {
         }
         out.extend(self.event(lang));
         out
+    }
+
+    /// Los vistazos de las piezas del uso en `fields`, los campos que dio `fields`. Sin agente, ninguno.
+    fn vistazos(
+        &self,
+        fields: &[Field],
+        limits: Option<&Capture>,
+        now: SystemTime,
+        lang: &str,
+    ) -> Vec<Vistazo> {
+        let de_la_cuenta;
+        let d = match (self.agent, &self.capture) {
+            (Some(Agent::Claude), Some(c)) => {
+                de_la_cuenta = lineas::limits(c, limits);
+                Datos {
+                    agente: "Claude Code",
+                    model: &c.model,
+                    model_id: &c.model_id,
+                    ctx: c.ctx_used,
+                    ctx_size: c.ctx_size,
+                    cost: c.cost_usd,
+                    duration: c.duration,
+                    limits: &de_la_cuenta,
+                    gasto: None,
+                }
+            }
+            (Some(Agent::Codex), _) => {
+                let u = &self.codex_usage;
+                Datos {
+                    agente: "Codex",
+                    model: &u.model,
+                    model_id: "",
+                    ctx: u.ctx,
+                    ctx_size: None,
+                    cost: None,
+                    duration: None,
+                    limits: &u.limits,
+                    gasto: None,
+                }
+            }
+            _ => return Vec::new(),
+        };
+        vistazos::vistazos(fields, &d, now, lang)
     }
 
     /// Su estado, qué espera y desde cuándo. Un permiso que espera en el panel del agente gana a una pregunta que
@@ -648,21 +695,30 @@ impl Panes {
         out
     }
 
-    /// Los campos del pie del panel, si no son los que ya se mandaron. Una lista vacía los quita.
+    /// Los campos del pie del panel y sus vistazos, los que no son los que ya se mandaron. Una lista vacía los quita.
     fn status(&mut self, pane: &str, now: SystemTime) -> Vec<FromPlugin> {
         let Panes { each, limits, lang } = self;
         let Some(p) = each.get_mut(pane) else {
             return Vec::new();
         };
         let fields = p.fields(limits.as_ref(), now, lang);
-        if fields == p.shown_fields {
-            return Vec::new();
+        let vistazos = p.vistazos(&fields, limits.as_ref(), now, lang);
+        let mut out = Vec::new();
+        if fields != p.shown_fields {
+            p.shown_fields.clone_from(&fields);
+            out.push(FromPlugin::Status {
+                pane: pane.to_owned(),
+                fields,
+            });
         }
-        p.shown_fields.clone_from(&fields);
-        vec![FromPlugin::Status {
-            pane: pane.to_owned(),
-            fields,
-        }]
+        if vistazos != p.shown_vistazos {
+            p.shown_vistazos.clone_from(&vistazos);
+            out.push(FromPlugin::Vistazos {
+                pane: pane.to_owned(),
+                vistazos,
+            });
+        }
+        out
     }
 
     /// La ficha del panel, si no es la que ya se mandó.
@@ -911,8 +967,11 @@ mod tests {
             session: session.into(),
             pane: Some(pane.into()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: Some(0.4),
+            ctx_size: None,
             cost_usd: Some(1.0),
+            duration: None,
             five_hour: Some(Limit {
                 used: five_hour,
                 window_minutes: 300,
@@ -965,6 +1024,68 @@ mod tests {
         old.cost_usd = Some(2.0);
         let out = panes.capture(old, at(30));
         assert_eq!(ring(&out, "a"), Some(0.2));
+    }
+
+    /// Qué mandó, sin las fichas: `status` y `vistazos` con sus ids.
+    fn sent(out: &[FromPlugin]) -> Vec<String> {
+        out.iter()
+            .filter_map(|m| match m {
+                FromPlugin::Status { pane, .. } => Some(format!("status {pane}")),
+                FromPlugin::Vistazos { pane, vistazos } => {
+                    let ids: Vec<&str> = vistazos.iter().map(|v| v.id.as_str()).collect();
+                    Some(format!("vistazos {pane} [{}]", ids.join(" ")))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn glances_are_sent_only_when_they_change() {
+        let mut panes = opened(Some("/r"));
+        let c = capture("s", P, 10.0, at(1));
+        let out = panes.capture(c.clone(), at(1));
+        assert_eq!(
+            sent(&out),
+            [
+                format!("status {P}"),
+                format!("vistazos {P} [ctx modelo limites gasto]")
+            ]
+        );
+        // Lo mismo otra vez: nada.
+        assert_eq!(sent(&panes.capture(c.clone(), at(1))), Vec::<String>::new());
+        // Solo cambia lo que dice un vistazo (el tiempo de la sesión), no el pie: solo los vistazos.
+        let mut later = c.clone();
+        later.duration = Some(Duration::from_secs(600));
+        later.at = at(2);
+        let out = panes.capture(later, at(2));
+        assert_eq!(
+            sent(&out),
+            [format!("vistazos {P} [ctx modelo limites gasto]")]
+        );
+        let Some(FromPlugin::Vistazos { vistazos, .. }) = out.last() else {
+            panic!("{out:?}");
+        };
+        let modelo = vistazos.iter().find(|v| v.id == "modelo").unwrap();
+        assert!(
+            modelo.cifras.iter().any(|c| c.valor == "10 min"),
+            "{modelo:?}"
+        );
+        // Sin agente: el pie y los vistazos se vacían, una sola vez.
+        let end = ToPlugin::CommandEnd {
+            pane: P.into(),
+            exit: Some(0),
+        };
+        let out = panes.apply(&end, at(3));
+        assert_eq!(
+            sent(&out),
+            [format!("status {P}"), format!("vistazos {P} []")]
+        );
+        assert_eq!(sent(&panes.apply(&end, at(4))), Vec::<String>::new());
+        // Un panel que nunca tuvo agente no los manda.
+        let mut quieto = opened(Some("/r"));
+        let out = quieto.apply(&foreground(Some("vim")), at(1));
+        assert_eq!(sent(&out), Vec::<String>::new());
     }
 
     #[test]
