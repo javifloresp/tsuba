@@ -572,8 +572,9 @@ impl Relaunches {
     }
 }
 
-/// Lo que se guarda: la captura sin `at`, que es la hora del archivo. Así dos corridas iguales dan los mismos bytes y
-/// la segunda no escribe.
+/// Lo que se guarda: la captura sin `at`, que es la hora del archivo, y con la duración como la muestra su vistazo
+/// (`visible`). Así dos corridas iguales dan los mismos bytes y la segunda no escribe, aunque la duración, que crece en
+/// cada corrida, haya cambiado unos segundos.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     session: String,
@@ -624,7 +625,7 @@ impl From<&Capture> for Saved {
             ctx_used: c.ctx_used,
             ctx_size: c.ctx_size,
             cost_usd: c.cost_usd,
-            duration: c.duration,
+            duration: c.duration.map(visible),
             five_hour: limit(&c.five_hour),
             seven_day: limit(&c.seven_day),
             transcript: c.transcript.clone(),
@@ -632,6 +633,13 @@ impl From<&Capture> for Saved {
             config: c.config.clone(),
         }
     }
+}
+
+/// `d` como la muestra el vistazo del modelo (`panel::span`): por segundos el primer minuto, luego por minutos, hacia
+/// abajo.
+fn visible(d: Duration) -> Duration {
+    let secs = d.as_secs();
+    Duration::from_secs(if secs < 60 { secs } else { secs / 60 * 60 })
 }
 
 /// `secs` desde 1970, si cabe en un `SystemTime`: un número enorme en el stdin no puede tumbar al envoltorio.
@@ -775,6 +783,31 @@ mod tests {
             (c.model_id.as_str(), c.ctx_size, c.duration),
             ("", None, None)
         );
+    }
+
+    #[test]
+    fn seconds_of_duration_do_not_rewrite_the_capture() {
+        // La duración crece en cada corrida; pasado el primer minuto, el vistazo la muestra por minuto.
+        let dir = scratch("duracion");
+        let mut c = parse(br#"{"session_id":"s-1","cost":{"total_duration_ms":4330000}}"#).unwrap();
+        assert!(save(&c, &dir).unwrap());
+        c.duration = Some(Duration::from_millis(4_359_999));
+        assert!(
+            !save(&c, &dir).unwrap(),
+            "72 min 10 s y 72 min 59 s son 72 min"
+        );
+        let saved = load(&fs::read(dir.join("s-1.json")).unwrap(), c.at).unwrap();
+        assert_eq!(saved.duration, Some(Duration::from_secs(72 * 60)));
+        // Otro minuto sí escribe.
+        c.duration = Some(Duration::from_secs(73 * 60));
+        assert!(save(&c, &dir).unwrap());
+        // El primer minuto se ve por segundos (`panel::span`): se guardan los segundos, sin los milisegundos.
+        c.duration = Some(Duration::from_millis(45_300));
+        assert!(save(&c, &dir).unwrap());
+        c.duration = Some(Duration::from_millis(45_900));
+        assert!(!save(&c, &dir).unwrap());
+        let saved = load(&fs::read(dir.join("s-1.json")).unwrap(), c.at).unwrap();
+        assert_eq!(saved.duration, Some(Duration::from_secs(45)));
     }
 
     #[test]
