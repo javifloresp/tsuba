@@ -767,36 +767,36 @@ mod tests {
 ## Objetivo
 
 <!-- lo que sigue lo llenó el equipo -->
-En la puerta, el personal ve en el scanner **la misma fila y número** que trae el recibo impreso. Hoy, cuando un
-asiento tiene *display label* en Seats.io (#1542), el PDF y los correos dicen `1-1` y el scanner sigue diciendo `A-1`.
+En el mostrador, quien atiende ve en el sistema **la misma fecha de regreso** que trae el recibo del préstamo. Hoy,
+si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos dicen `3-1` y el mostrador dice `2-1`.
 
 ## Qué cambia
 
-- El scanner lee la etiqueta visible y, si no hay, la interna.
+- El mostrador lee la fecha renovada y, si no hay, la original.
 - La búsqueda acepta las dos formas.
   - Con guion o sin él.
 
 ```json
 {
-  \"row\": \"1\",
-  \"seat\": \"1\",
-  \"display_label\": \"1-1\"
+  \"libro\": \"1\",
+  \"copia\": \"1\",
+  \"regreso\": \"3-1\"
 }
 ```
 
 > [!NOTE]
-> Lo cuenta https://support.seats.io/labels.
+> Lo cuenta https://example.com/prestamos.
 
 ### Dónde se ve
 
 | Dónde | Hoy | Después |
 |---|---|---|
-| PDF | 1-1 | 1-1 |
-| Scanner | A-1 | 1-1 |
+| Recibo | 3-1 | 3-1 |
+| Mostrador | 2-1 | 3-1 |
 
 ## Criterios
 
-- [x] El PDF y el scanner dicen lo mismo
+- [x] El recibo y el mostrador dicen lo mismo
 - [ ] Se puede buscar por cualquiera de las dos
 ";
 
@@ -834,7 +834,7 @@ asiento tiene *display label* en Seats.io (#1542), el PDF y los correos dicen `1
 
     fn al_empezar() -> Vec<Block> {
         let datos = [
-            ("Rama", "issue/1548-el-scanner-muestra-la-fila"),
+            ("Rama", "issue/1548-el-prestamo-muestra-la-fecha"),
             ("Desde", "main"),
             ("Worktree", "~/Sites/kiosko-api-1548"),
             ("Esta terminal", "árbol limpio: se puede"),
@@ -860,7 +860,7 @@ asiento tiene *display label* en Seats.io (#1542), el PDF y los correos dicen `1
             meta: vec!["Issue".into()],
             chips: vec!["kind:fix".into()],
             number: format!("#{n}"),
-            title: "El scanner muestra la fila y el número reales".into(),
+            title: "El préstamo muestra la fecha de regreso real".into(),
         });
         s.detail.blocks = blocks;
         s.detail.foot = foot;
