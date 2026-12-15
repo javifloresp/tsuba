@@ -1598,6 +1598,10 @@ asiento tiene *display label* en Seats.io (#1542), el PDF y los correos dicen `1
             let mut p = Pantalla::nueva(1000.0, 700.0);
             // Sin el latido del esqueleto, que depende del reloj.
             p.app.reducir = true;
+            // Y con la misma hora: el reloj del pie (HH:MM) cambia si el minuto pasa entre las dos fotos.
+            let _ = p.app.update(Message::Clock(
+                UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+            ));
             let mut s = split(false);
             s.detail.state = estado.clone();
             s.detail.buttons = botones;
