@@ -357,6 +357,20 @@ impl Pila {
         self.cerrados.insert(id.to_owned());
     }
 
+    /// Si hay algo que la campana vuelva a mostrar: alguno que espera, sigue en la lista, no se cerró con «×» y se
+    /// escondió con «–».
+    pub fn hay_escondidos(&self) -> bool {
+        self.que_esperan().any(|a| self.escondidos.contains(&a.id))
+    }
+
+    /// La campana del riel: los que esperan y se escondieron con «–» se vuelven a ver en su lugar de la pila, sin
+    /// sonar. Uno con `vence` se soltó a la terminal al esconderse (`a_soltar`) y vuelve como recordatorio, solo con
+    /// «Ir ›» y «×»; uno sin `vence` no se soltó y vuelve como estaba, con sus botones y su «–». Solo se esconde lo que
+    /// espera (un Terminó y uno soltado llevan «×»), así que son todos los escondidos.
+    pub fn mostrar_los_que_esperan(&mut self) {
+        self.escondidos.clear();
+    }
+
     /// «+N»: se ven todas, hasta que vuelvan a caber bajo `TOPE`.
     pub fn desplegar(&mut self) {
         self.desplegada = true;
@@ -883,6 +897,94 @@ mod tests {
         // Cerrado con «×», ya no.
         pila.cerrar("4127-3:permiso:100");
         assert_eq!(pila.esperan(), (0, None));
+    }
+
+    #[test]
+    fn the_bell_shows_again_what_waits() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let permiso = aviso("4127-3", Clase::Permiso, 100);
+        let pregunta = aviso("4127-5", Clase::Pregunta, 200);
+        let otra = aviso("4127-6", Clase::Pregunta, 300);
+        let termino = aviso("4127-7", Clase::Termino, 400);
+        pila.poner(
+            vec![
+                permiso.clone(),
+                pregunta.clone(),
+                otra.clone(),
+                termino.clone(),
+            ],
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(pila.recien_vistos().len(), 4);
+        // Esperan y se ven: la campana no tiene nada que volver a mostrar.
+        assert!(!pila.hay_escondidos());
+        // El permiso y la pregunta se esconden con «–» y se sueltan a la terminal; la otra se cierra con «×».
+        pila.esconder(&permiso.id);
+        pila.esconder(&pregunta.id);
+        pila.cerrar(&otra.id);
+        assert!(pila.hay_escondidos());
+        assert_eq!(pila.a_soltar(&nadie(), true, ESPERA, t0).len(), 2);
+        assert_eq!(
+            ids(&pila.filas(&nadie(), siempre, t0)),
+            [termino.id.as_str()]
+        );
+        // La campana los vuelve a mostrar, en su lugar de la pila; el cerrado no vuelve.
+        let t1 = t0 + Duration::from_secs(5);
+        pila.mostrar_los_que_esperan();
+        assert!(!pila.hay_escondidos());
+        let filas = pila.filas(&nadie(), siempre, t1);
+        assert_eq!(
+            ids(&filas),
+            [
+                permiso.id.as_str(),
+                pregunta.id.as_str(),
+                termino.id.as_str()
+            ]
+        );
+        // Ya soltados: vuelven como recordatorio, sin opciones, y no suenan otra vez.
+        for fila in &filas[..2] {
+            let Fila::Aviso { botones, .. } = fila else {
+                panic!("{fila:?}");
+            };
+            assert_eq!(botones, &Vec::new());
+        }
+        assert!(pila.soltado(&permiso.id) && pila.soltado(&pregunta.id));
+        assert!(pila.recien_vistos().is_empty());
+        assert_eq!(pila.esperan(), (2, Some(Clase::Permiso)));
+        // Recién vueltos, el candado de los clics cuenta desde aquí.
+        assert!(!pila.quieto(&permiso.id, t1 + GUARDA - MS));
+        assert!(pila.quieto(&permiso.id, t1 + GUARDA));
+        // Uno escondido que luego se cierra con «×», o que el plugin ya no manda, no cuenta.
+        pila.esconder(&permiso.id);
+        pila.cerrar(&permiso.id);
+        assert!(!pila.hay_escondidos());
+        pila.esconder(&pregunta.id);
+        pila.poner(vec![termino.clone()], t1);
+        assert!(!pila.hay_escondidos());
+    }
+
+    #[test]
+    fn a_hidden_aviso_without_vence_comes_back_as_it_was() {
+        // Una pregunta sin `vence` no se suelta al esconderla: la campana la devuelve con sus botones.
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let pregunta = Aviso {
+            vence: None,
+            ..aviso("4127-5", Clase::Pregunta, 200)
+        };
+        pila.poner(vec![pregunta.clone()], t0);
+        pila.filas(&nadie(), siempre, t0);
+        pila.esconder(&pregunta.id);
+        assert!(pila.a_soltar(&nadie(), true, ESPERA, t0).is_empty());
+        pila.mostrar_los_que_esperan();
+        let filas = pila.filas(&nadie(), siempre, t0);
+        let [Fila::Aviso { botones, .. }] = filas.as_slice() else {
+            panic!("{filas:?}");
+        };
+        assert_eq!(botones.len(), 2);
+        assert!(!pila.soltado(&pregunta.id));
     }
 
     #[test]

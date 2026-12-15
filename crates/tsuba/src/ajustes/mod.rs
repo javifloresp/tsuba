@@ -1,7 +1,7 @@
 //! La ventana de ajustes (spec principal 6.9, boceto `github-v2.html`, «Vincular GitHub, en los ajustes»): una ventana
 //! propia (G8) que se abre con Cmd+, (Ctrl+, en Linux) o con la celda de ajustes del riel. A la izquierda la columna: la
-//! marca, el buscador, las secciones numeradas con su kanji y, abajo, «Arte» y «Avanzado». A la derecha un dossier sobre
-//! un grabado: la placa y el grabado se quedan quietos y la sección es una hoja que entra por la izquierda (`hojas.rs`).
+//! marca, el buscador y las secciones numeradas con su kanji. A la derecha un dossier sobre un grabado: la placa y el
+//! grabado se quedan quietos y la sección es una hoja que entra por la izquierda (`hojas.rs`).
 //!
 //! Las secciones las llena el plugin de cada cosa con `SettingsSection` (el de GitHub, la suya); una que no llegó dice
 //! «Llega más adelante». Lados (`lados.rs`), Temas (`temas.rs`), Fuente (`fuente.rs`) y Atajos (`atajos.rs`) son de la

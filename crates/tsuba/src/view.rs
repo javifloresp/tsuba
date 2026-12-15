@@ -128,7 +128,10 @@ impl App {
             container(rail::rail(
                 &self.chrome,
                 rail::caras_del_riel(self),
-                &self.proyecto_activo
+                &self.proyecto_activo,
+                self.avisos.esperan().0,
+                self.avisos_activos() && self.avisos.hay_escondidos(),
+                self.lang,
             ))
             .padding(Padding::ZERO.top(BAR).bottom(FOOT))
             .height(Fill),

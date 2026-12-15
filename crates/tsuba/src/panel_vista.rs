@@ -1654,10 +1654,12 @@ mod tests {
             }),
             "sin ámbar"
         );
-        // El resumen, junto a la cara y alineado con ella, de 400 de ancho; los renglones, en el orden del boceto.
+        // El resumen, junto a la cara y alineado con ella sin salir del cuerpo, de 400 de ancho; los renglones, en el
+        // orden del boceto. La primera cara empieza arriba del cuerpo: el resumen, donde empieza el cuerpo.
         let peek = app.resumen_rect(&a);
         let cara = cara_rect(&app, &a).expect("la cara se ve");
-        assert_eq!((peek.y, peek.w), (cara.y, 400.0));
+        assert!(cara.y < app.body().y);
+        assert_eq!((peek.y, peek.w), (app.body().y, 400.0));
         assert!(peek.x > cara.x + cara.w);
         // Su borde izquierdo, como el del panel, en el de la capa partida.
         assert_eq!(peek.x, app.partida_rect().x);
@@ -1686,6 +1688,12 @@ mod tests {
         mover(&mut app, Point::new(700.0, 600.0));
         assert_eq!(app.asomado, None);
         assert!(!hay(&textos(&app), "CLIC PARA FIJARLO"));
+        // La cara de otro proyecto, la segunda del riel, ya está dentro del cuerpo: su resumen va alineado con ella.
+        let b = repo_id("bodega");
+        app.tabs.push(crate::tabs::Tab::new(300, b.clone()));
+        let otra = cara_rect(&app, &b).expect("la segunda cara se ve");
+        assert!(otra.y > cara.y && otra.y >= app.body().y);
+        assert_eq!(app.resumen_rect(&b).y, otra.y);
     }
 
     /// Un proyecto como el del boceto: tsuba con su lema, la máscara, su uso, dos worktrees (uno con un agente

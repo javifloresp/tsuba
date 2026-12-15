@@ -36,10 +36,6 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("atajos", "Atajos", "Shortcuts"),
     ("lados", "Lados", "Sides"),
     ("buscar-ajustes", "Buscar ajustes…", "Search settings…"),
-    ("arte", "Arte", "Art"),
-    ("calma", "Calma", "Calm"),
-    ("rico", "Rico", "Rich"),
-    ("avanzado", "Avanzado", "Advanced"),
     ("estado", "Estado", "Status"),
     ("llega-mas-adelante", "Llega más adelante", "Coming later"),
     (
@@ -515,6 +511,17 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "nada-te-espera",
         "Nada te espera.",
         "Nothing is waiting for you.",
+    ),
+    // La campana del riel (`rail.rs`): cuántos avisos esperan; sin ninguno, `nada-te-espera`.
+    (
+        "un-aviso-espera",
+        "1 aviso te espera.",
+        "1 notice is waiting for you.",
+    ),
+    (
+        "n-avisos-esperan",
+        "{n} avisos te esperan.",
+        "{n} notices are waiting for you.",
     ),
     (
         "mientras-no-estabas",
