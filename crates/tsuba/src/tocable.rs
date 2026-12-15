@@ -11,20 +11,30 @@
 //! tramo, como una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir
 //! el puntero y al soltar, y en `RAPIDO` al presionar. Lo elegido cruza de su `Estilo` al de elegido
 //! (`Tocable::elegida`) también en `MEDIO`, con `ease`. Con «reducir movimiento», todo llega en el primer cuadro.
+//!
+//! Lo que responde se puede enfocar con Tab (`rodea`), como `:focus-visible`: lleva un anillo de tinta a `FOCO_HUECO`
+//! por fuera, que no se encoge, no reserva lugar y aparece y se va de golpe. Enter y espacio lo aprietan como un clic, y
+//! un clic en cualquier lugar le quita el foco.
 
 use std::time::{Duration, Instant};
 
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::focusable::Count;
+use iced::advanced::widget::operation::{Focusable, Outcome};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
 use iced::{
     Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
-    Transformation, Vector, mouse, touch, window,
+    Transformation, Vector, keyboard, mouse, touch, window,
 };
 
 use crate::app::Message;
 use crate::look::{self, MEDIO, RAPIDO, ease, fade, mezcla, sale};
 use crate::motion::Tramo;
 
+/// El hueco entre la pieza y su anillo del foco (`outline-offset: 2px`).
+pub(crate) const FOCO_HUECO: f32 = 2.0;
+/// El ancho del anillo del foco (`outline: 1px solid var(--tinta)`).
+pub(crate) const FOCO_ANCHO: f32 = 1.0;
 /// El fondo encima: tinta al 6 % (`--fondo-encima`).
 pub(crate) const FONDO_ENCIMA: f32 = 0.06;
 /// El fondo presionado: tinta al 16 % (`--fondo-presion`).
@@ -496,6 +506,30 @@ fn borde_de(color: Color, radio: f32) -> Border {
     }
 }
 
+/// El anillo del foco alrededor de `b`: 1 px de tinta con `alfa`, a `FOCO_HUECO` por fuera, sin encogerse con la pieza.
+/// Va en su propia capa, encima de lo que se dibuje después (un vecino relleno), y recortado a `viewport`: donde un
+/// desplazable recorta, se corta en su orilla.
+fn anillo(renderer: &mut Renderer, b: Rectangle, radio: f32, alfa: f32, viewport: &Rectangle) {
+    let r = b.expand(FOCO_HUECO + FOCO_ANCHO);
+    let Some(visible) = r.intersection(viewport) else {
+        return;
+    };
+    renderer.with_layer(visible, |renderer| {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: r,
+                border: Border {
+                    color: fade(look::tinta(), alfa),
+                    width: FOCO_ANCHO,
+                    radius: (radio + FOCO_HUECO).into(),
+                },
+                ..renderer::Quad::default()
+            },
+            nada(),
+        );
+    });
+}
+
 /// Algo que se toca, con su `Estilo`. Sin `on_press` está apagado: en reposo al 40 %, sin mano y sin quedarse con los
 /// eventos. Inerte (su hoja se va o aún no responde) tampoco responde, y lo que traía vuelve a reposo a su tiempo. No
 /// reenvía el `overlay` de su contenido: un globo va por fuera, con un `tooltip` que lo envuelve.
@@ -521,9 +555,34 @@ pub(crate) struct Tocable<'a> {
     marca: [Color; 2],
 }
 
+/// La tecla que aprieta lo enfocado, como un clic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tecla {
+    Enter,
+    Espacio,
+}
+
+impl Tecla {
+    /// Enter, o espacio (con nombre o como el carácter, como `partida_tecla`).
+    fn de(key: &keyboard::Key) -> Option<Tecla> {
+        match key {
+            keyboard::Key::Named(keyboard::key::Named::Enter) => Some(Tecla::Enter),
+            keyboard::Key::Named(keyboard::key::Named::Space) => Some(Tecla::Espacio),
+            keyboard::Key::Character(c) if c.as_str() == " " => Some(Tecla::Espacio),
+            _ => None,
+        }
+    }
+}
+
 /// Lo que recuerda un `Tocable` entre cuadros.
 pub(crate) struct Pulso {
     apretado: bool,
+    /// Si tiene el foco del teclado (lo pone Tab, con `rodea`).
+    foco: bool,
+    /// La tecla que lo aprieta, con el foco: presionado aunque el puntero no esté encima, hasta soltarla.
+    tecla: Option<Tecla>,
+    /// Si estaba inerte en su último evento: al volver a responder (su hoja se reabre) pierde el foco.
+    inerte: bool,
     /// Lo encendido y lo presionado de los colores, de 0 a 1 con `ease`.
     encima: Tramo,
     presionado: Tramo,
@@ -543,6 +602,9 @@ impl Pulso {
     fn de(elegido: bool) -> Pulso {
         Pulso {
             apretado: false,
+            foco: false,
+            tecla: None,
+            inerte: false,
             encima: Tramo::new(0.0).con(ease),
             presionado: Tramo::new(0.0).con(ease),
             encoge: Tramo::new(0.0).con(sale),
@@ -568,8 +630,17 @@ impl Pulso {
         self.corre.at(now)
     }
 
+    /// Pierde el foco y suelta su tecla; si lo tenía, pide un cuadro para quitar el anillo.
+    fn desenfoca(&mut self, shell: &mut Shell<'_, Message>) {
+        if self.foco {
+            shell.request_redraw();
+        }
+        self.unfocus();
+    }
+
     /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
-    /// sigue encima, manda `on_press`. Y a dónde van sus tramos.
+    /// sigue encima, manda `on_press`. Con el foco, Enter o espacio sin modificadores aprietan y su soltar manda,
+    /// esté donde esté el puntero. Y a dónde van sus tramos.
     fn atiende(
         &mut self,
         event: &Event,
@@ -596,9 +667,29 @@ impl Pulso {
                 shell.capture_event();
             }
             Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if self.foco && modifiers.is_empty() =>
+            {
+                if let Some(t) = Tecla::de(key) {
+                    self.tecla.get_or_insert(t);
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key, .. })
+                if self.tecla.is_some() && self.tecla == Tecla::de(key) =>
+            {
+                self.tecla = None;
+                if let Some(m) = on_press.clone() {
+                    shell.publish(m);
+                }
+                shell.capture_event();
+            }
             _ => {}
         }
-        self.quiere = (uno_si(sobre), uno_si(sobre && self.apretado));
+        self.quiere = (
+            uno_si(sobre),
+            uno_si(sobre && self.apretado || self.tecla.is_some()),
+        );
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -607,6 +698,85 @@ impl Pulso {
             || self.encoge.moving(now)
             || self.corre.moving(now)
             || self.elegido.moving(now)
+    }
+}
+
+impl Focusable for Pulso {
+    fn is_focused(&self) -> bool {
+        self.foco
+    }
+
+    fn focus(&mut self) {
+        self.foco = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.foco = false;
+        self.tecla = None;
+    }
+}
+
+/// Pasa el foco al siguiente enfocable (al anterior con `atras`), dando la vuelta; sin foco, al primero (al último con
+/// `atras`). Como `focus_next` de iced, en dos pasadas: la primera cuenta como `count()` y encadena la que enfoca, que
+/// desenfoca a todos los demás. No con `operation::then`, que pide un `fn` y no deja llevar `atras`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Tab lo pide desde la tarea 2 del plan 4")
+)]
+pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
+    struct Cuenta {
+        atras: bool,
+        count: Count,
+    }
+
+    impl<T> Operation<T> for Cuenta {
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if state.is_focused() {
+                self.count.focused = Some(self.count.total);
+            }
+            self.count.total += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            let Count { focused, total } = self.count;
+            let destino = match (focused, self.atras) {
+                _ if total == 0 => return Outcome::None,
+                (None, false) => 0,
+                (None, true) => total - 1,
+                (Some(i), false) => (i + 1) % total,
+                (Some(i), true) => (i + total - 1) % total,
+            };
+            Outcome::Chain(Box::new(Enfoca { destino, i: 0 }))
+        }
+    }
+
+    struct Enfoca {
+        destino: usize,
+        i: usize,
+    }
+
+    impl<T> Operation<T> for Enfoca {
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if self.i == self.destino {
+                state.focus();
+            } else {
+                state.unfocus();
+            }
+            self.i += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+
+    Cuenta {
+        atras,
+        count: Count::default(),
     }
 }
 
@@ -778,6 +948,10 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         operation: &mut dyn Operation,
     ) {
         operation.container(None, layout.bounds());
+        // Apagado o inerte, Tab no lo alcanza.
+        if self.responde() {
+            operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<Pulso>());
+        }
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -799,6 +973,17 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let pulso = tree.state.downcast_mut::<Pulso>();
+        // Un clic en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si es suyo.
+        // Apagado lo pierde al instante; inerte lo conserva para fundirse con su hoja, y lo pierde al volver a
+        // responder (su hoja se reabre sobre el mismo árbol).
+        if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)))
+            || self.on_press.is_none()
+            || pulso.inerte && !self.inerte
+        {
+            pulso.desenfoca(shell);
+        }
+        pulso.inerte = self.inerte;
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -814,6 +999,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             // No responde ni se queda con nada, pero lo que traía vuelve a reposo a su tiempo, sin saltar: el «×» que
             // cerró su hoja se suelta mientras ella se funde.
             pulso.apretado = false;
+            pulso.tecla = None;
             pulso.quiere = (0.0, 0.0);
         } else if shell.is_event_captured() {
             return;
@@ -953,6 +1139,9 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                     * Transformation::translate(-c.x, -c.y),
                 pinta,
             );
+        }
+        if pulso.foco && self.on_press.is_some() {
+            anillo(renderer, b, self.radio, alfa, viewport);
         }
     }
 

@@ -5,8 +5,12 @@ use iced::advanced::layout::{Limits, Node};
 use iced::advanced::overlay::Nested;
 use iced::advanced::renderer::{Headless, Style};
 use iced::advanced::widget::Tree;
+use iced::advanced::widget::operation::focusable::count;
+use iced::advanced::widget::operation::{Operation, Outcome, black_box};
 use iced::advanced::{Shell, clipboard};
 use iced::event::Status;
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::container;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::window::RedrawRequest;
@@ -113,6 +117,28 @@ impl<'a> Viva<'a> {
         }
         let shot = Size::new(self.size.width as u32, self.size.height as u32);
         Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
+    }
+
+    /// Corre `op` sobre su árbol y su layout, y luego lo que encadene (`Outcome::Chain`), como iced: lo que da al final.
+    pub(crate) fn opera<T>(&mut self, op: &mut dyn Operation<T>) -> Option<T> {
+        let mut sigue: Option<Box<dyn Operation<T>>> = None;
+        loop {
+            let actual: &mut dyn Operation<T> = match sigue.as_mut() {
+                Some(s) => s.as_mut(),
+                None => &mut *op,
+            };
+            self.element.as_widget_mut().operate(
+                &mut self.tree,
+                Placement::new(&self.node),
+                &self.renderer,
+                &mut black_box(&mut *actual),
+            );
+            match actual.finish() {
+                Outcome::Some(t) => return Some(t),
+                Outcome::None => return None,
+                Outcome::Chain(next) => sigue = Some(next),
+            }
+        }
     }
 
     /// El puntero llega a `p` en `t0` y se queda: lo que dibuja antes, a medio `MEDIO` y en `t0 + MEDIO`.
@@ -1326,4 +1352,340 @@ fn con_flecha_and_encoge_touch_only_their_field() {
         },
         r
     );
+}
+
+/// Donde se dibuja una fila de `Tocable` de `W` × `H`, a `LEJOS` de la orilla (el anillo cabe) y a `ENTRE` uno de otro.
+const FILA: Size = Size::new(360.0, 50.0);
+const LEJOS: f32 = 10.0;
+const ENTRE: f32 = 20.0;
+const SIN_PUNTERO: mouse::Cursor = mouse::Cursor::Unavailable;
+
+/// Un secundario de `W` × `H` que manda `AjustesElegir(n)`.
+fn boton<'a>(n: usize) -> Tocable<'a> {
+    look::poner_tema(Tema::hueso());
+    Tocable::new(container(letra("ir")).center(Fill), secundario())
+        .width(W)
+        .height(H)
+        .on_press(Some(Message::AjustesElegir(n)))
+}
+
+fn en_fila<'a>(piezas: Vec<Tocable<'a>>) -> Element<'a, Message> {
+    iced::widget::Row::with_children(piezas.into_iter().map(Element::new))
+        .spacing(ENTRE)
+        .padding(LEJOS)
+        .into()
+}
+
+fn fila<'a>(piezas: Vec<Tocable<'a>>) -> Viva<'a> {
+    Viva::de(en_fila(piezas), FILA)
+}
+
+/// La fila de `v` se vuelve a armar con el mismo árbol y el mismo lugar: como la app tras un mensaje.
+fn rearma_fila<'a>(v: &mut Viva<'a>, piezas: Vec<Tocable<'a>>) {
+    v.element = en_fila(piezas);
+    v.tree.diff(v.element.as_widget());
+}
+
+/// El `Pulso` de la pieza `i` de la fila.
+fn pulso_de<'b>(v: &'b Viva<'_>, i: usize) -> &'b Pulso {
+    v.tree.children[i].state.downcast_ref::<Pulso>()
+}
+
+/// Dónde empieza la pieza `i` de la fila.
+fn x_de(i: usize) -> f32 {
+    LEJOS + (W + ENTRE) * i as f32
+}
+
+/// El px de la columna `x`, a media altura de la fila.
+fn a_media_altura(pixels: &[u8], x: f32) -> [u8; 3] {
+    px(pixels, FILA.width, x, LEJOS + H / 2.0)
+}
+
+/// Si `p` es `c`, salvo ±8.
+fn casi(p: [u8; 3], c: Color) -> bool {
+    let [r, g, b, _] = c.into_rgba8();
+    p.iter().zip([r, g, b]).all(|(&a, b)| a.abs_diff(b) <= 8)
+}
+
+/// Si la columna `x` lleva el anillo, en tinta.
+fn anillo_en(pixels: &[u8], x: f32) -> bool {
+    casi(a_media_altura(pixels, x), look::tinta())
+}
+
+/// Si en la columna `x` no hay nada: el negro de la captura.
+fn vacio_en(pixels: &[u8], x: f32) -> bool {
+    a_media_altura(pixels, x) == [0, 0, 0]
+}
+
+/// Cuáles piezas de la fila llevan el anillo a su izquierda.
+fn con_anillo(pixels: &[u8], n: usize) -> Vec<usize> {
+    (0..n)
+        .filter(|&i| anillo_en(pixels, x_de(i) - FOCO_HUECO - FOCO_ANCHO))
+        .collect()
+}
+
+/// Tab (o ⇧Tab, con `atras`) dentro de `v`.
+fn tab(v: &mut Viva<'_>, atras: bool) {
+    v.opera(&mut rodea::<()>(atras));
+}
+
+/// La pieza con el foco, según `count()`.
+fn enfocada(v: &mut Viva<'_>) -> Option<usize> {
+    v.opera(&mut count()).and_then(|c| c.focused)
+}
+
+fn tecla(key: Key, code: Code, modifiers: Modifiers, text: Option<&str>) -> Event {
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    })
+}
+
+fn suelta(key: Key, code: Code) -> Event {
+    Event::Keyboard(keyboard::Event::KeyReleased {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+    })
+}
+
+fn enter() -> (Key, Code) {
+    (Key::Named(Named::Enter), Code::Enter)
+}
+
+#[test]
+fn tab_puts_the_ring_two_px_out() {
+    let mut v = fila(vec![boton(0), boton(1)]);
+    let x = x_de(0);
+    assert!(vacio_en(&v.pixeles(SIN_PUNTERO), x - 3.0));
+    tab(&mut v, false);
+    assert_eq!(enfocada(&mut v), Some(0));
+    let p = v.pixeles(SIN_PUNTERO);
+    // Por fuera: 1 px de tinta a 2 px del borde, a cada lado; el hueco queda vacío.
+    assert!(anillo_en(&p, x - 3.0), "{:?}", a_media_altura(&p, x - 3.0));
+    assert!(vacio_en(&p, x - 2.0) && vacio_en(&p, x - 1.0));
+    assert!(
+        anillo_en(&p, x + W + 2.0),
+        "{:?}",
+        a_media_altura(&p, x + W + 2.0)
+    );
+    assert!(vacio_en(&p, x + W) && vacio_en(&p, x + W + 1.0));
+    assert!(casi(
+        px(&p, FILA.width, x + W / 2.0, LEJOS - 3.0),
+        look::tinta()
+    ));
+    // La otra no lo lleva.
+    assert_eq!(con_anillo(&p, 2), [0]);
+}
+
+#[test]
+fn rodea_wraps_both_ways() {
+    let mut v = fila(vec![boton(0), boton(1), boton(2)]);
+    let vistas: Vec<_> = (0..4)
+        .map(|_| {
+            tab(&mut v, false);
+            enfocada(&mut v)
+        })
+        .collect();
+    assert_eq!(vistas, [Some(0), Some(1), Some(2), Some(0)]);
+    // De la primera, hacia atrás, a la última; y un solo anillo.
+    tab(&mut v, true);
+    assert_eq!(enfocada(&mut v), Some(2));
+    assert_eq!(con_anillo(&v.pixeles(SIN_PUNTERO), 3), [2]);
+    // Sin foco, hacia atrás empieza por la última.
+    let mut v = fila(vec![boton(0), boton(1), boton(2)]);
+    tab(&mut v, true);
+    assert_eq!(enfocada(&mut v), Some(2));
+}
+
+#[test]
+fn off_and_inert_ones_are_not_focusable() {
+    let mut v = fila(vec![
+        boton(0).on_press(None),
+        boton(1),
+        boton(2).inerte(true),
+    ]);
+    assert_eq!(v.opera(&mut count()).map(|c| c.total), Some(1));
+    tab(&mut v, false);
+    tab(&mut v, false);
+    assert_eq!(enfocada(&mut v), Some(0));
+    assert_eq!(con_anillo(&v.pixeles(SIN_PUNTERO), 3), [1]);
+}
+
+#[test]
+fn enter_and_space_press_the_focused_one() {
+    let teclas = [
+        (Key::Named(Named::Enter), Code::Enter, None),
+        (Key::Named(Named::Space), Code::Space, Some(" ")),
+        (Key::Character(" ".into()), Code::Space, Some(" ")),
+    ];
+    for (key, code, text) in teclas {
+        let t0 = Instant::now();
+        let mut v = fila(vec![boton(0)]);
+        v.cuadro(t0, SIN_PUNTERO);
+        tab(&mut v, false);
+        let (pide, status) = v.manda(
+            tecla(key.clone(), code, Modifiers::empty(), text),
+            SIN_PUNTERO,
+        );
+        assert_eq!(status, Status::Captured, "{key:?}");
+        assert_eq!(pide, RedrawRequest::NextFrame);
+        // Presionado como con el ratón, aunque el puntero no esté encima: a `RAPIDO` ya se encogió a `ENCOGE`.
+        let t1 = t0 + ms(500);
+        v.cuadro(t1, SIN_PUNTERO);
+        assert_eq!(pulso_de(&v, 0).presionado.destino(), 1.0);
+        let encogido = pulso_de(&v, 0).encogido(t1 + RAPIDO);
+        assert!((secundario().en(0.0, encogido).escala - ENCOGE).abs() < 1e-5);
+        // Un cuadro o el puntero que se mueve no lo sueltan.
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: Point::new(5.0, 45.0),
+            },
+            mouse::Cursor::Available(Point::new(5.0, 45.0)),
+        );
+        v.cuadro(t1 + RAPIDO, SIN_PUNTERO);
+        assert_eq!(pulso_de(&v, 0).presionado.destino(), 1.0);
+        assert!(v.mensajes.is_empty());
+        // Al soltar la tecla manda, una vez, y vuelve en `MEDIO`.
+        let (_, status) = v.manda(suelta(key.clone(), code), SIN_PUNTERO);
+        assert_eq!(status, Status::Captured);
+        assert!(
+            matches!(v.mensajes.as_slice(), [Message::AjustesElegir(0)]),
+            "{:?}",
+            v.mensajes
+        );
+        let t2 = t1 + ms(500);
+        v.cuadro(t2, SIN_PUNTERO);
+        assert!(pulso_de(&v, 0).encogido(t2 + MEDIO / 2) < 1.0 - 1e-3);
+        assert_eq!(pulso_de(&v, 0).encogido(t2 + MEDIO), 0.0);
+        let (_, status) = v.manda(suelta(key.clone(), code), SIN_PUNTERO);
+        assert_eq!(status, Status::Ignored);
+        assert_eq!(v.mensajes.len(), 1);
+    }
+    // Sin foco, o con un modificador, Enter no es suyo.
+    let mut v = fila(vec![boton(0)]);
+    let (key, code) = enter();
+    let (_, status) = v.manda(
+        tecla(key.clone(), code, Modifiers::empty(), None),
+        SIN_PUNTERO,
+    );
+    assert_eq!(status, Status::Ignored);
+    v.manda(suelta(key.clone(), code), SIN_PUNTERO);
+    tab(&mut v, false);
+    let (_, status) = v.manda(tecla(key.clone(), code, Modifiers::LOGO, None), SIN_PUNTERO);
+    assert_eq!(status, Status::Ignored);
+    v.manda(suelta(key, code), SIN_PUNTERO);
+    assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+}
+
+#[test]
+fn a_click_puts_the_ring_away() {
+    let mut v = fila(vec![boton(0), boton(1)]);
+    tab(&mut v, false);
+    // Un clic afuera: el anillo se va, sin quedarse con el evento.
+    let afuera = mouse::Cursor::Available(Point::new(5.0, 45.0));
+    let (pide, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), afuera);
+    assert_eq!(status, Status::Ignored);
+    assert_eq!(pide, RedrawRequest::NextFrame);
+    assert_eq!(enfocada(&mut v), None);
+    assert!(con_anillo(&v.pixeles(afuera), 2).is_empty());
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), afuera);
+    // El siguiente Tab empieza por la primera.
+    tab(&mut v, false);
+    assert_eq!(enfocada(&mut v), Some(0));
+    // Un clic en otra pieza, o con otro botón, también.
+    let en_1 = Point::new(x_de(1) + W / 2.0, LEJOS + H / 2.0);
+    let sobre_1 = mouse::Cursor::Available(en_1);
+    v.raton(mouse::Event::CursorMoved { position: en_1 }, sobre_1);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre_1);
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), sobre_1);
+    assert_eq!(enfocada(&mut v), None);
+    assert!(matches!(v.mensajes.as_slice(), [Message::AjustesElegir(1)]));
+    tab(&mut v, false);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Right), afuera);
+    assert_eq!(enfocada(&mut v), None);
+}
+
+#[test]
+fn the_ring_asks_for_no_frames_and_does_not_shrink() {
+    let t0 = Instant::now();
+    let mut v = fila(vec![boton(0)]);
+    assert_eq!(v.cuadro(t0, SIN_PUNTERO).0, RedrawRequest::Wait);
+    tab(&mut v, false);
+    assert_eq!(v.cuadro(t0 + ms(10), SIN_PUNTERO).0, RedrawRequest::Wait);
+    assert_eq!(v.cuadro(t0 + ms(500), SIN_PUNTERO).0, RedrawRequest::Wait);
+    // Presionada con Enter, a `RAPIDO` la pieza se encoge y el anillo no.
+    let (key, code) = enter();
+    v.manda(tecla(key, code, Modifiers::empty(), None), SIN_PUNTERO);
+    let t1 = t0 + ms(600);
+    v.cuadro(t1, SIN_PUNTERO);
+    v.cuadro(t1 + RAPIDO, SIN_PUNTERO);
+    let p = v.pixeles(SIN_PUNTERO);
+    let x = x_de(0);
+    assert!(anillo_en(&p, x - 3.0), "{:?}", a_media_altura(&p, x - 3.0));
+    assert!(vacio_en(&p, x - 2.0) && vacio_en(&p, x - 4.0));
+    assert!(anillo_en(&p, x + W + 2.0));
+}
+
+#[test]
+fn the_ring_goes_over_a_filled_neighbour() {
+    look::poner_tema(Tema::hueso());
+    let rojo = Color::from_rgb(1.0, 0.0, 0.0);
+    let vecino = container(letra(""))
+        .width(20.0)
+        .height(H)
+        .style(move |_| container::Style::default().background(rojo));
+    let fila_con_vecino = iced::widget::row![Element::new(boton(0)), vecino]
+        .spacing(1.0)
+        .padding(LEJOS);
+    let mut v = Viva::de(fila_con_vecino.into(), FILA);
+    tab(&mut v, false);
+    let p = v.pixeles(SIN_PUNTERO);
+    // El vecino empieza 1 px después de la pieza: el anillo, a 2 px, cae sobre él y se ve encima.
+    let x = x_de(0) + W;
+    assert!(anillo_en(&p, x + 2.0), "{:?}", a_media_altura(&p, x + 2.0));
+    assert!(casi(a_media_altura(&p, x + 4.0), rojo));
+}
+
+#[test]
+fn an_off_one_loses_its_focus() {
+    let t0 = Instant::now();
+    let mut v = fila(vec![boton(0)]);
+    tab(&mut v, false);
+    rearma_fila(&mut v, vec![boton(0).on_press(None)]);
+    v.cuadro(t0, SIN_PUNTERO);
+    assert!(!pulso_de(&v, 0).foco);
+    assert!(con_anillo(&v.pixeles(SIN_PUNTERO), 1).is_empty());
+    rearma_fila(&mut v, vec![boton(0)]);
+    v.cuadro(t0 + ms(10), SIN_PUNTERO);
+    assert_eq!(enfocada(&mut v), None);
+}
+
+#[test]
+fn an_inert_one_keeps_its_ring_until_it_answers_again() {
+    let t0 = Instant::now();
+    let mut v = fila(vec![boton(0)]);
+    tab(&mut v, false);
+    // Su hoja se va: el anillo se funde con ella.
+    rearma_fila(&mut v, vec![boton(0).inerte(true).alfa(0.5)]);
+    v.cuadro(t0, SIN_PUNTERO);
+    let p = v.pixeles(SIN_PUNTERO);
+    let x = x_de(0) - 3.0;
+    assert!(
+        casi(a_media_altura(&p, x), tinta_al(0.5)),
+        "{:?}",
+        a_media_altura(&p, x)
+    );
+    // Vuelve a abrirse antes de irse del todo, sobre el mismo árbol: nace sin foco.
+    rearma_fila(&mut v, vec![boton(0)]);
+    v.cuadro(t0 + ms(10), SIN_PUNTERO);
+    assert_eq!(enfocada(&mut v), None);
+    assert!(vacio_en(&v.pixeles(SIN_PUNTERO), x));
 }

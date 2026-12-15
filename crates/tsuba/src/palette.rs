@@ -355,7 +355,7 @@ pub(crate) mod tests {
 
     use iced::advanced::clipboard::{Clipboard, Kind};
     use iced::advanced::layout::Limits;
-    use iced::advanced::widget::operation::{Operation, Outcome, black_box, focusable};
+    use iced::advanced::widget::operation::{Operation, Outcome, TextInput, black_box, focusable};
     use iced::advanced::widget::{Id, Tree};
     use iced::advanced::{Layout, Shell};
     use iced::keyboard::key::{Code, Physical};
@@ -555,19 +555,37 @@ pub(crate) mod tests {
             operation.finish()
         }
 
-        /// Corre sobre la interfaz las operaciones que pide `task`: un foco, un desplazamiento.
+        /// Corre sobre la interfaz las operaciones que pide `task`: un foco, un desplazamiento. Como iced, vuelve a
+        /// correr lo que una operación encadena (`Outcome::Chain`: Tab cuenta y luego enfoca).
         pub(crate) fn hace(&mut self, app: &App, task: Task<Message>) {
             for hace in crate::ajustes::tests::acciones(task) {
                 if let iced_runtime::Action::Widget(mut op) = hace {
-                    self.run(app, op.as_mut());
+                    while let Outcome::Chain(sigue) = self.run(app, op.as_mut()) {
+                        op = sigue;
+                    }
                 }
             }
         }
 
-        /// Cuántos widgets pueden tener el foco.
-        fn focusables(&mut self, app: &App) -> usize {
-            match self.run(app, &mut focusable::count()) {
-                Outcome::Some(count) => count.total,
+        /// Cuántos campos de texto hay: lo que se queda con lo que se escribe. Los `Tocable` también se enfocan (con
+        /// Tab), pero no se quedan con las letras.
+        fn campos(&mut self, app: &App) -> usize {
+            struct Campos(usize);
+            impl Operation<usize> for Campos {
+                fn text_input(&mut self, _: Option<&Id>, _: Rectangle, _: &mut dyn TextInput) {
+                    self.0 += 1;
+                }
+
+                fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<usize>)) {
+                    operate(self);
+                }
+
+                fn finish(&self) -> Outcome<usize> {
+                    Outcome::Some(self.0)
+                }
+            }
+            match self.run(app, &mut Campos(0)) {
+                Outcome::Some(n) => n,
                 _ => 0,
             }
         }
@@ -703,10 +721,10 @@ pub(crate) mod tests {
         // La lista, en el orden de `finder_entries`.
         let listed: Vec<_> = app.palette.found.iter().map(|f| f.entry.clone()).collect();
         assert_eq!(listed, app.finder_entries());
-        // Pide el foco, y ese foco cae en el campo, el único widget que lo puede tener.
+        // Pide el foco, y ese foco cae en el campo, el único campo que hay.
         assert!(task.units() > 0);
         let mut ui = Ui::new(&app);
-        assert_eq!(ui.focusables(&app), 1);
+        assert_eq!(ui.campos(&app), 1);
         assert!(ui.focus(&app, PALETTE));
         // Otra vez el atajo la cierra.
         let _ = open(&mut app);
@@ -850,11 +868,11 @@ pub(crate) mod tests {
         let mut app = with_tabs(&["a"], 0);
         let pane = app.focused.expect("panel con foco");
         let _ = open(&mut app);
-        assert_eq!(Ui::new(&app).focusables(&app), 1);
+        assert_eq!(Ui::new(&app).campos(&app), 1);
         let _ = choose(&mut app, Does::Pane(pane));
         // Se sigue viendo mientras se funde, pero ya sin campo: nada se queda con el Esc.
         assert!(app.layers.visible(app.now).contains(&Layer::Palette));
-        assert_eq!(Ui::new(&app).focusables(&app), 0);
+        assert_eq!(Ui::new(&app).campos(&app), 0);
         let esc = press(Key::Named(Named::Escape), Code::Escape, Modifiers::empty());
         let _ = app.update(Message::Key(esc));
         assert_eq!(keys(&app, pane), 1);
@@ -866,14 +884,14 @@ pub(crate) mod tests {
         let _ = open(&mut app);
         let _ = app.update(Message::PaletteInput("x".into()));
         let _ = app.update(Message::CloseLayer);
-        assert_eq!(Ui::new(&app).focusables(&app), 0);
+        assert_eq!(Ui::new(&app).campos(&app), 0);
         // Antes de que termine de irse.
         let task = open(&mut app);
         assert_eq!(app.layers.top(), Some(&Layer::Palette));
         assert_eq!(app.palette.asked, "");
         assert!(task.units() > 0);
         let mut ui = Ui::new(&app);
-        assert_eq!(ui.focusables(&app), 1);
+        assert_eq!(ui.campos(&app), 1);
         assert!(ui.focus(&app, PALETTE));
     }
 
