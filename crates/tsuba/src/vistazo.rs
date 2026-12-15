@@ -1847,8 +1847,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_paste_goes_to_the_shell_and_lets_go_of_the_row() {
-        // ⌘V, «Pegar» del menú o soltar un archivo llegan a la terminal por `Pasted`: como una tecla, le quitan el foco
-        // al renglón, y el Enter que corre el comando pegado no lo aprieta (N1).
+        // Lo pegado con ⌘V o «Pegar» del menú, texto o las rutas de archivos copiados, llega a la terminal por
+        // `Pasted`: como una tecla, le quita el foco al renglón, y el Enter que corre el comando pegado no lo aprieta
+        // (N1).
         fuentes();
         let mut app = with_tabs(&["kiosko-api"], 0);
         let pane = app.focused.expect("panel con foco");
@@ -1888,6 +1889,67 @@ pub(crate) mod tests {
         assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
         assert_eq!(enfocado(&mut ui, &app), (None, 2), "lo pegado lo suelta");
         // El Enter que sigue es de la shell.
+        let enter = Key::Named(Named::Enter);
+        ui.teclea(&mut app, tecla(enter.clone(), Code::Enter, Some("\r")));
+        ui.teclea(&mut app, suelta(enter, Code::Enter));
+        let clics = app
+            .plugins
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(_, m)| matches!(m, ToPlugin::Clicked { .. }))
+            .count();
+        assert_eq!(clics, 0, "Enter no aprieta el renglón");
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+    }
+
+    #[test]
+    fn an_image_paste_goes_to_the_agent_and_lets_go_of_the_row() {
+        // Pegar una imagen le manda ⌃V al agente de la terminal, que la lee del portapapeles: como lo pegado con texto
+        // (N1), le quita el foco al renglón, y el Enter que sigue no lo aprieta (N1b).
+        fuentes();
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let pane = app.focused.expect("panel con foco");
+        app.told.insert(pane, (None, Some("claude".into())));
+        con_vistazo(
+            &mut app,
+            vec![
+                renglon("Abrir el consumo", "consumo"),
+                renglon("Abrir el tablero", "tablero"),
+            ],
+        );
+        let _ = app.update(Message::Mirar(ctx()));
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        let mut ui = Ui::new(&app);
+        let enfocado = |ui: &mut Ui, app: &App| match ui
+            .run(app, &mut scope(Id::new("capa-vistazo"), count()))
+        {
+            Outcome::Some(Count { focused, total }) => (focused, total),
+            _ => (None, 0),
+        };
+        let task = app.update(Message::Key(tecla(
+            Key::Named(Named::Tab),
+            Code::Tab,
+            Some("\t"),
+        )));
+        ui.hace(&app, task);
+        assert_eq!(enfocado(&mut ui, &app), (Some(0), 2));
+        let task = app.update(Message::Pasted(None));
+        ui.hace(&app, task);
+        let ultimo = app
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(id, _)| *id == pane)
+            .map(|(_, c)| c.clone())
+            .next_back();
+        assert!(
+            matches!(&ultimo, Some(Cmd::Key(k)) if *k == crate::input::ctrl_v()),
+            "⌃V va al agente: {ultimo:?}"
+        );
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+        assert_eq!(enfocado(&mut ui, &app), (None, 2), "la imagen lo suelta");
+        // El Enter que sigue es de la terminal.
         let enter = Key::Named(Named::Enter);
         ui.teclea(&mut app, tecla(enter.clone(), Code::Enter, Some("\r")));
         ui.teclea(&mut app, suelta(enter, Code::Enter));

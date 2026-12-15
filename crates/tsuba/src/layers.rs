@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use iced::animation::Easing;
 use iced::widget::{Id, container, opaque, pin, scrollable, stack};
-use iced::{Animation, Background, Border, Color, Element, Point, Shadow, event};
+use iced::{Animation, Background, Border, Color, Element, Point, Shadow, Task, event};
 use tsuba_plugin::LayerId;
 use tsuba_sesion::OtraVersion;
 use tsuba_term::{MouseAction, MouseInput};
@@ -245,6 +245,16 @@ impl App {
     /// tapa la terminal entera.
     pub(crate) fn capa_con_teclas(&self) -> bool {
         self.layers.top().is_some_and(Layer::keeps_keys) || self.partida_arriba().is_some()
+    }
+
+    /// Algo llegó a la terminal (una tecla, lo pegado, el ⌃V de una imagen): es de la shell. Con un vistazo arriba, su
+    /// renglón enfocado con Tab suelta el foco, y el espacio o el Enter que siguen no lo aprietan (I1, N1, N1b). Como
+    /// las flechas en Ajustes (F11). Las capas que se quedan con las teclas no mandan nada a la terminal.
+    pub(crate) fn suelta_el_foco_de_la_capa(&self) -> Task<Message> {
+        match self.layers.top().and_then(Layer::foco_id) {
+            Some(capa) => crate::tocable::quita_foco(capa, None),
+            None => Task::none(),
+        }
     }
 
     /// Con una capa abierta, un clic en un panel la cierra y no le llega (Ruling R1). Tampoco le llegan el arrastre ni

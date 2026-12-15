@@ -1306,18 +1306,18 @@ impl App {
             // espera (Ruling R6).
             Message::Pasted(_) if self.capa_con_teclas() => {}
             Message::Pasted(Some(text)) => {
+                // Lo pegado con ⌘V o «Pegar» del menú, texto o las rutas de archivos copiados, va a la shell, como una
+                // tecla (N1).
                 self.send_to(self.focused, Cmd::Paste { text, force: false });
-                // Lo pegado (⌘V, «Pegar» del menú, soltar un archivo) va a la shell, como una tecla: el renglón del
-                // vistazo enfocado con Tab suelta el foco, y el Enter que corre el comando no lo aprieta (N1).
-                if let Some(capa) = self.layers.top().and_then(Layer::foco_id) {
-                    return crate::tocable::quita_foco(capa, None);
-                }
+                return self.suelta_el_foco_de_la_capa();
             }
             // Sin texto, lo copiado puede ser una imagen, y una terminal no lleva imágenes: los agentes la leen ellos del
             // portapapeles con Ctrl+V. A los demás programas no les llega nada.
             Message::Pasted(None) => {
                 if self.focused.is_some_and(|id| self.agente_en(id).is_some()) {
                     self.send_to(self.focused, Cmd::Key(ctrl_v()));
+                    // Como una tecla (N1b).
+                    return self.suelta_el_foco_de_la_capa();
                 }
             }
             Message::BlinkTick => self.cursor_on = !self.cursor_on,
