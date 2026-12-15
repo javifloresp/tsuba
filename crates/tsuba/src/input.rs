@@ -564,6 +564,13 @@ fn field_shortcut(ev: &keyboard::Event) -> bool {
     modifiers.logo() || (modifiers.alt() && matches!(key, Key::Named(Named::Enter)))
 }
 
+/// Si `key` es Tab sin ⌘, ⌃ ni ⌥: `Some(atras)`, hacia atrás con ⇧. Recorre lo que se toca donde las teclas no van a la
+/// shell (`tocable::recorre`). Con ⌃ es la pestaña siguiente o la anterior (`bindings.rs`).
+pub(crate) fn tab(key: &Key, m: keyboard::Modifiers) -> Option<bool> {
+    (matches!(key, Key::Named(Named::Tab)) && !m.logo() && !m.control() && !m.alt())
+        .then(|| m.shift())
+}
+
 impl App {
     /// Si un cambio de un campo de texto, de `old` a `new`, es lo que se escribió y no la letra de un atajo: con ⌘
     /// apretado el `text_input` escribe la del acorde (⌘K da «k»), así que con ⌘ solo cuenta lo que borra (⌘X, ⌘⌫).
@@ -1413,6 +1420,20 @@ mod tests {
 
     /// A media altura de las fichas.
     const BAR_MIDDLE: f32 = crate::chrome::AXIS;
+
+    #[test]
+    fn tab_reads_only_bare_tab() {
+        let t = Key::Named(Named::Tab);
+        assert_eq!(tab(&t, Modifiers::empty()), Some(false));
+        assert_eq!(tab(&t, Modifiers::SHIFT), Some(true));
+        // ⌃Tab es `NextTab` y ⌃⇧Tab `PrevTab`; con ⌘ o ⌥ tampoco recorre.
+        for m in [Modifiers::CTRL, Modifiers::LOGO, Modifiers::ALT] {
+            assert_eq!(tab(&t, m), None, "{m:?}");
+            assert_eq!(tab(&t, m | Modifiers::SHIFT), None, "{m:?}");
+        }
+        assert_eq!(tab(&Key::Named(Named::Enter), Modifiers::empty()), None);
+        assert_eq!(tab(&Key::Character("t".into()), Modifiers::empty()), None);
+    }
 
     #[test]
     fn with_cmd_only_removing_counts() {

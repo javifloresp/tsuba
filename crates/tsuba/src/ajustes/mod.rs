@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Instant;
 
+use iced::advanced::widget::Id;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::{Size, Task, event, mouse, window};
@@ -28,6 +29,7 @@ use tsuba_plugin::{ButtonId, Dossier, ToPlugin};
 use crate::app::{App, Message};
 use crate::bindings::{Action, Os, Resolved};
 use crate::hojas::{self, Cambio};
+use crate::{input, tocable};
 
 use self::fuente::Fuente;
 use self::lados::Seccion;
@@ -389,11 +391,11 @@ impl App {
         self.asentar_aspecto()
     }
 
-    /// Una tecla en la ventana de ajustes: Esc (`esc_ajustes`) y las flechas, que recorren las secciones (dando la
-    /// vuelta; elegir es moverse, como en el boceto, así que Enter y espacio no tienen más que hacer). En Temas, ← y →
-    /// recorren los temas (T13); en Atajos, Cmd+F va al filtro. De los atajos de la app solo valen los que no son de la
-    /// terminal: Cmd+, (le da el foco), Cmd+/ (va a Atajos), salir, y Cmd+W, que cierra esta ventana. Nada llega a la
-    /// terminal.
+    /// Una tecla en la ventana de ajustes: Esc (`esc_ajustes`), Tab y ⇧Tab, que recorren lo que se toca (Enter y
+    /// espacio aprietan el que tiene el foco), y las flechas, que recorren las secciones (dando la vuelta; elegir es
+    /// moverse, como en el boceto). En Temas, ← y → recorren los temas (T13); en Atajos, Cmd+F va al filtro. De los
+    /// atajos de la app solo valen los que no son de la terminal: Cmd+, (le da el foco), Cmd+/ (va a Atajos), salir, y
+    /// Cmd+W, que cierra esta ventana. Nada llega a la terminal.
     fn tecla_ajustes(&mut self, ev: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed {
             key,
@@ -413,6 +415,10 @@ impl App {
         self.modifiers = *modifiers;
         if matches!(key, Key::Named(Named::Escape)) {
             return self.esc_ajustes();
+        }
+        if let Some(atras) = input::tab(key, *modifiers) {
+            self.bindings.let_go();
+            return tocable::recorre(Id::new(vista::AJUSTES_ID), atras);
         }
         if modifiers.is_empty() {
             let (paso, de_lado) = match key {
@@ -560,8 +566,12 @@ pub use vista::vista;
 pub(crate) mod tests {
     use std::time::Duration;
 
+    use iced::advanced::widget::operation::focusable::count;
+    use iced::advanced::widget::operation::{self, Focusable, Outcome};
+    use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::{Code, Physical};
+    use iced::widget::{row, text};
     use iced::window::Event as Ev;
     use iced::{Element, Point, Rectangle};
     use iced_runtime::Action as Hace;
@@ -573,9 +583,11 @@ pub(crate) mod tests {
     use crate::header::tests::{is, px, render};
     use crate::header::{PILL_H, PILL_Y};
     use crate::look::{ALZADO, AMBER, DIM, GREEN, INK, NEGRO};
+    use crate::palette::tests::Ui;
     use crate::panel_proyecto::tests::{donde, textos_de};
     use crate::tab_life::tests::with_tabs;
     use crate::tocable::tests::Viva;
+    use crate::tocable::{self, Tocable};
 
     /// Las acciones que hace `task` sin esperar nada: abrir o enfocar una ventana, escribir el portapapeles…
     pub(crate) fn acciones(task: Task<Message>) -> Vec<Hace<Message>> {
@@ -1484,12 +1496,111 @@ pub(crate) mod tests {
             Message::Key(tecla(Key::Character("x".into()), Modifiers::empty())),
         ));
         let _ = app.update(en(id, Message::Key(flecha(Named::ArrowDown))));
+        for mods in [Modifiers::empty(), Modifiers::SHIFT] {
+            let _ = app.update(en(id, Message::Key(tecla(Key::Named(Named::Tab), mods))));
+        }
         let nuevos: Vec<_> = app.sent.borrow()[antes..]
             .iter()
             .filter(|(p, _)| *p == pane)
             .cloned()
             .collect();
         assert!(nuevos.is_empty(), "{nuevos:?}");
+    }
+
+    /// Tab (⇧Tab con `atras`) en la ventana de ajustes que dibuja `v`: lo que pide la app (`tocable::recorre`).
+    fn tab_en(v: &mut Viva<'_>, atras: bool) {
+        v.opera(&mut operation::scope(
+            Id::new(vista::AJUSTES_ID),
+            tocable::rodea::<()>(atras),
+        ));
+    }
+
+    /// Cada enfocable de lo que dibuja `v`, en el orden de Tab: dónde está y si tiene el foco.
+    fn enfocables(v: &mut Viva<'_>) -> Vec<(Rectangle, bool)> {
+        struct Todos(Vec<(Rectangle, bool)>);
+        impl Operation<Vec<(Rectangle, bool)>> for Todos {
+            fn focusable(&mut self, _: Option<&Id>, r: Rectangle, state: &mut dyn Focusable) {
+                self.0.push((r, state.is_focused()));
+            }
+
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn Operation<Vec<(Rectangle, bool)>>),
+            ) {
+                operate(self);
+            }
+
+            fn finish(&self) -> Outcome<Vec<(Rectangle, bool)>> {
+                Outcome::Some(self.0.clone())
+            }
+        }
+        v.opera(&mut Todos(Vec::new())).unwrap_or_default()
+    }
+
+    /// Cuáles de `todos` tienen el foco.
+    fn con_foco(todos: &[(Rectangle, bool)]) -> Vec<usize> {
+        (0..todos.len()).filter(|&i| todos[i].1).collect()
+    }
+
+    #[test]
+    fn tab_walks_the_settings() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        tab_en(&mut v, false);
+        tab_en(&mut v, false);
+        assert_eq!(v.opera(&mut count()).and_then(|c| c.focused), Some(1));
+        // Empieza por la columna, de arriba abajo: la primera es la pestaña de la primera sección.
+        let todos = enfocables(&mut v);
+        assert_eq!(con_foco(&todos), [1]);
+        assert!(todos[0].0.contains(pestana(&app, 0).center()), "{todos:?}");
+        assert!(todos[1].0.contains(pestana(&app, 1).center()), "{todos:?}");
+    }
+
+    #[test]
+    fn tab_in_settings_stays_in_settings() {
+        // La otra ventana, a cada lado: iced corre cada operación en todas las ventanas a la vez.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let fuera = || {
+            Element::new(
+                Tocable::new(text("x"), tocable::secundario())
+                    .width(40.0)
+                    .height(30.0)
+                    .on_press(Some(Message::AjustesElegir(0))),
+            )
+        };
+        let arbol = row![fuera(), vista_de(&app), fuera()];
+        let mut v = Viva::de(arbol.into(), Size::new(TAMANO.width + 80.0, TAMANO.height));
+        let n = enfocables(&mut v).len();
+        // Sin foco, ⇧Tab va a la última de ajustes y Tab, dando la vuelta, a la primera; las de fuera, nunca.
+        tab_en(&mut v, true);
+        assert_eq!(con_foco(&enfocables(&mut v)), [n - 2]);
+        tab_en(&mut v, false);
+        assert_eq!(con_foco(&enfocables(&mut v)), [1]);
+    }
+
+    #[test]
+    fn tab_in_settings_asks_to_walk_its_window() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let pulsa = |app: &mut App, ui: &mut Ui, mods| {
+            let task = app.update(en(id, Message::Key(tecla(Key::Named(Named::Tab), mods))));
+            ui.hace(app, task);
+            match ui.run(app, &mut count()) {
+                Outcome::Some(c) => c.focused,
+                _ => None,
+            }
+        };
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::empty()), Some(0));
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::empty()), Some(1));
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::SHIFT), Some(0));
+        // ⌃Tab no recorre: es la pestaña siguiente de la principal, y en ajustes no hace nada.
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::CTRL), Some(0));
     }
 
     #[test]

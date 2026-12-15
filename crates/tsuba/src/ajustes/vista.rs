@@ -159,6 +159,9 @@ pub(super) const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
+/// El contenedor de toda la ventana: Tab recorre solo lo que hay dentro (`tocable::recorre`).
+pub(crate) const AJUSTES_ID: &str = "ajustes";
+
 /// La ventana de ajustes en `ahora`, en `lang`; `avance` es el de la letra de la interfaz a `UI_SIZE`. Con `reducir`
 /// las hojas solo se funden. Su fondo es la placa opaca, como el `.ajustes` del boceto: el desvanecido del grabado y el
 /// halo de los textos se pintan con ese color, y sobre una placa translúcida dejarían ver sus bordes. `propio` es lo
@@ -175,6 +178,7 @@ pub fn vista<'a>(
         columna(a.elegida, lang, reducir),
         cuerpo(a, ahora, avance, lang, reducir, propio)
     ])
+    .id(AJUSTES_ID)
     .width(Fill)
     .height(Fill)
     .style(|_| container::Style {

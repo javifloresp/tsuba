@@ -19,11 +19,11 @@
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::operation::focusable::Count;
-use iced::advanced::widget::operation::{Focusable, Outcome};
+use iced::advanced::widget::operation::{self, Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
 use iced::{
-    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme,
     Transformation, Vector, keyboard, mouse, touch, window,
 };
 
@@ -733,10 +733,6 @@ impl Focusable for Pulso {
 /// Pasa el foco al siguiente enfocable (al anterior con `atras`), dando la vuelta; sin foco, al primero (al último con
 /// `atras`). Como `focus_next` de iced, en dos pasadas: la primera cuenta como `count()` y encadena la que enfoca, que
 /// desenfoca a todos los demás. No con `operation::then`, que pide un `fn` y no deja llevar `atras`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Tab lo pide desde la tarea 2 del plan 4")
-)]
 pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
     struct Cuenta {
         atras: bool,
@@ -795,6 +791,12 @@ pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
         atras,
         count: Count::default(),
     }
+}
+
+/// Tab (⇧Tab con `atras`) dentro del contenedor `id`: `rodea` solo sobre lo que hay ahí. iced corre la operación en
+/// todas las ventanas a la vez, y lo de fuera de `id` ni se enfoca ni pierde el foco.
+pub(crate) fn recorre(id: Id, atras: bool) -> Task<Message> {
+    iced::advanced::widget::operate(operation::scope(id, rodea(atras)))
 }
 
 /// 1 si `si`, y si no 0: a dónde va un tramo.
