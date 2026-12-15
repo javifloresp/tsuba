@@ -33,6 +33,8 @@ use crate::tocable::{self, FONDO_ENCIMA, Tocable};
 pub const MARCO_RADIO: f32 = 6.0;
 /// Alto de una ficha; la fila va centrada en `AXIS`. La forma de la activa es más alta (`frame::Plate`).
 pub const PILL_H: f32 = 26.0;
+/// Lo que el aro del haz de una ficha va por fuera de ella (`brillo::pastilla`): su trazo de 1 px, a medio px.
+const ARO_AFUERA: f32 = 1.0;
 /// Dónde empieza la fila, desde arriba del encabezado: las fichas, la marca y el `+` van a esa altura.
 pub const PILL_Y: f32 = AXIS - PILL_H / 2.0;
 /// Lado de cada ranura: la del estado a la izquierda y la de la × a la derecha.
@@ -436,9 +438,9 @@ pub struct HeaderState<'a> {
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, y encima los anillos del haz de las que trabajan (`brillo::Anillos`) y la línea de la marca. La forma
-/// de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado nada a `state`: la fila se
-/// calcula en cada vista y no vive tanto como ella.
+/// `state.layout`, y encima los aros del haz de las que trabajan (`brillo::Anillos`, cada uno en su lienzo) y la línea
+/// de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado nada
+/// a `state`: la fila se calcula en cada vista y no vive tanto como ella.
 ///
 /// Una ficha va en tinta mientras la forma de la activa (`frame::Plate`) cubre su centro, también al deslizarse. Las
 /// demás suben un escalón con lo que el marco cubre de ellas (`encendida`): su letra de `apagado` a `suave` y su ×
@@ -551,7 +553,8 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     // Las que se van, al final: las de las pestañas no cambian de lugar en el árbol de widgets y el campo del
     // renombrado conserva su estado.
     for (label, x, width) in &geometry.gone {
-        let ficha = gone_ficha(label, *width, al_frente(*x, *width), state.advance);
+        let tono = tonos(al_frente(*x, *width), encendida(state.marco, *x, *width));
+        let ficha = gone_ficha(label, *width, tono, state.advance);
         fichas.push(pin(ficha).position(at(*x)).into());
     }
 
@@ -560,23 +563,43 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .align_y(Center))
     .position(at(brand_x));
 
-    let anillos = Anillos(
-        geometry
-            .xs
-            .iter()
-            .zip(&geometry.widths)
-            .zip(state.brillos)
-            .filter_map(|((&x, &width), haz)| {
-                let r = Rectangle {
-                    x: x - header.x,
-                    y: PILL_Y,
-                    width,
-                    height: PILL_H,
-                };
-                Some((r, (*haz)?))
-            })
-            .collect(),
-    );
+    // Cada aro en su lienzo, del tamaño de lo que se ve de su ficha más el px que el aro va por fuera: lo que la
+    // levantada tapa de una ficha tampoco lleva aro. El lienzo lo recorta igual en wgpu y en tiny-skia.
+    let anillos: Vec<Element<'a, Message>> = geometry
+        .xs
+        .iter()
+        .zip(&geometry.widths)
+        .zip(state.brillos)
+        .enumerate()
+        .filter_map(|(i, ((&x, &width), haz))| {
+            let haz = (*haz)?;
+            let (x0, x1) = match arriba {
+                Some((lx, lw)) if state.levantada != Some(i) => {
+                    a_la_vista((x, x + width), (lx, lx + lw))
+                }
+                _ => (x, x + width),
+            };
+            if x1 <= x0 {
+                return None;
+            }
+            // Por el lado que tapa la levantada, el aro se corta en su orilla.
+            let izquierda = if x0 == x { x0 - ARO_AFUERA } else { x0 };
+            let derecha = if x1 == x + width { x1 + ARO_AFUERA } else { x1 };
+            let r = Rectangle {
+                x: x - izquierda,
+                y: ARO_AFUERA,
+                width,
+                height: PILL_H,
+            };
+            Some(
+                pin(canvas_widget(Anillos(vec![(r, haz)]))
+                    .width(derecha - izquierda)
+                    .height(PILL_H + 2.0 * ARO_AFUERA))
+                .position(Point::new(izquierda - header.x, PILL_Y - ARO_AFUERA))
+                .into(),
+            )
+        })
+        .collect();
     let lines = Lines {
         brand_end: brand_x + brand_w - header.x,
     };
@@ -585,7 +608,7 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     stack![
         items,
         stack(fichas).width(Fill).height(Fill),
-        canvas_widget(anillos).width(Fill).height(Fill),
+        stack(anillos).width(Fill).height(Fill),
         canvas_widget(lines).width(Fill).height(Fill),
     ]
     .width(header.w)
@@ -827,9 +850,14 @@ fn new_mark<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// Una ficha que se va: su texto como los de una inactiva (o de la activa si su forma la cubre), sin × y
-/// sin `mouse_area`, porque ya no es de ninguna pestaña.
-fn gone_ficha<'a>(label: &str, width: f32, al_frente: bool, advance: f32) -> Element<'a, Message> {
+/// Una ficha que se va, en los `tonos` que le tocan como a cualquiera (los de la activa si su forma la cubre; si no, con
+/// lo que el marco la enciende), sin × y sin `mouse_area`, porque ya no es de ninguna pestaña.
+fn gone_ficha<'a>(
+    label: &str,
+    width: f32,
+    tonos: (Color, Color),
+    advance: f32,
+) -> Element<'a, Message> {
     container(
         row![
             space().width(SLOT).height(SLOT),
@@ -837,7 +865,7 @@ fn gone_ficha<'a>(label: &str, width: f32, al_frente: bool, advance: f32) -> Ele
                 space().width(MARK).into(),
                 label,
                 width,
-                tonos(al_frente, 0.0),
+                tonos,
                 false,
                 None,
                 advance
@@ -1692,6 +1720,112 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_lifted_ficha_covers_the_rings_under_it() {
+        crate::palette::tests::space_mono();
+        let chrome = chrome(Os::Mac);
+        let advance = crate::font::ui_advance();
+        let labels = ["htop", "nvim", "cargo"].map(str::to_owned);
+        let mut row = layout(&labels, &[], None, &chrome, advance, &Growth::default());
+        // La 1, levantada, tapa la mitad izquierda de la 2, que trabaja. Con «reducir» su aro va entero.
+        row.xs[1] = row.xs[2] - row.widths[1] / 2.0;
+        let (lx, lw) = (row.xs[1], row.widths[1]);
+        let (x2, w2) = (row.xs[2], row.widths[2]);
+        assert!(lx + lw < x2 + w2, "la 2 se ve en parte");
+        let quieto = Haz {
+            giro: None,
+            alfa: 1.0,
+        };
+        let dibuja = |brillos: &[Option<Haz>]| {
+            render(
+                header(HeaderState {
+                    layout: &row,
+                    panes: &[0, 1, 2],
+                    badges: &[],
+                    agentes: &[],
+                    brillos,
+                    reducir: true,
+                    levantada: Some(1),
+                    renaming: None,
+                    chrome: &chrome,
+                    slide: Some((lx, lw)),
+                    marco: None,
+                    advance,
+                }),
+                Size::new(chrome.header.w, chrome.header.h),
+            )
+        };
+        let sin = dibuja(&[]);
+        let con = dibuja(&[None, None, Some(quieto)]);
+        let (w, hx) = (chrome.header.w, chrome.header.x);
+        let en = |pixels: &[u8], x: f32, y: f32| px(pixels, w, x - hx, y);
+        // Sobre la levantada no pasa el aro de la 2: ni por su orilla de arriba ni por la de abajo.
+        for col in (lx.ceil() as usize)..((lx + lw).floor() as usize) {
+            for fila in [PILL_Y - 1.0, PILL_Y + PILL_H] {
+                let c = col as f32;
+                assert_eq!(en(&con, c, fila), en(&sin, c, fila), "({col}, {fila})");
+            }
+        }
+        // Lo que se ve de la 2 sí lo lleva: arriba, a tres cuartos de su ancho.
+        let (x, y) = ((x2 + w2 * 0.75).floor(), PILL_Y - 1.0);
+        let p = en(&con, x, y);
+        let fondo = en(&sin, x, y);
+        let fondo = Color::from_rgb8(fondo[0], fondo[1], fondo[2]);
+        assert!(
+            is(p, look::sobre(INK, crate::brillo::QUIETO, fondo)),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_closing_ficha_keeps_the_tone_the_frame_gives_it() {
+        crate::palette::tests::space_mono();
+        let chrome = chrome(Os::Mac);
+        let advance = crate::font::ui_advance();
+        let (text, width) = ficha_width("nvim", advance);
+        let rest = ["htop".to_owned(), "cargo".to_owned()];
+        let growth = Growth {
+            leaving: vec![Gone {
+                slot: 1,
+                text: &text,
+                width,
+                share: 1.0,
+            }],
+            ..Growth::default()
+        };
+        let row = layout(&rest, &[], None, &chrome, advance, &growth);
+        let (_, x, w) = row.gone[0].clone();
+        let dibuja = |marco| {
+            render(
+                header(HeaderState {
+                    layout: &row,
+                    panes: &[0, 2],
+                    badges: &[],
+                    agentes: &[],
+                    brillos: &[],
+                    reducir: false,
+                    levantada: None,
+                    renaming: None,
+                    chrome: &chrome,
+                    slide: Some((row.xs[0], row.widths[0])),
+                    marco,
+                    advance,
+                }),
+                Size::new(chrome.header.w, chrome.header.h),
+            )
+        };
+        // Su texto: tras la ranura vacía y la de la marca, hasta el margen.
+        let antes = FICHA_PAD + SLOT + SLOT_GAP + LEAD;
+        let texto = (x + antes, PILL_Y, w - antes - FICHA_PAD, PILL_H);
+        // Sin marco, en `apagado`, como una inactiva.
+        let (_, bright) = extremes(&dibuja(None), chrome.header.w, texto);
+        assert!(stroke_of(bright, MUTED, NEGRO), "sin marco: {bright:?}");
+        // Cerrada con su × mientras se apuntaba, el marco sigue encima y se funde: su texto no salta, va en `suave`.
+        let fondo = look::sobre(INK, FONDO_ENCIMA, NEGRO);
+        let (_, bright) = extremes(&dibuja(Some((x, w, 1.0))), chrome.header.w, texto);
+        assert!(stroke_of(bright, SOFT_INK, fondo), "con marco: {bright:?}");
+    }
+
+    #[test]
     fn the_frame_is_drawn_under_the_ficha_at_six_percent() {
         let fondo = |alfa: f32| look::sobre(INK, FONDO_ENCIMA * alfa, NEGRO);
         // Un px dentro de la ficha 1, fuera de su texto y de su marca: a 2 px de su orilla izquierda, a media altura.
@@ -1933,8 +2067,11 @@ pub(crate) mod tests {
         assert!(stroke_of(bright, MUTED, NEGRO), "texto de la 2: {bright:?}");
     }
 
+    /// Solo el cuadro que acepta el clic: `sobre_la_cruz` y `parts` toman la ranura de `ranura_de_la_cruz`, así que
+    /// esto no prueba que la × se dibuje ahí. Eso lo prueban `the_close_x_shows_at_forty_percent_on_the_inactive`, que
+    /// halla los px de la × en esa ranura, y `tab_life::the_x_of_an_inactive_ficha_closes_it`, que la toca en la vista.
     #[test]
-    fn the_x_slot_is_where_the_x_is_drawn() {
+    fn the_x_takes_the_click_only_in_its_slot_of_its_ficha() {
         let chrome = chrome(Os::Mac);
         let labels = ["htop".to_owned(), "nvim".to_owned()];
         let row = layout(&labels, &[], None, &chrome, 7.0, &Growth::default());

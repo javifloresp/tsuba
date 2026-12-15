@@ -15,6 +15,7 @@ use iced::{Point, Rectangle, Renderer, Theme, mouse};
 use tsuba_plugin::RunState;
 
 use crate::app::{App, Message};
+use crate::header::Growth;
 use crate::look::{self, ease, fade};
 use crate::motion::Tramo;
 use crate::tabs::Tab;
@@ -140,17 +141,24 @@ impl App {
     pub(crate) fn ritmo(&self) -> Ritmo {
         if self.moving() {
             Ritmo::Todo
-        } else if self.se_ve
-            && !self.reducir
-            && self
-                .visibles()
-                .iter()
-                .any(|&t| self.tabs[t].brillo.is_some())
-        {
+        } else if self.se_ve && !self.reducir && self.brilla_en_la_fila() {
             Ritmo::Brillo
         } else {
             Ritmo::Quieto
         }
+    }
+
+    /// Si brilla alguna de las fichas que se ven. Las que no caben en la fila (`header_layout`) brillan sin que nada
+    /// se dibuje.
+    fn brilla_en_la_fila(&self) -> bool {
+        let fila = self.visibles();
+        if !fila.iter().any(|&t| self.tabs[t].brillo.is_some()) {
+            return false;
+        }
+        let caben = self.header_layout(&Growth::default()).xs.len();
+        fila.iter()
+            .take(caben)
+            .any(|&t| self.tabs[t].brillo.is_some())
     }
 }
 
@@ -732,6 +740,24 @@ mod tests {
         marca(&mut app, 101, RunState::Idle, t + ms(10));
         assert!(app.tabs.iter().all(|t| t.brillo.is_none()));
         assert_eq!(app.ritmo(), Ritmo::Quieto);
+    }
+
+    #[test]
+    fn a_glow_hidden_for_lack_of_room_asks_for_nothing() {
+        let nombres: Vec<String> = (0..40).map(|i| format!("pestaña-{i}")).collect();
+        let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
+        let mut app = with_tabs(&nombres, 0);
+        let se_ven = app.header_layout(&Growth::default()).xs.len();
+        assert!(se_ven < nombres.len(), "alguna queda oculta");
+        // Trabaja solo la última, que no se ve: brilla, pero no hay nada que dibujar.
+        let t0 = app.now + ms(10);
+        marca(&mut app, 139, RunState::Working, t0);
+        let _ = app.update(Message::Frame(t0 + ENTRA));
+        assert!(app.tabs[39].brillo.is_some());
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // Y si trabaja una que se ve, sí.
+        marca(&mut app, 100, RunState::Working, t0 + ENTRA);
+        assert_eq!(app.ritmo(), Ritmo::Brillo);
     }
 
     #[test]

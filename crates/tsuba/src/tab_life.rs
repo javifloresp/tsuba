@@ -925,7 +925,10 @@ impl App {
             .filter(|_| self.levantada(still).is_none())
             .and_then(|r| Some((r, *still.xs.get(r)?, *still.widths.get(r)?)));
         let hacia = match apuntada {
-            Some((r, ..)) if self.en_fila(self.active) == Some(r) => Hacia::LaActiva,
+            // Con Ajustes al frente la activa se ve como las demás, y el marco la enciende igual.
+            Some((r, ..)) if !self.ajustes.enfocada && self.en_fila(self.active) == Some(r) => {
+                Hacia::LaActiva
+            }
             _ if self.growing() || self.acomodando() => Hacia::ConLaFila,
             _ => Hacia::Ella,
         };
@@ -1559,12 +1562,16 @@ pub(crate) mod tests {
         v.cuadro(app.now, encima);
         v.raton(Event::CursorMoved { position: p }, encima);
         v.raton(Event::ButtonPressed(Button::Left), encima);
+        assert!(
+            !v.mensajes.iter().any(|m| matches!(m, Message::CloseTab(_))),
+            "al apretar todavía no cierra"
+        );
         v.raton(Event::ButtonReleased(Button::Left), encima);
         assert!(
             v.mensajes
                 .iter()
                 .any(|m| matches!(m, Message::CloseTab(101))),
-            "cierra la 1"
+            "cierra la 1 al soltar"
         );
         assert!(
             !v.mensajes
@@ -2112,6 +2119,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn with_settings_in_front_the_active_ficha_is_framed_too() {
+        let mut app = with_tabs(&["a", "bbbb", "c"], 0);
+        app.ajustes.enfocada = true;
+        let _ = app.update(Message::HoverTab(0));
+        let t = app.now;
+        let _ = app.update(Message::Frame(t + MEDIO));
+        let (x, w) = quieta(&app, 0);
+        assert_eq!(app.marco.at(app.now), Some((x, w, 1.0)));
+    }
+
+    #[test]
     fn closing_the_pointed_ficha_fades_the_frame() {
         let mut app = with_tabs(&["a", "bbbb", "c"], 0);
         let _ = app.update(Message::HoverTab(2));
@@ -2137,8 +2155,9 @@ pub(crate) mod tests {
         let _ = app.update(Message::Frame(t));
         let (antes, w) = quieta(&app, 2);
         assert_eq!(app.marco.at(t), Some((antes, w, 1.0)));
-        // Nace una ficha antes de la apuntada: la fila se acomoda y el marco la sigue deslizándose (`ConLaFila`), no
-        // salta a donde termina.
+        // Nace una ficha en el lugar 1. `hover` es un lugar de la fila, no una pestaña: el mouse sigue sobre el 2, que
+        // ahora es «bbbb», corrida a la derecha por la nueva. La fila se acomoda y el marco va de donde estaba el lugar
+        // 2 a donde queda deslizándose (`ConLaFila`), no salta.
         let mut tab = Tab::new(103, ProyectoId::Sueltas);
         tab.name = Some("nueva".to_owned());
         let (_, ancho) = ficha_width(&app.label_of(&tab), app.ui_advance);
