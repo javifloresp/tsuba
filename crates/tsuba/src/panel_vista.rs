@@ -1639,24 +1639,24 @@ mod tests {
             rows: vec![
                 item(
                     pr,
-                    "#1551 El lineup muestra los retratos",
+                    "#2151 El catálogo lleva las portadas",
                     "CI falla",
                     Tone::Rust,
-                    "f:prs:1551",
+                    "f:prs:2151",
                 ),
                 item(
                     pr,
-                    "#1549 Reembolsos parciales",
+                    "#2149 Reembolsos parciales",
                     "espera tu revisión",
                     Tone::Ink,
-                    "f:revision:1549",
+                    "f:revision:2149",
                 ),
                 item(
                     "record",
-                    "#1548 El scanner muestra la fila y el número reales",
+                    "#2148 El mostrador muestra la fecha de regreso real",
                     "tuyo",
                     Tone::Dim,
-                    "f:asignados:1548",
+                    "f:asignados:2148",
                 ),
             ],
             action: Some(("Ver todos".into(), "ver:todos".into())),
@@ -2077,7 +2077,7 @@ mod tests {
                 (
                     wt(
                         "/x/kiosko-api-885",
-                        "feat/885-public-event-lineup-portraits-del-evento",
+                        "feat/885-catalogo-con-las-portadas-de-cada-libro",
                         false,
                     ),
                     Some(3),
@@ -3186,8 +3186,8 @@ mod tests {
         let acercado = legible(MUTED, sobre(INK, FONDO_PRESION, ALZADO), INK).0;
         for (t, icono, color) in [
             ("main", "git-branch", acercado),
-            ("#1551", "git-pull-request", acercado),
-            ("#1548", "record", acercado),
+            ("#2151", "git-pull-request", acercado),
+            ("#2148", "record", acercado),
             ("uno", "terminal-window", MUTED),
             ("composer run check", "play", acercado),
         ] {
@@ -3206,7 +3206,7 @@ mod tests {
         let ts = del_panel(&app, &id);
         // Cada renglón: su título en tinta y su nota en su tono.
         assert!(oxidado(&pixels, w, donde(&ts, "CI falla")));
-        for t in ["#1551 El lineup muestra los retratos", "espera tu revisión"] {
+        for t in ["#2151 El catálogo lleva las portadas", "espera tu revisión"] {
             let r = donde(&ts, t);
             assert!(
                 !oxidado(&pixels, w, r) && mas_claro(&pixels, w, r) > 0xb0,
@@ -3373,7 +3373,7 @@ mod tests {
         // La acción del título, un `Item`, el paso y el `Metric`.
         let botones = [
             ("Ver todos", "ver:todos"),
-            ("#1551 El lineup muestra los retratos", "ver:o/r:f:prs:1551"),
+            ("#2151 El catálogo lleva las portadas", "ver:o/r:f:prs:2151"),
             ("Pedir aprobación", "aprobacion"),
             ("PR abiertos", "github-prs"),
         ];
@@ -3384,7 +3384,7 @@ mod tests {
         }
         // El renglón entero responde, hasta su nota.
         click(&mut app, donde(&ts, "CI falla").center());
-        assert_eq!(al_plugin(&app).last().unwrap(), "ver:o/r:f:prs:1551");
+        assert_eq!(al_plugin(&app).last().unwrap(), "ver:o/r:f:prs:2151");
         // Uno sin botón, uno que la sección no trae, uno de otro plugin y los de un panel cerrado no van a nadie.
         click(&mut app, donde(&ts, "Issues sueltos").center());
         let manda = |app: &mut App, plugin: &str, boton: &str| {
@@ -3853,7 +3853,7 @@ mod tests {
     fn a_long_name_leaves_the_face_free() {
         for g in crate::grabados::TODOS {
             let (mut app, id, leido) = tsuba_del_boceto();
-            let largo = "kiosko-scanner-android";
+            let largo = "kiosko-catalogo-android";
             let nombre = |app: &App| {
                 textos(app)
                     .into_iter()

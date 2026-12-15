@@ -1090,7 +1090,7 @@ mod tests {
     fn an_issue_number_is_a_link() {
         let liga = |n: u32| format!("[#{n}](https://github.com/estudio-ana/kiosko-api/issues/{n})");
         for (texto, n) in [
-            ("#1542", 1542),
+            ("#2142", 2142),
             ("(#7)", 7),
             ("_#8_", 8),
             ("ve #9, y", 9),
@@ -1127,11 +1127,11 @@ mod tests {
                 .iter()
                 .any(|t| t.text == "#12" && t.link.is_some())
         );
-        let tramo = &tramos("ve #1542")[1];
-        assert_eq!(tramo.text, "#1542");
+        let tramo = &tramos("ve #2142")[1];
+        assert_eq!(tramo.text, "#2142");
         assert_eq!(
             tramo.link.as_deref(),
-            Some("https://github.com/estudio-ana/kiosko-api/issues/1542")
+            Some("https://github.com/estudio-ana/kiosko-api/issues/2142")
         );
     }
 
@@ -1248,8 +1248,8 @@ mod tests {
 
     #[test]
     fn a_cut_body_says_there_is_more() {
-        let (repo, numero) = (Some("estudio-ana/kiosko-api"), Some("#1548"));
-        let url = "https://github.com/estudio-ana/kiosko-api/issues/1548";
+        let (repo, numero) = (Some("estudio-ana/kiosko-api"), Some("#2148"));
+        let url = "https://github.com/estudio-ana/kiosko-api/issues/2148";
         let enorme = "ñandú ".repeat(20_000);
         let hondo = format!("hola\n\n{}x\n\nadiós", "> ".repeat(40));
         // Cortado dentro de una cerca y de un comentario, que se comerían lo que siga.

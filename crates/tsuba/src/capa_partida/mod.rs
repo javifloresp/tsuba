@@ -834,9 +834,9 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
 
     fn al_empezar() -> Vec<Block> {
         let datos = [
-            ("Rama", "issue/1548-el-prestamo-muestra-la-fecha"),
+            ("Rama", "issue/2148-el-prestamo-muestra-la-fecha"),
             ("Desde", "main"),
-            ("Worktree", "~/Sites/kiosko-api-1548"),
+            ("Worktree", "~/Sites/kiosko-api-2148"),
             ("Esta terminal", "árbol limpio: se puede"),
         ];
         let datos = datos.map(|(label, value)| Block::Data {
@@ -1030,7 +1030,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
     #[test]
     fn the_body_scrolls_and_the_foot_stays() {
         let mut p = Pantalla::nueva(1200.0, 800.0);
-        p.llega(issue(1548, CUERPO), QUIETA);
+        p.llega(issue(2148, CUERPO), QUIETA);
         let zonas = p.corridas();
         let [(cuerpo, 0.0), (pie, 0.0)] = zonas[..] else {
             panic!("{zonas:?}")
@@ -1062,7 +1062,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let datos = textos(&p.app);
         for t in [
             "AL EMPEZAR",
-            "~/Sites/kiosko-api-1548",
+            "~/Sites/kiosko-api-2148",
             "Empezar en worktree",
         ] {
             let r = crate::panel_proyecto::tests::donde(&datos, t);
@@ -1088,7 +1088,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
     fn a_low_window_keeps_120_px_of_body() {
         for alto in [500.0, 480.0] {
             let mut p = Pantalla::nueva(1000.0, alto);
-            let mut s = issue(1548, CUERPO);
+            let mut s = issue(2148, CUERPO);
             s.detail.foot.insert(0, aviso());
             p.llega(s, QUIETA);
             let zonas = p.corridas();
@@ -1117,7 +1117,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
     #[test]
     fn what_an_action_said_is_seen_in_any_window() {
         let pr = con_detalle(false, 318, vec![md(CUERPO)], vec![aviso()]);
-        let mut con_aviso = issue(1548, CUERPO);
+        let mut con_aviso = issue(2148, CUERPO);
         con_aviso.detail.foot.insert(0, aviso());
         for (nombre, s) in [("issue", con_aviso), ("pr", pr)] {
             for alto in [800.0, 460.0, 440.0, 400.0, 300.0] {
@@ -1193,7 +1193,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
     #[test]
     fn the_parsed_body_is_kept() {
         let mut p = Pantalla::nueva(1200.0, 800.0);
-        p.llega(issue(1548, CUERPO), QUIETA);
+        p.llega(issue(2148, CUERPO), QUIETA);
         // Dónde quedó cada cuerpo leído: si se lee otra vez, cambia de lugar.
         let donde = |p: &Pantalla| -> Vec<_> {
             let cuerpos = &p.app.partidas[&llave()].cuerpos;
@@ -1205,10 +1205,10 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         p.rueda(zona, 150.0);
         // La misma capa, cada 5 s, y otra con lo demás distinto.
         for _ in 0..3 {
-            p.llega(issue(1548, CUERPO), QUIETA);
+            p.llega(issue(2148, CUERPO), QUIETA);
             assert_eq!(donde(&p), antes);
         }
-        let mut otra = issue(1548, CUERPO);
+        let mut otra = issue(2148, CUERPO);
         otra.detail.foot.truncate(2);
         otra.conn.text = "sin red".into();
         p.llega(otra, QUIETA);
@@ -1217,14 +1217,14 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         // Editado: se lee otra vez, se ve lo nuevo y no se mueve.
         let zona = p.corridas()[0].0;
         let (foto, ancho) = (p.foto(), p.ancho());
-        p.llega(issue(1548, &CUERPO.replace("formas", "maneras")), QUIETA);
+        p.llega(issue(2148, &CUERPO.replace("formas", "maneras")), QUIETA);
         assert_ne!(donde(&p), antes);
         assert_eq!(donde(&p).len(), 1, "el de antes se suelta");
         assert_eq!(p.corridas()[0].1, 150.0);
         let nueva = p.foto();
         assert!(colores(&foto, ancho, zona) != colores(&nueva, ancho, zona));
         // Otro issue, con el mismo texto, empieza arriba; y al volver, también.
-        for n in [1549, 1548] {
+        for n in [2149, 2148] {
             p.llega(issue(n, CUERPO), QUIETA);
             assert_eq!(p.corridas()[0].1, 0.0, "{n}");
             let zona = p.corridas()[0].0;
@@ -1251,7 +1251,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let (arriba, abajo) = (10.0, 10.0 + 24.0 + 22.0 + 1.0 + 22.0);
         assert!(renglon(&mut p, arriba) > 5);
         assert_eq!(renglon(&mut p, abajo), 0);
-        let _ = p.app.update(capa(issue(1548, &entra)));
+        let _ = p.app.update(capa(issue(2148, &entra)));
         let leidos = |p: &Pantalla| p.app.partidas[&llave()].cuerpos.len();
         assert_eq!(leidos(&p), 2);
         // A medio cambio se ven los dos.
@@ -1263,7 +1263,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let _ = p.app.update(Message::Frame(p.app.now + ms(60)));
         assert!(renglon(&mut p, abajo) > 5, "la que entra no trae el suyo");
         // La capa llega otra vez a medio cambio: ninguno se pierde.
-        let _ = p.app.update(capa(issue(1548, &entra)));
+        let _ = p.app.update(capa(issue(2148, &entra)));
         assert_eq!(leidos(&p), 2);
         // Al terminar, solo el nuevo.
         let _ = p.app.update(Message::Frame(p.app.now + QUIETA));
@@ -1282,7 +1282,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let zona = p.corridas()[0].0;
         p.rueda(zona, 300.0);
         // La que sale se queda donde iba, y la que entra, arriba, también al acabar el cambio.
-        p.llega(issue(1548, &largo), ms(60));
+        p.llega(issue(2148, &largo), ms(60));
         let mut corridas: Vec<f32> = p.corridas().iter().map(|c| c.1).collect();
         corridas.sort_by(f32::total_cmp);
         assert_eq!(
@@ -1317,7 +1317,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let mut p = Pantalla::nueva(1200.0, 800.0);
         p.llega(pr(318), QUIETA);
         corre(&mut p);
-        for n in [1548, 1549, 1550, 1551, 1552] {
+        for n in [2148, 2149, 2150, 2151, 2152] {
             let _ = p.app.update(capa(issue(n, &largo)));
             // La app fecha la capa con la hora de verdad, y dibujar en una prueba tarda: el cambio apenas va.
             let partida = p.app.partidas.get_mut(&llave()).expect("la partida");
@@ -1331,7 +1331,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         // De vuelta a PR a medio cambio: cada uno con el suyo.
         corre(&mut p);
         p.llega(pr(318), ms(20));
-        p.llega(issue(1552, &largo), ms(20));
+        p.llega(issue(2152, &largo), ms(20));
         assert!(corridas(&mut p).is_empty());
         // Varias capas sin que se dibuje un cuadro entre ellas.
         let _ = p.app.update(Message::Frame(p.app.now + QUIETA));
@@ -1399,7 +1399,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
         let mut p = Pantalla::nueva(1200.0, 800.0);
         let hondo = format!("{}x", "> ".repeat(40));
         // El mismo texto en los dos: cada uno enlaza al suyo.
-        for n in [1548, 1549] {
+        for n in [2148, 2149] {
             p.llega(issue(n, &hondo), QUIETA);
             // El último renglón es el enlace, a 18 px del fondo: un clic lo abre.
             let zona = p.corridas()[0].0;
@@ -1491,13 +1491,14 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
     fn a_long_body_reads_where_it_is_painted() {
         let texto = format!(
             "## Objetivo\n\n{}\n\n- uno **dos** *tres*\n\n",
-            "El personal ve la misma fila y número del recibo ([aquí](https://x.dev)). ".repeat(6)
+            "Quien atiende ve la fecha de regreso del recibo ([aquí](https://example.com)). "
+                .repeat(6)
         )
         .repeat(4);
         for (nombre, tema) in los_14() {
             let _hueso = poner(tema);
             let mut p = Pantalla::nueva(1000.0, 700.0);
-            let mut s = issue(1548, &texto);
+            let mut s = issue(2148, &texto);
             // En mayúsculas: a 11 px, las minúsculas no llegan a su color.
             let aviso = Block::Row {
                 left: "MERGE".into(),
@@ -1572,11 +1573,11 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
             Vec::new(),
         );
         let solo_pie = con_detalle(false, 318, Vec::new(), vec![fila("Aprobar", "no se pudo")]);
-        for s in [&issue(1548, CUERPO), &issue(1548, ""), &pr, &solo_pie] {
+        for s in [&issue(2148, CUERPO), &issue(2148, ""), &pr, &solo_pie] {
             assert_eq!(arte(None, s, QUIETA), 0);
         }
         // Mientras carga no se sabe si habrá: no sale para irse enseguida.
-        for cargado in [issue(1548, CUERPO), pr.clone()] {
+        for cargado in [issue(2148, CUERPO), pr.clone()] {
             let mut cargando = cargado.clone();
             cargando.detail.state = Load::Loading;
             cargando.detail.top = None;
@@ -1585,7 +1586,7 @@ si un libro tiene una *renovación* pendiente (#2087), el recibo y los correos d
             assert_eq!(arte(Some(&cargando), &cargado, ms(60)), 0);
         }
         // De una pestaña sin qué leer a otra con, se funde con la hoja que sale.
-        let issue = issue(1548, CUERPO);
+        let issue = issue(2148, CUERPO);
         assert!(arte(Some(&sin_cuerpo), &issue, ms(30)) > 1000);
         assert_eq!(arte(Some(&sin_cuerpo), &issue, QUIETA), 0);
     }

@@ -1347,10 +1347,10 @@ mod tests {
             },
             Row::Item {
                 icon: "git-pull-request".into(),
-                text: "#1551 El lineup muestra los retratos".into(),
+                text: "#2151 El catálogo lleva las portadas".into(),
                 note: "CI falla".into(),
                 tone: Tone::Rust,
-                button: Some("ver:ana/tsuba:f:prs:1551".into()),
+                button: Some("ver:ana/tsuba:f:prs:2151".into()),
             },
         ];
         let seen: BTreeSet<usize> = all

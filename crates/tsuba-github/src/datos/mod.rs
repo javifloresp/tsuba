@@ -1812,7 +1812,7 @@ pub(crate) mod tests {
     #[test]
     fn the_whole_body_goes() {
         // Con sus renglones, sus comentarios y más largo que lo que antes se mostraba, hasta el tope.
-        let frase = "## Objetivo\r\n\r\n<!-- nota -->\r\nLa fila y el número, con `código` (#1542).\r\n\r\n";
+        let frase = "## Objetivo\r\n\r\n<!-- nota -->\r\nLa fecha y la copia, con `código` (#2142).\r\n\r\n";
         let largo = frase.repeat(tsuba_plugin::MAX_MD / frase.len());
         for s in con_cuerpo(&largo, "es") {
             assert_eq!(mds(&s), [largo.as_str()]);
