@@ -29,7 +29,7 @@ use crate::sheet_spec::tone;
 
 use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, lados, nombre, temas};
 
-// --- La columna (`.nav`, `.marca`, `.buscar`, `.grupo`, `.op`, `.bajo`), apretada a los 620 px de la ventana ---
+// --- La columna (`.nav`, `.marca`, `.buscar`, `.grupo`, `.op`), apretada a los 620 px de la ventana ---
 
 const NAV: f32 = 300.0;
 /// Arriba deja lugar a los semáforos de la Mac.
@@ -59,11 +59,6 @@ const OP_MARCA: &str = "//";
 const OP_MARCA_GAP: f32 = 10.0;
 const RADIO: f32 = 6.0;
 const CAJA_RADIO: f32 = 8.0;
-const BAJO_GAP: f32 = 10.0;
-const AJUSTE_LETRA: f32 = 12.0;
-const SEG_H: f32 = 24.0;
-const SEG_X: f32 = 9.0;
-const INTERRUPTOR: [f32; 2] = [44.0, 24.0];
 
 // --- El dossier (`.cuerpo`, `.hoja`, `.izq`) ---
 
@@ -177,7 +172,7 @@ pub fn vista<'a>(
     propio: Propio,
 ) -> Element<'a, Message> {
     container(row![
-        columna(a.elegida, avance, lang),
+        columna(a.elegida, lang),
         cuerpo(a, ahora, avance, lang, reducir, propio)
     ])
     .width(Fill)
@@ -220,7 +215,7 @@ pub(super) fn borde(color: Color, r: f32) -> Border {
 }
 
 /// La columna de la izquierda.
-fn columna<'a>(elegida: usize, avance: f32, lang: &'static str) -> Element<'a, Message> {
+fn columna<'a>(elegida: usize, lang: &'static str) -> Element<'a, Message> {
     let marca = container(
         row![
             text("鍔")
@@ -273,7 +268,6 @@ fn columna<'a>(elegida: usize, avance: f32, lang: &'static str) -> Element<'a, M
         }
         col = col.push(op(nombre(id, lang), kanji, i == elegida, i));
     }
-    col = col.push(space().height(Fill)).push(bajo(avance, lang));
     // La línea suave de su borde derecho (`.nav { border-right }`).
     row![
         container(col)
@@ -353,63 +347,6 @@ fn op<'a>(nombre: &'static str, kanji: char, on: bool, i: usize) -> Element<'a, 
         .on_press(Message::AjustesElegir(i))
         .interaction(mouse::Interaction::Pointer)
         .into()
-}
-
-/// «Arte: Calma · Rico» y «Avanzado», inertes.
-fn bajo<'a>(avance: f32, lang: &'static str) -> Element<'a, Message> {
-    let seg = |t: &str, on: bool| {
-        let ancho = t.chars().count() as f32 * avance * AJUSTE_LETRA / UI_SIZE + 2.0 * SEG_X;
-        let fondo = on.then_some(look::tinta());
-        container(letra(
-            t,
-            AJUSTE_LETRA,
-            AJUSTE_LETRA,
-            if on { look::negro() } else { look::apagado() },
-        ))
-        .width(ancho)
-        .height(SEG_H)
-        .align_x(Center)
-        .align_y(Center)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            border: borde(Color::TRANSPARENT, RADIO),
-            ..container::Style::default()
-        })
-    };
-    let arte = row![
-        letra(t(lang, "arte"), AJUSTE_LETRA, AJUSTE_LETRA, look::apagado()),
-        space().width(Fill),
-        container(row![
-            seg(t(lang, "calma"), true),
-            seg(t(lang, "rico"), false)
-        ])
-        .padding(1)
-        .style(|_| container::Style::default().border(borde(look::borde(), RADIO))),
-    ]
-    .align_y(Center);
-    let [w, h] = INTERRUPTOR;
-    let interruptor = container(container(space()).width(22.0).height(16.0).style(|_| {
-        container::Style::default()
-            .background(look::tinta())
-            .border(borde(look::tinta(), 4.0))
-    }))
-    .width(w)
-    .height(h)
-    .padding(3)
-    .align_x(iced::alignment::Horizontal::Right)
-    .style(|_| container::Style::default().border(borde(look::borde(), 7.0)));
-    let avanzado = row![
-        letra(
-            t(lang, "avanzado"),
-            AJUSTE_LETRA,
-            AJUSTE_LETRA,
-            look::apagado()
-        ),
-        space().width(Fill),
-        interruptor,
-    ]
-    .align_y(Center);
-    column![arte, avanzado].spacing(BAJO_GAP).into()
 }
 
 /// El dossier: el grabado y la placa quietos, las hojas que se mueven y «Docs · Estado».

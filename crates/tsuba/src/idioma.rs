@@ -36,10 +36,6 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("atajos", "Atajos", "Shortcuts"),
     ("lados", "Lados", "Sides"),
     ("buscar-ajustes", "Buscar ajustes…", "Search settings…"),
-    ("arte", "Arte", "Art"),
-    ("calma", "Calma", "Calm"),
-    ("rico", "Rico", "Rich"),
-    ("avanzado", "Avanzado", "Advanced"),
     ("estado", "Estado", "Status"),
     ("llega-mas-adelante", "Llega más adelante", "Coming later"),
     (
