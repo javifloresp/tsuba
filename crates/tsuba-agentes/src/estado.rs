@@ -1948,4 +1948,52 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn codex_glances_have_no_spend() {
+        // Codex no da costo ni id del modelo ni tamaño de la ventana: su vistazo del modelo se presenta como Codex, y no
+        // hay vistazo del gasto aunque se haya leído uno.
+        let mut panes = opened(Some("/r"));
+        let _ = panes.apply(&foreground(Some("codex")), at(1));
+        let _ = panes.poner_gasto(P, gasto_leido(), at(1), at(1));
+        let out = panes.codex(
+            P,
+            &[
+                CodexEvent::Model("gpt-5-codex".into()),
+                CodexEvent::TokenCount {
+                    input: 9000,
+                    output: 100,
+                    last_input: 60_000,
+                    last_output: 8_000,
+                    context_window: Some(272_000),
+                    limits: vec![Limit {
+                        used: 3.0,
+                        window_minutes: 300,
+                        resets_at: None,
+                    }],
+                },
+            ],
+            at(2),
+        );
+        assert_eq!(
+            sent(&out),
+            [
+                format!("status {P}"),
+                format!("vistazos {P} [ctx modelo limites]")
+            ]
+        );
+        let Some(FromPlugin::Vistazos { vistazos, .. }) = out.last() else {
+            panic!("{out:?}");
+        };
+        let modelo = vistazos.iter().find(|v| v.id == "modelo").unwrap();
+        assert_eq!(
+            (modelo.titulo.as_str(), modelo.pista.as_str()),
+            ("gpt-5-codex", "Una sesión de Codex en la terminal.")
+        );
+        assert_eq!(
+            modelo.cifras,
+            Vec::new(),
+            "sin id, ventana ni tiempo de la sesión"
+        );
+    }
 }
