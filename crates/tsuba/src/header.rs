@@ -1212,8 +1212,8 @@ pub(crate) mod tests {
         assert!(cerca(l, look::tinta()), "{l:?}");
         // Sin caja, como la ×: a su orilla izquierda, lejos de la letra y de las esquinas, sigue negro encima y
         // presionado (aun encogido, ese px cae dentro).
-        let esquina = |p: &[u8]| px(p, size.width, 2.0, PILL_H / 2.0);
-        assert!(is(esquina(&lit), Color::BLACK), "{:?}", esquina(&lit));
+        let orilla = |p: &[u8]| px(p, size.width, 2.0, PILL_H / 2.0);
+        assert!(is(orilla(&lit), Color::BLACK), "{:?}", orilla(&lit));
         // Asentado, no pide cuadros; un clic abre una pestaña al soltar.
         assert_eq!(
             v.cuadro(t0 + MEDIO, mouse::Cursor::Available(centro)).0,
@@ -1221,9 +1221,9 @@ pub(crate) mod tests {
         );
         let apretado = v.aprieta(centro, t0 + MEDIO * 2);
         assert!(
-            is(esquina(&apretado), Color::BLACK),
+            is(orilla(&apretado), Color::BLACK),
             "{:?}",
-            esquina(&apretado)
+            orilla(&apretado)
         );
         v.raton(
             mouse::Event::ButtonReleased(mouse::Button::Left),

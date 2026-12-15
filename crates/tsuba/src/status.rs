@@ -2209,6 +2209,7 @@ mod tests {
     fn the_footer_event_and_pill_answer_with_time() {
         use std::time::Instant;
 
+        use crate::look::MEDIO;
         use crate::tema::Tema;
         use crate::tocable::tests::{Viva, mano};
         use crate::tocable::{BORDE_ENCIMA, FONDO_ENCIMA};
@@ -2247,7 +2248,8 @@ mod tests {
         assert!(is(en(&reposo, fondo), ambar), "{:?}", en(&reposo, fondo));
         assert!(is(en(&lit, fondo), ambar), "{:?}", en(&lit, fondo));
 
-        // La pastilla: su borde de hoy en reposo y la tinta al 70 % encima. Su globo va arriba, donde sobra lugar.
+        // La pastilla: su borde de hoy en reposo. Encima, la normal lo sube a la tinta al 70 % y la de ámbar a su ámbar
+        // entero. Su globo va arriba, donde sobra lugar.
         let arriba = 50.0;
         let borde = Point::new(100.0, arriba);
         let plan = plan_7();
@@ -2279,6 +2281,20 @@ mod tests {
                 is(en(&lit, borde), encima),
                 "{ambar}: {:?} {encima:?}",
                 en(&lit, borde)
+            );
+            // Presionada, la de ámbar sigue en su ámbar y la otra en tinta. Al encoger, su borde cae ~0.3 px adentro
+            // del px que se mira y su luz se mezcla: se compara su tono, cada canal sobre el mayor.
+            let apretada = v.aprieta(Point::new(100.0, arriba + PLAN_H / 2.0), t0 + MEDIO * 2);
+            let tono = |[r, g, b]: [u8; 3]| {
+                let c = [r, g, b].map(f32::from);
+                let tope = c.iter().copied().fold(1.0, f32::max);
+                c.map(|x| x / tope)
+            };
+            let [r, g, b, _] = if ambar { look::ambar() } else { tinta }.into_rgba8();
+            let (hay, quiere) = (tono(en(&apretada, borde)), tono([r, g, b]));
+            assert!(
+                hay.iter().zip(quiere).all(|(a, b)| (a - b).abs() < 0.04),
+                "{ambar}: {hay:?} {quiere:?}"
             );
         }
     }

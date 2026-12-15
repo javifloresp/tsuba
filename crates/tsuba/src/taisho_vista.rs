@@ -34,7 +34,7 @@ use crate::plan_vista::{
     Vista, anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
-use crate::tocable::{self, Tocable};
+use crate::tocable::{self, ENCOGE_RENGLON, Tocable};
 
 // Las medidas del boceto que no son las de la tarjeta del plan.
 
@@ -999,9 +999,11 @@ fn candidato<'a>(
         container(renglon(marca, textos, None, fondo, advance)).padding([0.0, MARGEN - RELEVO_X]);
     let fila: Element<'a, Message> = match clic {
         Some(clic) => {
-            let nada = look::fade(look::tinta(), 0.0);
-            let elegida = tocable::quieto(look::terminal(1.0), nada, look::tinta());
-            let fila = Tocable::new(dentro, tocable::opcion(nada, tinta, tinta))
+            let nada = tocable::nada();
+            let elegida =
+                tocable::quieto(look::terminal(1.0), nada, look::tinta()).encoge(ENCOGE_RENGLON);
+            let estilo = tocable::opcion(nada, tinta, tinta).encoge(ENCOGE_RENGLON);
+            let fila = Tocable::new(dentro, estilo)
                 .elegida(elegida, elegido)
                 .width(Fill)
                 .height(FILA_H)
@@ -1060,7 +1062,7 @@ pub(crate) mod tests {
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
     use crate::tocable::tests::{Viva, mano as tocable_mano};
-    use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
+    use crate::tocable::{ENCOGE, FONDO_ENCIMA, FONDO_PRESION};
 
     /// El reloj de `mesa`.
     const AHORA: u64 = 1_797_001_200;
@@ -2690,6 +2692,33 @@ pub(crate) mod tests {
         assert_eq!(en(&mut v, c, punto), su_punto);
         assert_eq!(en(&mut v, c, hueco), antes);
         assert_eq!(tocable_mano(&v, c), mouse::Interaction::Pointer);
+        // Presionados, los dos encogen como un renglón (`ENCOGE_RENGLON`): son de ancho completo, y con `ENCOGE` su
+        // orilla se correría más allá de los 3 px donde se mira. La fila es el tablero sin su borde de 1 px ni
+        // `RELEVO_X`.
+        let fila_w = W - 2.0 - 2.0 * RELEVO_X;
+        assert!(fila_w * (1.0 - ENCOGE) / 2.0 > 4.0);
+        assert!(fila_w * (1.0 - ENCOGE_RENGLON) / 2.0 < 2.0);
+        let t2 = t0 + ms(1000);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t2, c);
+        v.cuadro(t2 + RAPIDO, c);
+        let hundido = en(&mut v, c, del_elegido);
+        assert!(cerca(hundido, NEGRO), "{hundido:?}");
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c);
+        let c = mouse::Cursor::Available(docs.center());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: docs.center(),
+            },
+            c,
+        );
+        let t3 = t2 + ms(500);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t3, c);
+        v.cuadro(t3 + RAPIDO, c);
+        let hundido = en(&mut v, c, hueco);
+        let presion = look::sobre(look::tinta(), FONDO_PRESION, color_de(antes));
+        assert!(is(hundido, presion), "{hundido:?} contra {presion:?}");
     }
 
     #[test]
