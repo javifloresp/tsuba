@@ -33,8 +33,12 @@ pub(crate) const FONDO_PRESION: f32 = 0.16;
 pub(crate) const BORDE_ENCIMA: f32 = 0.70;
 /// Lo apagado: todo al 40 % (`--apagado`).
 pub(crate) const APAGADO: f32 = 0.4;
+/// Lo que encoge un botón al presionarlo (`--encoger: 0.97`).
+pub(crate) const ENCOGE: f32 = 0.97;
 /// Lo que encogen el «–» y la «×» al presionarlos (`.ctl { --encoger: 0.94 }`).
 pub(crate) const ENCOGE_ICONO: f32 = 0.94;
+/// Lo que encoge un renglón al presionarlo (`.renglon { --encoger: 0.99 }`).
+pub(crate) const ENCOGE_RENGLON: f32 = 0.99;
 
 /// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
 /// centro y lo que se corre su flecha a la derecha, en px.
@@ -109,8 +113,85 @@ pub(crate) fn ctl() -> Estilo {
     }
 }
 
+/// El botón secundario (pieza 2, `.btn`): sin relleno, con borde al 36 %. Encima, la letra sube de `suave` a tinta, el
+/// fondo al 6 % y el borde al 70 %; presionado, el borde en tinta, el fondo al 16 %, la letra vuelve a `suave` y se
+/// encoge a `ENCOGE`.
+pub(crate) fn secundario() -> Estilo {
+    let tinta = look::tinta();
+    let reposo = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: look::borde(),
+        tinta: look::suave(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            borde: fade(tinta, BORDE_ENCIMA),
+            tinta,
+            ..reposo
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            borde: tinta,
+            tinta: look::suave(),
+            escala: ENCOGE,
+            flecha: 0.0,
+        },
+    }
+}
+
+/// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
+/// encima y presionado, en `encima`; presionado se encoge a `ENCOGE`.
+pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
+    let nada = fade(look::tinta(), 0.0);
+    let quieto = Aspecto {
+        fondo: nada,
+        borde: nada,
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            tinta: encima,
+            ..quieto
+        },
+        presionado: Aspecto {
+            tinta: encima,
+            escala: ENCOGE,
+            ..quieto
+        },
+    }
+}
+
+/// Un proyecto del consumo (`.registro .proy`): sin caja ni letra propia (lo que lleva trae su color, y sus marcas las
+/// enciende `Tocable::marcas`); presionado, solo se encoge a `ENCOGE_RENGLON`.
+pub(crate) fn proyecto() -> Estilo {
+    let nada = fade(look::tinta(), 0.0);
+    let quieto = Aspecto {
+        fondo: nada,
+        borde: nada,
+        tinta: nada,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: quieto,
+        presionado: Aspecto {
+            escala: ENCOGE_RENGLON,
+            ..quieto
+        },
+    }
+}
+
 /// Algo que se toca, con su `Estilo`. Sin `on_press` está apagado: en reposo al 40 %, sin mano y sin quedarse con los
-/// eventos. Inerte (su hoja se va o aún no responde) tampoco responde, y lo que traía vuelve a reposo a su tiempo.
+/// eventos. Inerte (su hoja se va o aún no responde) tampoco responde, y lo que traía vuelve a reposo a su tiempo. No
+/// reenvía el `overlay` de su contenido: un globo va por fuera, con un `tooltip` que lo envuelve.
 ///
 /// Se vuelve `Element` con `Element::new`, como los demás widgets propios, y no con un `impl From<Tocable> for
 /// Element<Message>`: rustc tomaría ese `impl` (un rasgo y un tipo públicos de iced) por alcanzable desde fuera, y con
@@ -124,6 +205,8 @@ pub(crate) struct Tocable<'a> {
     height: Length,
     alfa: f32,
     reducir: bool,
+    marcas: Vec<Rectangle>,
+    marca: [Color; 2],
 }
 
 /// Lo que recuerda un `Tocable` entre cuadros.
@@ -213,6 +296,8 @@ impl<'a> Tocable<'a> {
             height: Length::Shrink,
             alfa: 1.0,
             reducir: false,
+            marcas: Vec::new(),
+            marca: [fade(look::tinta(), 0.0); 2],
         }
     }
 
@@ -246,6 +331,15 @@ impl<'a> Tocable<'a> {
 
     pub(crate) fn reducir(mut self, r: bool) -> Self {
         self.reducir = r;
+        self
+    }
+
+    /// Rectángulos (desde su esquina) que pinta sobre su contenido en `reposo` y, encima, en `encima`, y que se encogen
+    /// con él: las marcas de un proyecto. Van en esos colores tal cual, como lo que trae color propio: sin `alfa` ni
+    /// apagado.
+    pub(crate) fn marcas(mut self, r: Vec<Rectangle>, reposo: Color, encima: Color) -> Self {
+        self.marcas = r;
+        self.marca = [reposo, encima];
         self
     }
 
@@ -391,6 +485,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         } else {
             self.alfa * APAGADO
         };
+        let marca = mezcla(self.marca[0], self.marca[1], encima);
         let b = layout.bounds();
         let pinta = |r: &mut Renderer| {
             r.fill_quad(
@@ -416,6 +511,19 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 cursor,
                 viewport,
             );
+            for m in &self.marcas {
+                r.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: b.x + m.x,
+                            y: b.y + m.y,
+                            ..*m
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    marca,
+                );
+            }
         };
         if escala == 1.0 {
             pinta(renderer);
@@ -572,9 +680,6 @@ pub(crate) mod tests {
             Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
         }
     }
-
-    /// Lo que encoge un botón al presionarlo (`ENCOGE` de la tarea 2).
-    const ENCOGE_BOTON: f32 = 0.97;
 
     /// Donde se dibuja: el `Tocable` de prueba mide `W` × `H` desde la esquina, y sobra lugar para apuntar afuera.
     const VENTANA: Size = Size::new(200.0, 60.0);
@@ -733,7 +838,7 @@ pub(crate) mod tests {
     fn the_shrunk_text_stays_sharp() {
         let ancho = 240;
         let entero = instalar(1.0);
-        for escala in [ENCOGE_BOTON, ENCOGE_ICONO] {
+        for escala in [ENCOGE, ENCOGE_ICONO] {
             let encogido = instalar(escala);
             let (e, n) = (nitidez(&encogido, ancho), nitidez(&entero, ancho));
             assert!(e >= 0.9 * n, "{escala}: {e} {n}");
@@ -783,6 +888,106 @@ pub(crate) mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn secondary_follows_the_mock() {
+        look::poner_tema(Tema::hueso());
+        let tinta = look::tinta();
+        let suave = look::suave();
+        assert_eq!(
+            secundario(),
+            Estilo {
+                reposo: Aspecto {
+                    fondo: fade(tinta, 0.0),
+                    borde: look::borde(),
+                    tinta: suave,
+                    escala: 1.0,
+                    flecha: 0.0,
+                },
+                encima: Aspecto {
+                    fondo: fade(tinta, FONDO_ENCIMA),
+                    borde: fade(tinta, BORDE_ENCIMA),
+                    tinta,
+                    escala: 1.0,
+                    flecha: 0.0,
+                },
+                presionado: Aspecto {
+                    fondo: fade(tinta, FONDO_PRESION),
+                    borde: tinta,
+                    tinta: suave,
+                    escala: ENCOGE,
+                    flecha: 0.0,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn the_range_and_a_project_have_no_box() {
+        look::poner_tema(Tema::hueso());
+        let nada = fade(look::tinta(), 0.0);
+        let (r, e) = (look::apagado(), look::suave());
+        let s = selector(r, e);
+        let p = proyecto();
+        for a in [
+            s.reposo,
+            s.encima,
+            s.presionado,
+            p.reposo,
+            p.encima,
+            p.presionado,
+        ] {
+            assert_eq!((a.fondo, a.borde, a.flecha), (nada, nada, 0.0));
+        }
+        assert_eq!(
+            [s.reposo.tinta, s.encima.tinta, s.presionado.tinta],
+            [r, e, e]
+        );
+        assert_eq!(
+            [p.reposo.tinta, p.encima.tinta, p.presionado.tinta],
+            [nada; 3]
+        );
+        assert_eq!(
+            [s.reposo.escala, s.encima.escala, s.presionado.escala],
+            [1.0, 1.0, ENCOGE]
+        );
+        assert_eq!(
+            [p.reposo.escala, p.encima.escala, p.presionado.escala],
+            [1.0, 1.0, ENCOGE_RENGLON]
+        );
+    }
+
+    #[test]
+    fn the_marks_light_on_hover_and_shrink_with_it() {
+        look::poner_tema(Tema::hueso());
+        let marca = Rectangle::new(Point::new(0.0, 10.0), Size::new(10.0, 10.0));
+        let (reposo, encima) = (fade(look::tinta(), 0.3), look::tinta());
+        let t0 = Instant::now();
+        let fila = Tocable::new(iced::widget::space(), proyecto())
+            .width(W)
+            .height(H)
+            .on_press(Some(Message::CloseLayer))
+            .marcas(vec![marca], reposo, encima);
+        let mut v = Viva::de(Element::new(fila), VENTANA);
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        let p = el_px(&v.pixeles(mouse::Cursor::Unavailable), (5.0, 15.0));
+        assert!(is(p, tinta_al(0.3)), "{p:?}");
+        v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+        v.cuadro(t0, ENCIMA);
+        v.cuadro(t0 + MEDIO, ENCIMA);
+        let p = el_px(&v.pixeles(ENCIMA), (5.0, 15.0));
+        assert!(is(p, look::tinta()), "{p:?}");
+        // Se dibujan con lo demás, encogidas sobre el centro: a la mitad, la marca de la orilla va de 25 a 30.
+        let mitad = Tocable::new(iced::widget::space(), quieto_en(0.5))
+            .width(W)
+            .height(H)
+            .on_press(Some(Message::CloseLayer))
+            .marcas(vec![marca], encima, encima);
+        let mut v = Viva::de(Element::new(mitad), VENTANA);
+        let pixels = v.pixeles(mouse::Cursor::Unavailable);
+        assert!(is(el_px(&pixels, (2.0, 15.0)), Color::BLACK));
+        assert!(is(el_px(&pixels, (27.0, 15.0)), look::tinta()));
     }
 
     #[test]

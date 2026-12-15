@@ -25,20 +25,15 @@
 //! `look::sale` y los colores con `look::ease`, nunca con rebote. Al abrir la hoja, las columnas y las marcas suben, y
 //! los totales, los proyectos y la tabla entran fundiéndose; al cambiar de rango, igual, y además la pastilla se desliza
 //! al elegido (y su letra se enciende a su paso) y los totales ruedan como odómetro; al cambiar de proyecto elegido, las
-//! filas de la tabla se asientan; los botones responden al pasar y al presionar (`Tecla`). Lo que se mueve de cada capa
+//! filas de la tabla se asientan; los botones responden al pasar y al presionar (`Tocable`). Lo que se mueve de cada capa
 //! va en su `Asiento`; la vista lo lee en un `Momento`. Con «reducir movimiento», nada.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{canvas, column, container, pin, row, space, stack, text};
-use iced::{
-    Border, Bottom, Center, Color, Element, Event, Fill, Length, Padding, Point, Rectangle,
-    Renderer, Right, Size, Theme, Vector, mouse, touch, window,
-};
+use iced::{Bottom, Center, Color, Element, Fill, Padding, Point, Rectangle, Right, Size};
 use tsuba_plugin::{Chip, Fit, LayerId, Ledger, Rest, Row, Share, Sheet, Tone, Total};
 
 use crate::app::{App, Message};
@@ -48,8 +43,8 @@ use crate::grabados::{Grabado, de_nombre};
 use crate::header::{cells, cortar, text_width};
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::{self, DISPLAY_FONT, LENTO, MEDIO, RAPIDO, UI_FONT, UI_SIZE, ease, fade, sale};
-use crate::motion::{Slide, Tramo, paso_con};
+use crate::look::{self, DISPLAY_FONT, LENTO, MEDIO, UI_FONT, UI_SIZE, ease, fade, sale};
+use crate::motion::{Slide, paso_con};
 use crate::registro_dias::{self, Dias, asienta, fin_de};
 use crate::sheet_spec::{
     MAX_CELL, MAX_CELLS, MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, cabeza_view, cut, line,
@@ -172,12 +167,6 @@ const FILA_PASO: Duration = Duration::from_millis(24);
 pub(crate) const FILA_BAJA: f32 = 3.0;
 /// Hasta cuántas filas se cuentan para saber cuándo terminan de asentarse: más no caben en una ventana.
 const FILAS_MAX: usize = 40;
-/// Un botón (`.hoja button`): al pasar y al soltar, `MEDIO`; al presionar, `RAPIDO`, y se hunde 1 px. Presionado, el
-/// fondo en tinta al 8 %.
-const PULSO: Duration = MEDIO;
-const HUNDE: Duration = RAPIDO;
-const HUNDE_PX: f32 = 1.0;
-const PRESIONADO: f32 = 0.08;
 /// «quitar filtro» (`.quitar`): 24 de alto, 8 a los lados y su borde.
 pub(crate) const QUITAR_X: f32 = 8.0;
 pub(crate) const QUITAR_H: f32 = 24.0;
@@ -589,7 +578,7 @@ pub(crate) fn pastilla_de(chips: &[Chip], advance: f32) -> Option<(f32, f32)> {
 
 /// El rango (`.rango`): los chips como un control de un borde, la letra `apagado` (`suave` al pasar) y la del elegido
 /// en tinta, con su pastilla detrás, donde diga `m` mientras se desliza: la letra de cada chip se enciende en lo que la
-/// pastilla lo cubre. Cada uno manda su `Chip.button` y se hunde al presionarlo. Con lo que mide.
+/// pastilla lo cubre. Cada uno manda su `Chip.button` y se encoge al presionarlo (`tocable::selector`). Con lo que mide.
 fn rango<'a>(
     name: &'a str,
     id: &'a str,
@@ -617,17 +606,18 @@ fn rango<'a>(
         let reposo = mezcla(look::apagado(), look::tinta(), cubre);
         let encima = mezcla(look::suave(), look::tinta(), cubre);
         // El rango cae arriba del grabado, donde su máscara lo funde: sin halo.
-        let tecla = Tecla::new(
+        let chip = Tocable::new(
             container(sin_color(t, LETRA))
                 .center_x(bw)
                 .center_y(BOTON_H),
+            tocable::selector(reposo, encima),
         )
         .width(bw)
         .height(BOTON_H)
         .on_press(Some(on(name, id, &c.button)()))
-        .letra(fade(reposo, alpha), fade(encima, alpha))
+        .alfa(alpha)
         .reducir(m.reducir);
-        Element::new(tecla)
+        Element::new(chip)
     }));
     let mut capa = stack![space().width(dentro).height(BOTON_H)];
     if let Some((x, pw)) = pastilla {
@@ -987,7 +977,7 @@ pub(crate) fn asienta_marcas(n: usize, pasado: Option<Duration>) -> (f32, f32) {
 
 /// El proyecto `n` (`.registro .proy`) en `room`: nombre, barra en marcas, monto y porcentaje. `elegido` dice si hay
 /// uno elegido y si es este: el elegido va en óxido, los otros al 42 %. El renglón entero es su botón: al pasar, sus
-/// marcas se encienden en tinta (las del elegido siguen en óxido); presionado, se hunde.
+/// marcas se encienden en tinta (las del elegido siguen en óxido); presionado, se encoge (`tocable::proyecto`).
 #[allow(clippy::too_many_arguments)]
 fn proyecto<'a>(
     name: &'a str,
@@ -1015,7 +1005,7 @@ fn proyecto<'a>(
     };
     let [nombre_w, monto_w, pct_w] = PROY_COLS;
     let barra_w = (room - nombre_w - monto_w - pct_w - 3.0 * PROY_GAP).max(0.0);
-    // Las marcas las pinta la tecla, que sabe cuánto está encima; suben al abrir y al cambiar de rango.
+    // Las marcas las pinta el `Tocable`, que sabe cuánto está encima; suben al abrir y al cambiar de rango.
     let (alto, se_ve) = asienta_marcas(n, m.columnas);
     let marcas_en = barra(s.ratio, barra_w, alto)
         .into_iter()
@@ -1060,13 +1050,13 @@ fn proyecto<'a>(
     .width(room)
     .height(PROY_H);
     let a = alpha * se_ve;
-    let tecla = Tecla::new(fila)
+    let renglon = Tocable::new(fila, tocable::proyecto())
         .width(room)
         .height(PROY_H)
         .on_press(s.button.as_deref().map(|b| on(name, id, b)()))
         .marcas(marcas_en, fade(marcas, a), fade(encendidas, a))
         .reducir(m.reducir);
-    Element::new(tecla)
+    Element::new(renglon)
 }
 
 /// Las marcas de la barra de un proyecto de `w`, en un renglón de `PROY_H`: `ratio` de ella, redondeado hacia abajo a
@@ -1212,7 +1202,7 @@ fn lado<'a>(s: &Share, room: f32, p: &Placed) -> Element<'a, Message> {
         .into()
 }
 
-/// `s` en Space Mono a `size`, de un renglón, sin color propio: toma el de la `Tecla` que lo lleva.
+/// `s` en Space Mono a `size`, de un renglón, sin color propio: toma el del `Tocable` que lo lleva.
 fn sin_color<'a>(s: String, size: f32) -> Element<'a, Message> {
     text(s)
         .font(UI_FONT)
@@ -1223,7 +1213,7 @@ fn sin_color<'a>(s: String, size: f32) -> Element<'a, Message> {
 }
 
 /// «quitar filtro» (`.quitar`) con su texto `nota`, que mide `nota_w`: una caja de `QUITAR_H` con su borde, que manda
-/// `al_presionar`. Al pasar, su letra y su borde se avivan; presionado, se hunde y se tiñe. Con lo que mide.
+/// `al_presionar`: un secundario (`tocable::secundario`). Con lo que mide.
 pub(crate) fn quitar<'a>(
     nota: String,
     nota_w: f32,
@@ -1233,20 +1223,16 @@ pub(crate) fn quitar<'a>(
     reducir: bool,
 ) -> (Element<'a, Message>, f32) {
     let w = nota_w + 2.0 * QUITAR_X + 2.0;
-    let caja = Tecla::new(
+    let caja = Tocable::new(
         container(sin_color(nota, size))
             .center_y(QUITAR_H)
             .padding(Padding::from([0.0, QUITAR_X + 1.0])),
+        tocable::secundario(),
     )
     .width(w)
     .height(QUITAR_H)
     .on_press(Some(al_presionar))
-    .letra(fade(look::suave(), alpha), fade(look::tinta(), alpha))
-    .borde(
-        fade(look::linea_suave(), alpha),
-        fade(look::linea_fuerte(), alpha),
-    )
-    .fondo(fade(look::tinta(), PRESIONADO * alpha))
+    .alfa(alpha)
     .reducir(reducir);
     (Element::new(caja), w)
 }
@@ -1558,102 +1544,6 @@ fn subida(l: &Ledger) -> Duration {
 /// Las capas que guardan su registro.
 pub(crate) type Registros = HashMap<(String, LayerId), Asiento>;
 
-/// Un botón del registro que responde con su tiempo (`.hoja button` del boceto): al pasar el puntero, su letra, su
-/// borde y sus marcas pasan de las de reposo a las de encima en `PULSO`; al presionarlo se hunde `HUNDE_PX` y se tiñe
-/// su fondo en `HUNDE`, y vuelve en `PULSO` al soltarlo. Su letra es la del contenido que no trae color propio
-/// (`renderer::Style::text_color`). El estilo de un `button` de iced no sabe del tiempo ni mueve su contenido: este lo
-/// corre al dibujarlo (`with_translation`), sin cambiar dónde recibe el clic, como un `transform` en CSS. Cada cambio
-/// arranca en el cuadro siguiente (`RedrawRequested`), con su instante.
-///
-/// Se vuelve `Element` con `Element::new`, como los demás widgets propios, y no con un `impl From<Tecla> for
-/// Element<Message>`: rustc tomaría ese `impl` (un rasgo y un tipo públicos de iced) por alcanzable desde fuera, y con
-/// él `Message` y todas sus variantes, que dejarían de contar como código muerto (`expect(dead_code)` de Linux).
-pub(crate) struct Tecla<'a> {
-    content: Element<'a, Message>,
-    on_press: Option<Message>,
-    width: Length,
-    height: Length,
-    letra: [Color; 2],
-    borde: Option<[Color; 2]>,
-    fondo: Option<Color>,
-    marcas: Vec<Rectangle>,
-    marca: [Color; 2],
-    reducir: bool,
-}
-
-/// Lo que recuerda una `Tecla` entre cuadros.
-struct Pulso {
-    apretado: bool,
-    /// Lo encendido y lo hundido, de 0 a 1.
-    encima: Tramo,
-    hundido: Tramo,
-    /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
-    quiere: (f32, f32),
-    now: Option<Instant>,
-}
-
-impl<'a> Tecla<'a> {
-    fn new(content: impl Into<Element<'a, Message>>) -> Tecla<'a> {
-        Tecla {
-            content: content.into(),
-            on_press: None,
-            width: Length::Shrink,
-            height: Length::Shrink,
-            letra: [Color::TRANSPARENT; 2],
-            borde: None,
-            fondo: None,
-            marcas: Vec::new(),
-            marca: [Color::TRANSPARENT; 2],
-            reducir: false,
-        }
-    }
-
-    fn on_press(mut self, m: Option<Message>) -> Self {
-        self.on_press = m;
-        self
-    }
-
-    fn width(mut self, w: impl Into<Length>) -> Self {
-        self.width = w.into();
-        self
-    }
-
-    fn height(mut self, h: impl Into<Length>) -> Self {
-        self.height = h.into();
-        self
-    }
-
-    /// La letra del contenido en reposo y encima.
-    fn letra(mut self, reposo: Color, encima: Color) -> Self {
-        self.letra = [reposo, encima];
-        self
-    }
-
-    /// Su borde de 1 px en reposo y encima.
-    fn borde(mut self, reposo: Color, encima: Color) -> Self {
-        self.borde = Some([reposo, encima]);
-        self
-    }
-
-    /// Su fondo, presionado.
-    fn fondo(mut self, c: Color) -> Self {
-        self.fondo = Some(c);
-        self
-    }
-
-    /// Rectángulos (desde su esquina) que pinta en `reposo` y, encima, en `encima`: las marcas de un proyecto.
-    fn marcas(mut self, r: Vec<Rectangle>, reposo: Color, encima: Color) -> Self {
-        self.marcas = r;
-        self.marca = [reposo, encima];
-        self
-    }
-
-    fn reducir(mut self, r: bool) -> Self {
-        self.reducir = r;
-        self
-    }
-}
-
 /// De `a` a `b` en `t`, canal por canal.
 pub(crate) fn mezcla(a: Color, b: Color, t: f32) -> Color {
     let m = |x: f32, y: f32| x + (y - x) * t;
@@ -1662,219 +1552,6 @@ pub(crate) fn mezcla(a: Color, b: Color, t: f32) -> Color {
         g: m(a.g, b.g),
         b: m(a.b, b.b),
         a: m(a.a, b.a),
-    }
-}
-
-impl Widget<Message, Theme, Renderer> for Tecla<'_> {
-    fn size(&self) -> Size<Length> {
-        Size::new(self.width, self.height)
-    }
-
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Pulso>()
-    }
-
-    fn state(&self) -> tree::State {
-        tree::State::new(Pulso {
-            apretado: false,
-            encima: Tramo::new(0.0).con(ease),
-            hundido: Tramo::new(0.0),
-            quiere: (0.0, 0.0),
-            now: None,
-        })
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::padded(limits, self.width, self.height, Padding::ZERO, |limits| {
-            self.content
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, limits)
-        })
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        operation.container(None, layout.bounds());
-        operation.traverse(&mut |operation| {
-            self.content.as_widget_mut().operate(
-                &mut tree.children[0],
-                layout.children().next().expect("su contenido"),
-                renderer,
-                operation,
-            );
-        });
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout.children().next().expect("su contenido"),
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
-        if shell.is_event_captured() {
-            return;
-        }
-        let pulso = tree.state.downcast_mut::<Pulso>();
-        let sobre = self.on_press.is_some() && cursor.is_over(layout.bounds());
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. })
-                if sobre =>
-            {
-                pulso.apretado = true;
-                shell.capture_event();
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerLifted { .. })
-                if pulso.apretado =>
-            {
-                pulso.apretado = false;
-                if let Some(m) = self.on_press.clone().filter(|_| sobre) {
-                    shell.publish(m);
-                }
-                shell.capture_event();
-            }
-            Event::Touch(touch::Event::FingerLost { .. }) => pulso.apretado = false,
-            _ => {}
-        }
-        pulso.quiere = (
-            f32::from(u8::from(sobre)),
-            f32::from(u8::from(sobre && pulso.apretado)),
-        );
-        if let Event::Window(window::Event::RedrawRequested(at)) = event {
-            let at = *at;
-            pulso.now = Some(at);
-            let (encima, hundido) = pulso.quiere;
-            let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
-            pulso.encima.ir(encima, dura(PULSO), at);
-            let baja = hundido > pulso.hundido.destino();
-            pulso
-                .hundido
-                .ir(hundido, dura(if baja { HUNDE } else { PULSO }), at);
-            if pulso.encima.moving(at) || pulso.hundido.moving(at) {
-                shell.request_redraw();
-            }
-        } else if pulso.quiere != (pulso.encima.destino(), pulso.hundido.destino()) {
-            shell.request_redraw();
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        _: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let pulso = tree.state.downcast_ref::<Pulso>();
-        let (encima, hundido) = match pulso.now {
-            Some(now) => (pulso.encima.at(now), pulso.hundido.at(now)),
-            None => (pulso.encima.destino(), pulso.hundido.destino()),
-        };
-        let b = layout.bounds();
-        if let Some(f) = self.fondo.filter(|_| hundido > 0.0) {
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: b,
-                    ..renderer::Quad::default()
-                },
-                fade(f, hundido),
-            );
-        }
-        if let Some([reposo, sobre]) = self.borde {
-            let c = mezcla(reposo, sobre, encima);
-            if c.a > 0.0 {
-                renderer.fill_quad(
-                    renderer::Quad {
-                        bounds: b,
-                        border: Border {
-                            color: c,
-                            width: 1.0,
-                            radius: 0.0.into(),
-                        },
-                        ..renderer::Quad::default()
-                    },
-                    Color::TRANSPARENT,
-                );
-            }
-        }
-        let letra = mezcla(self.letra[0], self.letra[1], encima);
-        let marca = mezcla(self.marca[0], self.marca[1], encima);
-        renderer.with_translation(Vector::new(0.0, hundido * HUNDE_PX), |r| {
-            self.content.as_widget().draw(
-                &tree.children[0],
-                r,
-                theme,
-                &renderer::Style { text_color: letra },
-                layout.children().next().expect("su contenido"),
-                cursor,
-                viewport,
-            );
-            for m in &self.marcas {
-                r.fill_quad(
-                    renderer::Quad {
-                        bounds: Rectangle {
-                            x: b.x + m.x,
-                            y: b.y + m.y,
-                            ..*m
-                        },
-                        ..renderer::Quad::default()
-                    },
-                    marca,
-                );
-            }
-        });
-    }
-
-    fn mouse_interaction(
-        &self,
-        _: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        _: &Rectangle,
-        _: &Renderer,
-    ) -> mouse::Interaction {
-        if self.on_press.is_some() && cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
     }
 }
 
@@ -3522,7 +3199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_button_lights_on_hover_and_sinks_when_pressed() {
+    fn a_button_lights_on_hover_and_tints_when_pressed() {
         let (app, _) = abierta(hoja(registro()));
         let equis = donde(&textos(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
@@ -3621,6 +3298,69 @@ mod tests {
             lo_mas_claro(&ya, arriba),
         );
         assert!(r < m && m < y, "{r} {m} {y}");
+    }
+
+    #[test]
+    fn clearing_the_filter_reads_as_a_secondary_button() {
+        let mut s = hoja(Ledger {
+            selected: Some(1),
+            ..registro()
+        });
+        s.rows.pop();
+        s.rows.push(Row::Item {
+            icon: String::new(),
+            text: "3 sesiones de kandy".into(),
+            note: "quitar filtro ×".into(),
+            tone: Tone::Dim,
+            button: Some("quitar-filtro".into()),
+        });
+        let (app, _) = abierta(s);
+        let quitar = donde(&textos(&app), "quitar filtro ×");
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        // En reposo, el lado de su caja es el borde de un secundario (`.btn`, 36 %) sobre lo que hay detrás. La caja
+        // cae en una x con fracción: su raya de 1 px se reparte en dos px, y lo que suman sobre el fondo es la raya
+        // entera.
+        let y = quitar.y + quitar.height / 2.0;
+        let fondo = px(&pixels, ALTA.width, quitar.x - QUITAR_X / 2.0, y);
+        let x = (quitar.x - QUITAR_X - 1.0).floor();
+        let (a, b) = (
+            px(&pixels, ALTA.width, x, y),
+            px(&pixels, ALTA.width, x + 1.0, y),
+        );
+        let [r, g, bl] = fondo;
+        let borde = look::borde();
+        let [er, eg, eb, _] = look::sobre(borde, borde.a, Color::from_rgb8(r, g, bl)).into_rgba8();
+        for (c, e) in [er, eg, eb].into_iter().enumerate() {
+            let raya = i32::from(a[c]) + i32::from(b[c]) - 2 * i32::from(fondo[c]);
+            let entera = i32::from(e) - i32::from(fondo[c]);
+            assert!(raya.abs_diff(entera) <= 3, "{a:?} {b:?} {fondo:?} {e}");
+        }
+    }
+
+    #[test]
+    fn a_project_without_a_button_does_not_light() {
+        let mut l = registro();
+        l.projects[0].button = None;
+        let (app, _) = abierta(hoja(l));
+        // Lo dibujado sin el puntero y con el puntero quieto en el nombre del proyecto `nombre`, ya asentado.
+        let con_el_puntero = |nombre: &str| {
+            let r = donde(&textos(&app), nombre);
+            let p = Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+            let encima = mouse::Cursor::Available(p);
+            let mut v = Viva::de(app.view(), ALTA);
+            let t0 = Instant::now();
+            v.cuadro(t0, mouse::Cursor::Unavailable);
+            let quieta = v.pixeles(mouse::Cursor::Unavailable);
+            v.raton(mouse::Event::CursorMoved { position: p }, encima);
+            v.cuadro(t0 + ms(10), encima);
+            v.cuadro(t0 + ms(400), encima);
+            (quieta, v.pixeles(encima))
+        };
+        let (quieta, encima) = con_el_puntero("tsuba");
+        assert!(quieta == encima, "sin botón, no se enciende");
+        // Uno con botón sí: sus marcas pasan a tinta.
+        let (quieta, encima) = con_el_puntero("kandy");
+        assert!(quieta != encima, "con botón, se enciende");
     }
 
     #[test]
