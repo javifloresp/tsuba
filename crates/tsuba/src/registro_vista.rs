@@ -3364,6 +3364,24 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_a_button_is_not_dimmed() {
+        // El renglón de «tsuba», con su nombre, sus marcas y sus cifras, sin el puntero.
+        let renglon = |button: Option<String>| {
+            let mut l = registro();
+            l.projects[0].button = button;
+            let (app, _) = abierta(hoja(l));
+            let r = donde(&textos(&app), "tsuba");
+            let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+            let fila = ALTA.width as usize * 4;
+            let arriba = (r.center_y() - PROY_H / 2.0) as usize;
+            pixels[arriba * fila..(arriba + PROY_H as usize) * fila].to_vec()
+        };
+        let con = renglon(Some("proyecto:tsuba".into()));
+        // Sin botón no está apagado: no es algo que no responde, sino algo que no se toca.
+        assert!(con == renglon(None), "sin botón se ve distinto");
+    }
+
+    #[test]
     fn clearing_the_filter_is_a_button_of_its_own() {
         let mut s = hoja(Ledger {
             selected: Some(1),

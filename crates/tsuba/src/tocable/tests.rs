@@ -15,8 +15,10 @@ use iced::{Color, Element, Event, Fill, Point, Rectangle, Size, Theme, Vector, m
 use super::*;
 use crate::app::Message;
 use crate::header::tests::{headless, is, px, render_a};
+use crate::look::tests::poner;
 use crate::look::{self, UI_FONT, fade, sobre};
-use crate::tema::Tema;
+use crate::tema::tests::{los_14, tema};
+use crate::tema::{Tema, contraste};
 
 /// Una vista con su árbol de widgets, para mandarle eventos con su instante y ver cómo queda.
 pub(crate) struct Viva<'a> {
@@ -319,6 +321,73 @@ fn ctl_follows_the_mock() {
             },
         }
     );
+}
+
+#[test]
+fn primary_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, claro, suave, negro) = (look::tinta(), look::claro(), look::suave(), look::negro());
+    assert_eq!(claro, sobre(Color::WHITE, 0.5, tinta));
+    let lleno = |c: Color, escala: f32| Aspecto {
+        fondo: c,
+        borde: c,
+        tinta: negro,
+        escala,
+        flecha: 0.0,
+    };
+    assert_eq!(
+        principal(),
+        Estilo {
+            reposo: lleno(tinta, 1.0),
+            encima: lleno(claro, 1.0),
+            presionado: lleno(suave, ENCOGE),
+        }
+    );
+    // En un tema claro, lo claro va hacia negro: más lejos de su letra, que ahí es clara.
+    let _hueso = poner(tema("timbre"));
+    assert!(look::tema().claro);
+    assert_eq!(look::claro(), sobre(Color::BLACK, 0.5, look::tinta()));
+}
+
+#[test]
+fn the_buttons_read_in_every_theme() {
+    for (nombre, t) in los_14() {
+        let _hueso = poner(t);
+        for (pieza, e) in [
+            ("ctl", ctl()),
+            ("secundario", secundario()),
+            ("principal", principal()),
+        ] {
+            for (estado, a) in [
+                ("reposo", e.reposo),
+                ("encima", e.encima),
+                ("presionado", e.presionado),
+            ] {
+                let fondo = sobre(a.fondo, a.fondo.a, look::alzado());
+                let k = contraste(a.tinta, fondo);
+                let umbral = if estado == "reposo" { 4.5 } else { 3.0 };
+                assert!(k >= umbral, "{nombre}, {pieza}, {estado}: {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_radius_rounds_the_box() {
+    look::poner_tema(Tema::hueso());
+    let caja = |r: f32| {
+        let t = Tocable::new(iced::widget::space(), principal())
+            .width(W)
+            .height(H)
+            .radio(r)
+            .on_press(Some(Message::CloseLayer));
+        Viva::de(Element::new(t), VENTANA).pixeles(mouse::Cursor::Unavailable)
+    };
+    // La esquina, vacía con radio; recta, llena. El centro, lleno en las dos.
+    let (redonda, recta) = (caja(6.0), caja(0.0));
+    assert!(is(el_px(&redonda, (0.0, 0.0)), Color::BLACK));
+    assert!(is(el_px(&recta, (0.0, 0.0)), look::tinta()));
+    assert!(is(el_px(&redonda, FONDO), look::tinta()));
 }
 
 #[test]

@@ -37,6 +37,7 @@ use crate::plan_vista::{
     Vista, anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
+use crate::tocable::{self, Tocable};
 
 // Las medidas del boceto que no son las de la tarjeta del plan.
 
@@ -493,7 +494,14 @@ impl App {
             None => c.push(filas),
         };
         c = match oferta(card) {
-            Some(relevo) => c.push(lista(card, relevo, self.elegido(card), advance, lang)),
+            Some(relevo) => c.push(lista(
+                card,
+                relevo,
+                self.elegido(card),
+                advance,
+                lang,
+                self.reducir,
+            )),
             None => c.push(
                 column![
                     raya(ROOM, 1.0, look::linea_suave()),
@@ -923,6 +931,7 @@ fn lista<'a>(
     elegido: &str,
     advance: f32,
     lang: &str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let pregunta = t(lang, "a-quien-el-mando");
     let fila = |opcion: &str, nombre: &str, libre: Option<f32>| {
@@ -956,25 +965,13 @@ fn lista<'a>(
         .size(TITULO)
         .wrapping(Wrapping::None)
         .color(look::negro());
-    let boton = button(container(pasar).center(Fill))
-        .padding(0)
+    let boton = Tocable::new(container(pasar).center(Fill), tocable::principal())
         .width(Fill)
         .height(PASAR_H)
-        .on_press(Message::PasarElMando(card.id.clone()))
-        .style(|_, status| {
-            let encima = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let hueso = if encima {
-                tinta_encima()
-            } else {
-                look::tinta()
-            };
-            button::Style {
-                background: Some(Background::Color(hueso)),
-                border: iced::border::rounded(RADIO),
-                ..button::Style::default()
-            }
-        });
-    c.push(container(boton).padding(Padding::from([0.0, MARGEN]).top(PASAR_TOP)))
+        .radio(RADIO)
+        .on_press(Some(Message::PasarElMando(card.id.clone())))
+        .reducir(reducir);
+    c.push(container(Element::new(boton)).padding(Padding::from([0.0, MARGEN]).top(PASAR_TOP)))
         .into()
 }
 
@@ -1030,16 +1027,6 @@ fn hueco<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// El botón hueso bajo el mouse (`.pasar:hover`): la tinta, más lejos todavía de la letra.
-fn tinta_encima() -> Color {
-    let lejos = if look::tema().claro {
-        Color::BLACK
-    } else {
-        Color::WHITE
-    };
-    look::sobre(lejos, 0.38, look::tinta())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use iced::advanced::layout::Limits;
@@ -1052,7 +1039,7 @@ pub(crate) mod tests {
     use crate::agentes_vista::alto_del_bloque;
     use crate::agentes_vista::tests::asentar;
     use crate::bindings::Action;
-    use crate::header::tests::{headless, px, render, render_a};
+    use crate::header::tests::{headless, is, px, render, render_a};
     use crate::layers::Layer;
     use crate::look::LENTO;
     use crate::look::tests::poner;
@@ -1064,6 +1051,7 @@ pub(crate) mod tests {
     use crate::sheet_spec::tests::{click_in, widgets_click};
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
+    use crate::tocable::tests::Viva;
 
     /// El reloj de `mesa`.
     const AHORA: u64 = 1_797_001_200;
@@ -2661,6 +2649,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn passing_the_command_is_the_primary_button() {
+        let app = con(el_relevo());
+        let r = donde(&dice(&app), "Pasar el mando");
+        // Dentro del botón, fuera de su letra.
+        let p = Point::new(r.x - 20.0, r.center_y());
+        let encima = mouse::Cursor::Available(p);
+        let en = |pixels: &[u8]| px(pixels, VENTANA.width, p.x, p.y);
+        let mut v = Viva::de(app.view(), VENTANA);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        assert!(is(
+            en(&v.pixeles(mouse::Cursor::Unavailable)),
+            look::tinta()
+        ));
+        // Encima y asentado, lo lleno pasa a lo claro.
+        v.raton(mouse::Event::CursorMoved { position: p }, encima);
+        v.cuadro(t0 + std::time::Duration::from_millis(10), encima);
+        v.cuadro(t0 + std::time::Duration::from_millis(400), encima);
+        let lit = en(&v.pixeles(encima));
+        assert!(is(lit, look::claro()), "{lit:?}");
+        // Apretar y soltar pasa el mando de su tablero.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        let id = el_relevo().id;
+        let pasa: Vec<_> = v
+            .mensajes
+            .iter()
+            .filter(|m| matches!(m, Message::PasarElMando(_)))
+            .collect();
+        assert!(
+            matches!(pasa.as_slice(), [Message::PasarElMando(de)] if *de == id),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
     fn passing_the_command_tells_the_plugin() {
         let mut app = con(el_relevo());
         // Otro plugin tiene su tablero en la misma pestaña.
@@ -3115,7 +3140,7 @@ pub(crate) mod tests {
                 ("el elegido", look::tinta(), look::terminal(1.0)),
                 ("lo que tiene libre", look::suave(), look::terminal(1.0)),
                 ("el botón", look::negro(), look::tinta()),
-                ("el botón bajo el mouse", look::negro(), tinta_encima()),
+                ("el botón bajo el mouse", look::negro(), look::claro()),
             ] {
                 let k = contraste(color, fondo);
                 assert!(k >= 4.5, "{nombre}, {que}: {k}");

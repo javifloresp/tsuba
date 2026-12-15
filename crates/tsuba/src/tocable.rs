@@ -113,6 +113,26 @@ pub(crate) fn ctl() -> Estilo {
     }
 }
 
+/// El botón principal (pieza 1, `.btn.lleno`): lleno de tinta, con la letra en `negro`. Encima, lo lleno pasa a
+/// `look::claro()`; presionado, a `suave`, y se encoge a `ENCOGE`.
+pub(crate) fn principal() -> Estilo {
+    let lleno = |c: Color| Aspecto {
+        fondo: c,
+        borde: c,
+        tinta: look::negro(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: lleno(look::tinta()),
+        encima: lleno(look::claro()),
+        presionado: Aspecto {
+            escala: ENCOGE,
+            ..lleno(look::suave())
+        },
+    }
+}
+
 /// El botón secundario (pieza 2, `.btn`): sin relleno, con borde al 36 %. Encima, la letra sube de `suave` a tinta, el
 /// fondo al 6 % y el borde al 70 %; presionado, el borde en tinta, el fondo al 16 %, la letra vuelve a `suave` y se
 /// encoge a `ENCOGE`.
@@ -203,6 +223,7 @@ pub(crate) struct Tocable<'a> {
     inerte: bool,
     width: Length,
     height: Length,
+    radio: f32,
     alfa: f32,
     reducir: bool,
     marcas: Vec<Rectangle>,
@@ -294,6 +315,7 @@ impl<'a> Tocable<'a> {
             inerte: false,
             width: Length::Shrink,
             height: Length::Shrink,
+            radio: 0.0,
             alfa: 1.0,
             reducir: false,
             marcas: Vec::new(),
@@ -320,6 +342,12 @@ impl<'a> Tocable<'a> {
 
     pub(crate) fn height(mut self, h: impl Into<Length>) -> Self {
         self.height = h.into();
+        self
+    }
+
+    /// El radio de las esquinas de su fondo y su borde.
+    pub(crate) fn radio(mut self, r: f32) -> Self {
+        self.radio = r;
         self
     }
 
@@ -487,19 +515,23 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         };
         let marca = mezcla(self.marca[0], self.marca[1], encima);
         let b = layout.bounds();
+        let (fondo, borde) = (fade(color.fondo, alfa), fade(color.borde, alfa));
         let pinta = |r: &mut Renderer| {
-            r.fill_quad(
-                renderer::Quad {
-                    bounds: b,
-                    border: Border {
-                        color: fade(color.borde, alfa),
-                        width: 1.0,
-                        radius: 0.0.into(),
+            // Sin caja (un chip del rango, un proyecto), no manda un cuadro que no se vería.
+            if fondo.a > 0.0 || borde.a > 0.0 {
+                r.fill_quad(
+                    renderer::Quad {
+                        bounds: b,
+                        border: Border {
+                            color: borde,
+                            width: 1.0,
+                            radius: self.radio.into(),
+                        },
+                        ..renderer::Quad::default()
                     },
-                    ..renderer::Quad::default()
-                },
-                fade(color.fondo, alfa),
-            );
+                    fondo,
+                );
+            }
             self.content.as_widget().draw(
                 &tree.children[0],
                 r,

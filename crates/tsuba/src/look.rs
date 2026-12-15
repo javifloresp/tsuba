@@ -162,6 +162,17 @@ pub fn realce() -> Color {
     Color { a: 0.08, ..tinta() }
 }
 
+/// Lo lleno bajo el puntero (`--claro` del boceto): la tinta al 50 % hacia blanco en un tema oscuro y hacia negro en
+/// uno claro, más lejos todavía de la letra.
+pub fn claro() -> Color {
+    let lejos = if tema().claro {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    sobre(lejos, 0.5, tinta())
+}
+
 /// El fondo del agente que pide permiso en la barra: ámbar al 16 % (`.ag.pide` del boceto). Encima va `ambar`, que se
 /// lee así en los 14 temas (`status::tests::the_bar_reads_in_every_theme`).
 pub fn fondo_ambar() -> Color {
