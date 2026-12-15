@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use tsuba_plugin::{Cifra, Field, Renglon, Vistazo};
 
-use crate::ajustes::{entero, reinicio, vivo};
+use crate::ajustes::{cuando, entero, vivo};
 use crate::codex::{Limit, window_name};
 use crate::consumo::money;
 use crate::hoy::Gasto;
@@ -117,8 +117,9 @@ pub fn vistazos(fields: &[Field], d: &Datos, now: SystemTime, lang: &str) -> Vec
                 t(lang, "vistazo-ventana-de").replace("{v}", &window_name(l.window_minutes))
             };
             cifras.push(cifra(&nombre, por_ciento(l.used)));
-            let renueva = reinicio(l, lang, now, false);
-            if !renueva.is_empty() {
+            // Sin el verbo: «se renueva · a las 20:40», no «se renueva · se reinicia a las 20:40».
+            let renueva = l.resets_at.map(|at| cuando(at, now, lang, false));
+            if let Some(renueva) = renueva.filter(|r| !r.is_empty()) {
                 cifras.push(cifra(t(lang, "vistazo-se-renueva"), renueva));
             }
         }
@@ -419,9 +420,9 @@ mod tests {
                 medidor: None,
                 cifras: vec![
                     cifra("ventana de 5 h", "10 %"),
-                    cifra("se renueva", &reinicio(&limits[0], "es", now, false)),
+                    cifra("se renueva", "a las 20:40"),
                     cifra("semana", "33 %"),
-                    cifra("se renueva", &reinicio(&limits[1], "es", now, false)),
+                    cifra("se renueva", "el lunes"),
                 ],
                 renglones: vec![al_consumo()],
                 pista: String::new(),
@@ -435,7 +436,8 @@ mod tests {
             ("Usage", "Account limits")
         );
         assert_eq!(en.cifras[0], cifra("5 h window", "10%"));
-        assert_eq!(en.cifras[1].nombre, "renews");
+        assert_eq!(en.cifras[1], cifra("renews", "at 20:40"));
+        assert_eq!(en.cifras[3], cifra("renews", "on Monday"));
         assert_eq!(en.cifras[2], cifra("week", "33%"));
         assert_eq!(en.renglones[0].texto, "Open usage");
         // Una ventana que ya se reinició no da cifras; sin hora de reinicio, solo su porcentaje.
