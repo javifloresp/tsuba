@@ -14,7 +14,7 @@ use iced::widget::{
 };
 use iced::{
     Border, Bottom, Center, Color, Element, Fill, Font, Length, Padding, Point, Rectangle, Size,
-    Task, window,
+    Task, mouse, window,
 };
 use tsuba_plugin::{AVISOS, Aviso, BotonAviso, ButtonId, Clase, ToPlugin};
 use unicode_segmentation::UnicodeSegmentation;
@@ -615,7 +615,7 @@ struct Datos<'a> {
 }
 
 /// Un aviso entero: la placa con su grabado, sus textos, su control y, en un Terminó, la línea de lo que le queda. Un
-/// clic fuera de sus botones es «Ir ›».
+/// clic fuera de sus botones es «Ir ›», con la mano.
 fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     let aviso = d.aviso;
     let h = alto_del_aviso(
@@ -673,6 +673,7 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
         .style(|_| placa_estilo());
     mouse_area(placa)
         .on_press(Message::EnAviso(Toque::Ir(aviso.id.clone())))
+        .interaction(mouse::Interaction::Pointer)
         .into()
 }
 
@@ -1662,7 +1663,7 @@ mod tests {
             tocable_mano(&v, mouse::Cursor::Available(fondo)),
             mouse::Interaction::Pointer
         );
-        // Soltarlo encima es su botón; el resto de la placa sigue siendo «Ir», pero sin mano.
+        // Soltarlo encima es su botón; el resto de la placa sigue siendo «Ir», también con mano.
         let cursor = mouse::Cursor::Available(fondo);
         v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), cursor);
         v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), cursor);
@@ -1673,7 +1674,14 @@ mod tests {
             v.mensajes
         );
         let placa = mouse::Cursor::Available(Point::new(BORDE + PAD, BORDE + 40.0));
-        assert_eq!(tocable_mano(&v, placa), mouse::Interaction::default());
+        assert_eq!(tocable_mano(&v, placa), mouse::Interaction::Pointer);
+        v.mensajes.clear();
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), placa);
+        assert!(
+            matches!(&v.mensajes[..], [Message::EnAviso(Toque::Ir(id))] if *id == permiso.id),
+            "{:?}",
+            v.mensajes
+        );
     }
 
     /// El peso de tinta de cada columna `x` en `xs`, en el renglón de los botones: lo que se aparta de `alzado`.

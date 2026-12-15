@@ -949,7 +949,7 @@ fn header<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: &Placed) -> Element<'
     let room = (p.at.w - 2.0 - 2.0 * PAD_X - label_w - chips_w - 4.0 * GAP).max(0.0);
     let title = cut(&s.title, (room / a12.max(1.0)) as usize);
     let title_w = title.chars().count() as f32 * a12;
-    let ticks = timeline(name, id, &s.ticks, room - title_w - TICKS_LEFT, p.alpha);
+    let ticks = timeline(name, id, &s.ticks, room - title_w - TICKS_LEFT, p);
     let chips = row(chips.into_iter().map(|c| chip(name, id, c, p))).spacing(CHIP_GAP);
     let head = row![
         line(label.into(), SMALL, LINE, fade(look::tenue(), p.alpha)).width(label_w),
@@ -969,14 +969,15 @@ fn header<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: &Placed) -> Element<'
 }
 
 /// Los ticks que caben en `room` px, los últimos, a `TICKS_LEFT` del título. Un ancho que no es un número vale 1;
-/// ninguno pasa de `TICK_MAX`.
+/// ninguno pasa de `TICK_MAX`. Mientras su capa se va, el de un botón no responde: ni mano ni clic.
 fn timeline<'a>(
     name: &'a str,
     id: &'a str,
     ticks: &'a [Tick],
     room: f32,
-    alpha: f32,
+    p: &Placed,
 ) -> Element<'a, Message> {
+    let alpha = p.alpha;
     let width = |t: &Tick| {
         if t.width.is_finite() {
             t.width.clamp(1.0, TICK_MAX)
@@ -1011,7 +1012,9 @@ fn timeline<'a>(
                 ..container::Style::default()
             });
         match &t.button {
-            Some(b) => bare(mark).on_press_with(on(name, id, b)).into(),
+            Some(b) => bare(mark)
+                .on_press_maybe(p.open.then(on(name, id, b)))
+                .into(),
             None => mark.into(),
         }
     });
@@ -3915,5 +3918,51 @@ pub(crate) mod tests {
         v.cuadro(t0 + crate::look::MEDIO, encima);
         let quieto = fondo_permiso(&mut v, encima);
         assert_eq!(quieto, fondo);
+    }
+
+    /// Un tick con botón, en el encabezado de una capa abierta (`open`) o que se va: con mano y su clic, o sin ninguno.
+    #[test]
+    fn a_tick_answers_only_while_its_layer_is_open() {
+        let ticks = [Tick {
+            width: 10.0,
+            tone: Tone::Dim,
+            hollow: false,
+            button: Some("t-1".into()),
+        }];
+        let size = Size::new(60.0, 20.0);
+        let encima = mouse::Cursor::Available(Point::new(TICKS_LEFT + 5.0, TICK_H / 2.0));
+        for open in [true, false] {
+            let p = Placed {
+                at: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: size.width,
+                    h: size.height,
+                },
+                alpha: 1.0,
+                rise: 0.0,
+                advance: ui_advance(),
+                font: iced::Font::MONOSPACE,
+                grid_advance: 7.0,
+                offset: 0.0,
+                stick: false,
+                open,
+                top_only: false,
+                momento: None,
+                visto: None,
+                reducir: false,
+            };
+            let mut v = Viva::de(timeline("agente", "agente", &ticks, 40.0, &p), size);
+            let (mano_esperada, status) = if open {
+                (mouse::Interaction::Pointer, event::Status::Captured)
+            } else {
+                (mouse::Interaction::default(), event::Status::Ignored)
+            };
+            assert_eq!(mano(&v, encima), mano_esperada, "open {open}");
+            let (_, apretar) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+            assert_eq!(apretar, status, "open {open}");
+            v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+            assert_eq!(v.mensajes.len(), usize::from(open), "{:?}", v.mensajes);
+        }
     }
 }

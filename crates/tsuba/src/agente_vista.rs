@@ -433,7 +433,8 @@ fn pastilla<'a>(w: f32, h: f32, color: Color) -> container::Container<'a, Messag
 }
 
 /// La línea de tiempo de `w` (`.tiempo`): la raya de lado a lado, un tramo por tick (`tramos`), el nodo al final, y
-/// `since` y «ahora» en los extremos. Un clic en un tramo hace lo que hacía un clic en su tick.
+/// `since` y «ahora» en los extremos. Un clic en un tramo hace lo que hacía un clic en su tick; mientras su capa se va,
+/// no responde.
 fn tiempo<'a>(
     name: &'a str,
     id: &'a str,
@@ -454,7 +455,9 @@ fn tiempo<'a>(
         let t = &ticks[i];
         let tramo = pastilla(tw, TRAMO_H, fade(color_de(t), alpha));
         let tramo: Element<'a, Message> = match &t.button {
-            Some(b) => bare(tramo).on_press_with(on(name, id, b)).into(),
+            Some(b) => bare(tramo)
+                .on_press_maybe(p.open.then(on(name, id, b)))
+                .into(),
             None => tramo.into(),
         };
         capa = capa.push(pin(tramo).position(en(x, TRAMO_Y)));
@@ -863,6 +866,43 @@ mod tests {
             matches!(&sent[..], [Message::PluginClick(n, l, b)] if n == "uno" && l == "agente" && b == "t-30"),
             "{sent:?}"
         );
+    }
+
+    /// Mientras su capa se va (o queda bajo otra), un tramo es solo dibujo: sin mano y sin quedarse con el clic.
+    #[test]
+    fn a_segment_answers_only_while_its_layer_is_open() {
+        use crate::tocable::tests::{Viva, mano};
+        use iced::{event, mouse};
+        space_mono();
+        let ticks = vec![tick(10.0, Tone::Dim, false)];
+        let (w, size) = (200.0, Size::new(200.0, 60.0));
+        let (_, x, tw) = tramos(&[10.0], w - NODO)[0];
+        let encima = mouse::Cursor::Available(Point::new(
+            x + tw / 2.0,
+            TIEMPO_TOP + TRAMO_Y + TRAMO_H / 2.0,
+        ));
+        for open in [true, false] {
+            let p = Placed {
+                open,
+                ..placed(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: size.width,
+                    h: size.height,
+                })
+            };
+            let mut v = Viva::de(super::tiempo("uno", "agente", &ticks, "", w, &p), size);
+            let (mano_esperada, status) = if open {
+                (mouse::Interaction::Pointer, event::Status::Captured)
+            } else {
+                (mouse::Interaction::default(), event::Status::Ignored)
+            };
+            assert_eq!(mano(&v, encima), mano_esperada, "open {open}");
+            let (_, apretar) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+            assert_eq!(apretar, status, "open {open}");
+            v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+            assert_eq!(v.mensajes.len(), usize::from(open), "{:?}", v.mensajes);
+        }
     }
 
     #[test]
