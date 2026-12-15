@@ -336,6 +336,7 @@ mod tests {
     use crate::header::{Growth, PILL_H, PILL_Y};
     use crate::layout::{Dir, Node};
     use crate::look::{INK, NEGRO, ease, sobre};
+    use crate::motion::{Grow, Slide};
     use crate::tab_life::tests::with_tabs;
 
     /// Los extremos de cada línea del camino aplanado, en orden.
@@ -732,6 +733,19 @@ mod tests {
     }
 
     #[test]
+    fn a_glow_with_something_moving_asks_for_every_frame() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let t0 = app.now + ms(10);
+        marca(&mut app, 101, RunState::Working, t0);
+        let _ = app.update(Message::Frame(t0 + ENTRA));
+        assert_eq!(app.ritmo(), Ritmo::Brillo);
+        // Una ficha que nace: el reloj es el de la pantalla, no el de 30 cuadros.
+        app.tabs[0].grow = Some(Grow::birth(91.0, app.now));
+        assert!(app.moving());
+        assert_eq!(app.ritmo(), Ritmo::Todo);
+    }
+
+    #[test]
     fn with_reduce_it_is_whole_and_still_on_the_first_frame() {
         let mut app = with_tabs(&["a", "b"], 0);
         app.reducir = true;
@@ -799,6 +813,22 @@ mod tests {
             en(&con, placa),
             en(&sin, placa)
         );
+        // Con «reducir» el borde va entero al `QUIETO`. Las fichas caen en px enteros y el trazo de 1 px se reparte
+        // entre dos; con la ficha medio px más allá su lado izquierdo cubre la columna `slide.0` entera, y ahí el
+        // valor se conoce. A media altura del lado, lejos de las curvas de arriba y del pie.
+        let quieta = app.slide.replace(Slide::new(slide.0 + 0.5, slide.1));
+        let brillo = app.tabs[0].brillo.take();
+        let sin_medio = render(app.view(), size);
+        app.tabs[0].brillo = brillo;
+        let con_medio = render(app.view(), size);
+        let lado = (slide.0, (8.0 + BAR) / 2.0);
+        let p = en(&con_medio, lado);
+        assert!(
+            is(p, sobre(INK, QUIETO, color(en(&sin_medio, lado)))),
+            "{p:?} sobre {:?}",
+            en(&sin_medio, lado)
+        );
+        app.slide = quieta;
         // Y sin pastilla en el encabezado.
         let aro0 = arriba_del_aro(&app, f[0]);
         assert_eq!(en(&con, aro0), en(&sin, aro0));
