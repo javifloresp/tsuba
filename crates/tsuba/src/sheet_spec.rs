@@ -1189,7 +1189,10 @@ pub(crate) fn row_view<'a>(
                 ..container::Style::default()
             });
             match b {
-                Some(b) => bare(band).width(Fill).on_press_with(on(name, id, b)).into(),
+                Some(b) => bare(band)
+                    .width(Fill)
+                    .on_press_maybe(p.open.then(on(name, id, b)))
+                    .into(),
                 None => band.into(),
             }
         }
@@ -1437,7 +1440,10 @@ pub(crate) fn row_view<'a>(
             .spacing(GAP);
             let band = band(content.into(), sides(NOTE_PAD_Y, l.pad));
             match b {
-                Some(b) => bare(band).width(Fill).on_press_with(on(name, id, b)).into(),
+                Some(b) => bare(band)
+                    .width(Fill)
+                    .on_press_maybe(p.open.then(on(name, id, b)))
+                    .into(),
                 None => band.into(),
             }
         }
@@ -1445,9 +1451,10 @@ pub(crate) fn row_view<'a>(
 }
 
 /// El renglón `i` de una sección del panel del proyecto (`panel_vista.rs`) de `w` de ancho: como en una capa, con
-/// las columnas de sus filas de tabla alineadas entre los renglones de la sección. Sus botones mandan `PluginClick` con
-/// el id de la sección, pero no hay capa de plugin arriba: no responden (`plugin_click`), y lo de un permiso se
-/// contesta en la terminal.
+/// las columnas de sus filas de tabla alineadas entre los renglones de la sección. Solo llegan aquí un turno, un
+/// permiso y un diff: los pasos, los `Item` y lo demás los dibuja el panel con su propio `Tocable`
+/// (`panel_vista::seccion_de_plugin`). Va como una capa que no está abierta: sus botones no responden ni llevan mano,
+/// y lo de un permiso se contesta en la terminal.
 pub(crate) fn section_row<'a>(
     app: &App,
     plugin: &'a str,
@@ -3106,24 +3113,8 @@ pub(crate) mod tests {
     fn enlace<'a>(open: bool, alpha: f32) -> Viva<'a> {
         crate::palette::tests::space_mono();
         let p = Placed {
-            at: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: ENLACE.width,
-                h: ENLACE.height,
-            },
             alpha,
-            rise: 0.0,
-            advance: ui_advance(),
-            font: iced::Font::MONOSPACE,
-            grid_advance: 7.0,
-            offset: 0.0,
-            stick: false,
-            open,
-            top_only: false,
-            momento: None,
-            visto: None,
-            reducir: false,
+            ..colocada(ENLACE, open)
         };
         Viva::de(link("agente", "agente", "mmmm".into(), "f-1", &p), ENLACE)
     }
@@ -3785,20 +3776,14 @@ pub(crate) mod tests {
     /// Un px de su fondo: dentro de su margen, a la izquierda de la letra.
     const FONDO_PERMISO: Point = Point::new(4.0, BUTTON_H / 2.0);
 
-    /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
-    fn permiso<'a>(enabled: bool) -> Viva<'a> {
-        permiso_en(enabled, true)
-    }
-
-    /// El mismo, en una capa abierta (`open`) o que se va.
-    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
-        crate::palette::tests::space_mono();
-        let p = Placed {
+    /// Una capa de `size` en la esquina, sin fundido, abierta (`open`) o que se va: donde se prueba una pieza suelta.
+    fn colocada(size: Size, open: bool) -> Placed {
+        Placed {
             at: Rect {
                 x: 0.0,
                 y: 0.0,
-                w: PERMISO.width,
-                h: PERMISO.height,
+                w: size.width,
+                h: size.height,
             },
             alpha: 1.0,
             rise: 0.0,
@@ -3812,7 +3797,18 @@ pub(crate) mod tests {
             momento: None,
             visto: None,
             reducir: false,
-        };
+        }
+    }
+
+    /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
+    fn permiso<'a>(enabled: bool) -> Viva<'a> {
+        permiso_en(enabled, true)
+    }
+
+    /// El mismo, en una capa abierta (`open`) o que se va.
+    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = colocada(PERMISO, open);
         let b = ask_button("agente", "agente", "Sí", "si", true, enabled, &p);
         Viva::de(b, PERMISO)
     }
@@ -3932,37 +3928,59 @@ pub(crate) mod tests {
         let size = Size::new(60.0, 20.0);
         let encima = mouse::Cursor::Available(Point::new(TICKS_LEFT + 5.0, TICK_H / 2.0));
         for open in [true, false] {
-            let p = Placed {
-                at: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: size.width,
-                    h: size.height,
-                },
-                alpha: 1.0,
-                rise: 0.0,
-                advance: ui_advance(),
-                font: iced::Font::MONOSPACE,
-                grid_advance: 7.0,
-                offset: 0.0,
-                stick: false,
-                open,
-                top_only: false,
-                momento: None,
-                visto: None,
-                reducir: false,
-            };
-            let mut v = Viva::de(timeline("agente", "agente", &ticks, 40.0, &p), size);
-            let (mano_esperada, status) = if open {
-                (mouse::Interaction::Pointer, event::Status::Captured)
-            } else {
-                (mouse::Interaction::default(), event::Status::Ignored)
-            };
-            assert_eq!(mano(&v, encima), mano_esperada, "open {open}");
-            let (_, apretar) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
-            assert_eq!(apretar, status, "open {open}");
-            v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
-            assert_eq!(v.mensajes.len(), usize::from(open), "{:?}", v.mensajes);
+            let p = colocada(size, open);
+            let v = Viva::de(timeline("agente", "agente", &ticks, 40.0, &p), size);
+            responde_si_abierta(v, encima, open);
+        }
+    }
+
+    /// Con su capa abierta (`open`), `v` lleva mano en `encima`, se queda con el clic y manda un mensaje; si se va, nada.
+    fn responde_si_abierta(mut v: Viva<'_>, encima: mouse::Cursor, open: bool) {
+        let (mano_esperada, status) = if open {
+            (mouse::Interaction::Pointer, event::Status::Captured)
+        } else {
+            (mouse::Interaction::default(), event::Status::Ignored)
+        };
+        assert_eq!(mano(&v, encima), mano_esperada, "open {open}");
+        let (_, apretar) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert_eq!(apretar, status, "open {open}");
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert_eq!(v.mensajes.len(), usize::from(open), "{:?}", v.mensajes);
+    }
+
+    /// Un paso y un `Item` con botón, en una capa abierta (`open`) o que se va: su banda, con mano y su clic, o sin
+    /// ninguno.
+    #[test]
+    fn a_row_band_answers_only_while_its_layer_is_open() {
+        crate::palette::tests::space_mono();
+        let paso = Row::Step {
+            mark: "✓".into(),
+            tone: Tone::Green,
+            what: "Editó".into(),
+            file: None,
+            note: "+12 −3".into(),
+            when: "14:01".into(),
+            button: Some("p-1".into()),
+            marked: false,
+        };
+        let item = Row::Item {
+            icon: String::new(),
+            text: "Pedir aprobación".into(),
+            note: "3".into(),
+            tone: Tone::Dim,
+            button: Some("i-1".into()),
+        };
+        let size = Size::new(300.0, 40.0);
+        for r in [paso, item] {
+            let s = sheet(vec![r]);
+            let encima =
+                mouse::Cursor::Available(Point::new(size.width / 2.0, row_h(&s.rows[0]) / 2.0));
+            for open in [true, false] {
+                let p = colocada(size, open);
+                let l = lista(&s, p.at);
+                let fila = row_view("agente", "agente", &s.rows[0], &p, &l, &[], Ready::Yes);
+                responde_si_abierta(Viva::de(fila, size), encima, open);
+            }
         }
     }
 }
