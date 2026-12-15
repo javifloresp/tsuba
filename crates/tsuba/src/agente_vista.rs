@@ -14,7 +14,7 @@
 //! no conoce no dibuja nada.
 
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{button, column, container, pin, row, space, stack, text};
+use iced::widget::{column, container, pin, row, space, stack, text};
 use iced::{Background, Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
@@ -33,6 +33,7 @@ use crate::sheet_spec::{
     MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, bare, cut, fijos_view, list_view, lista, on,
     plate, tone,
 };
+use crate::tocable::{self, Tocable};
 
 /// Lo ancho de la ficha, con su raya a la derecha.
 pub const FICHA_W: f32 = 280.0;
@@ -297,8 +298,9 @@ fn cabeza<'a>(name: &'a str, id: &'a str, chips: &'a [Chip], p: &Placed) -> Elem
     container(fila).width(Fill).height(SEG_H).clip(true).into()
 }
 
-/// Los filtros como grupo de botones (`.seg`): cada uno con su borde de 1 px, pisando el del anterior; el elegido con
-/// letra `look::tinta` y borde `look::linea_fuerte`, encima de los de sus vecinos. Esquinas rectas, como todos los
+/// Los filtros como grupo de botones (`.seg`): cada uno con su borde de 1 px, pisando el del anterior, siempre en su
+/// orden, que el estado de cada uno va con él al cambiar de elegido. El elegido, con letra `look::tinta` y su borde
+/// `look::linea_fuerte` en una capa aparte, encima de los de sus vecinos y sin eventos. Esquinas rectas, como todos los
 /// botones de la app.
 fn filtros<'a>(name: &'a str, id: &'a str, chips: &'a [Chip], p: &Placed) -> Element<'a, Message> {
     let chips: Vec<&'a Chip> = chips.iter().take(MAX_CHIPS).collect();
@@ -315,59 +317,59 @@ fn filtros<'a>(name: &'a str, id: &'a str, chips: &'a [Chip], p: &Placed) -> Ele
     }
     let total = (x + 1.0).max(0.0);
     let mut grupo = stack![space().width(total).height(SEG_H)];
-    for elegido in [false, true] {
-        for (i, c) in chips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.pressed == elegido)
-        {
-            grupo = grupo.push(
-                pin(segmento(name, id, c, anchos[i], p.alpha)).position(Point::new(xs[i], 0.0)),
-            );
-        }
+    for (i, c) in chips.iter().enumerate() {
+        grupo =
+            grupo.push(pin(segmento(name, id, c, anchos[i], p)).position(Point::new(xs[i], 0.0)));
+    }
+    let borde = fade(look::linea_fuerte(), p.alpha);
+    for (i, _) in chips.iter().enumerate().filter(|(_, c)| c.pressed) {
+        let marco = container(space().width(anchos[i]).height(SEG_H)).style(move |_| {
+            container::Style::default().border(Border {
+                color: borde,
+                width: 1.0,
+                radius: 0.0.into(),
+            })
+        });
+        grupo = grupo.push(pin(marco).position(Point::new(xs[i], 0.0)));
     }
     grupo.into()
 }
 
-/// Un filtro de `w` de ancho.
+/// Un filtro de `w` de ancho, que se enciende como una `opcion`: borde al 36 % y letra `apagado` (`suave` encima). El
+/// elegido no se enciende, con la letra en tinta y sin borde propio (el suyo lo pone `filtros`), y se cruza a él en
+/// `MEDIO` (`Tocable::elegida`). Su letra va sin color: toma la del estado. Mientras su capa se va, no responde.
 fn segmento<'a>(
     name: &'a str,
     id: &'a str,
     c: &'a Chip,
     w: f32,
-    alpha: f32,
+    p: &Placed,
 ) -> Element<'a, Message> {
-    let (letra, borde) = if c.pressed {
-        (look::tinta(), look::linea_fuerte())
-    } else {
-        (look::apagado(), look::borde())
-    };
     let label = text(cut(&c.text, MAX_CHIP))
         .font(UI_FONT)
         .size(SEG_SIZE)
         .line_height(LineHeight::Absolute(SEG_SIZE.into()))
-        .wrapping(Wrapping::None)
-        .color(fade(letra, alpha));
-    let borde = fade(borde, alpha);
-    button(label)
-        .padding(Padding {
-            top: (SEG_H - 2.0 - SEG_SIZE) / 2.0,
-            bottom: 0.0,
-            left: SEG_PAD_X,
-            right: SEG_PAD_X,
-        })
+        .wrapping(Wrapping::None);
+    let tinta = look::tinta();
+    let nada = fade(tinta, 0.0);
+    Element::new(
+        Tocable::new(
+            container(label).padding(Padding {
+                top: (SEG_H - 2.0 - SEG_SIZE) / 2.0,
+                bottom: 0.0,
+                left: SEG_PAD_X,
+                right: SEG_PAD_X,
+            }),
+            tocable::opcion(look::borde(), look::apagado(), look::suave()),
+        )
+        .elegida(tocable::quieto(nada, nada, tinta), c.pressed)
         .width(w)
         .height(SEG_H)
-        .on_press_with(on(name, id, &c.button))
-        .style(move |_, _| button::Style {
-            border: Border {
-                color: borde,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+        .alfa(p.alpha)
+        .on_press(Some(on(name, id, &c.button)()))
+        .inerte(!p.open)
+        .reducir(p.reducir),
+    )
 }
 
 /// Dónde va cada tramo de la línea de tiempo en `room` px: el índice de su tick, su x y su ancho. Reparten el ancho en
@@ -1670,5 +1672,118 @@ mod tests {
         };
         let con = dibujada(&hoja(otro, Vec::new(), Vec::new()), AT, SIZE);
         assert!(sin == con);
+    }
+
+    /// Dónde se prueban los filtros de «Lo que hizo»: ellos en la esquina, sobre negro.
+    const FILTROS: Size = Size::new(300.0, 40.0);
+
+    /// «Todo», «Pasos» y «Errores», con el `elegido` oprimido.
+    fn tres(elegido: usize) -> Vec<Chip> {
+        ["Todo", "Pasos", "Errores"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Chip {
+                text: (*t).into(),
+                pressed: i == elegido,
+                button: format!("c-{i}"),
+            })
+            .collect()
+    }
+
+    /// Los filtros `chips` de una capa abierta, con un avance que los deja en px enteros: cada letra, `SEG_SIZE`.
+    fn filtros_de(chips: &[Chip]) -> Element<'_, Message> {
+        space_mono();
+        let p = Placed {
+            open: true,
+            advance: UI_SIZE,
+            ..placed(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: FILTROS.width,
+                h: FILTROS.height,
+            })
+        };
+        filtros("uno", "agente", chips, &p)
+    }
+
+    /// La x y el ancho de cada filtro de `chips`: cada uno pisa el borde del anterior.
+    fn lugares(chips: &[Chip]) -> Vec<(f32, f32)> {
+        let mut x = 0.0;
+        chips
+            .iter()
+            .map(|c| {
+                let w = c.text.chars().count() as f32 * SEG_SIZE + 2.0 * SEG_PAD_X + 2.0;
+                let lugar = (x, w);
+                x += w - 1.0;
+                lugar
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_segment_answers_with_time() {
+        use crate::header::tests::is;
+        use crate::look::MEDIO;
+        use crate::tocable::tests::{Viva, mano};
+        use iced::mouse;
+        let (antes, despues) = (tres(1), tres(2));
+        let l = lugares(&antes);
+        let (fuera, t0) = (mouse::Cursor::Unavailable, std::time::Instant::now());
+        let en = |p: &[u8], x: f32, y: f32| px(p, FILTROS.width, x, y);
+        let mut v = Viva::de(filtros_de(&antes), FILTROS);
+        v.cuadro(t0, fuera);
+        let reposo = v.pixeles(fuera);
+        // El elegido, «Pasos», conserva su borde `linea_fuerte`, encima del de su vecino de la derecha.
+        let ((x1, w1), (x2, w2)) = (l[1], l[2]);
+        let (fuerte, borde) = (look::linea_fuerte(), look::borde());
+        let solo = look::sobre(fuerte, fuerte.a, Color::BLACK);
+        assert!(is(en(&reposo, x1 + w1 / 2.0, 0.0), solo));
+        let pisado = look::sobre(fuerte, fuerte.a, look::sobre(borde, borde.a, Color::BLACK));
+        let junta = en(&reposo, x1 + w1 - 1.0, SEG_H / 2.0);
+        assert!(is(junta, pisado), "{junta:?} contra {pisado:?}");
+        let otro = look::sobre(borde, borde.a, Color::BLACK);
+        assert!(is(en(&reposo, x2 + w2 / 2.0, 0.0), otro));
+        // Con mano los dos.
+        let (p1, p2) = (
+            Point::new(x1 + w1 / 2.0, SEG_H / 2.0),
+            Point::new(x2 + w2 / 2.0, SEG_H / 2.0),
+        );
+        let (sobre1, sobre2) = (mouse::Cursor::Available(p1), mouse::Cursor::Available(p2));
+        assert_eq!(mano(&v, sobre1), mouse::Interaction::Pointer);
+        assert_eq!(mano(&v, sobre2), mouse::Interaction::Pointer);
+        // Encima del elegido, nada cambia.
+        v.raton(mouse::Event::CursorMoved { position: p1 }, sobre1);
+        v.cuadro(t0, sobre1);
+        v.cuadro(t0 + MEDIO, sobre1);
+        assert!(reposo == v.pixeles(sobre1), "el elegido se encendió");
+        // Encima de «Errores», en `MEDIO`: el fondo al 6 % y el borde al 70 %.
+        v.raton(mouse::Event::CursorMoved { position: p2 }, sobre2);
+        v.cuadro(t0 + MEDIO, sobre2);
+        v.cuadro(t0 + MEDIO * 2, sobre2);
+        let lit = v.pixeles(sobre2);
+        let seis = look::sobre(look::tinta(), crate::tocable::FONDO_ENCIMA, Color::BLACK);
+        let setenta = look::sobre(look::tinta(), crate::tocable::BORDE_ENCIMA, seis);
+        let arriba = en(&lit, x2 + w2 / 2.0, 0.0);
+        assert!(is(arriba, setenta), "{arriba:?} contra {setenta:?}");
+        assert!(is(en(&lit, x2 + 3.0, SEG_H / 2.0), seis));
+        // Se elige «Errores» bajo el puntero: «Pasos», que deja de serlo, no se lleva su realce.
+        v.element = filtros_de(&despues);
+        v.tree.diff(v.element.as_widget());
+        v.node = v.element.as_widget_mut().layout(
+            &mut v.tree,
+            &v.renderer,
+            &Limits::new(Size::ZERO, FILTROS),
+        );
+        v.cuadro(t0 + MEDIO * 2 + Duration::from_millis(10), sobre2);
+        let ya = v.pixeles(sobre2);
+        let dentro = en(&ya, x1 + 3.0, SEG_H / 2.0);
+        assert!(is(dentro, Color::BLACK), "realce fantasma: {dentro:?}");
+        // Y, asentado, el borde `linea_fuerte` es de «Errores», encima del de su vecino de la izquierda.
+        v.cuadro(t0 + MEDIO * 3 + Duration::from_millis(10), sobre2);
+        let ya = v.pixeles(sobre2);
+        let arriba = en(&ya, x2 + w2 / 2.0, 0.0);
+        assert!(is(arriba, solo), "{arriba:?} contra {solo:?}");
+        let junta = en(&ya, x2, SEG_H / 2.0);
+        assert!(is(junta, pisado), "{junta:?} contra {pisado:?}");
     }
 }

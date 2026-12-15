@@ -1025,35 +1025,32 @@ fn timeline<'a>(
         .into()
 }
 
-/// Un chip: con borde `look::linea_suave` y letra tenue; el oprimido, con fondo `look::tinta` y letra del color de la
-/// placa.
+/// Un chip: con borde `look::linea_suave` y letra tenue, que se enciende como una `opcion` (letra `suave`); el
+/// oprimido, con fondo `look::tinta` y letra del color de la placa, que no se enciende y al que se cruza en `MEDIO`
+/// (`Tocable::elegida`). Su letra va sin color: toma la del estado. Mientras su capa se va, no responde.
 fn chip<'a>(name: &'a str, id: &'a str, c: &'a Chip, p: &Placed) -> Element<'a, Message> {
-    let (fill, ink, edge) = if c.pressed {
-        (
-            Some(look::tinta()),
-            look::placa(look::OPACIDAD),
-            look::tinta(),
+    let label = text(cut(&c.text, MAX_CHIP))
+        .font(UI_FONT)
+        .size(SMALL)
+        .line_height(LineHeight::Absolute(SMALL.into()))
+        .wrapping(Wrapping::None);
+    let tinta = look::tinta();
+    Element::new(
+        Tocable::new(
+            container(label).padding([4.0, 9.0]),
+            tocable::opcion(look::linea_suave(), look::tenue(), look::suave()),
         )
-    } else {
-        (None, look::tenue(), look::linea_suave())
-    };
-    let alpha = p.alpha;
-    let label = line(cut(&c.text, MAX_CHIP), SMALL, SMALL, fade(ink, alpha));
-    button(label)
-        .padding([4.0, 9.0])
+        .elegida(
+            tocable::quieto(tinta, tinta, look::placa(look::OPACIDAD)),
+            c.pressed,
+        )
         .width(chip_w(&c.text, p.advance))
         .height(CHIP_H)
-        .on_press_with(on(name, id, &c.button))
-        .style(move |_, _| button::Style {
-            background: fill.map(|f| Background::Color(fade(f, alpha))),
-            border: Border {
-                color: fade(edge, alpha),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+        .alfa(p.alpha)
+        .on_press(Some(on(name, id, &c.button)()))
+        .inerte(!p.open)
+        .reducir(p.reducir),
+    )
 }
 
 /// Un renglón en su alto (`row_h`), a todo lo ancho, recortado. `ready` dice si responden los botones de un permiso.
@@ -3208,6 +3205,130 @@ pub(crate) mod tests {
         let subrayado = px(&pixeles, ENLACE.width, SUBRAYADO.x, SUBRAYADO.y);
         let medio = look::sobre(look::tinta(), tocable::SUBRAYA * 0.5, Color::BLACK);
         assert!(is(subrayado, medio), "{subrayado:?} contra {medio:?}");
+    }
+
+    /// Dónde se prueba un chip de una capa: él en la esquina, sobre negro.
+    const CHIPS: Size = Size::new(120.0, 30.0);
+
+    /// El chip `c` de una capa abierta.
+    fn chip_vivo<'a>(c: &'a Chip) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = Placed {
+            at: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: CHIPS.width,
+                h: CHIPS.height,
+            },
+            alpha: 1.0,
+            rise: 0.0,
+            advance: ui_advance(),
+            font: iced::Font::MONOSPACE,
+            grid_advance: 7.0,
+            offset: 0.0,
+            stick: false,
+            open: true,
+            top_only: false,
+            momento: None,
+            visto: None,
+            reducir: false,
+        };
+        Viva::de(chip("agente", "agente", c, &p), CHIPS)
+    }
+
+    #[test]
+    fn a_layer_chip_answers_with_time() {
+        let (fuera, t0) = (mouse::Cursor::Unavailable, std::time::Instant::now());
+        let centro = Point::new(20.0, CHIP_H / 2.0);
+        let encima = mouse::Cursor::Available(centro);
+        // Su orilla izquierda y un px de su fondo, en su margen antes de la letra.
+        let (orilla, adentro) = (Point::new(0.0, CHIP_H / 2.0), Point::new(4.0, CHIP_H / 2.0));
+        let en = |p: &[u8], q: Point| px(p, CHIPS.width, q.x, q.y);
+        let tinta = look::tinta();
+        // Sin oprimir: borde `linea_suave` y sin fondo.
+        let pasos = Chip {
+            text: "Pasos".into(),
+            pressed: false,
+            button: "c-pasos".into(),
+        };
+        let mut v = chip_vivo(&pasos);
+        v.cuadro(t0, fuera);
+        let reposo = v.pixeles(fuera);
+        let suave = look::linea_suave();
+        let orilla_reposo = look::sobre(suave, suave.a, Color::BLACK);
+        assert!(
+            is(en(&reposo, orilla), orilla_reposo),
+            "{:?}",
+            en(&reposo, orilla)
+        );
+        assert!(is(en(&reposo, adentro), Color::BLACK));
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        // Encima, en `MEDIO`: el fondo al 6 % y el borde al 70 % (tiny-skia pinta el borde sobre el relleno).
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = v.pixeles(encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lit = v.pixeles(encima);
+        let seis = look::sobre(tinta, tocable::FONDO_ENCIMA, Color::BLACK);
+        assert!(is(en(&lit, adentro), seis), "{:?}", en(&lit, adentro));
+        let setenta = look::sobre(tinta, tocable::BORDE_ENCIMA, seis);
+        assert!(is(en(&lit, orilla), setenta), "{:?}", en(&lit, orilla));
+        // A la mitad, el borde va entre los dos.
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        let (q, m, l) = (
+            suma(en(&reposo, orilla)),
+            suma(en(&medio, orilla)),
+            suma(en(&lit, orilla)),
+        );
+        assert!(q < m && m < l, "con tiempo: {q} {m} {l}");
+        // Soltarlo encima manda su botón.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "agente" && i == "agente" && b == "c-pasos"),
+            "{:?}",
+            v.mensajes
+        );
+        // Oprimido: conserva el fondo de tinta y la letra del color de la placa, y encima no cambia.
+        let todo = Chip {
+            text: "Todo".into(),
+            pressed: true,
+            button: "c-todo".into(),
+        };
+        let mut v = chip_vivo(&todo);
+        v.cuadro(t0, fuera);
+        let reposo = v.pixeles(fuera);
+        assert!(
+            is(en(&reposo, adentro), tinta),
+            "{:?}",
+            en(&reposo, adentro)
+        );
+        let letra = Rectangle::new(
+            Point::new(9.0, 4.0),
+            Size::new(chip_w("Todo", ui_advance()) - 20.0, SMALL),
+        );
+        let mut oscuro = [255; 3];
+        for y in letra.y as usize..(letra.y + letra.height) as usize {
+            for x in letra.x as usize..(letra.x + letra.width) as usize {
+                let p = px(&reposo, CHIPS.width, x as f32, y as f32);
+                if suma(p) < suma(oscuro) {
+                    oscuro = p;
+                }
+            }
+        }
+        // Su px más oscuro, salvo el suavizado de una letra de 11 px.
+        let placa = look::sobre(look::alzado(), look::OPACIDAD, tinta).into_rgba8();
+        assert!(
+            oscuro.iter().zip(placa).all(|(&a, b)| a.abs_diff(b) <= 6),
+            "{oscuro:?} contra {placa:?}"
+        );
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        assert!(reposo == v.pixeles(encima), "el oprimido se encendió");
     }
 
     /// Un permiso de Bash que aprueba `lines`, con «Sí · Siempre · No».
