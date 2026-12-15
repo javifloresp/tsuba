@@ -37,6 +37,7 @@ use crate::lados::{
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::preview::tilde;
 use crate::proyectos::Proyectos;
+use crate::tocable::{self, Estilo};
 
 /// El id de la sección en `SECCIONES`.
 pub const ID: &str = "lados";
@@ -721,6 +722,7 @@ impl App {
 
 /// La hoja de la sección en `pose`, de `caja`: los lados, «Los proyectos nuevos nacen en» si hay más de uno, el nuevo
 /// mientras se crea y, abajo a la derecha, «Volver a leer» y «+ Nuevo lado».
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hoja<'a>(
     s: &'a Seccion,
     _propio: Propio,
@@ -729,18 +731,19 @@ pub(super) fn hoja<'a>(
     caja: Size,
     avance: f32,
     lang: &'static str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let al = pose.alpha;
     let lados = s
         .filas
         .iter()
-        .map(|f| lado(f, s, al, avance, responde, lang));
+        .map(|f| lado(f, s, al, avance, responde, lang, reducir));
     let mut lista = Column::with_children(lados).width(IZQ);
     if s.filas.len() > 1 {
         lista = lista.push(nacen(s, al, responde, lang));
     }
     if let Some((nombre, kanji)) = &s.nuevo {
-        lista = lista.push(nuevo(nombre, *kanji, al, avance, responde, lang));
+        lista = lista.push(nuevo(nombre, *kanji, al, avance, responde, lang, reducir));
     }
     let lista = scrollable(lista)
         .id(LISTA_ID)
@@ -772,7 +775,18 @@ pub(super) fn hoja<'a>(
     ]
     .width(IZQ)
     .height(Fill);
-    let boton = |clave, clic| boton(t(lang, clave).to_owned(), false, al, avance, responde, clic);
+    let boton = |clave, clic| {
+        let estilo = tocable::secundario();
+        boton(
+            t(lang, clave).to_owned(),
+            estilo,
+            al,
+            avance,
+            responde,
+            reducir,
+            clic,
+        )
+    };
     let pie = row![
         boton("volver-a-leer", Message::LadosReleer),
         boton("lado-nuevo", Message::LadoNuevo),
@@ -795,24 +809,25 @@ pub(super) fn hoja<'a>(
     )
 }
 
-/// Un botón de la sección, como los del dossier (`vista::boton`), que manda `clic`.
+/// Un botón de la sección, como los del dossier (`vista::boton`), con su `Estilo`, que manda `clic`.
 fn boton<'a>(
     texto: String,
-    principal: bool,
+    estilo: Estilo,
     al: f32,
     avance: f32,
     responde: bool,
+    reducir: bool,
     clic: Message,
 ) -> Element<'a, Message> {
     let b = Button {
         text: texto,
         icon: String::new(),
         button: String::new(),
-        primary: principal,
+        primary: false,
         off: None,
         menu: Vec::new(),
     };
-    boton_que(&b, al, avance, responde, clic)
+    boton_que(&b, estilo, al, avance, responde, reducir, clic)
 }
 
 /// Un texto de la sección que se parte en renglones.
@@ -836,6 +851,7 @@ fn lado<'a>(
     avance: f32,
     responde: bool,
     lang: &'static str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let omision = t(lang, "lado-omision");
     let nombre = if f.nombre.trim().is_empty() {
@@ -930,14 +946,15 @@ fn lado<'a>(
         todo = todo.push(linea(dice, UI_FONT, ROTO[0], ROTO[1], look::oxido(), al));
     }
     let boton =
-        |texto: String, principal, clic| boton(texto, principal, al, avance, responde, clic);
+        |texto: String, estilo, clic| boton(texto, estilo, al, avance, responde, reducir, clic);
     for (h, roto) in &f.rotos {
         let dice = t(lang, "lado-roto").replace("{nombre}", roto);
         let dice = cortar(&dice, avance * ROTO[0] / UI_SIZE, IZQ);
         todo = todo.push(linea(dice, UI_FONT, ROTO[0], ROTO[1], look::oxido(), al));
         if let Some(id) = &f.id {
             let clic = Message::LadoReenlazar(id.clone(), *h, roto.clone());
-            todo = todo.push(boton(t(lang, "lado-reenlazar").to_owned(), false, clic));
+            let reenlazar = t(lang, "lado-reenlazar").to_owned();
+            todo = todo.push(boton(reenlazar, tocable::secundario(), clic));
         }
     }
     todo = todo.push(space().height(ACTS_ARRIBA));
@@ -953,10 +970,11 @@ fn lado<'a>(
             .replace("{nuevo}", &s.nombre_omision(lang));
         let si = boton(
             t(lang, "quitar").to_owned(),
-            true,
+            tocable::peligro(),
             Message::LadoQuitarSi(id.clone()),
         );
-        let no = boton(t(lang, "cancelar").to_owned(), false, Message::LadoCancelar);
+        let cancelar = t(lang, "cancelar").to_owned();
+        let no = boton(cancelar, tocable::secundario(), Message::LadoCancelar);
         return todo
             .push(parrafo(pregunta, look::tinta(), al))
             .push(space().height(ACTS_GAP))
@@ -966,23 +984,30 @@ fn lado<'a>(
     // Sin cuenta, «Entrar a Claude», relleno; con cuenta, «Cambiar cuenta», que abre lo mismo.
     let entrar = |h: Herramienta| {
         let dice = t(lang, "lado-entrar").replace("{herramienta}", h.nombre());
-        boton(dice, true, Message::LadoEntrar(f.id.clone(), h))
+        boton(
+            dice,
+            tocable::principal(),
+            Message::LadoEntrar(f.id.clone(), h),
+        )
     };
     let mut acts = Row::new().spacing(ACTS_GAP);
     acts = acts.push(if f.claude.is_none() {
         entrar(Herramienta::Claude)
     } else {
         let clic = Message::LadoCambiar(f.id.clone());
-        boton(t(lang, "lado-cambiar-cuenta").to_owned(), false, clic)
+        let cambiar = t(lang, "lado-cambiar-cuenta").to_owned();
+        boton(cambiar, tocable::secundario(), clic)
     });
     if MOSTRAR_CODEX && f.codex.is_none() {
         acts = acts.push(entrar(Herramienta::Codex));
     }
     let editar = Message::LadoEditarMd(f.id.clone());
-    acts = acts.push(boton(t(lang, "lado-editar-md").to_owned(), false, editar));
+    let dice = t(lang, "lado-editar-md").to_owned();
+    acts = acts.push(boton(dice, tocable::secundario(), editar));
     if let Some(id) = &f.id {
         let quitar = Message::LadoQuitar(id.clone());
-        acts = acts.push(boton(t(lang, "lado-quitar").to_owned(), false, quitar));
+        let dice = t(lang, "lado-quitar").to_owned();
+        acts = acts.push(boton(dice, tocable::peligro(), quitar));
     }
     todo.push(acts.wrap().vertical_spacing(ACTS_GAP)).into()
 }
@@ -1074,6 +1099,7 @@ fn nuevo<'a>(
     avance: f32,
     responde: bool,
     lang: &'static str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let crear = Message::LadoCrear(nombre.to_owned(), elegido);
     let campo: Element<'a, Message> = if responde {
@@ -1120,21 +1146,22 @@ fn nuevo<'a>(
             caja.into()
         }
     });
+    let boton = |texto: &str, estilo, clic| {
+        boton(
+            texto.to_owned(),
+            estilo,
+            al,
+            avance,
+            responde,
+            reducir,
+            clic,
+        )
+    };
     let acts = row![
+        boton(t(lang, "crear"), tocable::principal(), crear),
         boton(
-            t(lang, "crear").to_owned(),
-            true,
-            al,
-            avance,
-            responde,
-            crear
-        ),
-        boton(
-            t(lang, "cancelar").to_owned(),
-            false,
-            al,
-            avance,
-            responde,
+            t(lang, "cancelar"),
+            tocable::secundario(),
             Message::LadoCancelar
         ),
     ]
@@ -1576,10 +1603,11 @@ mod tests {
         panic!("la sección no se volvió a leer");
     }
 
-    /// Lo que mandan los widgets de la ventana con un clic en el texto `t`.
+    /// Lo que mandan los widgets de la ventana con un clic en el texto `t`: apretar y soltar.
     fn clic_en(app: &App, t: &str) -> Vec<Message> {
         let r = donde(&textos(app), t);
-        eventos(app, &[(BAJA, r.center())])
+        let sube = mouse::Event::ButtonReleased(mouse::Button::Left);
+        eventos(app, &[(BAJA, r.center()), (sube, r.center())])
     }
 
     fn es_enlace(p: &Path) -> bool {
@@ -1810,7 +1838,9 @@ mod tests {
         assert!(!hay(&ts, "Entrar a Claude"));
         let cambiar: Vec<_> = ts.iter().filter(|(t, _)| t == "Cambiar cuenta").collect();
         assert_eq!(cambiar.len(), 2);
-        let manda = eventos(&app, &[(BAJA, cambiar[1].1.center())]);
+        let sube = mouse::Event::ButtonReleased(mouse::Button::Left);
+        let en = cambiar[1].1.center();
+        let manda = eventos(&app, &[(BAJA, en), (sube, en)]);
         assert!(
             matches!(manda.as_slice(), [Message::LadoCambiar(Some(l))] if *l == personal()),
             "{manda:?}"
@@ -2063,6 +2093,40 @@ mod tests {
         app.lang = "es";
         en_lados(&mut app, ninguno);
         assert!(!de_la_hoja(&app).iter().any(|t| t.contains("ya no está")));
+    }
+
+    #[test]
+    fn removing_a_side_is_a_danger_button() {
+        let fila = Fila {
+            id: Some(personal()),
+            nombre: "Personal".into(),
+            kanji: '私',
+            carpeta: "~/.local/share/tsuba/lados/personal".into(),
+            proyectos: 1,
+            claude: Some("Ana".into()),
+            codex: None,
+            rotos: Vec::new(),
+            huerfanos: 0,
+        };
+        let mut app = app();
+        en_lados(&mut app, vec![fila]);
+        // El borde izquierdo de un botón, a media altura: 13 px antes de su texto.
+        let borde = |app: &App, t: &str| {
+            let r = donde(&textos(app), t);
+            px(
+                &render(vista_de(app), TAMANO),
+                TAMANO.width,
+                r.x - 13.0,
+                r.center_y(),
+            )
+        };
+        let oxido = look::sobre(look::oxido(), 0.55, look::alzado());
+        let quitar = borde(&app, "Quitar lado");
+        assert!(is(quitar, oxido), "{quitar:?}");
+        // Y el «Quitar» de la pregunta también, junto a «Cancelar».
+        app.ajustes.lados.quitar = Some(personal());
+        let si = borde(&app, "Quitar");
+        assert!(is(si, oxido), "{si:?}");
     }
 
     #[test]

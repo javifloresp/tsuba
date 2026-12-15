@@ -13,8 +13,8 @@ use iced::widget::{
     Column, Row, button, column, container, mouse_area, pin, row, space, stack, text,
 };
 use iced::{
-    Background, Border, Bottom, Center, Color, Element, Fill, Font, Length, Padding, Point,
-    Rectangle, Size, Task, window,
+    Border, Bottom, Center, Color, Element, Fill, Font, Length, Padding, Point, Rectangle, Size,
+    Task, window,
 };
 use tsuba_plugin::{AVISOS, Aviso, BotonAviso, ButtonId, Clase, ToPlugin};
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +24,7 @@ use super::kandy::{self, Pide};
 use super::ventana::{ANCHO, SEPARACION};
 use super::{Cabe, Fila, sin_los_que_aprueban};
 use crate::app::{App, Message};
-use crate::dossier::{con_halo, con_halo_fuerte, lamina_de, raya};
+use crate::dossier::{con_halo, con_halo_fuerte, con_halo_heredado, lamina_de, raya};
 use crate::font::ancho as medido;
 use crate::grabados::{Grabado, TODOS};
 use crate::header::{cells, cortar, text_width};
@@ -34,6 +34,7 @@ use crate::panel_vista::cortado;
 use crate::plan_vista::hace_en;
 use crate::status::desde;
 use crate::tinte::{Forma, Tenida};
+use crate::tocable::{self, FLECHA_HUECO, Tocable};
 
 // Las medidas del boceto (`.aviso`). Tres tamaños: 11.5 los datos, 12.5 las acciones y el detalle, 19 el título.
 
@@ -42,13 +43,13 @@ const BORDE: f32 = 1.0;
 const PAD: f32 = 14.0;
 /// El ancho de los textos: sin el borde ni los márgenes.
 const ADENTRO: f32 = ANCHO - 2.0 * (BORDE + PAD);
-/// La cabeza (`.cabeza`): lo de arriba y su renglón, el del control, que mide 22 px con 5 de margen negativo arriba y
+/// La cabeza (`.cabeza`): lo de arriba y su renglón, el del control, que mide 24 px con 6 de margen negativo arriba y
 /// abajo.
 const CABEZA_TOP: f32 = 12.0;
 const CABEZA_H: f32 = 12.0;
-/// El control («–» o «×», `.ctl`): su caja, lo que se sale arriba y a la derecha, y su letra.
-const CTL: f32 = 22.0;
-const CTL_FUERA_Y: f32 = 5.0;
+/// El control («–» o «×», `.ctl`, pieza 9): su caja, lo que se sale arriba y a la derecha, y su letra.
+const CTL: f32 = 24.0;
+const CTL_FUERA_Y: f32 = 6.0;
 const CTL_FUERA_X: f32 = 6.0;
 const CTL_LETRA: f32 = 12.5;
 /// Los datos (`.rotulo`, `.donde`): su letra, de renglón igual, y lo de arriba de «donde».
@@ -80,6 +81,8 @@ const BOTON_X: f32 = 10.0;
 const BOTON_GAP: f32 = 8.0;
 const BOTON: f32 = 12.5;
 const IR_X: f32 = 6.0;
+/// La flecha de «Ir ›», aparte de su texto: avanza encima (`tocable::ir`) y no se traduce.
+const IR_FLECHA: &str = "›";
 /// Lo de abajo del aviso.
 const PIE: f32 = 14.0;
 /// La línea de lo que le queda a un Terminó (`.tiempo`).
@@ -175,13 +178,14 @@ pub(crate) fn cabe(aviso: &Aviso, celda: f32) -> bool {
 }
 
 /// Si `botones` y «Ir ›» caben en un renglón de `ADENTRO`, como se dibujan: cada uno con su texto a `BOTON` y
-/// `BOTON_X` a los lados, «Ir ›» con `IR_X`, y `BOTON_GAP` entre cada uno y el hueco que empuja «Ir ›» a la derecha.
-/// `advance` es lo que mide una celda de Space Mono a `UI_SIZE` (`App::ui_advance`). «Ir ›» se mide con el más largo
-/// de sus dos idiomas: así no depende del idioma.
+/// `BOTON_X` a los lados, «Ir ›» con `IR_X` y `FLECHA_HUECO` entre «Ir» y «›», y `BOTON_GAP` entre cada uno y el hueco
+/// que empuja «Ir ›» a la derecha. `advance` es lo que mide una celda de Space Mono a `UI_SIZE` (`App::ui_advance`).
+/// «Ir» se mide con el más largo de sus dos idiomas: así no depende del idioma.
 fn caben_los_botones<'a>(botones: impl Iterator<Item = &'a BotonAviso>, advance: f32) -> bool {
     let a = advance * BOTON / UI_SIZE;
     let ir = cells(t("es", "ir")).max(cells(t("en", "ir")));
-    let (mut ancho, mut n) = (text_width(ir, a) + 2.0 * IR_X, 0);
+    let ir = text_width(ir, a) + FLECHA_HUECO + text_width(cells(IR_FLECHA), a);
+    let (mut ancho, mut n) = (ir + 2.0 * IR_X, 0);
     for b in botones {
         ancho += text_width(cells(&b.texto), a) + 2.0 * BOTON_X;
         n += 1;
@@ -225,7 +229,9 @@ fn renglones_de_botones(lista: bool, botones: usize) -> usize {
 /// Lo ancho de cada opción en lista: hasta donde empieza «Ir ›» en `lang`, medido como se dibuja, con `BOTON_GAP`
 /// entre los dos. Pasa sobre lo desvanecido del grabado, como el texto.
 fn ancho_en_lista(lang: &str) -> f32 {
-    ADENTRO - (medido(t(lang, "ir"), UI_FONT, BOTON) + 2.0 * IR_X) - BOTON_GAP
+    let ir =
+        medido(t(lang, "ir"), UI_FONT, BOTON) + FLECHA_HUECO + medido(IR_FLECHA, UI_FONT, BOTON);
+    ADENTRO - (ir + 2.0 * IR_X) - BOTON_GAP
 }
 
 /// Lo que dice cada opción en lista del aviso de `d`, como la dibuja `cuerpo`: de `ancho_en_lista`, cortada con «…» si
@@ -528,70 +534,61 @@ fn dato<'a>(texto: String, font: Font, size: f32, alto: f32, color: Color) -> El
     con_halo(texto, font, size, alto, color, look::alzado())
 }
 
-/// Un botón sin caja.
-fn sin_caja<'a>(dentro: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
-    button(dentro)
-        .padding(0)
-        .style(|_, _| button::Style::default())
-}
-
-/// Un botón del plugin con `texto`, de `ancho`: «Sí» (`relleno`) con relleno, los demás con un contorno tenue y, como
-/// en el boceto, con el halo que los despega del grabado.
+/// Un botón del plugin con `texto`, de `ancho` (pieza 12): «Sí» (`relleno`) lleno al 14 % (`tocable::si`); los demás,
+/// secundarios con su halo, que como en el boceto los despega del grabado. La letra de los dos sigue al estado.
 fn boton_del_plugin<'a>(
     id: &str,
     b: &BotonAviso,
     texto: String,
     ancho: Length,
+    reducir: bool,
 ) -> Element<'a, Message> {
-    let (borde, fondo) = if b.relleno {
-        (look::tinta(), Some(fade(look::tinta(), 0.14)))
-    } else {
-        (look::linea_suave(), None)
-    };
-    let letrero = if b.relleno {
-        text(texto)
+    let (estilo, letrero) = if b.relleno {
+        let letra = text(texto)
             .font(UI_FONT)
             .size(BOTON)
             .line_height(LineHeight::Absolute(BOTON.into()))
-            .wrapping(Wrapping::None)
-            .color(look::tinta())
-            .into()
+            .wrapping(Wrapping::None);
+        (tocable::si(), letra.into())
     } else {
-        dato(texto, UI_FONT, BOTON, BOTON, look::suave())
+        let letra = con_halo_heredado(texto, UI_FONT, BOTON, BOTON, look::alzado(), 1);
+        (tocable::secundario(), letra)
     };
-    button(container(letrero).center_y(Fill))
-        .padding(Padding::from([0.0, BOTON_X]))
+    Element::new(
+        Tocable::new(
+            container(letrero)
+                .padding(Padding::from([0.0, BOTON_X]))
+                .center_y(Fill),
+            estilo,
+        )
         .width(ancho)
         .height(BOTON_H)
-        .on_press(Message::EnAviso(Toque::Boton(id.to_owned(), b.id.clone())))
-        .style(move |_, _| button::Style {
-            background: fondo.map(Background::Color),
-            border: Border {
-                color: borde,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+        .on_press(Some(Message::EnAviso(Toque::Boton(
+            id.to_owned(),
+            b.id.clone(),
+        ))))
+        .reducir(reducir),
+    )
 }
 
-/// «Ir ›»: sin borde, a la derecha.
-fn ir<'a>(id: &str, lang: &str) -> Element<'a, Message> {
-    let letrero = text(t(lang, "ir"))
-        .font(UI_FONT)
-        .size(BOTON)
-        .wrapping(Wrapping::None)
-        .color(look::apagado());
-    button(container(letrero).center_y(Fill))
-        .padding(Padding::from([0.0, IR_X]))
+/// «Ir ›», a la derecha y sin caja (`tocable::ir`): su «›» va aparte, y encima avanza.
+fn ir<'a>(id: &str, lang: &str, reducir: bool) -> Element<'a, Message> {
+    let letra = |s: &str| {
+        text(s.to_owned())
+            .font(UI_FONT)
+            .size(BOTON)
+            .wrapping(Wrapping::None)
+    };
+    Element::new(
+        Tocable::new(
+            container(letra(t(lang, "ir"))).padding(Padding::ZERO.left(IR_X)),
+            tocable::ir(),
+        )
+        .flecha(container(letra(IR_FLECHA)).padding(Padding::ZERO.right(IR_X)))
         .height(BOTON_H)
-        .on_press(Message::EnAviso(Toque::Ir(id.to_owned())))
-        .style(|_, _| button::Style {
-            background: Some(Background::Color(look::alzado())),
-            ..button::Style::default()
-        })
-        .into()
+        .on_press(Some(Message::EnAviso(Toque::Ir(id.to_owned()))))
+        .reducir(reducir),
+    )
 }
 
 /// Lo que se dibuja de un aviso, ya resuelto por la app.
@@ -613,6 +610,8 @@ struct Datos<'a> {
     lang: &'a str,
     /// Ya se soltó a la terminal (`Pila::soltado`): solo lo recuerda.
     soltado: bool,
+    /// «Reducir movimiento»: los botones llegan a su estado en el primer cuadro.
+    reducir: bool,
 }
 
 /// Un aviso entero: la placa con su grabado, sus textos, su control y, en un Terminó, la línea de lo que le queda. Un
@@ -633,19 +632,20 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
     } else {
         ("–", Toque::Esconder(aviso.id.clone()))
     };
-    let ctl = sin_caja(
+    let ctl = Tocable::new(
         container(
             text(signo)
                 .font(UI_FONT)
                 .size(CTL_LETRA)
-                .line_height(LineHeight::Absolute(CTL_LETRA.into()))
-                .color(look::suave()),
+                .line_height(LineHeight::Absolute(CTL_LETRA.into())),
         )
         .center(CTL),
+        tocable::ctl(),
     )
     .width(CTL)
     .height(CTL)
-    .on_press(Message::EnAviso(toque));
+    .on_press(Some(Message::EnAviso(toque)))
+    .reducir(d.reducir);
 
     let lugar = lugar_del_grabado(d.grabado);
     let mut capas = stack![
@@ -653,7 +653,7 @@ fn aviso_vista<'a>(d: &Datos<'_>) -> Element<'a, Message> {
         lamina_de(grabado(d.grabado, look::tinta()), lugar, ARTE_ALPHA),
         c.width(dentro.width),
         // Baja con el rótulo lo que se centra el texto de un Terminó que crece.
-        pin(ctl).position(Point::new(
+        pin(Element::new(ctl)).position(Point::new(
             dentro.width - PAD + CTL_FUERA_X - CTL,
             relleno_del_termino(aviso, d.celda).0 + CABEZA_TOP - CTL_FUERA_Y,
         )),
@@ -775,14 +775,24 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
         let ancho = ancho_en_lista(d.lang);
         let mut opciones: Column<'a, Message> = Column::new().spacing(BOTON_GAP);
         for (b, texto) in d.botones.iter().zip(textos_en_lista(d)) {
-            opciones = opciones.push(boton_del_plugin(&aviso.id, b, texto, ancho.into()));
+            opciones = opciones.push(boton_del_plugin(
+                &aviso.id,
+                b,
+                texto,
+                ancho.into(),
+                d.reducir,
+            ));
         }
         let alto = alto_de_botones(d.botones.len());
         c = c.push(
             container(
-                row![opciones, space::horizontal(), ir(&aviso.id, d.lang)]
-                    .align_y(Bottom)
-                    .height(alto),
+                row![
+                    opciones,
+                    space::horizontal(),
+                    ir(&aviso.id, d.lang, d.reducir)
+                ]
+                .align_y(Bottom)
+                .height(alto),
             )
             .padding(Padding::from([0.0, PAD]).top(BOTONES_TOP))
             .height(BOTONES_TOP + alto),
@@ -795,11 +805,12 @@ fn cuerpo<'a>(d: &Datos<'_>) -> Column<'a, Message> {
                 b,
                 b.texto.clone(),
                 Length::Shrink,
+                d.reducir,
             ));
         }
         let botones = botones
             .push(space::horizontal())
-            .push(ir(&aviso.id, d.lang));
+            .push(ir(&aviso.id, d.lang, d.reducir));
         c = c.push(
             container(botones)
                 .padding(Padding::from([0.0, PAD]).top(BOTONES_TOP))
@@ -904,6 +915,7 @@ impl App {
                     advance: self.ui_advance,
                     lang: self.lang,
                     soltado: self.avisos.soltado(&aviso.id),
+                    reducir: self.reducir,
                 }),
                 Fila::Mas { n, clase } => mas(*n, *clase, self.lang),
             });
@@ -1004,7 +1016,11 @@ mod tests {
     use tsuba_plugin::Clase;
 
     use super::*;
+    use crate::header::tests::is;
     use crate::tab_life::tests::with_tabs;
+    use crate::tocable::tests::{Viva, mano as tocable_mano};
+    use crate::tocable::{FLECHA_HUECO, FLECHA_PX};
+    use iced::mouse;
 
     fn permiso(detalle: &str) -> Aviso {
         Aviso {
@@ -1277,6 +1293,7 @@ mod tests {
                 advance,
                 lang: "es",
                 soltado: false,
+                reducir: false,
             };
             // Lo que se dibuja mide lo que pide la fila: la pila no se encima. Va dentro del borde, como en la placa.
             let mut e: Element<'_, Message> = cuerpo(&d).into();
@@ -1346,6 +1363,7 @@ mod tests {
             advance,
             lang: "es",
             soltado: false,
+            reducir: false,
         };
         let mut e: Element<'_, Message> = cuerpo(&d).into();
         let renderer = crate::header::tests::headless();
@@ -1570,14 +1588,275 @@ mod tests {
                     b,
                     b.texto.clone(),
                     Length::Shrink,
+                    false,
                 ));
             }
-            let ancho = medido_en(renglon.push(ir(&aviso.id, "es")).into(), 10_000.0).width;
+            let ancho = medido_en(renglon.push(ir(&aviso.id, "es", false)).into(), 10_000.0).width;
             assert_eq!(
                 caben_los_botones(aviso.botones.iter(), advance),
                 ancho + BOTON_GAP <= ADENTRO,
                 "{} mide {ancho}",
                 aviso.id
+            );
+        }
+    }
+
+    /// Lo de `d`, vivo en su placa de `ANCHO` × su alto, con el puntero fuera y un primer cuadro en `t0`.
+    fn vivo<'a>(d: &Datos<'_>, t0: Instant) -> (Viva<'a>, f32) {
+        let h = alto_del_aviso(
+            d.aviso,
+            d.celda,
+            renglones_de_botones(d.lista, d.botones.len()),
+        );
+        let mut v = Viva::de(aviso_vista(d), Size::new(ANCHO, h));
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        (v, h)
+    }
+
+    /// El puntero llega a `p` en `t0` y se queda hasta que todo se asienta: lo dibujado.
+    fn encima_en(v: &mut Viva<'_>, p: Point, t0: Instant) -> Vec<u8> {
+        let cursor = mouse::Cursor::Available(p);
+        v.raton(mouse::Event::CursorMoved { position: p }, cursor);
+        v.cuadro(t0, cursor);
+        v.cuadro(t0 + look::MEDIO, cursor);
+        v.pixeles(cursor)
+    }
+
+    /// Los datos de `aviso` con sus botones en un renglón, como en la pila.
+    fn datos_de<'a>(aviso: &'a Aviso, lang: &'a str, celda: f32, advance: f32) -> Datos<'a> {
+        Datos {
+            aviso,
+            botones: &aviso.botones,
+            queda: None,
+            lista: false,
+            donde: "kiosko-api · ahora".into(),
+            grabado: Grabado::Kabuto,
+            vuelta: 0,
+            letra: UI_FONT,
+            celda,
+            advance,
+            lang,
+            soltado: false,
+            reducir: false,
+        }
+    }
+
+    #[test]
+    fn yes_fills_more_under_the_pointer() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, ..] = del_boceto(&app.pane_ref(100));
+        let d = datos_de(&permiso, "es", 7.5, app.ui_advance);
+        let t0 = Instant::now();
+        let (mut v, h) = vivo(&d, t0);
+        // Un px del fondo de «Sí», a la izquierda de su letra: el renglón de los botones va sobre el pie.
+        let fondo = Point::new(BORDE + PAD + 3.0, h - BORDE - PIE - BOTON_H / 2.0);
+        let px = |pixels: &[u8]| crate::header::tests::px(pixels, ANCHO, fondo.x, fondo.y);
+        let reposo = px(&v.pixeles(mouse::Cursor::Unavailable));
+        let (tinta, alzado) = (look::tinta(), look::alzado());
+        assert!(is(reposo, look::sobre(tinta, 0.14, alzado)), "{reposo:?}");
+        let encima = px(&encima_en(&mut v, fondo, t0));
+        assert!(is(encima, look::sobre(tinta, 0.28, alzado)), "{encima:?}");
+        assert_eq!(
+            tocable_mano(&v, mouse::Cursor::Available(fondo)),
+            mouse::Interaction::Pointer
+        );
+        // Soltarlo encima es su botón; el resto de la placa sigue siendo «Ir», pero sin mano.
+        let cursor = mouse::Cursor::Available(fondo);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), cursor);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), cursor);
+        assert!(
+            matches!(&v.mensajes[..], [Message::EnAviso(Toque::Boton(id, b))]
+                if *id == permiso.id && b == "permiso:si:1797001380"),
+            "{:?}",
+            v.mensajes
+        );
+        let placa = mouse::Cursor::Available(Point::new(BORDE + PAD, BORDE + 40.0));
+        assert_eq!(tocable_mano(&v, placa), mouse::Interaction::default());
+    }
+
+    /// El peso de tinta de cada columna `x` en `xs`, en el renglón de los botones: lo que se aparta de `alzado`.
+    fn pesos(pixels: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> Vec<(f32, f32)> {
+        let [r, g, b, _] = look::alzado().into_rgba8();
+        xs.map(|x| {
+            let peso: u32 = ys
+                .clone()
+                .map(|y| {
+                    let p = crate::header::tests::px(pixels, ANCHO, x as f32, y as f32);
+                    p.iter()
+                        .zip([r, g, b])
+                        .map(|(&a, b)| u32::from(a.abs_diff(b)))
+                        .sum::<u32>()
+                })
+                .sum();
+            (x as f32, peso as f32)
+        })
+        .collect()
+    }
+
+    /// La primera columna de `pesos` con tinta: la que pasa el 10 % de la más cargada, así no depende del color.
+    fn primera(pesos: &[(f32, f32)]) -> f32 {
+        let max = pesos.iter().map(|(_, p)| *p).fold(0.0, f32::max);
+        assert!(max > 0.0, "sin tinta");
+        pesos.iter().find(|(_, p)| *p >= 0.1 * max).expect("hay").0
+    }
+
+    #[test]
+    fn go_moves_its_arrow_two_px() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, ..] = del_boceto(&app.pane_ref(100));
+        for lang in ["es", "en"] {
+            let d = datos_de(&permiso, lang, 7.5, app.ui_advance);
+            let t0 = Instant::now();
+            let (mut v, h) = vivo(&d, t0);
+            // «Ir ›», a la derecha: su texto, el hueco y la flecha.
+            let texto = crate::font::ancho(t(lang, "ir"), UI_FONT, BOTON);
+            let ancho =
+                2.0 * IR_X + texto + FLECHA_HUECO + crate::font::ancho(IR_FLECHA, UI_FONT, BOTON);
+            let derecha = BORDE + PAD + ADENTRO;
+            let corte = (derecha - ancho + IR_X + texto + FLECHA_HUECO / 2.0) as u32;
+            let arriba = h - BORDE - PIE - BOTON_H;
+            let ys = arriba as u32..(arriba + BOTON_H) as u32;
+            let (ir_x, flecha_x) = ((derecha - ancho) as u32..corte, corte..derecha as u32);
+            let lee = |pixels: &[u8]| {
+                (
+                    primera(&pesos(pixels, ir_x.clone(), ys.clone())),
+                    primera(&pesos(pixels, flecha_x.clone(), ys.clone())),
+                )
+            };
+            let reposo = lee(&v.pixeles(mouse::Cursor::Unavailable));
+            let sobre_ir = Point::new(derecha - ancho / 2.0, arriba + BOTON_H / 2.0);
+            let encima = lee(&encima_en(&mut v, sobre_ir, t0));
+            assert_eq!(encima.0, reposo.0, "{lang}: «Ir» no se mueve");
+            assert_eq!(encima.1, reposo.1 + FLECHA_PX, "{lang}: «›» avanza");
+            assert_eq!(
+                tocable_mano(&v, mouse::Cursor::Available(sobre_ir)),
+                mouse::Interaction::Pointer
+            );
+        }
+    }
+
+    #[test]
+    fn hide_and_close_have_a_box() {
+        crate::palette::tests::space_mono();
+        crate::palette::tests::fraunces();
+        let app = with_tabs(&["a"], 0);
+        let [permiso, _, termino] = del_boceto(&app.pane_ref(100));
+        let borde = look::sobre(look::borde(), look::borde().a, look::alzado());
+        for aviso in [&permiso, &termino] {
+            let celda = 7.5;
+            let d = datos_de(aviso, "es", celda, app.ui_advance);
+            let t0 = Instant::now();
+            let (mut v, _) = vivo(&d, t0);
+            // La caja de 24 px, centrada en el renglón del rótulo y `CTL_FUERA_X` más allá del margen.
+            let x = ANCHO - BORDE - PAD + CTL_FUERA_X - CTL;
+            let y = BORDE + relleno_del_termino(aviso, celda).0 + CABEZA_TOP - CTL_FUERA_Y;
+            assert_eq!(CTL, 24.0);
+            assert_eq!(
+                y + CTL / 2.0,
+                BORDE + relleno_del_termino(aviso, celda).0 + CABEZA_TOP + CABEZA_H / 2.0
+            );
+            // Su orilla derecha, que no pasa por el grabado.
+            let orilla = Point::new(x + CTL - 1.0, y + CTL / 2.0);
+            let px = |pixels: &[u8], p: Point| crate::header::tests::px(pixels, ANCHO, p.x, p.y);
+            let reposo = v.pixeles(mouse::Cursor::Unavailable);
+            assert!(
+                is(px(&reposo, orilla), borde),
+                "{}: {:?}",
+                aviso.id,
+                px(&reposo, orilla)
+            );
+            let adentro = Point::new(orilla.x - 2.0, orilla.y);
+            assert!(is(px(&reposo, adentro), look::alzado()), "{}", aviso.id);
+            // Encima: el fondo al 6 %, con mano.
+            let encima = encima_en(&mut v, adentro, t0);
+            let seis = look::sobre(look::tinta(), crate::tocable::FONDO_ENCIMA, look::alzado());
+            assert!(
+                is(px(&encima, adentro), seis),
+                "{}: {:?}",
+                aviso.id,
+                px(&encima, adentro)
+            );
+            assert_eq!(
+                tocable_mano(&v, mouse::Cursor::Available(adentro)),
+                mouse::Interaction::Pointer
+            );
+        }
+    }
+
+    #[test]
+    fn the_aviso_buttons_still_fit() {
+        crate::palette::tests::space_mono();
+        let app = with_tabs(&["a"], 0);
+        let pane = app.pane_ref(100);
+        let [permiso, pregunta, _] = del_boceto(&pane);
+        let n = 1797001100;
+        let largos = Aviso {
+            id: format!("{pane}:permiso:{n}"),
+            botones: vec![
+                boton("Sí, esta vez", "permiso:si", true, true),
+                boton("Siempre en este proyecto", "permiso:siempre", true, false),
+                boton("No, y dile por qué", "permiso:no", false, false),
+            ],
+            ..permiso.clone()
+        };
+        let largas = con_opciones(
+            &pane,
+            1797001150,
+            &["Corte por turno", "Corte por cajas", "Corte de semana"],
+        );
+        let javier = con_opciones(
+            &pane,
+            1797001160,
+            &[
+                "Centrar el Terminó (Recomendado)",
+                "Los tres del mismo alto",
+                "Grabados alineados",
+            ],
+        );
+        let dos = con_opciones(&pane, 1797001170, &["Aparte", "Dentro del corte"]);
+        let (celda, advance) = (7.5, app.ui_advance);
+        let da = |botones, lista| Cabe {
+            detalle: true,
+            botones,
+            lista,
+        };
+        // Lo que da main antes de medir «Ir» y «›» aparte.
+        for (aviso, antes) in [
+            (&permiso, da(true, false)),
+            (&pregunta, da(true, false)),
+            (&largos, da(false, false)),
+            (&largas, da(true, true)),
+            (&javier, da(true, true)),
+            (&dos, da(true, false)),
+        ] {
+            assert_eq!(
+                cabe_en_la_fila(aviso, celda, advance),
+                antes,
+                "{}",
+                aviso.id
+            );
+        }
+        // «Ir ›» mide lo que cuenta la lista, y la fila lo cuenta de más por menos de un px por texto: «Ir», el hueco,
+        // «›» y lo de los lados.
+        let a = advance * BOTON / UI_SIZE;
+        for lang in ["es", "en"] {
+            let dibujado = medido_en(ir("x", lang, false), 10_000.0).width;
+            let contado = text_width(cells(t(lang, "ir")), a)
+                + FLECHA_HUECO
+                + text_width(cells(IR_FLECHA), a)
+                + 2.0 * IR_X;
+            assert!(
+                dibujado <= contado && contado < dibujado + 2.0,
+                "{lang}: {dibujado} {contado}"
+            );
+            let lista = ADENTRO - ancho_en_lista(lang) - BOTON_GAP;
+            assert!(
+                (lista - dibujado).abs() < 1e-3,
+                "{lang}: {lista} {dibujado}"
             );
         }
     }
@@ -1670,6 +1949,7 @@ mod tests {
                 advance: app.ui_advance,
                 lang: "es",
                 soltado: false,
+                reducir: false,
             };
             // Lo de adentro mide lo que la placa, y la placa lo que dice `alto`.
             let h = alto(fila, celda);
@@ -1715,6 +1995,7 @@ mod tests {
                 advance: app.ui_advance,
                 lang: "es",
                 soltado: false,
+                reducir: false,
             };
             let mut e: Element<'_, Message> = cuerpo(&d).into();
             let renderer = crate::header::tests::headless();
@@ -1758,6 +2039,7 @@ mod tests {
             advance: app.ui_advance,
             lang,
             soltado: false,
+            reducir: false,
         };
         for g in ROTAN {
             let claves = frases(g);
@@ -1833,6 +2115,7 @@ mod tests {
                 advance: app.ui_advance,
                 lang: "es",
                 soltado: false,
+                reducir: false,
             };
             let mut e = aviso_vista(&d);
             let renderer = crate::header::tests::headless();

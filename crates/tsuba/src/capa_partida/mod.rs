@@ -467,6 +467,7 @@ mod tests {
     use crate::tab_life::tests::with_tabs;
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
+    use crate::tocable::tests::{Viva, mano};
 
     pub(super) fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -1587,5 +1588,141 @@ asiento tiene *display label* en Seats.io (#1542), el PDF y los correos dicen `1
         let issue = issue(1548, CUERPO);
         assert!(arte(Some(&sin_cuerpo), &issue, ms(30)) > 1000);
         assert_eq!(arte(Some(&sin_cuerpo), &issue, QUIETA), 0);
+    }
+
+    // --- Los botones ---
+
+    /// La caja del único botón del detalle, `b`, con el detalle en `estado`: lo que cambia entre la capa con él y sin él.
+    fn caja_del_boton(b: &Button, estado: &Load) -> Rectangle {
+        let foto = |botones: Vec<Button>| {
+            let mut p = Pantalla::nueva(1000.0, 700.0);
+            // Sin el latido del esqueleto, que depende del reloj.
+            p.app.reducir = true;
+            let mut s = split(false);
+            s.detail.state = estado.clone();
+            s.detail.buttons = botones;
+            p.llega(s, QUIETA);
+            (p.foto(), p.ancho())
+        };
+        let ((con, w), (sin, _)) = (foto(vec![b.clone()]), foto(Vec::new()));
+        let w = w as usize;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, usize::MAX, 0, 0);
+        for (i, (p, q)) in con.chunks(4).zip(sin.chunks(4)).enumerate() {
+            if p != q {
+                let (x, y) = (i % w, i / w);
+                (x0, y0) = (x0.min(x), y0.min(y));
+                (x1, y1) = (x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+        assert!(x0 < x1, "no se ve el botón");
+        let caja = Rectangle::new(
+            Point::new(x0 as f32, y0 as f32),
+            Size::new((x1 - x0) as f32, (y1 - y0) as f32),
+        );
+        // 32 de alto; uno lleno se pasa un px arriba y abajo por su orilla suavizada.
+        assert!((32.0..=34.0).contains(&caja.height), "{caja:?}");
+        caja
+    }
+
+    /// La capa con solo `b` en el detalle, en `estado`, ya quieta.
+    fn con_boton(b: Button, estado: Load, reducir: bool) -> Pantalla {
+        let mut p = Pantalla::nueva(1000.0, 700.0);
+        p.app.reducir = reducir;
+        let mut s = split(false);
+        s.detail.state = estado;
+        s.detail.buttons = vec![b];
+        p.llega(s, QUIETA);
+        p
+    }
+
+    #[test]
+    fn the_split_layer_buttons_answer_with_time() {
+        let b = boton("Empezar aquí", "terminal-window", false);
+        let caja = caja_del_boton(&b, &Load::Ready);
+        // Un px de su fondo, entre la letra y su borde derecho.
+        let en = Point::new(caja.x + caja.width - 4.0, caja.center_y());
+        let (fuera, encima) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(en));
+        let fondo = |v: &mut Viva<'_>, cursor| px(&v.pixeles(cursor), v.size.width, en.x, en.y);
+        let t0 = Instant::now();
+        let p = con_boton(b.clone(), Load::Ready, false);
+        let mut v = Viva::de(p.app.view(), p.app.window);
+        v.cuadro(t0, fuera);
+        let reposo = fondo(&mut v, fuera);
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(mouse::Event::CursorMoved { position: en }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + MEDIO / 2, encima);
+        let medio = fondo(&mut v, encima);
+        v.cuadro(t0 + MEDIO, encima);
+        let lleno = fondo(&mut v, encima);
+        assert_ne!(reposo, lleno);
+        for i in 0..3 {
+            let (a, b) = (reposo[i].min(lleno[i]), reposo[i].max(lleno[i]));
+            assert!(
+                (a..=b).contains(&medio[i]),
+                "{reposo:?} {medio:?} {lleno:?}"
+            );
+        }
+        assert!(
+            medio != reposo && medio != lleno,
+            "{reposo:?} {medio:?} {lleno:?}"
+        );
+        // Soltarlo encima va al plugin.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "github" && i == "github" && b == "empezar aquí"),
+            "{:?}",
+            v.mensajes
+        );
+        // Con «reducir movimiento», ya en el primer cuadro.
+        let q = con_boton(b, Load::Ready, true);
+        let mut v = Viva::de(q.app.view(), q.app.window);
+        v.cuadro(t0, fuera);
+        let quieto = fondo(&mut v, fuera);
+        v.raton(mouse::Event::CursorMoved { position: en }, encima);
+        v.cuadro(t0, encima);
+        let primero = fondo(&mut v, encima);
+        v.cuadro(t0 + MEDIO, encima);
+        assert_ne!(primero, quieto);
+        assert_eq!(primero, fondo(&mut v, encima));
+        // El que tiene menú lo abre.
+        let fusionar = con_menu(None).detail.buttons.remove(0);
+        let caja = caja_del_boton(&fusionar, &Load::Ready);
+        let encima = mouse::Cursor::Available(caja.center());
+        let r = con_boton(fusionar, Load::Ready, false);
+        let mut v = Viva::de(r.app.view(), r.app.window);
+        v.cuadro(t0, encima);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PartidaMenu(n, i, Some(b))]
+                if n == "github" && i == "github" && b == "fusionar:318"),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
+    fn a_skeleton_button_does_nothing() {
+        let b = boton("Empezar aquí", "terminal-window", false);
+        let caja = caja_del_boton(&b, &Load::Loading);
+        let encima = mouse::Cursor::Available(caja.center());
+        let p = con_boton(b, Load::Loading, true);
+        let mut v = Viva::de(p.app.view(), p.app.window);
+        v.cuadro(Instant::now(), encima);
+        // Sin mano: lo que la capa pone en el resto de su fondo.
+        assert_ne!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: caja.center(),
+            },
+            encima,
+        );
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 }

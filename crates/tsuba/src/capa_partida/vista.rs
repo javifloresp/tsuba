@@ -30,6 +30,7 @@ use crate::look::{
 };
 use crate::md;
 use crate::sheet_spec::{cut, tone};
+use crate::tocable::{self, Estilo, Tocable};
 
 use super::{LUGARES, Partida, menu_de};
 
@@ -125,8 +126,6 @@ const BOTON_X: f32 = 9.0;
 const BOTON_LETRA: f32 = 12.0;
 /// Lo que mide la fila de los botones con su línea de arriba.
 const ACTS_H: f32 = 1.0 + ACTS_ARRIBA + BOTON_H + ACTS_ABAJO;
-/// Cuánto se ve un botón apagado (`.btn.apagado`).
-const APAGADO: f32 = 0.4;
 
 /// El esqueleto: rayas que laten de 1 a 0.35 en 1.1 s, ida y vuelta (`@keyframes latido`), y que con el error se quedan
 /// en 0.35.
@@ -523,18 +522,22 @@ fn barra<'a>(
         ..Padding::ZERO
     });
 
-    let borde = fade(look::borde(), a);
-    let x = container(icon("x", ICONO, fade(look::apagado(), a)))
-        .center(CARA)
-        .style(move |_| container::Style::default().border(caja(borde)));
-    let x: Element<'a, Message> = if c.abierta {
-        mouse_area(x)
-            .on_press(Message::CloseLayer)
-            .interaction(mouse::Interaction::Pointer)
-            .into()
-    } else {
-        x.into()
-    };
+    // La «×» (`.ctl`, pieza 9), en la caja de la barra. Su ícono es un `canvas`: no toma la letra del estado y va en la
+    // de reposo, fundido con la hoja.
+    let estilo = tocable::ctl();
+    let x = Element::new(
+        Tocable::new(
+            container(icon("x", ICONO, fade(estilo.reposo.tinta, a))).center(CARA),
+            estilo,
+        )
+        .radio(RADIO)
+        .width(CARA)
+        .height(CARA)
+        .alfa(a)
+        .on_press(Some(Message::CloseLayer))
+        .inerte(!c.abierta)
+        .reducir(c.reducir),
+    );
     container(
         row![quien, vivo, pestanas(&s.tabs, p.foco, c), x]
             .spacing(BARRA_GAP)
@@ -915,15 +918,15 @@ fn esqueleto_lista<'a>(a: f32, latido: f32, dentro: f32) -> Element<'a, Message>
 
 /// «GitHub no contestó.» con «Reintentar» (`.fallo-msg`), con su línea de arriba, en `dentro` px.
 fn fallo<'a>(retry: &'a str, a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a, Message> {
-    let boton = boton_de(t(c.lang, "reintentar"), None, false, a, c);
-    let boton: Element<'a, Message> = if c.abierta {
-        mouse_area(boton)
-            .on_press(c.clic(retry))
-            .interaction(mouse::Interaction::Pointer)
-            .into()
-    } else {
-        boton
-    };
+    let boton = boton_de(
+        t(c.lang, "reintentar"),
+        None,
+        tocable::secundario(),
+        Some(c.clic(retry)),
+        !c.abierta,
+        a,
+        c,
+    );
     column![
         raya(dentro, 1.0, fade(look::linea_suave(), a)),
         space().height(FALLO_ARRIBA),
@@ -1127,7 +1130,7 @@ fn esqueleto_detalle<'a>(
         container(top).max_height(top_h).clip(true),
         bloques(h, p, a, Some((latido, dice.into())), c, dentro),
         pie(h, p, a, Some(latido), c, [dentro, pie_h]),
-        botones(&h.buttons, a * APAGADO, c, dentro, false),
+        botones(&h.buttons, a * tocable::APAGADO, c, dentro, false),
     ]
     .into()
 }
@@ -1357,33 +1360,34 @@ fn botones<'a>(
     responde: bool,
 ) -> Element<'a, Message> {
     let (con_icono, textos) = acomodo(botones, c, dentro);
+    let inerte = !responde || !c.abierta;
     let mut fila = Row::new().spacing(BOTON_GAP).align_y(Center);
     fila = fila.push(space().width(Fill));
     for (b, t) in botones.iter().zip(textos) {
-        let apagado = b.off.is_some();
-        let alfa = if apagado { a * APAGADO } else { a };
         // Sin ícono (`""`), solo el texto, como en los ajustes.
         let icono = con_icono
             .then_some(b.icon.as_str())
             .filter(|i| !i.is_empty());
-        let el = boton_de(&t, icono, b.primary, alfa, c);
+        let estilo = if b.primary {
+            tocable::principal()
+        } else {
+            tocable::secundario()
+        };
+        let clic = match &b.off {
+            Some(_) => None,
+            None if !b.menu.is_empty() => Some(Message::PartidaMenu(
+                c.name.to_owned(),
+                c.id.to_owned(),
+                Some(b.button.clone()),
+            )),
+            None => Some(c.clic(&b.button)),
+        };
+        let el = boton_de(&t, icono, estilo, clic, inerte, a, c);
         let el: Element<'a, Message> = match &b.off {
-            _ if !responde || !c.abierta => el,
-            Some(por_que) => tooltip(el, globo(por_que, a), tooltip::Position::Top)
+            Some(por_que) if !inerte => tooltip(el, globo(por_que, a), tooltip::Position::Top)
                 .gap(6)
                 .into(),
-            None if !b.menu.is_empty() => mouse_area(el)
-                .on_press(Message::PartidaMenu(
-                    c.name.to_owned(),
-                    c.id.to_owned(),
-                    Some(b.button.clone()),
-                ))
-                .interaction(mouse::Interaction::Pointer)
-                .into(),
-            None => mouse_area(el)
-                .on_press(c.clic(&b.button))
-                .interaction(mouse::Interaction::Pointer)
-                .into(),
+            _ => el,
         };
         fila = fila.push(el);
     }
@@ -1405,55 +1409,50 @@ fn botones<'a>(
     .into()
 }
 
-/// Un botón (`.btn`): borde de 1 px, ícono opcional y texto; el principal, relleno de hueso con letra negra.
+/// Un botón: el principal (`.btn.lleno`) o el secundario (`.btn`), con ícono opcional y texto, que manda `clic`. Sin
+/// `clic`, apagado: al 40 %. `inerte` (el esqueleto, la capa que no está arriba), no responde. El texto va sin color:
+/// toma la letra del estado. El ícono, que es un `canvas`, no la recibe: va en la letra de reposo, fundido con `a` y al
+/// 40 % si está apagado.
 fn boton_de<'a>(
     t: &str,
     icono: Option<&str>,
-    principal: bool,
+    estilo: Estilo,
+    clic: Option<Message>,
+    inerte: bool,
     a: f32,
     c: &Ctx<'_>,
 ) -> Element<'a, Message> {
-    let tinta = fade(
-        if principal {
-            look::negro()
-        } else {
-            look::tinta()
-        },
-        a,
-    );
+    let apagado = if clic.is_some() {
+        1.0
+    } else {
+        tocable::APAGADO
+    };
     let mut dentro = Row::new().spacing(BOTON_GAP).align_y(Center);
     let mut w = 2.0 + 2.0 * BOTON_X + c.ancho(t, BOTON_LETRA);
     if let Some(i) = icono {
-        dentro = dentro.push(icon(i, ICONO, tinta));
+        dentro = dentro.push(icon(i, ICONO, fade(estilo.reposo.tinta, a * apagado)));
         w += ICONO + BOTON_GAP;
     }
-    dentro = dentro.push(linea_de(
-        t.to_owned(),
-        UI_FONT,
-        BOTON_LETRA,
-        BOTON_LETRA,
-        tinta,
-    ));
-    let fondo = principal.then(|| fade(look::tinta(), a));
-    let borde = fade(
-        if principal {
-            look::tinta()
-        } else {
-            look::borde()
-        },
-        a,
+    dentro = dentro.push(
+        text(t.to_owned())
+            .font(UI_FONT)
+            .size(BOTON_LETRA)
+            .line_height(LineHeight::Absolute(BOTON_LETRA.into()))
+            .wrapping(Wrapping::None),
     );
-    container(dentro)
-        .padding([0.0, BOTON_X])
+    Element::new(
+        Tocable::new(
+            container(dentro).padding([0.0, BOTON_X]).center_y(Fill),
+            estilo,
+        )
+        .radio(RADIO)
         .width(w)
         .height(BOTON_H)
-        .align_y(Center)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            border: caja(borde),
-            ..container::Style::default()
-        })
-        .into()
+        .alfa(a)
+        .on_press(clic)
+        .inerte(inerte)
+        .reducir(c.reducir),
+    )
 }
 
 /// El globo con el porqué de un botón apagado.
@@ -1707,7 +1706,7 @@ mod tests {
 
     use super::*;
     use crate::font::ui_advance;
-    use crate::header::tests::render;
+    use crate::header::tests::{is, render};
     use crate::look::FILO;
 
     use crate::capa_partida::tests::{boton, ms, split};
@@ -1849,6 +1848,60 @@ mod tests {
         // dibujan con tiny-skia, que sí lo compone.
         assert_eq!(hoja_estilo(1.0).border.color, FILO);
         assert_eq!(hoja_estilo(0.5).border.color, fade(FILO, 0.5));
+    }
+
+    #[test]
+    fn the_close_is_a_box_that_answers() {
+        use crate::tocable::tests::{Viva, mano};
+        crate::palette::tests::space_mono();
+        let (s, t0) = (split(false), Instant::now());
+        let p = Partida::nueva(t0);
+        let at = caja(440.0);
+        let mut v = Viva::de(vista(&s, &p, t0, &ctx(at)), Size::new(at.w, at.h));
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        // La caja de la «×», al final de la barra y centrada en su alto: su orilla derecha y un px adentro, lejos del
+        // signo.
+        let derecha = 1.0 + (at.w - 2.0) - BARRA_X;
+        let centro = Point::new(derecha - CARA / 2.0, 1.0 + (BARRA - 1.0) / 2.0);
+        let (orilla, adentro) = (
+            Point::new(derecha - 1.0, centro.y),
+            Point::new(derecha - 3.0, centro.y),
+        );
+        let fondo = look::sobre(look::capa(), look::capa().a, Color::BLACK);
+        let en = |pixels: &[u8], q: Point| px(pixels, at.w, q.x, q.y);
+        let reposo = v.pixeles(mouse::Cursor::Unavailable);
+        let borde = look::sobre(look::borde(), look::borde().a, fondo);
+        assert!(is(en(&reposo, orilla), borde), "{:?}", en(&reposo, orilla));
+        assert!(
+            is(en(&reposo, adentro), fondo),
+            "{:?}",
+            en(&reposo, adentro)
+        );
+        // Encima y asentado: el fondo al 6 % y el borde al 70 %, con mano.
+        let cursor = mouse::Cursor::Available(centro);
+        v.raton(mouse::Event::CursorMoved { position: centro }, cursor);
+        v.cuadro(t0, cursor);
+        v.cuadro(t0 + look::MEDIO, cursor);
+        let encima = v.pixeles(cursor);
+        let tinta = look::tinta();
+        let seis = look::sobre(tinta, crate::tocable::FONDO_ENCIMA, fondo);
+        assert!(is(en(&encima, adentro), seis), "{:?}", en(&encima, adentro));
+        // tiny-skia pinta el borde sobre el relleno (wgpu no los apila, `solid.wgsl`).
+        let setenta = look::sobre(tinta, crate::tocable::BORDE_ENCIMA, seis);
+        assert!(
+            is(en(&encima, orilla), setenta),
+            "{:?}",
+            en(&encima, orilla)
+        );
+        assert_eq!(mano(&v, cursor), mouse::Interaction::Pointer);
+        // Soltarla encima cierra la capa.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), cursor);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), cursor);
+        assert!(
+            matches!(&v.mensajes[..], [Message::CloseLayer]),
+            "{:?}",
+            v.mensajes
+        );
     }
 
     #[test]

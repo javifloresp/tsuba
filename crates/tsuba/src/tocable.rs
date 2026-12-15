@@ -1,0 +1,785 @@
+//! Lo que se toca (`.t` del boceto `interaccion.html`): la pieza común que da a cada botón sus estados con tiempo.
+//! Encima, presionado y apagado salen de un `Estilo` con tres `Aspecto` (reposo, encima y presionado), uno por pieza
+//! del boceto. El estado vive en el árbol del widget (`Pulso`): pide sus propios cuadros solo mientras algo se mueve, y
+//! en reposo ninguno.
+//!
+//! Al presionar se encoge sobre su centro (`.t:active { transform: scale(…) }`): se dibuja con
+//! `with_transformation`, así que ni el layout ni el lugar donde recibe el clic cambian. El texto escalado se vuelve a
+//! rasterizar a su tamaño (tiny-skia y wgpu), y no sale borroso (`the_shrunk_text_stays_sharp`).
+//!
+//! Los colores van con `ease` y lo que se mueve (el encogido y la flecha) con `sale`, cada curva sobre el tiempo de su
+//! tramo, como una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir
+//! el puntero y al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
+
+use std::time::{Duration, Instant};
+
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
+use iced::{
+    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    Transformation, Vector, mouse, touch, window,
+};
+
+use crate::app::Message;
+use crate::look::{self, MEDIO, RAPIDO, ease, fade, mezcla, sale};
+use crate::motion::Tramo;
+
+/// El fondo encima: tinta al 6 % (`--fondo-encima`).
+pub(crate) const FONDO_ENCIMA: f32 = 0.06;
+/// El fondo presionado: tinta al 16 % (`--fondo-presion`).
+pub(crate) const FONDO_PRESION: f32 = 0.16;
+/// El borde encima: tinta al 70 % (`--borde-encima`).
+pub(crate) const BORDE_ENCIMA: f32 = 0.70;
+/// Lo apagado: todo al 40 % (`--apagado`).
+pub(crate) const APAGADO: f32 = 0.4;
+/// Lo que encoge un botón al presionarlo (`--encoger: 0.97`).
+pub(crate) const ENCOGE: f32 = 0.97;
+/// Lo que encogen el «–» y la «×» al presionarlos (`.ctl { --encoger: 0.94 }`).
+pub(crate) const ENCOGE_ICONO: f32 = 0.94;
+/// Lo que encoge un renglón al presionarlo (`.renglon { --encoger: 0.99 }`).
+pub(crate) const ENCOGE_RENGLON: f32 = 0.99;
+/// Lo que queda de óxido en la letra del peligro presionado, el resto hacia `negro`. El boceto dice 80 %, pero así no
+/// llega al 3:1 sobre su fondo al 20 % en 11 de los 14 temas (2.57 en hueso). Es la mezcla más oscura, de centésima en
+/// centésima, que llega a 3:1 en todos (`the_buttons_read_in_every_theme`): el mínimo es 3.045, en hueso.
+pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
+/// Lo que avanza una flecha «›» encima y presionado (`translateX(2px)`).
+pub(crate) const FLECHA_PX: f32 = 2.0;
+/// Lo que separa el texto de su flecha (`.btn { gap: 6px }`).
+pub(crate) const FLECHA_HUECO: f32 = 6.0;
+
+/// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
+/// centro y lo que se corre su flecha a la derecha, en px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Aspecto {
+    pub(crate) fondo: Color,
+    pub(crate) borde: Color,
+    pub(crate) tinta: Color,
+    pub(crate) escala: f32,
+    pub(crate) flecha: f32,
+}
+
+impl Aspecto {
+    /// De este a `otro` en `t`: los colores canal por canal y lo demás en línea recta.
+    fn hacia(&self, otro: &Aspecto, t: f32) -> Aspecto {
+        let recta = |a: f32, b: f32| a + (b - a) * t;
+        Aspecto {
+            fondo: mezcla(self.fondo, otro.fondo, t),
+            borde: mezcla(self.borde, otro.borde, t),
+            tinta: mezcla(self.tinta, otro.tinta, t),
+            escala: recta(self.escala, otro.escala),
+            flecha: recta(self.flecha, otro.flecha),
+        }
+    }
+}
+
+/// Los tres aspectos de una pieza.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Estilo {
+    pub(crate) reposo: Aspecto,
+    pub(crate) encima: Aspecto,
+    pub(crate) presionado: Aspecto,
+}
+
+impl Estilo {
+    /// El aspecto con `encima` y `presionado` de 0 a 1: de reposo hacia encima con `encima`, y de ahí hacia presionado
+    /// con `presionado`. En línea recta: las curvas ya vienen en lo que lleva cada tramo (`Pulso`).
+    pub(crate) fn en(&self, encima: f32, presionado: f32) -> Aspecto {
+        self.reposo
+            .hacia(&self.encima, encima)
+            .hacia(&self.presionado, presionado)
+    }
+
+    /// El mismo, sin fondo encima: solo al presionarlo («N mensajes» y un mensaje del hilo, que encima solo encienden
+    /// su letra).
+    pub(crate) fn sin_realce(mut self) -> Estilo {
+        self.encima.fondo = fade(self.encima.fondo, 0.0);
+        self
+    }
+}
+
+/// El «–» y la «×» (pieza 9, `.ctl`): un cuadro con borde al 36 % que marca el blanco antes de apuntar. Encima, la letra
+/// sube a tinta, el fondo al 6 % y el borde al 70 %; presionado, el borde en tinta, el fondo al 16 %, la letra vuelve a
+/// `suave` y se encoge a `ENCOGE_ICONO`.
+pub(crate) fn ctl() -> Estilo {
+    let tinta = look::tinta();
+    let reposo = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: look::borde(),
+        tinta: look::suave(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            borde: fade(tinta, BORDE_ENCIMA),
+            tinta,
+            ..reposo
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            borde: tinta,
+            tinta: look::suave(),
+            escala: ENCOGE_ICONO,
+            flecha: 0.0,
+        },
+    }
+}
+
+/// El botón principal (pieza 1, `.btn.lleno`): lleno de tinta, con la letra en `negro`. Encima, lo lleno pasa a
+/// `look::claro()`; presionado, a `suave`, y se encoge a `ENCOGE`.
+pub(crate) fn principal() -> Estilo {
+    let lleno = |c: Color| Aspecto {
+        fondo: c,
+        borde: c,
+        tinta: look::negro(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: lleno(look::tinta()),
+        encima: lleno(look::claro()),
+        presionado: Aspecto {
+            escala: ENCOGE,
+            ..lleno(look::suave())
+        },
+    }
+}
+
+/// El botón secundario (pieza 2, `.btn`): sin relleno, con borde al 36 %. Encima, la letra sube de `suave` a tinta, el
+/// fondo al 6 % y el borde al 70 %; presionado, el borde en tinta, el fondo al 16 %, la letra vuelve a `suave` y se
+/// encoge a `ENCOGE`.
+pub(crate) fn secundario() -> Estilo {
+    let tinta = look::tinta();
+    let reposo = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: look::borde(),
+        tinta: look::suave(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            borde: fade(tinta, BORDE_ENCIMA),
+            tinta,
+            ..reposo
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            borde: tinta,
+            tinta: look::suave(),
+            escala: ENCOGE,
+            flecha: 0.0,
+        },
+    }
+}
+
+/// El botón de peligro (pieza 3, `.btn.peligro`): letra y borde en óxido, y no en el rojo de `look::peligro` («sin rojo,
+/// porque en Tsuba el óxido ya avisa»). El borde va al 55 %; encima, entero y el fondo al 12 %; presionado, el fondo al
+/// 20 %, la letra un poco hacia `negro` (`OXIDO_PRESIONADO`) y se encoge a `ENCOGE`.
+pub(crate) fn peligro() -> Estilo {
+    let oxido = look::oxido();
+    let reposo = Aspecto {
+        fondo: fade(oxido, 0.0),
+        borde: fade(oxido, 0.55),
+        tinta: oxido,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo,
+        encima: Aspecto {
+            fondo: fade(oxido, 0.12),
+            borde: oxido,
+            ..reposo
+        },
+        presionado: Aspecto {
+            fondo: fade(oxido, 0.20),
+            borde: oxido,
+            tinta: look::sobre(oxido, OXIDO_PRESIONADO, look::negro()),
+            escala: ENCOGE,
+            flecha: 0.0,
+        },
+    }
+}
+
+/// «Sí» en un aviso (pieza 12, `.aviso .si`): lleno de tinta al 14 %, con borde y letra en tinta. Encima, el fondo al
+/// 28 %; presionado, al 36 %, la letra vuelve a `suave` y se encoge a `ENCOGE`.
+pub(crate) fn si() -> Estilo {
+    let tinta = look::tinta();
+    let lleno = |a: f32| Aspecto {
+        fondo: fade(tinta, a),
+        borde: tinta,
+        tinta,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: lleno(0.14),
+        encima: lleno(0.28),
+        presionado: Aspecto {
+            tinta: look::suave(),
+            escala: ENCOGE,
+            ..lleno(0.36)
+        },
+    }
+}
+
+/// «Ir ›» en un aviso (pieza 12, `.aviso .ir`): sin caja, sobre el fondo de la placa (`alzado`), que despega la letra
+/// del grabado. La letra sube de `apagado` a tinta encima, la flecha avanza `FLECHA_PX`, y presionado se encoge a
+/// `ENCOGE`.
+pub(crate) fn ir() -> Estilo {
+    let reposo = Aspecto {
+        fondo: look::alzado(),
+        borde: fade(look::tinta(), 0.0),
+        tinta: look::apagado(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    let encima = Aspecto {
+        tinta: look::tinta(),
+        flecha: FLECHA_PX,
+        ..reposo
+    };
+    Estilo {
+        reposo,
+        encima,
+        presionado: Aspecto {
+            escala: ENCOGE,
+            ..encima
+        },
+    }
+}
+
+/// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
+/// encima y presionado, en `encima`; presionado se encoge a `ENCOGE`.
+pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
+    let nada = fade(look::tinta(), 0.0);
+    let quieto = Aspecto {
+        fondo: nada,
+        borde: nada,
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            tinta: encima,
+            ..quieto
+        },
+        presionado: Aspecto {
+            tinta: encima,
+            escala: ENCOGE,
+            ..quieto
+        },
+    }
+}
+
+/// Un proyecto del consumo (`.registro .proy`): sin caja ni letra propia (lo que lleva trae su color, y sus marcas las
+/// enciende `Tocable::marcas`); presionado, solo se encoge a `ENCOGE_RENGLON`.
+pub(crate) fn proyecto() -> Estilo {
+    let nada = fade(look::tinta(), 0.0);
+    let quieto = Aspecto {
+        fondo: nada,
+        borde: nada,
+        tinta: nada,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: quieto,
+        presionado: Aspecto {
+            escala: ENCOGE_RENGLON,
+            ..quieto
+        },
+    }
+}
+
+/// Un renglón del tablero de agentes (`.renglon` del boceto): sin caja, con la letra en `reposo` y, encima, en
+/// `encima`, y el fondo de tinta al 6 %; presionado, el fondo al 16 %, la letra vuelve a `reposo` y se encoge a
+/// `ENCOGE_RENGLON`.
+pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
+    let tinta = look::tinta();
+    let quieto = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: fade(tinta, 0.0),
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta: encima,
+            ..quieto
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            escala: ENCOGE_RENGLON,
+            ..quieto
+        },
+    }
+}
+
+/// El borde que pide su cuadro, ya con `alfa` y apagado: de 1 px en `color`, o de ninguno si `color` no se ve. En wgpu
+/// el px del borde lleva su color en vez del relleno (`solid.wgsl`): uno transparente dejaría un aro sin fondo.
+fn borde_de(color: Color, radio: f32) -> Border {
+    Border {
+        color,
+        width: if color.a > 0.0 { 1.0 } else { 0.0 },
+        radius: radio.into(),
+    }
+}
+
+/// Algo que se toca, con su `Estilo`. Sin `on_press` está apagado: en reposo al 40 %, sin mano y sin quedarse con los
+/// eventos. Inerte (su hoja se va o aún no responde) tampoco responde, y lo que traía vuelve a reposo a su tiempo. No
+/// reenvía el `overlay` de su contenido: un globo va por fuera, con un `tooltip` que lo envuelve.
+///
+/// Se vuelve `Element` con `Element::new`, como los demás widgets propios, y no con un `impl From<Tocable> for
+/// Element<Message>`: rustc tomaría ese `impl` (un rasgo y un tipo públicos de iced) por alcanzable desde fuera, y con
+/// él `Message` y todas sus variantes, que dejarían de contar como código muerto (`expect(dead_code)` de Linux).
+pub(crate) struct Tocable<'a> {
+    content: Element<'a, Message>,
+    flecha: Option<Element<'a, Message>>,
+    estilo: Estilo,
+    on_press: Option<Message>,
+    inerte: bool,
+    width: Length,
+    height: Length,
+    radio: f32,
+    alfa: f32,
+    reducir: bool,
+    marcas: Vec<Rectangle>,
+    marca: [Color; 2],
+}
+
+/// Lo que recuerda un `Tocable` entre cuadros.
+pub(crate) struct Pulso {
+    apretado: bool,
+    /// Lo encendido y lo presionado de los colores, de 0 a 1 con `ease`.
+    encima: Tramo,
+    presionado: Tramo,
+    /// Lo presionado de la escala: el mismo camino que `presionado`, con `sale`.
+    encoge: Tramo,
+    /// Lo encendido de la flecha: el mismo camino que `encima`, con `sale`.
+    corre: Tramo,
+    /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
+    quiere: (f32, f32),
+    now: Option<Instant>,
+}
+
+impl Pulso {
+    fn reposo() -> Pulso {
+        Pulso {
+            apretado: false,
+            encima: Tramo::new(0.0).con(ease),
+            presionado: Tramo::new(0.0).con(ease),
+            encoge: Tramo::new(0.0).con(sale),
+            corre: Tramo::new(0.0).con(sale),
+            quiere: (0.0, 0.0),
+            now: None,
+        }
+    }
+
+    /// Lo encendido y lo presionado de los colores en `now`, ya con `ease`.
+    pub(crate) fn en(&self, now: Instant) -> (f32, f32) {
+        (self.encima.at(now), self.presionado.at(now))
+    }
+
+    /// Lo presionado de la escala en `now`, ya con `sale`.
+    pub(crate) fn encogido(&self, now: Instant) -> f32 {
+        self.encoge.at(now)
+    }
+
+    /// Lo encendido de la flecha en `now`, ya con `sale`.
+    pub(crate) fn corrido(&self, now: Instant) -> f32 {
+        self.corre.at(now)
+    }
+
+    /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
+    /// sigue encima, manda `on_press`. Y a dónde van sus tramos.
+    fn atiende(
+        &mut self,
+        event: &Event,
+        sobre: bool,
+        on_press: &Option<Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if sobre =>
+            {
+                self.apretado = true;
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. })
+                if self.apretado =>
+            {
+                self.apretado = false;
+                if let Some(m) = on_press.clone().filter(|_| sobre) {
+                    shell.publish(m);
+                }
+                shell.capture_event();
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
+            _ => {}
+        }
+        self.quiere = (
+            f32::from(u8::from(sobre)),
+            f32::from(u8::from(sobre && self.apretado)),
+        );
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.encima.moving(now)
+            || self.presionado.moving(now)
+            || self.encoge.moving(now)
+            || self.corre.moving(now)
+    }
+}
+
+impl<'a> Tocable<'a> {
+    pub(crate) fn new(content: impl Into<Element<'a, Message>>, estilo: Estilo) -> Tocable<'a> {
+        Tocable {
+            content: content.into(),
+            flecha: None,
+            estilo,
+            on_press: None,
+            inerte: false,
+            width: Length::Shrink,
+            height: Length::Shrink,
+            radio: 0.0,
+            alfa: 1.0,
+            reducir: false,
+            marcas: Vec::new(),
+            marca: [fade(look::tinta(), 0.0); 2],
+        }
+    }
+
+    /// Una flecha tras su contenido, separada `FLECHA_HUECO`, cada uno centrado en su alto: se dibuja corrida lo que
+    /// dice `Aspecto::flecha`, sin mover el layout. Solo se dibuja: no recibe eventos.
+    pub(crate) fn flecha(mut self, f: impl Into<Element<'a, Message>>) -> Self {
+        self.flecha = Some(f.into());
+        self
+    }
+
+    /// Lo que manda al soltarlo encima. `None`: apagado.
+    pub(crate) fn on_press(mut self, m: Option<Message>) -> Self {
+        self.on_press = m;
+        self
+    }
+
+    /// No responde: su hoja se va o aún no recibe. Lo que traía (encendido, presionado) vuelve a reposo a su tiempo.
+    pub(crate) fn inerte(mut self, si: bool) -> Self {
+        self.inerte = si;
+        self
+    }
+
+    pub(crate) fn width(mut self, w: impl Into<Length>) -> Self {
+        self.width = w.into();
+        self
+    }
+
+    pub(crate) fn height(mut self, h: impl Into<Length>) -> Self {
+        self.height = h.into();
+        self
+    }
+
+    /// El radio de las esquinas de su fondo y su borde.
+    pub(crate) fn radio(mut self, r: f32) -> Self {
+        self.radio = r;
+        self
+    }
+
+    /// El fundido de su hoja: multiplica el alfa de su fondo, su borde y su letra.
+    pub(crate) fn alfa(mut self, a: f32) -> Self {
+        self.alfa = a;
+        self
+    }
+
+    pub(crate) fn reducir(mut self, r: bool) -> Self {
+        self.reducir = r;
+        self
+    }
+
+    /// Rectángulos (desde su esquina) que pinta sobre su contenido en `reposo` y, encima, en `encima`, y que se encogen
+    /// con él: las marcas de un proyecto. Van en esos colores tal cual, como lo que trae color propio: sin `alfa` ni
+    /// apagado.
+    pub(crate) fn marcas(mut self, r: Vec<Rectangle>, reposo: Color, encima: Color) -> Self {
+        self.marcas = r;
+        self.marca = [reposo, encima];
+        self
+    }
+
+    /// Si responde: con `on_press` y sin `inerte`.
+    fn responde(&self) -> bool {
+        self.on_press.is_some() && !self.inerte
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for Tocable<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(self.width, self.height)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Pulso>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Pulso::reposo())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        std::iter::once(&self.content)
+            .chain(&self.flecha)
+            .map(Tree::new)
+            .collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        match &self.flecha {
+            Some(f) => tree.diff_children(&[&self.content, f]),
+            None => tree.diff_children(std::slice::from_ref(&self.content)),
+        }
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let Some(flecha) = &mut self.flecha else {
+            return layout::padded(limits, self.width, self.height, Padding::ZERO, |limits| {
+                self.content
+                    .as_widget_mut()
+                    .layout(&mut tree.children[0], renderer, limits)
+            });
+        };
+        // `[contenido, flecha]` en fila, cada uno centrado en su alto.
+        let limits = limits.width(self.width).height(self.height);
+        let (contenido, resto) = tree.children.split_at_mut(1);
+        let f = flecha
+            .as_widget_mut()
+            .layout(&mut resto[0], renderer, &limits.loose());
+        let antes = Size::new(f.size().width + FLECHA_HUECO, 0.0);
+        let c = self.content.as_widget_mut().layout(
+            &mut contenido[0],
+            renderer,
+            &limits.loose().shrink(antes),
+        );
+        let (cs, fs) = (c.size(), f.size());
+        let size = limits.resolve(
+            self.width,
+            self.height,
+            Size::new(cs.width + antes.width, cs.height.max(fs.height)),
+        );
+        let c = c.move_to(Point::new(0.0, (size.height - cs.height) / 2.0));
+        let f = f.move_to(Point::new(
+            cs.width + FLECHA_HUECO,
+            (size.height - fs.height) / 2.0,
+        ));
+        layout::Node::with_children(size, vec![c, f])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.children().next().expect("su contenido"),
+                renderer,
+                operation,
+            );
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.children().next().expect("su contenido"),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let pulso = tree.state.downcast_mut::<Pulso>();
+        if !self.responde() {
+            // No responde ni se queda con nada, pero lo que traía vuelve a reposo a su tiempo, sin saltar: el «×» que
+            // cerró su hoja se suelta mientras ella se funde.
+            pulso.apretado = false;
+            pulso.quiere = (0.0, 0.0);
+        } else if shell.is_event_captured() {
+            return;
+        } else {
+            pulso.atiende(
+                event,
+                cursor.is_over(layout.bounds()),
+                &self.on_press,
+                shell,
+            );
+        }
+        if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            let at = *at;
+            pulso.now = Some(at);
+            let (encima, presionado) = pulso.quiere;
+            let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
+            pulso.encima.ir(encima, dura(MEDIO), at);
+            pulso.corre.ir(encima, dura(MEDIO), at);
+            let baja = presionado > pulso.presionado.destino();
+            let dura = dura(if baja { RAPIDO } else { MEDIO });
+            pulso.presionado.ir(presionado, dura, at);
+            pulso.encoge.ir(presionado, dura, at);
+            if pulso.moving(at) {
+                shell.request_redraw();
+            }
+        } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino()) {
+            shell.request_redraw();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let pulso = tree.state.downcast_ref::<Pulso>();
+        let (encima, presionado, encogido, corrido) = match pulso.now {
+            Some(now) => {
+                let (e, p) = pulso.en(now);
+                (e, p, pulso.encogido(now), pulso.corrido(now))
+            }
+            None => (
+                pulso.encima.destino(),
+                pulso.presionado.destino(),
+                pulso.encoge.destino(),
+                pulso.corre.destino(),
+            ),
+        };
+        let color = self.estilo.en(encima, presionado);
+        let escala = self.estilo.en(encima, encogido).escala;
+        let corre = self.estilo.en(corrido, encogido).flecha;
+        let alfa = if self.on_press.is_some() {
+            self.alfa
+        } else {
+            self.alfa * APAGADO
+        };
+        let marca = mezcla(self.marca[0], self.marca[1], encima);
+        let b = layout.bounds();
+        let (fondo, borde) = (fade(color.fondo, alfa), fade(color.borde, alfa));
+        let pinta = |r: &mut Renderer| {
+            // Sin caja (un chip del rango, un proyecto), no manda un cuadro que no se vería.
+            if fondo.a > 0.0 || borde.a > 0.0 {
+                r.fill_quad(
+                    renderer::Quad {
+                        bounds: b,
+                        border: borde_de(borde, self.radio),
+                        ..renderer::Quad::default()
+                    },
+                    fondo,
+                );
+            }
+            let style = renderer::Style {
+                text_color: fade(color.tinta, alfa),
+            };
+            let mut hijos = layout.children();
+            self.content.as_widget().draw(
+                &tree.children[0],
+                r,
+                theme,
+                &style,
+                hijos.next().expect("su contenido"),
+                cursor,
+                viewport,
+            );
+            if let Some(f) = &self.flecha {
+                let lugar = hijos.next().expect("su flecha");
+                r.with_translation(Vector::new(corre, 0.0), |r| {
+                    f.as_widget().draw(
+                        &tree.children[1],
+                        r,
+                        theme,
+                        &style,
+                        lugar,
+                        cursor,
+                        viewport,
+                    );
+                });
+            }
+            for m in &self.marcas {
+                r.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: b.x + m.x,
+                            y: b.y + m.y,
+                            ..*m
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    marca,
+                );
+            }
+        };
+        if escala == 1.0 {
+            pinta(renderer);
+        } else {
+            let c = b.center();
+            renderer.with_transformation(
+                Transformation::translate(c.x, c.y)
+                    * Transformation::scale(escala)
+                    * Transformation::translate(-c.x, -c.y),
+                pinta,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if self.responde() && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

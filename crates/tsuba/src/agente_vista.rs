@@ -635,6 +635,7 @@ mod tests {
             top_only: true,
             momento: None,
             visto: None,
+            reducir: false,
         }
     }
 

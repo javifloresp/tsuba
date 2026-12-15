@@ -479,8 +479,6 @@ impl App {
                 self.layout_changed |= self.drag.take().is_some();
                 self.layout_changed |= self.soltar_ficha();
                 self.soltar_la_pagina();
-                let (now, reducir) = (self.now, self.reducir);
-                self.agentes_mov.soltar(now, reducir);
             }
             _ => {}
         }

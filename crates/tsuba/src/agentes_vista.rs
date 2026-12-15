@@ -8,27 +8,27 @@ use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use iced::advanced::widget::{Operation, Tree, tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
+use iced::advanced::{Layout, Renderer as _, Widget, layout, renderer};
 use iced::gradient::{self, Gradient};
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{Column, button, column, container, row, scrollable, space, stack};
+use iced::widget::{Column, column, container, row, scrollable, space, stack};
 use iced::{
-    Background, Center, Color, Element, Event, Fill, Length, Padding, Radians, Rectangle, Renderer,
-    Size, Theme, Vector, mouse,
+    Background, Center, Color, Element, Fill, Length, Padding, Radians, Rectangle, Renderer, Size,
+    Theme, Vector, mouse,
 };
 use tsuba_plugin::{AgentKind, PlanAgent, QUIETO, ThreadMsg, Way};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{App, Message};
-use crate::dossier::{ROTULO, con_halo, con_halo_fuerte, raya, rotulo};
+use crate::dossier::{ROTULO, con_halo, con_halo_fuerte, con_halo_heredado, raya, rotulo};
 use crate::header::{cells, cortar, text_width};
 use crate::icons::girado;
 use crate::idioma::t;
-use crate::look::{self, LENTO, MEDIO, RAPIDO, UI_FONT, UI_SIZE, ease, fade, sale};
+use crate::look::{self, LENTO, MEDIO, UI_FONT, UI_SIZE, fade, sale};
 use crate::motion::{Tramo, paso_con};
 use crate::plan_vista::{CHECK, CHECK_ICONO, GAP, NODO, VALOR, anillo, punto};
-use crate::registro_vista::mezcla;
 use crate::status::{clock, desde};
+use crate::tocable::{self, Tocable};
 
 // Las medidas del boceto (`.agentes`, `.agente`, `.hilo`, `.msg`).
 
@@ -75,12 +75,6 @@ const ABRE: Duration = LENTO;
 /// cambia`).
 const ENTRA: Duration = MEDIO;
 pub(crate) const SUBE: f32 = 3.0;
-/// El fondo de un renglón: tinta al `ENCIMA` bajo el mouse, en `MEDIO` con `ease`, y al `APRETADO` mientras se aprieta,
-/// en `RAPIDO`; al soltarlo vuelve en `MEDIO`, como los botones del registro (`registro_vista.rs`).
-const PASA: Duration = MEDIO;
-const APRIETA: Duration = RAPIDO;
-pub(crate) const ENCIMA: f32 = 0.06;
-pub(crate) const APRETADO: f32 = 0.16;
 
 /// Si `a` lleva `QUIETO` sin actividad nueva a la hora `ahora`. Uno que terminó nunca está quieto.
 pub(crate) fn quieto(a: &PlanAgent, ahora: u64) -> bool {
@@ -117,15 +111,14 @@ pub(crate) fn hace(a: &PlanAgent, ahora: u64) -> &str {
 }
 
 /// La llave con que se mueve algo de `de`, por su `id`: el bloque de un plan en un tablero (`de` es la llave del
-/// tablero) o en su tarjeta (`agentes`), los mensajes de antes de un hilo (`hilo`) y el renglón de un agente (`de` es
-/// su plan).
+/// tablero) o en su tarjeta (`agentes`) y los mensajes de antes de un hilo (`hilo`).
 pub(crate) fn llave(de: &str, id: &str) -> String {
     format!("{de}\n{id}")
 }
 
 /// Lo que se mueve de los agentes y de su hilo, con el instante en que empezó: cuánto se ve cada bloque y cada hilo que
-/// se abre o se cierra, lo que hace cada agente desde que cambió y el fondo de los renglones bajo el mouse. Lo guarda la
-/// app (`App::agentes_mov`) y la vista lo lee con el instante del cuadro.
+/// se abre o se cierra, y lo que hace cada agente desde que cambió. Lo guarda la app (`App::agentes_mov`) y la vista lo
+/// lee con el instante del cuadro. Lo que hacen sus renglones con el mouse lo guarda cada uno (`Tocable`).
 #[derive(Default)]
 pub(crate) struct AgentesMov {
     /// Cuánto se ve cada bloque y cada hilo, de 0 a 1, por su llave (`llave`), desde que se abrió o se cerró.
@@ -133,28 +126,6 @@ pub(crate) struct AgentesMov {
     /// Cuándo cambió lo que hace cada agente, por su id, y a qué: entra desde ahí. Se guarda mientras el agente se vea,
     /// para que lo mismo, llegado por otra tarjeta, no vuelva a entrar.
     cambios: HashMap<String, (Instant, String)>,
-    /// El renglón bajo el mouse, por su llave.
-    encima: Option<String>,
-    /// El que se está apretando.
-    apretado: Option<String>,
-    /// Lo encendido y lo apretado de cada renglón que no está en reposo, de 0 a 1.
-    fondos: HashMap<String, Fondo>,
-}
-
-/// Lo encendido (`ease`) y lo apretado (`sale`) de un renglón.
-#[derive(Clone, Copy)]
-struct Fondo {
-    encima: Tramo,
-    apretado: Tramo,
-}
-
-impl Default for Fondo {
-    fn default() -> Fondo {
-        Fondo {
-            encima: Tramo::new(0.0).con(ease),
-            apretado: Tramo::new(0.0),
-        }
-    }
 }
 
 impl AgentesMov {
@@ -217,67 +188,6 @@ impl AgentesMov {
         })
     }
 
-    /// Si el renglón `llave` es el que la app tiene bajo el mouse.
-    pub(crate) fn es_el_de_encima(&self, llave: &str) -> bool {
-        self.encima.as_deref() == Some(llave)
-    }
-
-    /// El mouse entró al renglón `llave` (`si`) o salió de él. Salir de uno que ya no era el de encima no apaga al que sí.
-    pub(crate) fn encima(&mut self, llave: String, si: bool, now: Instant, reducir: bool) {
-        if si {
-            if let Some(antes) = self.encima.take().filter(|antes| *antes != llave) {
-                self.fondo_de(antes)
-                    .encima
-                    .ir(0.0, dura(PASA, reducir), now);
-            }
-            self.fondo_de(llave.clone())
-                .encima
-                .ir(1.0, dura(PASA, reducir), now);
-            self.encima = Some(llave);
-        } else if self.encima.as_ref() == Some(&llave) {
-            self.encima = None;
-            self.fondo_de(llave)
-                .encima
-                .ir(0.0, dura(PASA, reducir), now);
-        }
-        self.olvidar_quietos(now);
-    }
-
-    /// Se aprieta el renglón `llave`.
-    pub(crate) fn apretar(&mut self, llave: String, now: Instant, reducir: bool) {
-        self.soltar(now, reducir);
-        self.fondo_de(llave.clone())
-            .apretado
-            .ir(1.0, dura(APRIETA, reducir), now);
-        self.apretado = Some(llave);
-    }
-
-    /// Se soltó el botón del mouse, donde sea: el apretado vuelve.
-    pub(crate) fn soltar(&mut self, now: Instant, reducir: bool) {
-        if let Some(llave) = self.apretado.take() {
-            self.fondo_de(llave)
-                .apretado
-                .ir(0.0, dura(PASA, reducir), now);
-        }
-    }
-
-    /// El alfa de la tinta en el fondo del renglón `llave`: de nada a `ENCIMA` con el mouse encima, y hacia `APRETADO`
-    /// mientras se aprieta.
-    pub(crate) fn fondo(&self, llave: &str, now: Instant) -> f32 {
-        let encima = ENCIMA * self.encendido(llave, now);
-        encima + (APRETADO - encima) * self.hundido(llave, now)
-    }
-
-    /// Cuánto tiene el mouse encima el renglón `llave`, de 0 a 1 (con `ease`): así cambia de color un mensaje.
-    pub(crate) fn encendido(&self, llave: &str, now: Instant) -> f32 {
-        self.fondos.get(llave).map_or(0.0, |f| f.encima.at(now))
-    }
-
-    /// Cuánto está apretado el renglón `llave`, de 0 a 1.
-    pub(crate) fn hundido(&self, llave: &str, now: Instant) -> f32 {
-        self.fondos.get(llave).map_or(0.0, |f| f.apretado.at(now))
-    }
-
     /// Olvida lo abierto que no está en `llaves` y lo que hacían los agentes que no están en `agentes`: lo de planes y
     /// agentes que ya no se ven (`App::revisar_agentes`).
     pub(crate) fn podar(&mut self, llaves: &HashSet<String>, agentes: &HashSet<&str>) {
@@ -292,24 +202,6 @@ impl AgentesMov {
                 .cambios
                 .values()
                 .any(|(desde, _)| now.saturating_duration_since(*desde) < ENTRA)
-            || self
-                .fondos
-                .values()
-                .any(|f| f.encima.moving(now) || f.apretado.moving(now))
-    }
-
-    fn fondo_de(&mut self, llave: String) -> &mut Fondo {
-        self.fondos.entry(llave).or_default()
-    }
-
-    /// Los renglones apagados y quietos no se guardan.
-    fn olvidar_quietos(&mut self, now: Instant) {
-        self.fondos.retain(|_, f| {
-            f.encima.destino() > 0.0
-                || f.apretado.destino() > 0.0
-                || f.encima.moving(now)
-                || f.apretado.moving(now)
-        });
     }
 }
 
@@ -551,17 +443,10 @@ fn letra<'a>(s: String, size: f32, alto: f32, color: Color) -> Element<'a, Messa
     con_halo(s, UI_FONT, size, alto, color, look::alzado())
 }
 
-/// Un botón sin caja: solo lo de adentro.
-fn sin_caja<'a>(dentro: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
-    button(dentro)
-        .padding(0)
-        .style(|_, _| button::Style::default())
-}
-
 /// Un agente: su punto, su papel y su tarea, lo que hace y, a la derecha, cuánto lleva y sus tokens. El que terminó,
 /// en verde y apagado; el quieto, con el anillo ámbar y cuánto lleva quieto. Un clic en una sesión lleva a su pestaña;
-/// en un subagente, abre su detalle. Lo que hace, recién cambiado, entra desde abajo; si el clic hace algo, el fondo se
-/// enciende con el mouse encima y más al apretarlo.
+/// en un subagente, abre su detalle. Lo que hace, recién cambiado, entra desde abajo; si el clic hace algo, responde
+/// como un renglón (`tocable::renglon`).
 fn agente<'a>(plan: &str, a: &PlanAgent, fila: f32, app: &App) -> Element<'a, Message> {
     let (hora, advance, lang, now) = (app.hora, app.ui_advance, app.lang, app.now);
     let ahora = hora.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -642,9 +527,7 @@ fn agente<'a>(plan: &str, a: &PlanAgent, fila: f32, app: &App) -> Element<'a, Me
         AgentKind::Session => a.pane.clone().map(Message::IrAlAgente),
         AgentKind::Subagent => Some(Message::VerSubagente(plan.to_owned(), a.id.clone())),
     };
-    let llave = llave(plan, &a.id);
-    let alfa = app.agentes_mov.fondo(&llave, now);
-    let boton = button(
+    let dentro = container(
         row![izquierda_col, va]
             .spacing(GAP)
             .align_y(Center)
@@ -657,33 +540,14 @@ fn agente<'a>(plan: &str, a: &PlanAgent, fila: f32, app: &App) -> Element<'a, Me
         left: izquierda,
     })
     .width(Fill)
-    .height(AGENTE_H)
-    .style(move |_, _| fondo_al(alfa));
-    match clic {
-        Some(clic) => con_mouse(boton.on_press(clic), llave, app),
-        None => boton.into(),
-    }
-}
-
-/// `boton`, que avisa a la app cuando el mouse entra, sale y lo aprieta (`Renglon`), con la llave `llave`.
-pub(crate) fn con_mouse<'a>(
-    boton: impl Into<Element<'a, Message>>,
-    llave: String,
-    app: &App,
-) -> Element<'a, Message> {
-    Element::new(Renglon {
-        encima: app.agentes_mov.es_el_de_encima(&llave),
-        llave,
-        boton: boton.into(),
-    })
-}
-
-/// El fondo de un botón: tinta al `alfa`, o ninguno.
-pub(crate) fn fondo_al(alfa: f32) -> button::Style {
-    button::Style {
-        background: (alfa > 0.0).then(|| Background::Color(fade(look::tinta(), alfa))),
-        ..button::Style::default()
-    }
+    .height(Fill);
+    // Sus letras traen su color: el estilo solo pone el fondo y el encogido.
+    let renglon = Tocable::new(dentro, tocable::renglon(look::tinta(), look::tinta()))
+        .width(Fill)
+        .height(AGENTE_H)
+        .on_press(clic)
+        .reducir(app.reducir);
+    Element::new(renglon)
 }
 
 /// Si bajo `a` va su detalle: es un subagente y es el abierto.
@@ -802,30 +666,27 @@ fn el_hilo<'a>(
     fila: f32,
     app: &App,
 ) -> Element<'a, Message> {
-    let (advance, lang, now) = (app.ui_advance, app.lang, app.now);
+    let (advance, lang) = (app.ui_advance, app.lang);
     let chico = advance * VALOR / UI_SIZE;
     let room = room_del_hilo(fila);
     // «N mensajes» va a hueso con el mouse encima (`.mas:hover`) y su fondo se enciende al apretarlo.
     let mas = (hilo.len() > 1).then(|| {
         let n = t(lang, "n-mensajes").replace("{n}", &hilo.len().to_string());
-        let llave = llave("mas", plan);
-        let (encendido, alfa) = (
-            app.agentes_mov.encendido(&llave, now),
-            APRETADO * app.agentes_mov.hundido(&llave, now),
-        );
-        let color = mezcla(look::suave(), look::tinta(), encendido);
-        let boton = sin_caja(
+        let dentro = container(
             row![
-                con_halo_fuerte(n, UI_FONT, VALOR, VALOR, color, look::alzado()),
+                con_halo_heredado(n, UI_FONT, VALOR, VALOR, look::alzado(), 2),
                 flecha(abierto.hilo),
             ]
             .spacing(FLECHA_GAP)
             .align_y(Center),
         )
-        .padding([MAS_PAD, 0.0])
-        .on_press(Message::AbrirHilo(plan.to_owned()))
-        .style(move |_, _| fondo_al(alfa));
-        con_mouse(boton, llave, app)
+        .padding([MAS_PAD, 0.0]);
+        let estilo = tocable::renglon(look::suave(), look::tinta()).sin_realce();
+        Element::new(
+            Tocable::new(dentro, estilo)
+                .on_press(Some(Message::AbrirHilo(plan.to_owned())))
+                .reducir(app.reducir),
+        )
     });
     let cabeza = row![container(rotulo(t(lang, "el-hilo").to_owned(), 1.0)).width(Fill)]
         .push(mas)
@@ -871,11 +732,6 @@ fn mensaje<'a>(
     app: &App,
 ) -> Element<'a, Message> {
     let advance = app.ui_advance * VALOR / UI_SIZE;
-    let llave = llave("mensaje", &m.id);
-    let (encendido, alfa) = (
-        app.agentes_mov.encendido(&llave, app.now),
-        APRETADO * app.agentes_mov.hundido(&llave, app.now),
-    );
     let hora = clock(UNIX_EPOCH + Duration::from_secs(m.at));
     let flecha = match m.way {
         Way::ToAgent => "→",
@@ -893,23 +749,28 @@ fn mensaje<'a>(
         .spacing(espacio),
     ]
     .spacing(HORA_GAP);
-    let color = if abierto {
-        look::tinta()
-    } else {
-        mezcla(look::suave(), look::tinta(), encendido)
-    };
+    // Sus líneas toman la letra del estado: hora, flecha y quién traen la suya.
     let que = column(
         lineas
             .into_iter()
-            .map(|l| letra(l, VALOR, renglon(), color)),
+            .map(|l| con_halo_heredado(l, UI_FONT, VALOR, renglon(), look::alzado(), 1)),
     )
     .padding(Padding::ZERO.top(QUE_TOP));
-    let boton = sin_caja(column![de, que])
+    let reposo = if abierto {
+        look::tinta()
+    } else {
+        look::suave()
+    };
+    let dentro = container(column![de, que])
         .padding([MSG_PAD, 0.0])
-        .width(Fill)
-        .on_press(Message::AbrirMensaje(m.id.clone()))
-        .style(move |_, _| fondo_al(alfa));
-    con_mouse(boton, llave, app)
+        .width(Fill);
+    let estilo = tocable::renglon(reposo, look::tinta()).sin_realce();
+    Element::new(
+        Tocable::new(dentro, estilo)
+            .width(Fill)
+            .on_press(Some(Message::AbrirMensaje(m.id.clone())))
+            .reducir(app.reducir),
+    )
 }
 
 /// Lo que hace un agente, `dy` px más abajo al dibujarlo, sin cambiar su lugar (`transform: translateY` del boceto):
@@ -979,119 +840,6 @@ impl Widget<Message, Theme, Renderer> for Corrido<'_> {
     }
 }
 
-/// Un renglón que hace algo con un clic (un plan que abre su bloque, un agente, un mensaje, «N mensajes»): le dice a
-/// la app si el mouse está encima (`EncimaDeRenglon`) cuando no es lo que ella cree (`encima`), y cuándo lo aprietan
-/// (`ApretarRenglon`), sin quitarle el clic a su botón. Un `mouse_area` no sirve: no ve lo que el botón ya capturó, y
-/// su salida no dice de cuál sale, así que al subir de un renglón al de arriba la salida del de abajo apagaría al nuevo.
-struct Renglon<'a> {
-    boton: Element<'a, Message>,
-    llave: String,
-    encima: bool,
-}
-
-impl Widget<Message, Theme, Renderer> for Renglon<'_> {
-    fn tag(&self) -> tree::Tag {
-        self.boton.as_widget().tag()
-    }
-
-    fn state(&self) -> tree::State {
-        self.boton.as_widget().state()
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        self.boton.as_widget().children()
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        self.boton.as_widget().diff(tree);
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.boton.as_widget().size()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.boton.as_widget_mut().layout(tree, renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.boton
-            .as_widget_mut()
-            .operate(tree, layout, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        let Event::Mouse(ev) = event else {
-            self.boton.as_widget_mut().update(
-                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-            );
-            return;
-        };
-        let sobre = cursor.is_over(layout.bounds());
-        if sobre
-            && !shell.is_event_captured()
-            && matches!(ev, mouse::Event::ButtonPressed(mouse::Button::Left))
-        {
-            shell.publish(Message::ApretarRenglon(self.llave.clone()));
-        }
-        self.boton.as_widget_mut().update(
-            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-        );
-        if sobre != self.encima {
-            shell.publish(Message::EncimaDeRenglon(self.llave.clone(), sobre));
-        }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.boton
-            .as_widget()
-            .draw(tree, renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.boton
-            .as_widget()
-            .mouse_interaction(tree, layout, cursor, viewport, renderer)
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::time::{Duration, UNIX_EPOCH};
@@ -1099,16 +847,20 @@ pub(crate) mod tests {
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
     use iced::advanced::{Layout, Shell, clipboard};
+    use iced::window::RedrawRequest;
     use iced::{Color, Point, Rectangle, Size, mouse};
     use std::f32::consts::FRAC_PI_4;
     use std::time::Instant;
     use tsuba_plugin::{AgentKind, PlanAgent, ThreadMsg, Way};
 
     use super::*;
-    use crate::header::tests::{headless, px, render};
+    use crate::header::tests::{headless, is, px, render};
+    use crate::look::RAPIDO;
     use crate::panel_proyecto::tests::{donde, entintado, hay, textos_de};
     use crate::plan_vista::tests::{AHORA, VENTANA, mesa};
     use crate::status::clock;
+    use crate::tocable::tests::{Viva, mano};
+    use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
 
     /// El tablero del taisho por dentro, sin su borde: el ancho que le toca al bloque bajo un plan.
     const ANCHO: f32 = 398.0;
@@ -1192,13 +944,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::Frame(app.now + LENTO));
     }
 
-    /// Si `m` solo mueve algo: el fondo de un renglón bajo el mouse o apretado.
-    fn mueve(m: &Message) -> bool {
-        matches!(m, Message::EncimaDeRenglon(..) | Message::ApretarRenglon(_))
-    }
-
-    /// Un clic en el texto `en` del bloque: lo que mandan sus botones, que ya recibió la app, sin lo que solo mueve, y
-    /// ya en su lugar.
+    /// Un clic en el texto `en` del bloque: lo que mandan sus botones, que ya recibió la app, y ya en su lugar.
     fn clic(app: &mut App, agentes: &[PlanAgent], hilo: &[ThreadMsg], en: &str) -> Vec<Message> {
         let r = donde(&textos(app, agentes, hilo), en);
         let p = Point::new(r.center_x(), r.center_y());
@@ -1230,7 +976,6 @@ pub(crate) mod tests {
             let _ = app.update(m);
         }
         asentar(app);
-        mandados.retain(|m| !mueve(m));
         mandados
     }
 
@@ -1617,41 +1362,6 @@ pub(crate) mod tests {
         Duration::from_millis(n)
     }
 
-    /// Los mensajes que mandan los widgets del bloque con los eventos `evs` del mouse en `p`, sin dárselos a la app.
-    fn eventos(app: &App, agentes: &[PlanAgent], p: Point, evs: &[mouse::Event]) -> Vec<Message> {
-        eventos_con(app, agentes, &[], p, evs)
-    }
-
-    /// Como `eventos`, con el hilo `hilo`.
-    fn eventos_con(
-        app: &App,
-        agentes: &[PlanAgent],
-        hilo: &[ThreadMsg],
-        p: Point,
-        evs: &[mouse::Event],
-    ) -> Vec<Message> {
-        let mut mandados = Vec::new();
-        let renderer = headless();
-        let mut e = el_bloque(app, agentes, hilo);
-        let mut tree = Tree::new(e.as_widget());
-        let limites = Limits::new(Size::ZERO, LIENZO);
-        let node = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
-        for ev in evs {
-            let mut shell = Shell::new(&mut mandados);
-            e.as_widget_mut().update(
-                &mut tree,
-                &iced::Event::Mouse(*ev),
-                Layout::new(&node),
-                mouse::Cursor::Available(p),
-                &renderer,
-                &mut clipboard::Null,
-                &mut shell,
-                &Rectangle::with_size(LIENZO),
-            );
-        }
-        mandados
-    }
-
     /// La tarjeta del plan 7 con el agente del boceto haciendo `doing`, que llega al panel de `mesa`.
     fn llega_haciendo(app: &mut App, doing: &str) {
         let mut a = agente();
@@ -1722,199 +1432,205 @@ pub(crate) mod tests {
         assert!(tinta_en(&quieto, r).1 > 0);
     }
 
-    #[test]
-    fn hover_colors_ease_in_180_ms() {
-        let (a1, a2) = (llave(PLAN, "a1"), llave(PLAN, "a2"));
-        let t0 = Instant::now();
-        let mut m = AgentesMov::default();
-        m.encima(a1.clone(), true, t0, false);
-        assert!(m.es_el_de_encima(&a1));
-        assert_eq!(m.fondo(&a1, t0), 0.0);
-        assert!((m.fondo(&a1, t0 + ms(90)) - ENCIMA * ease(0.5)).abs() < 1e-5);
-        assert!(m.moving(t0 + ms(179)));
-        assert_eq!(m.fondo(&a1, t0 + MEDIO), ENCIMA);
-        assert!(!m.moving(t0 + MEDIO));
-        // Sube al de arriba en un solo movimiento: la salida del de abajo llega después y no apaga al nuevo.
-        let t1 = t0 + ms(400);
-        m.encima(a2.clone(), true, t1, false);
-        m.encima(a1.clone(), false, t1, false);
-        assert!(m.es_el_de_encima(&a2));
-        assert_eq!(m.fondo(&a2, t1 + MEDIO), ENCIMA);
-        // El que deja se apaga igual, en `MEDIO`.
-        assert!((m.fondo(&a1, t1 + ms(90)) - ENCIMA * (1.0 - ease(0.5))).abs() < 1e-5);
-        assert_eq!(m.fondo(&a1, t1 + MEDIO), 0.0);
+    /// El bloque sobre el fondo de su placa, vivo, en un lienzo de `alto`.
+    fn vivo<'a>(
+        app: &'a App,
+        agentes: &'a [PlanAgent],
+        hilo: &'a [ThreadMsg],
+        alto: f32,
+    ) -> Viva<'a> {
+        let placa = container(el_bloque(app, agentes, hilo))
+            .style(|_| container::Style::default().background(look::alzado()));
+        Viva::de(placa.into(), Size::new(ANCHO, alto))
+    }
 
-        // En el bloque: el renglón avisa al entrar el mouse, una vez, y su fondo se enciende.
-        let mut app = app();
-        let agentes = [agente()];
-        let p = donde(&textos(&app, &agentes, &[]), "construye").center();
-        let mover = [mouse::Event::CursorMoved { position: p }];
-        let mandado = eventos(&app, &agentes, p, &mover);
+    /// La suma de los canales de `p`: cuánto más claro es.
+    fn luz(p: [u8; 3]) -> u32 {
+        p.iter().map(|&c| u32::from(c)).sum()
+    }
+
+    /// Lo más claro de `r` en `pixels`, de `ancho` px de ancho.
+    fn lo_mas_claro(pixels: &[u8], ancho: f32, r: Rectangle) -> u32 {
+        let ys = r.y as u32..(r.y + r.height) as u32;
+        ys.flat_map(|y| (r.x as u32..(r.x + r.width) as u32).map(move |x| (x, y)))
+            .map(|(x, y)| luz(px(pixels, ancho, x as f32, y as f32)))
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_row_lights_in_medio_and_sinks_in_rapido() {
+        let app = app();
+        let mut a2 = agente();
+        (a2.id, a2.role) = ("a2".into(), "revisa".into());
+        let agentes = [agente(), a2];
+        let alto = 2.0 * AGENTE_H + 20.0;
+        let mut v = vivo(&app, &agentes, &[], alto);
+        // A la izquierda del punto, donde no hay letra: un renglón y el de abajo.
+        let x = SANGRIA + 3.0;
+        let (p1, p2) = (Point::new(x, AGENTE_H / 2.0), Point::new(x, AGENTE_H * 1.5));
+        let (c1, c2) = (mouse::Cursor::Available(p1), mouse::Cursor::Available(p2));
+        let en = |v: &mut Viva<'_>, c: mouse::Cursor, p: Point| px(&v.pixeles(c), ANCHO, p.x, p.y);
+        let reposo = look::alzado();
+        let encima = look::sobre(look::tinta(), FONDO_ENCIMA, reposo);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        assert!(is(en(&mut v, mouse::Cursor::Unavailable, p1), reposo));
+        // Encima: a la mitad de `MEDIO` va entre los dos, y en `MEDIO` llega al 6 %.
+        v.raton(mouse::Event::CursorMoved { position: p1 }, c1);
+        v.cuadro(t0, c1);
+        v.cuadro(t0 + ms(90), c1);
+        let medio = luz(en(&mut v, c1, p1));
         assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, true)] if *l == a1),
-            "{mandado:?}"
+            luz(px_de(reposo)) < medio && medio < luz(px_de(encima)),
+            "{medio}"
         );
-        let apagado = render(el_bloque(&app, &agentes, &[]), LIENZO);
-        let _ = app.update(mandado[0].clone());
-        assert!(app.agentes_moving());
-        asentar(&mut app);
-        assert!(eventos(&app, &agentes, p, &mover).is_empty());
-        let encendido = render(el_bloque(&app, &agentes, &[]), LIENZO);
-        // Donde no hay letra, a la izquierda del punto: más claro.
-        let x = SANGRIA + 1.0 + 2.0;
-        let claro = |pixels: &[u8]| {
-            px(pixels, ANCHO, x, p.y)
-                .iter()
-                .map(|&c| u32::from(c))
-                .sum::<u32>()
-        };
-        assert!(claro(&encendido) > claro(&apagado));
-        // Al salir, avisa que sale de ese.
-        let fuera = Point::new(p.x, AGENTE_H + 20.0);
-        let mandado = eventos(
-            &app,
-            &agentes,
-            fuera,
-            &[mouse::Event::CursorMoved { position: fuera }],
+        v.cuadro(t0 + MEDIO, c1);
+        let lit = en(&mut v, c1, p1);
+        assert!(is(lit, encima), "{lit:?}");
+        // Apretado: en `RAPIDO`, al 16 %; soltarlo abre su detalle.
+        let t1 = t0 + ms(400);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c1);
+        v.cuadro(t1, c1);
+        v.cuadro(t1 + RAPIDO, c1);
+        let hundido = en(&mut v, c1, p1);
+        assert!(
+            is(hundido, look::sobre(look::tinta(), FONDO_PRESION, reposo)),
+            "{hundido:?}"
+        );
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c1);
+        assert!(
+            matches!(&v.mensajes[..], [Message::VerSubagente(plan, id)] if plan == PLAN && id == "a1"),
+            "{:?}",
+            v.mensajes
+        );
+        v.cuadro(t1 + ms(400), c1);
+        // Al de abajo: en el mismo cuadro, este se apaga y aquel se enciende.
+        let t2 = t1 + ms(1000);
+        v.raton(mouse::Event::CursorMoved { position: p2 }, c2);
+        v.cuadro(t2, c2);
+        v.cuadro(t2 + ms(90), c2);
+        let (deja, llega) = (luz(en(&mut v, c2, p1)), luz(en(&mut v, c2, p2)));
+        assert!(
+            deja < luz(px_de(encima)) && deja > luz(px_de(reposo)),
+            "{deja}"
         );
         assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, false)] if *l == a1),
-            "{mandado:?}"
+            llega > luz(px_de(reposo)) && llega < luz(px_de(encima)),
+            "{llega}"
         );
-        // Uno cuyo clic no hace nada no se enciende.
+        v.cuadro(t2 + MEDIO, c2);
+        assert!(is(en(&mut v, c2, p1), reposo));
+        assert!(is(en(&mut v, c2, p2), encima));
+    }
+
+    /// `c` como lo guarda un px.
+    fn px_de(c: Color) -> [u8; 3] {
+        let [r, g, b, _] = c.into_rgba8();
+        [r, g, b]
+    }
+
+    #[test]
+    fn a_message_lights_its_text_without_a_box() {
+        let app = app();
+        let hilo = mensajes(2);
+        let alto = 200.0;
+        let r = donde(&textos(&app, &[], &hilo), "Mensaje 2: haz la tarea 2.");
+        let p = r.center();
+        let c = mouse::Cursor::Available(p);
+        // Fuera de la letra, en su renglón.
+        let hueco = Point::new(r.x + r.width + 30.0, r.center_y());
+        let mut v = vivo(&app, &[], &hilo, alto);
+        let en = |pixels: &[u8], p: Point| px(pixels, ANCHO, p.x, p.y);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        let antes = v.pixeles(mouse::Cursor::Unavailable);
+        // Encima y asentado: la letra sube de `suave` a tinta, y el fondo no cambia.
+        v.raton(mouse::Event::CursorMoved { position: p }, c);
+        v.cuadro(t0, c);
+        v.cuadro(t0 + MEDIO, c);
+        let encima = v.pixeles(c);
+        let (a, e) = (
+            lo_mas_claro(&antes, ANCHO, r),
+            lo_mas_claro(&encima, ANCHO, r),
+        );
+        assert!(e > a, "{e} ≤ {a}");
+        assert_eq!(en(&encima, hueco), en(&antes, hueco));
+        // Apretado: el fondo sube al 16 % y la letra vuelve a `suave`; soltarlo lo abre.
+        let t1 = t0 + ms(400);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t1, c);
+        v.cuadro(t1 + RAPIDO, c);
+        let hundido = v.pixeles(c);
+        let fondo = Color::from_rgb8(
+            en(&antes, hueco)[0],
+            en(&antes, hueco)[1],
+            en(&antes, hueco)[2],
+        );
+        let al_16 = en(&hundido, hueco);
+        assert!(
+            is(al_16, look::sobre(look::tinta(), FONDO_PRESION, fondo)),
+            "{al_16:?}"
+        );
+        assert!(lo_mas_claro(&hundido, ANCHO, r) < e);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c);
+        assert!(
+            matches!(&v.mensajes[..], [Message::AbrirMensaje(id)] if id == "s1:2"),
+            "{:?}",
+            v.mensajes
+        );
+        // «N mensajes», igual: su clic abre el hilo.
+        drop(v);
+        let mut app = app;
+        assert!(
+            matches!(&clic(&mut app, &[], &hilo, "2 mensajes")[..], [Message::AbrirHilo(id)] if id == PLAN)
+        );
+    }
+
+    #[test]
+    fn a_row_that_does_nothing_does_not_light() {
+        let app = app();
         let mut s = agente();
         (s.kind, s.pane) = (AgentKind::Session, None);
-        assert!(eventos(&app, &[s], p, &mover).is_empty());
-    }
-
-    #[test]
-    fn a_press_darkens_for_120_ms() {
-        let a1 = llave(PLAN, "a1");
-        let t0 = Instant::now();
-        let mut m = AgentesMov::default();
-        m.encima(a1.clone(), true, t0, false);
-        let t1 = t0 + MEDIO;
-        m.apretar(a1.clone(), t1, false);
-        assert_eq!(m.fondo(&a1, t1), ENCIMA);
-        let medio = ENCIMA + (APRETADO - ENCIMA) * sale(0.5);
-        assert!((m.fondo(&a1, t1 + ms(60)) - medio).abs() < 1e-5);
-        assert!(m.moving(t1 + ms(119)));
-        assert_eq!(m.fondo(&a1, t1 + RAPIDO), APRETADO);
-        assert!(!m.moving(t1 + RAPIDO));
-        // Apretado se queda mientras no se suelte; al soltar, vuelve a lo de encima en `MEDIO`.
-        assert_eq!(m.fondo(&a1, t1 + ms(900)), APRETADO);
-        let t2 = t1 + ms(1000);
-        m.soltar(t2, false);
-        assert_eq!(m.fondo(&a1, t2 + MEDIO), ENCIMA);
-        assert!(!m.moving(t2 + MEDIO));
-
-        // En el bloque: apretar avisa sin quitarle el clic al botón, y la app lo suelta con el botón del mouse.
-        let mut app = app();
-        let agentes = [agente()];
+        let agentes = [s];
+        let mut v = vivo(&app, &agentes, &[], AGENTE_H + 20.0);
         let p = donde(&textos(&app, &agentes, &[]), "construye").center();
-        let clic = [
-            mouse::Event::ButtonPressed(mouse::Button::Left),
-            mouse::Event::ButtonReleased(mouse::Button::Left),
-        ];
-        let mandado = eventos(&app, &agentes, p, &clic);
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::ApretarRenglon(l) if *l == a1)),
-            "{mandado:?}"
-        );
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::VerSubagente(_, id) if id == "a1")),
-            "{mandado:?}"
-        );
-        let _ = app.update(Message::ApretarRenglon(a1.clone()));
-        let t0 = app.now;
-        assert!((app.agentes_mov.fondo(&a1, t0 + RAPIDO) - APRETADO).abs() < 1e-5);
-        let _ = app.update(Message::Pointer(
-            mouse::Event::ButtonReleased(mouse::Button::Left),
-            iced::event::Status::Captured,
-        ));
-        let t1 = app.now;
-        assert_eq!(app.agentes_mov.fondo(&a1, t1 + MEDIO), 0.0);
+        let c = mouse::Cursor::Available(p);
+        let t0 = Instant::now();
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        let quieto = v.pixeles(mouse::Cursor::Unavailable);
+        v.raton(mouse::Event::CursorMoved { position: p }, c);
+        v.cuadro(t0, c);
+        v.cuadro(t0 + MEDIO, c);
+        assert!(v.pixeles(c) == quieto);
+        assert_eq!(mano(&v, c), mouse::Interaction::default());
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 
     #[test]
-    fn messages_light_up_and_sink() {
-        let mut app = app();
-        let hilo = mensajes(2);
-        let ultimo = "Mensaje 2: haz la tarea 2.";
-        let r = donde(&textos(&app, &[], &hilo), ultimo);
-        let p = r.center();
-        let msg = llave("mensaje", "s1:2");
-        // Encima: avisa, y el texto va de `suave` a tinta en `MEDIO` con `ease`.
-        let mover = [mouse::Event::CursorMoved { position: p }];
-        let mandado = eventos_con(&app, &[], &hilo, p, &mover);
-        assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, true)] if *l == msg),
-            "{mandado:?}"
+    fn rows_ask_for_frames_only_while_moving() {
+        assert!(!AgentesMov::default().moving(Instant::now()));
+        let app = app();
+        let agentes = [agente()];
+        let mut v = vivo(&app, &agentes, &[], AGENTE_H + 20.0);
+        let p = donde(&textos(&app, &agentes, &[]), "construye").center();
+        let c = mouse::Cursor::Available(p);
+        let t0 = Instant::now();
+        assert_eq!(
+            v.cuadro(t0, mouse::Cursor::Unavailable).0,
+            RedrawRequest::Wait
         );
-        let claro = |app: &App| {
-            let pixels = render(el_bloque(app, &[], &hilo), LIENZO);
-            let ys = r.y as u32..(r.y + r.height) as u32;
-            ys.flat_map(|y| (r.x as u32..(r.x + r.width) as u32).map(move |x| (x, y)))
-                .map(|(x, y)| {
-                    px(&pixels, ANCHO, x as f32, y as f32)
-                        .iter()
-                        .map(|&c| u32::from(c))
-                        .sum::<u32>()
-                })
-                .max()
-                .unwrap()
-        };
-        let antes = claro(&app);
-        let _ = app.update(mandado[0].clone());
-        let t0 = app.now;
-        assert!((app.agentes_mov.encendido(&msg, t0 + ms(90)) - ease(0.5)).abs() < 1e-5);
-        asentar(&mut app);
-        assert!(claro(&app) > antes, "{} ≤ {antes}", claro(&app));
-        // Apretarlo enciende su fondo al 16 % y el clic lo sigue abriendo.
-        let clic = [
-            mouse::Event::ButtonPressed(mouse::Button::Left),
-            mouse::Event::ButtonReleased(mouse::Button::Left),
-        ];
-        let mandado = eventos_con(&app, &[], &hilo, p, &clic);
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::ApretarRenglon(l) if *l == msg))
-        );
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::AbrirMensaje(id) if id == "s1:2"))
-        );
-        let _ = app.update(Message::ApretarRenglon(msg.clone()));
-        let t1 = app.now;
-        assert!((app.agentes_mov.hundido(&msg, t1 + RAPIDO) - 1.0).abs() < 1e-6);
-        // «N mensajes», igual: avisa al entrar y al apretar, y su clic abre el hilo.
-        let mas = llave("mas", PLAN);
-        let p = donde(&textos(&app, &[], &hilo), "2 mensajes").center();
-        let mover = [mouse::Event::CursorMoved { position: p }];
-        let mandado = eventos_con(&app, &[], &hilo, p, &mover);
-        // Y el mensaje, que la app todavía tiene encima, avisa que el mouse salió de él.
-        assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, true), Message::EncimaDeRenglon(m, false)]
-                if *l == mas && *m == msg),
-            "{mandado:?}"
-        );
-        let mandado = eventos_con(&app, &[], &hilo, p, &clic);
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::ApretarRenglon(l) if *l == mas))
-        );
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::AbrirHilo(id) if id == PLAN))
-        );
+        v.raton(mouse::Event::CursorMoved { position: p }, c);
+        assert_eq!(v.cuadro(t0, c).0, RedrawRequest::NextFrame);
+        assert_eq!(v.cuadro(t0 + ms(90), c).0, RedrawRequest::NextFrame);
+        // Asentado: un cuadro más no pide otro, y la app no se entera.
+        assert_eq!(v.cuadro(t0 + MEDIO, c).0, RedrawRequest::Wait);
+        assert_eq!(v.cuadro(t0 + ms(400), c).0, RedrawRequest::Wait);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        assert!(!app.agentes_moving());
+        assert_eq!(mano(&v, c), mouse::Interaction::Pointer);
     }
 
     #[test]

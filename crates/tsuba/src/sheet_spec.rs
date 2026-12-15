@@ -38,6 +38,7 @@ use crate::palette::palette_rect;
 use crate::preview::grid_font;
 use crate::proyecto::ProyectoId;
 use crate::registro_vista;
+use crate::tocable::{self, Tocable};
 
 /// A cada lado de una capa al centro más ancha que la paleta queda al menos esto del cuerpo (Ruling R24).
 const CENTER_MARGIN: f32 = 24.0;
@@ -323,6 +324,8 @@ pub struct Placed {
     /// El alto con que se ve la hoja mientras va hacia `at.h` (la del registro, `registro_vista::Asiento::marco_en`): lo
     /// de adentro ya se acomoda en `at.h` y la hoja lo recorta. Sin eso, `at.h`.
     pub(crate) visto: Option<f32>,
+    /// «Reducir movimiento»: sus botones llegan a su estado en el primer cuadro.
+    pub(crate) reducir: bool,
 }
 
 /// Dónde va la lista de renglones de una capa y cómo se acomodan en ella.
@@ -1416,6 +1419,7 @@ pub(crate) fn row_view<'a>(
                     TEXT,
                     on(name, id, b)(),
                     alpha,
+                    !p.open,
                     m.reducir,
                 );
                 let n = fit(l.w - 2.0 * l.pad - SCROLLBAR_W - GAP - caja_w, a12);
@@ -1471,6 +1475,7 @@ pub(crate) fn section_row<'a>(
         top_only: false,
         visto: None,
         momento: None,
+        reducir: app.reducir,
     };
     let l = Lista {
         arriba: 0.0,
@@ -1515,8 +1520,8 @@ fn ask_button_w(t: &str, advance: f32) -> f32 {
     chars(t, MAX_CHIP) as f32 * adv(advance, SMALL) + 2.0 * (BUTTON_PAD_X + 1.0)
 }
 
-/// Un botón de un permiso: el primero relleno de `look::tinta` con letra `look::negro`; los demás con borde
-/// `look::linea_fuerte`. Sin `enabled` no responde y se ve apagado: letra tenue y borde `look::linea_suave`.
+/// Un botón de un permiso: el primero, el principal (`.btn.lleno`); los demás, secundarios (`.btn`). Sin `enabled`, no
+/// responde y se ve apagado: al 40 %. Su texto va sin color: toma la letra del estado.
 fn ask_button<'a>(
     name: &'a str,
     id: &'a str,
@@ -1526,33 +1531,25 @@ fn ask_button<'a>(
     enabled: bool,
     p: &Placed,
 ) -> Element<'a, Message> {
-    let alpha = p.alpha;
-    let (fill, ink, edge) = match (enabled, first) {
-        (false, _) => (None, look::tenue(), look::linea_suave()),
-        (true, true) => (Some(look::tinta()), look::negro(), look::tinta()),
-        (true, false) => (None, look::tinta(), look::linea_fuerte()),
-    };
-    let w = ask_button_w(t, p.advance);
-    let shown = button(line(cut(t, MAX_CHIP), SMALL, SMALL, fade(ink, alpha)))
-        .padding([5.0, BUTTON_PAD_X])
-        .width(w)
-        .height(BUTTON_H);
-    let shown = if enabled {
-        shown.on_press_with(on(name, id, b))
+    let estilo = if first {
+        tocable::principal()
     } else {
-        shown
+        tocable::secundario()
     };
-    shown
-        .style(move |_, _| button::Style {
-            background: fill.map(|f| Background::Color(fade(f, alpha))),
-            border: Border {
-                color: fade(edge, alpha),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+    let shown = text(cut(t, MAX_CHIP))
+        .font(UI_FONT)
+        .size(SMALL)
+        .line_height(LineHeight::Absolute(SMALL.into()))
+        .wrapping(Wrapping::None);
+    Element::new(
+        Tocable::new(container(shown).padding([5.0, BUTTON_PAD_X]), estilo)
+            .width(ask_button_w(t, p.advance))
+            .height(BUTTON_H)
+            .alfa(p.alpha)
+            .on_press(enabled.then(on(name, id, b)))
+            .inerte(!p.open)
+            .reducir(p.reducir),
+    )
 }
 
 /// Un subrayado punteado: un px sí y uno no.
@@ -1676,6 +1673,7 @@ impl App {
                     .is_some()
                     .then(|| self.registro_momento(&(name.to_owned(), id.to_owned()))),
                 visto,
+                reducir: self.reducir,
             },
         )
     }
@@ -1847,11 +1845,12 @@ pub(crate) mod tests {
     use crate::bindings::Os;
     use crate::chrome::Chrome;
     use crate::font::ui_advance;
-    use crate::header::tests::{headless, render};
+    use crate::header::tests::{headless, is, px, render};
     use crate::header::{Growth, PILL_H, PILL_Y};
     use crate::look::LENTO;
     use crate::palette::{PALETTE_W, palette_rect};
     use crate::tab_life::tests::with_tabs;
+    use crate::tocable::tests::{Viva, mano};
 
     /// La ventana de `with_tabs`.
     pub(crate) const WINDOW: Size = Size::new(1200.0, 800.0);
@@ -3165,7 +3164,8 @@ pub(crate) mod tests {
         Point::new(x + w / 2.0, y + h / 2.0)
     }
 
-    /// Si «Sí» se ve como un botón que responde: relleno de tinta (un apagado no tiene relleno ni letra clara).
+    /// Si «Sí» se ve como un botón que responde: relleno de tinta clara (un apagado lleva su relleno al 40 %, que no
+    /// llega a claro).
     fn lit(pixels: &[u8], rect: (f32, f32, f32, f32)) -> bool {
         lit_in(pixels, WINDOW.width, rect)
     }
@@ -3555,5 +3555,145 @@ pub(crate) mod tests {
         let t = crate::look::tests::roles_distintos();
         let _hueso = crate::look::tests::poner(t);
         assert_eq!(tone(&Tone::Accent), t.acento_texto);
+    }
+
+    /// Dónde se prueba un botón de un permiso: él en la esquina, sobre negro, y lugar para apuntar afuera.
+    const PERMISO: Size = Size::new(120.0, 40.0);
+    /// Un px de su fondo: dentro de su margen, a la izquierda de la letra.
+    const FONDO_PERMISO: Point = Point::new(4.0, BUTTON_H / 2.0);
+
+    /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
+    fn permiso<'a>(enabled: bool) -> Viva<'a> {
+        permiso_en(enabled, true)
+    }
+
+    /// El mismo, en una capa abierta (`open`) o que se va.
+    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = Placed {
+            at: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: PERMISO.width,
+                h: PERMISO.height,
+            },
+            alpha: 1.0,
+            rise: 0.0,
+            advance: ui_advance(),
+            font: iced::Font::MONOSPACE,
+            grid_advance: 7.0,
+            offset: 0.0,
+            stick: false,
+            open,
+            top_only: false,
+            momento: None,
+            visto: None,
+            reducir: false,
+        };
+        let b = ask_button("agente", "agente", "Sí", "si", true, enabled, &p);
+        Viva::de(b, PERMISO)
+    }
+
+    /// Su px de fondo con el puntero en `cursor`.
+    fn fondo_permiso(v: &mut Viva<'_>, cursor: mouse::Cursor) -> [u8; 3] {
+        let pixeles = v.pixeles(cursor);
+        px(&pixeles, PERMISO.width, FONDO_PERMISO.x, FONDO_PERMISO.y)
+    }
+
+    #[test]
+    fn while_its_layer_leaves_a_permission_button_does_not_answer() {
+        let mut v = permiso_en(true, false);
+        let (fuera, encima) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(FONDO_PERMISO),
+        );
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        // Se ve vivo, como lo deja el fundido de su hoja: en tinta y no al 40 %.
+        let reposo = fondo_permiso(&mut v, fuera);
+        assert!(is(reposo, look::tinta()), "{reposo:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: FONDO_PERMISO,
+            },
+            encima,
+        );
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let encima_px = fondo_permiso(&mut v, encima);
+        assert_eq!(encima_px, reposo, "no se enciende");
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+    }
+
+    #[test]
+    fn a_permission_button_answers_with_time() {
+        let mut v = permiso(true);
+        let (fuera, encima) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(FONDO_PERMISO),
+        );
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        let reposo = fondo_permiso(&mut v, fuera);
+        assert!(is(reposo, look::tinta()), "{reposo:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: FONDO_PERMISO,
+            },
+            encima,
+        );
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = fondo_permiso(&mut v, encima);
+        assert!(
+            !is(medio, look::tinta()) && !is(medio, look::claro()),
+            "{medio:?}"
+        );
+        // Encima y asentado: lo lleno pasa a `claro`.
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lleno = fondo_permiso(&mut v, encima);
+        assert!(is(lleno, look::claro()), "{lleno:?}");
+        // Soltarlo encima contesta al plugin.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "agente" && i == "agente" && b == "si"),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
+    fn a_disabled_permission_is_off() {
+        let mut v = permiso(false);
+        let encima = mouse::Cursor::Available(FONDO_PERMISO);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, encima);
+        // Lo lleno, al 40 % sobre el negro de atrás.
+        let fondo = fondo_permiso(&mut v, encima);
+        let cuarenta = look::sobre(look::tinta(), crate::tocable::APAGADO, Color::BLACK);
+        assert!(is(fondo, cuarenta), "{fondo:?}");
+        // Sin mano, sin quedarse con el clic y sin mandar nada.
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: FONDO_PERMISO,
+            },
+            encima,
+        );
+        let (_, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert_eq!(status, event::Status::Ignored);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        // Y no se enciende.
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let quieto = fondo_permiso(&mut v, encima);
+        assert_eq!(quieto, fondo);
     }
 }

@@ -26,6 +26,7 @@ use crate::idioma::t;
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade, placa};
 use crate::panel_vista::Fundido;
 use crate::sheet_spec::tone;
+use crate::tocable::{self, Estilo, Tocable};
 
 use super::{Ajustes, Propio, SECCIONES, Secreto, TOKEN_ID, atajos, fuente, lados, nombre, temas};
 
@@ -106,7 +107,6 @@ const BOTON_X: f32 = 13.0;
 const BOTON_LETRA: f32 = 12.0;
 const BOTON_GAP: f32 = 8.0;
 const ICONO: f32 = 14.0;
-const APAGADO: f32 = 0.4;
 /// La nota junto a los botones (`.hint`), de una línea.
 const HINT: f32 = 11.0;
 const CAMPO_ARRIBA: f32 = 10.0;
@@ -395,8 +395,10 @@ fn cuerpo<'a>(
         temas::ID => temas::hoja(&a.temas, propio, pose, responde, caja, avance, lang),
         fuente::ID => fuente::hoja(&a.fuente, propio, pose, responde, caja, avance, lang),
         atajos::ID => atajos::hoja(&a.filtro, propio, pose, responde, caja, avance, lang),
-        lados::ID => lados::hoja(&a.lados, propio, pose, responde, caja, avance, lang),
-        _ => hoja(a, i, pose, responde, caja, avance, lang),
+        lados::ID => lados::hoja(
+            &a.lados, propio, pose, responde, caja, avance, lang, reducir,
+        ),
+        _ => hoja(a, i, pose, responde, caja, avance, lang, reducir),
     };
     let mut capas = stack![
         lamina(g, lugar, arte_alpha),
@@ -467,6 +469,7 @@ fn ancho_de(t: &str, size: f32, avance: f32) -> f32 {
 
 /// La hoja de la sección `i` en `pose`, de `caja`: la palabra fantasma, el kanji, las líneas, la meta vertical, el
 /// texto y el pulso. Sin `SettingsSection`, solo su título y «Llega más adelante».
+#[allow(clippy::too_many_arguments)]
 fn hoja<'a>(
     a: &'a Ajustes,
     i: usize,
@@ -475,6 +478,7 @@ fn hoja<'a>(
     caja: Size,
     avance: f32,
     lang: &'static str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let (id, grupo, _) = SECCIONES[i];
     let al = pose.alpha;
@@ -625,7 +629,7 @@ fn hoja<'a>(
     if !d.buttons.is_empty() || !d.hint.is_empty() {
         let mut fila_b = row![].spacing(BOTON_GAP).align_y(Center);
         for b in &d.buttons {
-            fila_b = fila_b.push(boton(b, al, avance, responde));
+            fila_b = fila_b.push(boton(b, al, avance, responde, reducir));
         }
         if !d.hint.is_empty() {
             let hint = cortar(&d.hint, avance * HINT / UI_SIZE, IZQ);
@@ -842,67 +846,76 @@ fn codigo<'a>(lineas: &'a [(String, Tone)], al: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Un botón del dossier (`.btn`): borde de 1 px, ícono opcional y texto; el principal, relleno de hueso con letra
-/// negra. Apagado, tenue y con su porqué al pasar el mouse. Un texto que no cabe en la columna se corta con «…».
-fn boton<'a>(b: &'a Button, al: f32, avance: f32, responde: bool) -> Element<'a, Message> {
-    boton_que(
-        b,
-        al,
-        avance,
-        responde,
-        Message::AjustesClic(b.button.clone()),
-    )
-}
-
-/// `boton` que manda `clic`: el de una sección de la app (`lados.rs`), que no va a ningún plugin.
-pub(super) fn boton_que<'a>(
-    b: &Button,
+/// Un botón del dossier: el principal (`.btn.lleno`) o el secundario (`.btn`), con ícono opcional y texto. Apagado,
+/// al 40 % y con su porqué al pasar el mouse. Un texto que no cabe en la columna se corta con «…».
+fn boton<'a>(
+    b: &'a Button,
     al: f32,
     avance: f32,
     responde: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let estilo = if b.primary {
+        tocable::principal()
+    } else {
+        tocable::secundario()
+    };
+    let clic = Message::AjustesClic(b.button.clone());
+    boton_que(b, estilo, al, avance, responde, reducir, clic)
+}
+
+/// `boton` con su `Estilo`, que manda `clic`: también el de una sección de la app (`lados.rs`), que no va a ningún
+/// plugin. Sin `responde` (su hoja se va), no responde. El texto va sin color: toma la letra del estado. El ícono, que
+/// es un `canvas`, no la recibe: va en la letra de reposo, fundido con `al` y al 40 % si está apagado.
+pub(super) fn boton_que<'a>(
+    b: &Button,
+    estilo: Estilo,
+    al: f32,
+    avance: f32,
+    responde: bool,
+    reducir: bool,
     clic: Message,
 ) -> Element<'a, Message> {
-    let alfa = if b.off.is_some() { al * APAGADO } else { al };
-    let tinta = fade(
-        if b.primary {
-            look::negro()
-        } else {
-            look::tinta()
-        },
-        alfa,
-    );
+    let apagado = if b.off.is_some() {
+        tocable::APAGADO
+    } else {
+        1.0
+    };
     let mut dentro = row![].spacing(BOTON_GAP).align_y(Center);
     let mut w = 2.0 + 2.0 * BOTON_X;
     if !b.icon.is_empty() {
-        dentro = dentro.push(icon(&b.icon, ICONO, tinta));
+        dentro = dentro.push(icon(
+            &b.icon,
+            ICONO,
+            fade(estilo.reposo.tinta, al * apagado),
+        ));
         w += ICONO + BOTON_GAP;
     }
     let texto = cortar(&b.text, avance * BOTON_LETRA / UI_SIZE, IZQ - w);
     w += ancho_de(&texto, BOTON_LETRA, avance);
-    dentro = dentro.push(letra(texto, BOTON_LETRA, BOTON_LETRA, tinta));
-    let fondo = b.primary.then(|| fade(look::tinta(), alfa));
-    let linea_b = fade(
-        if b.primary {
-            look::tinta()
-        } else {
-            look::borde()
-        },
-        alfa,
+    dentro = dentro.push(
+        text(texto)
+            .font(UI_FONT)
+            .size(BOTON_LETRA)
+            .line_height(LineHeight::Absolute(BOTON_LETRA.into()))
+            .wrapping(Wrapping::None),
     );
-    let caja = container(dentro)
-        .padding([0.0, BOTON_X])
+    let boton = Element::new(
+        Tocable::new(
+            container(dentro).padding([0.0, BOTON_X]).center_y(Fill),
+            estilo,
+        )
+        .radio(RADIO)
         .width(w)
         .height(BOTON_H)
-        .align_y(Center)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            border: borde(linea_b, RADIO),
-            ..container::Style::default()
-        });
+        .alfa(al)
+        .on_press(b.off.is_none().then_some(clic))
+        .inerte(!responde)
+        .reducir(reducir),
+    );
     match &b.off {
-        _ if !responde => caja.into(),
-        Some(por_que) => tooltip(
-            caja,
+        Some(por_que) if responde => tooltip(
+            boton,
             container(letra(por_que.clone(), 11.0, 11.0, look::tinta()))
                 .padding([6.0, 9.0])
                 .style(|_| {
@@ -914,10 +927,7 @@ pub(super) fn boton_que<'a>(
         )
         .gap(6)
         .into(),
-        None => mouse_area(caja)
-            .on_press(clic)
-            .interaction(mouse::Interaction::Pointer)
-            .into(),
+        _ => boton,
     }
 }
 

@@ -23,12 +23,10 @@ use std::time::{Duration, Instant};
 use cosmic_text::FamilyOwned;
 use iced::animation::Easing;
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{
-    button, canvas, column, container, image, mouse_area, pin, row, space, stack, text,
-};
+use iced::widget::{canvas, column, container, image, mouse_area, pin, row, space, stack, text};
 use iced::{
-    Animation, Background, Border, Bottom, Center, Color, Element, Fill, Padding, Point, Rectangle,
-    Renderer, Task, Theme, mouse,
+    Animation, Border, Bottom, Center, Color, Element, Fill, Padding, Point, Rectangle, Renderer,
+    Task, Theme, mouse,
 };
 use tsuba_plugin::{BlockedKind, RunState};
 use tsuba_sesion::{OtraVersion, PaneInfo, SESSION_VERSION, Welcome};
@@ -52,6 +50,7 @@ use crate::icons::icon;
 use crate::layers::Layer;
 use crate::layout::Rect;
 use crate::look::{self, DISPLAY_FONT, LENTO, UI_FONT, UI_FONT_NAME, ease, fade};
+use crate::tocable::{self, APAGADO, Estilo, Tocable};
 
 /// Lo más que se espera a que `tsuba-sesion` diga que salió cada panel tras «Cerrarlas todas» (Ruling R14).
 const KILL_WAIT: Duration = Duration::from_secs(1);
@@ -103,13 +102,6 @@ const ARTE_ALPHA: f32 = 0.42;
 const CORTE: f32 = 0.86;
 /// El kanji 続 detrás de la columna del texto (`.salir .bk`): x, y y tamaño.
 const BK: [f32; 3] = [150.0, 120.0, 260.0];
-/// El borde de «Cerrarlas todas» (`.btn.peligro`): `look::peligro` al 50 %. Su texto va en `look::peligro`.
-fn peligro_borde() -> Color {
-    Color {
-        a: 0.5,
-        ..look::peligro()
-    }
-}
 /// El texto del aviso al volver (`--dim` del boceto de las sesiones).
 fn soft() -> Color {
     Color {
@@ -354,74 +346,79 @@ fn lista<'a>(v: &Vivas, w: f32, alpha: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Un botón con su ícono, si lleva: el relleno (`primary`) es el de siempre. Sin mensaje, un clic no hace nada.
+/// Un botón con su ícono, si lleva: el principal (`primary`) o el secundario. Sin mensaje, apagado; `inerte` (su hoja se
+/// va), no responde.
 pub(crate) fn act<'a>(
     name: Option<&'static str>,
     label: &'static str,
     primary: bool,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
+    reducir: bool,
 ) -> Element<'a, Message> {
-    let colores = if primary {
-        (Some(look::tinta()), look::tinta(), look::negro())
+    let estilo = if primary {
+        tocable::principal()
     } else {
-        (None, look::linea(), look::tinta())
+        tocable::secundario()
     };
-    boton(name, label, colores, on, alpha)
+    boton(name, label, estilo, on, alpha, inerte, reducir)
 }
 
-/// «Cerrarlas todas» y «Cerrarlas y empezar» (`.btn.peligro`): en `look::peligro`, porque cierran agentes vivos.
+/// «Cerrarlas todas» y «Cerrarlas y empezar» (`.btn.peligro`): en óxido con su ×, porque cierran agentes vivos.
 fn peligro<'a>(
     label: &'static str,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
+    reducir: bool,
 ) -> Element<'a, Message> {
     boton(
         Some("x"),
         label,
-        (None, peligro_borde(), look::peligro()),
+        tocable::peligro(),
         on,
         alpha,
+        inerte,
+        reducir,
     )
 }
 
-/// Un botón con su ícono, si lleva, y sus colores: el relleno, si lleva, el borde y el del texto.
+/// Un botón con su ícono, si lleva, y su `Estilo`. El texto va sin color: toma la letra del estado. El ícono, que es un
+/// `canvas`, no la recibe: va en la letra de reposo, fundido con `alpha` y al 40 % si está apagado.
 fn boton<'a>(
     name: Option<&'static str>,
     label: &'static str,
-    (fill, edge, ink): (Option<Color>, Color, Color),
+    estilo: Estilo,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
+    reducir: bool,
 ) -> Element<'a, Message> {
+    let on = on.into();
+    let apagado = if on.is_some() { 1.0 } else { APAGADO };
     let content = row![]
-        .push(name.map(|name| icon(name, ICON, fade(ink, alpha))))
-        .push(
-            text(label)
-                .font(UI_FONT)
-                .size(BUTTON_SIZE)
-                .color(fade(ink, alpha)),
-        )
+        .push(name.map(|name| icon(name, ICON, fade(estilo.reposo.tinta, alpha * apagado))))
+        .push(text(label).font(UI_FONT).size(BUTTON_SIZE))
         .spacing(ICON_GAP)
         .align_y(Center);
-    button(container(content).center_y(Fill))
-        .padding(Padding {
-            left: BUTTON_PAD_X,
-            right: BUTTON_PAD_X,
-            ..Padding::ZERO
-        })
-        .width(button_w(label, name.is_some()))
-        .height(BUTTON_H)
-        .on_press_maybe(on.into())
-        .style(move |_, _| button::Style {
-            background: fill.map(|c| Background::Color(fade(c, alpha))),
-            border: Border {
-                color: fade(edge, alpha),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+    let boton = Tocable::new(
+        container(content)
+            .padding(Padding {
+                left: BUTTON_PAD_X,
+                right: BUTTON_PAD_X,
+                ..Padding::ZERO
+            })
+            .center_y(Fill),
+        estilo,
+    )
+    .width(button_w(label, name.is_some()))
+    .height(BUTTON_H)
+    .on_press(on)
+    .inerte(inerte)
+    .alfa(alpha)
+    .reducir(reducir);
+    Element::new(boton)
 }
 
 /// El velo bajo la hoja (`.scrim` del boceto): negro al 50 %, fundido con `alpha`, con la forma de la placa para no
@@ -549,13 +546,27 @@ fn hoja<'a>(
 
 /// Lo de adentro de la hoja de salir en `at` (sobre la placa de `layers::sheet`), fundido con `alpha`: el rótulo, el
 /// número con «Siguen corriendo» y la frase, «Los agentes primero» y los botones: «Cerrarlas todas», pegado a la
-/// izquierda, y «Salir y dejarlas», el relleno, a la derecha.
-pub fn hoja_salir<'a>(v: &'a Vivas, at: Rect, alpha: f32) -> Element<'a, Message> {
+/// izquierda, y «Salir y dejarlas», el relleno, a la derecha. Sin `open` (se va), sus botones ya no responden.
+pub fn hoja_salir<'a>(
+    v: &'a Vivas,
+    at: Rect,
+    alpha: f32,
+    open: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
     let n = v.total();
     let botones = row![
-        peligro(CLOSE_ALL, Message::SalirCerrando, alpha),
+        peligro(CLOSE_ALL, Message::SalirCerrando, alpha, !open, reducir),
         space().width(Fill),
-        act(None, LEAVE, true, Message::SalirDejando, alpha),
+        act(
+            None,
+            LEAVE,
+            true,
+            Message::SalirDejando,
+            alpha,
+            !open,
+            reducir
+        ),
     ]
     .spacing(BUTTON_GAP);
     hoja(
@@ -598,15 +609,35 @@ fn otra_titulo(n: usize) -> &'static str {
 
 /// Lo de adentro de la hoja de otra versión en `at`, como `hoja_salir` sin lista: el rótulo, cuántas terminales tiene
 /// la otra versión con su título y lo que pasa con ellas, y los dos botones, a la derecha. «Cerrarlas y empezar» va en
-/// `look::peligro` con su ×, como «Cerrarlas todas», porque también cierra terminales vivas, que pueden tener agentes
+/// óxido con su ×, como «Cerrarlas todas», porque también cierra terminales vivas, que pueden tener agentes
 /// (Ruling R9); «Abrir sin ellas», el relleno y ningún ícono (el de salir diría lo contrario de abrir), y hace lo mismo
-/// que Esc: cerrar la hoja.
-pub fn hoja_otra<'a>(o: &OtraVersion, at: Rect, alpha: f32) -> Element<'a, Message> {
+/// que Esc: cerrar la hoja. Sin `open` (se va), sus botones ya no responden.
+pub fn hoja_otra<'a>(
+    o: &OtraVersion,
+    at: Rect,
+    alpha: f32,
+    open: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
     let n = o.terminales;
     let botones = row![
         space().width(Fill),
-        peligro(CLOSE_START, Message::OtraCerrar(o.clone()), alpha),
-        act(None, OPEN_WITHOUT, true, Message::CloseLayer, alpha),
+        peligro(
+            CLOSE_START,
+            Message::OtraCerrar(o.clone()),
+            alpha,
+            !open,
+            reducir
+        ),
+        act(
+            None,
+            OPEN_WITHOUT,
+            true,
+            Message::CloseLayer,
+            alpha,
+            !open,
+            reducir
+        ),
     ]
     .spacing(BUTTON_GAP);
     hoja(
@@ -1161,10 +1192,12 @@ mod tests {
     use crate::dossier::con_halo;
     use crate::header::tests::{is, px, render};
     use crate::look::{
-        ALZADO, AMBER, DIM, FILO, FONDO_AVISO, GREEN, INK, KANJI_TENUE, LENTO, NEGRO, RUST,
+        ALZADO, AMBER, DIM, FILO, FONDO_AVISO, GREEN, INK, KANJI_TENUE, LENTO, MEDIO, NEGRO, RUST,
+        sobre,
     };
     use crate::palette::tests::{fraunces, space_mono};
     use crate::sheet_spec::tests::{click, sends};
+    use crate::tocable::tests::{Viva, mano};
 
     /// La ventana de `app()`.
     const WINDOW: Size = Size::new(1200.0, 800.0);
@@ -1288,7 +1321,7 @@ mod tests {
             h: alto(v.total(), BODY, Some(lines(v).len()), W),
         };
         let pixels = render(
-            pin(hoja_salir(v, at, 1.0))
+            pin(hoja_salir(v, at, 1.0, true, false))
                 .position(Point::new(at.x, at.y))
                 .into(),
             WINDOW,
@@ -1725,13 +1758,8 @@ mod tests {
         let (at, pixels) = hoja_sola(&cinco());
         let (close, leave) = botones(at);
         let p = |x: f32, y: f32| px(&pixels, WINDOW.width, x, y);
-        // El borde de «Cerrarlas todas», óxido al 50 % sobre la hoja.
-        let medio = Color {
-            r: (RUST.r + ALZADO.r) / 2.0,
-            g: (RUST.g + ALZADO.g) / 2.0,
-            b: (RUST.b + ALZADO.b) / 2.0,
-            a: 1.0,
-        };
+        // El borde de «Cerrarlas todas», óxido al 55 % sobre la hoja.
+        let medio = sobre(RUST, 0.55, ALZADO);
         // A la izquierda y arriba, donde no lo cruza el kanji de detrás.
         let mid = close.y + close.h / 2.0;
         assert!(is(p(close.x, mid), medio), "{:?}", p(close.x, mid));
@@ -1760,6 +1788,97 @@ mod tests {
     }
 
     #[test]
+    fn while_the_sheet_leaves_its_buttons_do_not_answer() {
+        space_mono();
+        fraunces();
+        let v = cinco();
+        let at = Rect {
+            x: 350.0,
+            y: 200.0,
+            w: W,
+            h: alto(v.total(), BODY, Some(lines(&v).len()), W),
+        };
+        let (close, leave) = botones(at);
+        for (nombre, r) in [("Cerrarlas todas", close), ("Salir y dejarlas", leave)] {
+            // A medio fundirse: se ve, pero ya no está abierta.
+            let mut vista = Viva::de(
+                pin(hoja_salir(&v, at, 0.6, false, false))
+                    .position(Point::new(at.x, at.y))
+                    .into(),
+                WINDOW,
+            );
+            let t0 = Instant::now();
+            let fuera = mouse::Cursor::Unavailable;
+            vista.cuadro(t0, fuera);
+            let reposo = vista.pixeles(fuera);
+            let c = center(r);
+            let encima = mouse::Cursor::Available(c);
+            assert_eq!(
+                mano(&vista, encima),
+                mouse::Interaction::default(),
+                "{nombre}"
+            );
+            vista.raton(mouse::Event::CursorMoved { position: c }, encima);
+            vista.cuadro(t0, encima);
+            vista.cuadro(t0 + MEDIO, encima);
+            assert!(vista.pixeles(encima) == reposo, "{nombre}: no se enciende");
+            vista.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+            vista.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+            assert!(vista.mensajes.is_empty(), "{nombre}: {:?}", vista.mensajes);
+        }
+    }
+
+    #[test]
+    fn closing_them_all_is_a_danger_button() {
+        space_mono();
+        fraunces();
+        let v = cinco();
+        let at = Rect {
+            x: 350.0,
+            y: 200.0,
+            w: W,
+            h: alto(v.total(), BODY, Some(lines(&v).len()), W),
+        };
+        let (close, _) = botones(at);
+        let mut vista = Viva::de(
+            pin(hoja_salir(&v, at, 1.0, true, false))
+                .position(Point::new(at.x, at.y))
+                .into(),
+            WINDOW,
+        );
+        let t0 = Instant::now();
+        let fuera = mouse::Cursor::Unavailable;
+        vista.cuadro(t0, fuera);
+        // En reposo, su borde: óxido al 55 % sobre la hoja. A la izquierda, donde no lo cruza el kanji de detrás.
+        let izquierda = (close.x, close.y + close.h / 2.0);
+        let p = |pixels: &[u8], (x, y): (f32, f32)| px(pixels, WINDOW.width, x, y);
+        let reposo = vista.pixeles(fuera);
+        assert!(
+            is(p(&reposo, izquierda), sobre(RUST, 0.55, ALZADO)),
+            "{:?}",
+            p(&reposo, izquierda)
+        );
+        // Encima y asentado, su fondo (lejos de la letra y del ícono): óxido al 12 % sobre la hoja.
+        let fondo = (close.x + 3.0, close.y + 3.0);
+        assert!(is(p(&reposo, fondo), ALZADO));
+        let c = center(close);
+        let encima = mouse::Cursor::Available(c);
+        vista.raton(mouse::Event::CursorMoved { position: c }, encima);
+        vista.cuadro(t0, encima);
+        vista.cuadro(t0 + MEDIO, encima);
+        let lleno = vista.pixeles(encima);
+        assert!(
+            is(p(&lleno, fondo), sobre(RUST, 0.12, ALZADO)),
+            "{:?}",
+            p(&lleno, fondo)
+        );
+        // Soltarlo encima cierra todas.
+        vista.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        vista.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(matches!(&vista.mensajes[..], [Message::SalirCerrando]));
+    }
+
+    #[test]
     fn close_and_restart_is_rust() {
         space_mono();
         fraunces();
@@ -1771,26 +1890,21 @@ mod tests {
             h: alto(o.terminales, OTRA_BODY, None, W),
         };
         let pixels = render(
-            pin(hoja_otra(&o, at, 1.0))
+            pin(hoja_otra(&o, at, 1.0, true, false))
                 .position(Point::new(at.x, at.y))
                 .into(),
             WINDOW,
         );
         let p = |x: f32, y: f32| px(&pixels, WINDOW.width, x, y);
         let (close, open) = otra_buttons(at);
-        // Su borde, óxido al 50 % sobre la hoja o sobre el kanji de detrás, que lo cruza.
-        let medio = |fondo: Color| Color {
-            r: (RUST.r + fondo.r) / 2.0,
-            g: (RUST.g + fondo.g) / 2.0,
-            b: (RUST.b + fondo.b) / 2.0,
-            a: 1.0,
-        };
+        // Su borde, óxido al 55 % sobre la hoja o sobre el kanji de detrás, que lo cruza.
+        let medio = |fondo: Color| sobre(RUST, 0.55, fondo);
         let borde = |c: [u8; 3]| is(c, medio(ALZADO)) || is(c, medio(KANJI_TENUE));
         let izquierda = (close.y as usize + 1..(close.y + close.h) as usize - 1)
             .all(|y| borde(p(close.x, y as f32)));
         let arriba = (close.x as usize + 1..(close.x + close.w) as usize - 1)
             .all(|x| borde(p(x as f32, close.y)));
-        assert!(izquierda && arriba, "el borde en óxido al 50 %");
+        assert!(izquierda && arriba, "el borde en óxido al 55 %");
         // Su texto, en óxido.
         let text_x = close.x + BUTTON_PAD_X + ICON + ICON_GAP;
         let oxido = (close.y as usize..(close.y + close.h) as usize).any(|y| {
