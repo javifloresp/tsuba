@@ -286,7 +286,7 @@ impl App {
                 return self.fijar_proyecto(activo);
             }
             Action::Ajustes => return self.abrir_ajustes(),
-            Action::Atajos => return self.abrir_atajos(),
+            Action::Atajos => return self.abrir_ajustes_en(crate::ajustes::atajos::ID),
         }
         self.sync();
         Task::none()

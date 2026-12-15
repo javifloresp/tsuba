@@ -160,6 +160,13 @@ impl App {
     /// Los agentes de `id` que piden algo, fallaron o trabajan, en ese orden; a igualdad, el que lleva más tiempo, y
     /// uno del que no se sabe desde cuándo, antes. A lo más `AGENTES`.
     pub(crate) fn agentes_de(&self, id: &ProyectoId) -> Vec<AgenteAqui<'_>> {
+        let mut agentes = self.todos_los_agentes_de(id);
+        agentes.truncate(AGENTES);
+        agentes
+    }
+
+    /// `agentes_de`, todos: los que cuenta el vistazo de la carpeta.
+    pub(crate) fn todos_los_agentes_de(&self, id: &ProyectoId) -> Vec<AgenteAqui<'_>> {
         let mut agentes: Vec<AgenteAqui<'_>> =
             self.tabs
                 .iter()
@@ -205,7 +212,6 @@ impl App {
             };
             (urgencia, a.since)
         });
-        agentes.truncate(AGENTES);
         agentes
     }
 

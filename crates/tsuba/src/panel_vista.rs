@@ -1580,7 +1580,7 @@ impl canvas::Program<Message> for Fundido {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -1950,7 +1950,7 @@ mod tests {
     }
 
     /// El evento de `agent` en el pie de `pane`, que empezó hace `hace` segundos.
-    fn dice(
+    pub(crate) fn dice(
         app: &mut App,
         pane: PaneId,
         agent: &str,
@@ -1976,7 +1976,7 @@ mod tests {
 
     const PIDE: (RunState, BlockedKind, &str) =
         (RunState::Blocked, BlockedKind::Permission, "Pide permiso");
-    const TRABAJA: (RunState, BlockedKind, &str) =
+    pub(crate) const TRABAJA: (RunState, BlockedKind, &str) =
         (RunState::Working, BlockedKind::None, "Trabajando");
 
     fn comando(linea: &str, fuente: &'static str, nota: Option<&str>) -> Comando {
@@ -2023,7 +2023,7 @@ mod tests {
     }
 
     /// Un proceso de verdad en `pane`, con `dir` como su carpeta.
-    fn en_carpeta(app: &mut App, pane: PaneId, dir: &str) {
+    pub(crate) fn en_carpeta(app: &mut App, pane: PaneId, dir: &str) {
         crate::tab_life::tests::ready(app);
         let sleep = tsuba_term::CommandSpec {
             program: "sleep".into(),

@@ -14,15 +14,24 @@ use tsuba_plugin::{ButtonId, ToPlugin, Vistazo};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agentes_vista::renglones;
+use crate::ajustes::atajos::junto;
 use crate::app::{App, Message};
-use crate::cajon::carpeta;
+use crate::bindings::{Action, Os};
+use crate::cajon::{self, carpeta, nombre_wt};
 use crate::header::{cells, cortar, text_width};
+use crate::idioma::t;
+use crate::input::shortcut;
 use crate::layers::Layer;
 use crate::layout::Rect;
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_FONT_NAME, UI_SIZE, fade};
+use crate::nombre_y_cara::nombre_lado;
 use crate::panel_proyecto::{carpetas, leido};
-use crate::proyecto::ProyectoId;
+use crate::plan_vista::{Vista, hechas};
+use crate::preview::tilde;
+use crate::proyecto::{ProyectoId, Worktree};
 use crate::status;
+use crate::tabs::folder_name;
+use crate::taisho_vista::{cuantos, llave, van};
 use crate::tocable::{self, Tocable};
 
 /// El ancho del vistazo.
@@ -93,6 +102,11 @@ const PISTA_H: f32 = 15.0;
 const PISTA_ARRIBA: f32 = 12.0;
 const PISTA_RAYA: f32 = 1.0;
 const PISTA_HUECO: f32 = 10.0;
+/// Lo que va al final de un renglón que lleva a otro lugar: no se traduce.
+const FLECHA: &str = "›";
+/// Cuántos worktrees se ven en el de la rama; los demás, en el cajón.
+const WORKTREES: usize = 5;
+
 /// La sombra (`box-shadow: 0 18px 40px rgba(0, 0, 0, .55)`), sin el alfa de la capa.
 const SOMBRA: Shadow = Shadow {
     color: Color {
@@ -118,10 +132,6 @@ pub enum Mira {
 
 /// A dónde lleva un renglón de un vistazo de la app.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "los vistazos de la app llevan aquí en la tarea 6")
-)]
 pub enum Ir {
     /// El panel fijo del proyecto.
     Panel(ProyectoId),
@@ -141,10 +151,6 @@ pub enum Ir {
 
 /// Una tira de las tareas de un plan (`.tareas i`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "el avance del plan las pone en la tarea 6")
-)]
 pub(crate) enum Tarea {
     Hecha,
     Ahora,
@@ -160,6 +166,30 @@ pub(crate) struct Fila {
     pub der: String,
     pub aqui: bool,
     pub accion: Option<Message>,
+}
+
+impl Fila {
+    /// Un renglón que lleva a `ir`.
+    fn a(texto: impl Into<String>, der: impl Into<String>, ir: Ir) -> Fila {
+        Fila {
+            marca: None,
+            texto: texto.into(),
+            der: der.into(),
+            aqui: false,
+            accion: Some(Message::VistazoIr(ir)),
+        }
+    }
+
+    /// El de «aquí»: no lleva a ningún lado.
+    fn aqui(texto: impl Into<String>, lang: &str) -> Fila {
+        Fila {
+            marca: None,
+            texto: texto.into(),
+            der: t(lang, "aqui").to_owned(),
+            aqui: true,
+            accion: None,
+        }
+    }
 }
 
 /// Lo que muestra un vistazo. Lo vacío no sale: ni sub, ni medidor, ni cifras, ni pista.
@@ -634,6 +664,14 @@ fn fila<'a>(
     }
 }
 
+/// `n` cosas con la clave de una (`una`) o de varias (`varias`, con `{n}`): «1 pestaña», «2 pestañas».
+fn cuantas(n: usize, una: &'static str, varias: &'static str, lang: &str) -> String {
+    match n {
+        1 => t(lang, una).to_owned(),
+        n => t(lang, varias).replace("{n}", &n.to_string()),
+    }
+}
+
 impl App {
     /// Abre el vistazo `m`; si ya estaba abierto, lo cierra, y si había otro, lo cambia. Sin nada que mostrar no se
     /// abre: sería una capa invisible que se come Tab, Esc y el primer clic. Al de un plugin se le dice que se abrió,
@@ -648,24 +686,238 @@ impl App {
             return Task::none();
         }
         self.layers.open(capa, self.now);
-        if let (Mira::Plugin { plugin, id }, Some(pane)) = (m, self.focused) {
-            let abierto = ToPlugin::Vistazo {
-                pane: self.pane_ref(pane),
-                id,
-                dirs: self.carpetas_de_la_pestana(),
-            };
-            self.plugins.send_to(&plugin, &abierto);
+        match (m, self.focused) {
+            (Mira::Plugin { plugin, id }, Some(pane)) => {
+                let abierto = ToPlugin::Vistazo {
+                    pane: self.pane_ref(pane),
+                    id,
+                    dirs: self.carpetas_de_la_pestana(),
+                };
+                self.plugins.send_to(&plugin, &abierto);
+                Task::none()
+            }
+            // Los worktrees se leen como al asomarse al panel del proyecto, si hace falta; llegan con el vistazo
+            // abierto.
+            (Mira::Rama, _) => match self.tabs.get(self.active) {
+                Some(tab) => self.leer_proyecto(&tab.proyecto.clone(), false),
+                None => Task::none(),
+            },
+            _ => Task::none(),
         }
-        Task::none()
     }
 
-    /// Lo que muestra el vistazo `m`, si lo hay. Aquí solo el de un plugin; la tarea 6 suma los de la app.
+    /// Lo que muestra el vistazo `m`, si lo hay: el de un plugin, con el avance de la pestaña si lo pide, o el de la
+    /// carpeta, la rama o la cuenta.
     pub(crate) fn contenido(&self, m: &Mira) -> Option<Contenido> {
         match m {
-            Mira::Plugin { plugin, id } => self
-                .vistazo_de(plugin, id)
-                .map(|v| Contenido::de_plugin(plugin, v)),
-            Mira::Carpeta | Mira::Rama | Mira::Lado => None,
+            Mira::Plugin { plugin, id } => {
+                let v = self.vistazo_de(plugin, id)?;
+                let mut c = Contenido::de_plugin(plugin, v);
+                if v.avance {
+                    self.con_el_avance(&mut c);
+                }
+                Some(c)
+            }
+            Mira::Carpeta => self.de_la_carpeta(),
+            Mira::Rama => self.de_la_rama(),
+            Mira::Lado => self.de_la_cuenta(),
+        }
+    }
+
+    /// La carpeta de la pestaña (`.sube#s-carpeta`). En un proyecto, su panel: su nombre, la carpeta, cuántas pestañas
+    /// y cuántos agentes tiene, y lo que lleva a su panel. Fuera de uno, solo la carpeta. Sin saber la carpeta de la
+    /// pestaña, la del proyecto.
+    fn de_la_carpeta(&self) -> Option<Contenido> {
+        let tab = self.tabs.get(self.active)?;
+        let lang = self.lang;
+        let home = self.home.as_deref();
+        let id = &tab.proyecto;
+        let dir = match (carpeta(self, tab), id) {
+            (Some(dir), _) => dir,
+            (None, ProyectoId::Repo(root)) => root.as_path(),
+            (None, ProyectoId::Sueltas) => return None,
+        };
+        let abrir = match self.os {
+            Os::Mac => "abrir-en-finder",
+            Os::Linux => "abrir-la-carpeta",
+        };
+        let mut c = Contenido {
+            rotulo: t(lang, "vistazo-carpeta").into(),
+            titulo: folder_name(dir, home).unwrap_or_else(|| tilde(dir, home)),
+            sub: tilde(dir, home),
+            medidor: None,
+            cifras: Vec::new(),
+            tareas: Vec::new(),
+            filas: vec![Fila::a(
+                t(lang, abrir),
+                FLECHA,
+                Ir::Finder(dir.to_path_buf()),
+            )],
+            pista: String::new(),
+        };
+        if *id == ProyectoId::Sueltas {
+            return Some(c);
+        }
+        let pestanas = self.tabs.iter().filter(|t| &t.proyecto == id).count();
+        let agentes = self.todos_los_agentes_de(id).len();
+        c.rotulo = t(lang, "vistazo-proyecto").into();
+        c.titulo = self.proyectos.nombre(id);
+        c.sub = format!(
+            "{} · {}",
+            c.sub,
+            cuantas(pestanas, "una-pestana", "n-pestanas", lang)
+        );
+        c.filas.push(Fila::a(
+            t(lang, "comandos-del-proyecto"),
+            FLECHA,
+            Ir::Panel(id.clone()),
+        ));
+        if agentes > 0 {
+            c.sub = format!(
+                "{} · {}",
+                c.sub,
+                cuantas(agentes, "un-agente", "n-agentes", lang)
+            );
+            c.filas.push(Fila::a(
+                t(lang, "agentes-del-proyecto"),
+                format!("{agentes} {FLECHA}"),
+                Ir::Panel(id.clone()),
+            ));
+        }
+        Some(c)
+    }
+
+    /// Los worktrees del proyecto de la pestaña (`.sube#s-rama`), con su rama de título: en el orden del cajón y con lo
+    /// que dice a su derecha, hasta `WORKTREES`; los demás, en el cajón. Los que ya leyó su panel (`mirar` lo manda a
+    /// leer). Fuera de un proyecto, ninguno.
+    fn de_la_rama(&self) -> Option<Contenido> {
+        let rama = self.branch.name()?;
+        let tab = self.tabs.get(self.active)?;
+        let id = &tab.proyecto;
+        if *id == ProyectoId::Sueltas {
+            return None;
+        }
+        let lang = self.lang;
+        let leidos = leido(self, id).map_or(&[][..], |l| l.worktrees.as_slice());
+        let worktrees: Vec<Worktree> = leidos.iter().map(|(w, _)| w.clone()).collect();
+        let aqui = cajon::aqui(self, id, &worktrees);
+        let mut filas: Vec<Fila> = leidos
+            .iter()
+            .enumerate()
+            .take(WORKTREES)
+            .map(|(w, (wt, cambios))| {
+                if aqui == Some(w) {
+                    return Fila::aqui(nombre_wt(wt), lang);
+                }
+                let der = match self.dice_wt(id, &worktrees, w, *cambios) {
+                    Some(dice) => format!("{dice} {FLECHA}"),
+                    None => FLECHA.into(),
+                };
+                Fila::a(nombre_wt(wt), der, Ir::Worktree(id.clone(), w))
+            })
+            .collect();
+        if leidos.len() > WORKTREES {
+            let todos = t(lang, "ver-en-el-cajon").replace("{n}", &leidos.len().to_string());
+            filas.push(Fila::a(todos, FLECHA, Ir::Cajon(id.clone())));
+        }
+        filas.push(Fila::a(
+            t(lang, "nuevo-worktree"),
+            "",
+            Ir::Cajon(id.clone()),
+        ));
+        Some(Contenido {
+            rotulo: t(lang, "vistazo-worktrees").into(),
+            titulo: rama.to_owned(),
+            sub: String::new(),
+            medidor: None,
+            cifras: Vec::new(),
+            tareas: Vec::new(),
+            filas,
+            pista: String::new(),
+        })
+    }
+
+    /// El lado del proyecto de la pestaña (`.sube#s-cuenta`) y los demás, como los lista Ajustes → Lados: el de por
+    /// omisión primero. Otro lado lleva a «Nombre y cara» del proyecto, donde se elige. «Sueltas» no tiene lado.
+    fn de_la_cuenta(&self) -> Option<Contenido> {
+        let tab = self.tabs.get(self.active)?;
+        let id = &tab.proyecto;
+        if *id == ProyectoId::Sueltas {
+            return None;
+        }
+        let lang = self.lang;
+        let suyo = self.lado_de(id);
+        let lados = std::iter::once((None, self.lados.omision.kanji)).chain(
+            self.lados
+                .otros
+                .iter()
+                .map(|l| (Some(l.id.clone()), l.kanji)),
+        );
+        let mut titulo = String::new();
+        let mut filas: Vec<Fila> = lados
+            .map(|(lado, kanji)| {
+                let nombre = nombre_lado(lado.as_ref(), &self.lados, lang);
+                let fila = if lado == suyo {
+                    titulo = format!("{kanji} {nombre}");
+                    Fila::aqui(nombre, lang)
+                } else {
+                    Fila::a(nombre, "", Ir::NombreYCara(id.clone()))
+                };
+                Fila {
+                    marca: Some(kanji.to_string()),
+                    ..fila
+                }
+            })
+            .collect();
+        let ajustes = format!(
+            "{} → {}",
+            t(lang, "ajustes"),
+            crate::ajustes::nombre(crate::ajustes::lados::ID, lang)
+        );
+        filas.push(Fila::a(ajustes, FLECHA, Ir::AjustesLados));
+        Some(Contenido {
+            rotulo: t(lang, "vistazo-cuenta").into(),
+            titulo,
+            sub: t(lang, "vive-en-este-lado").replace("{nombre}", &self.proyectos.nombre(id)),
+            medidor: None,
+            cifras: Vec::new(),
+            tareas: Vec::new(),
+            filas,
+            pista: String::new(),
+        })
+    }
+
+    /// Debajo del contexto, el tablero del taisho de la pestaña o, si no hay, su plan (`.sube#s-ctx`): su nombre de
+    /// título, cómo va y lo que lo abre completo. Sin ninguno, el contexto solo.
+    fn con_el_avance(&self, c: &mut Contenido) {
+        let lang = self.lang;
+        let abrir = format!(
+            "{} {FLECHA}",
+            junto(self.os, shortcut(self.os, Action::Plan))
+        );
+        if let Some(card) = self.taisho_a_la_vista() {
+            c.titulo = card.title.clone();
+            c.sub = format!("taisho · {}", cuantos(card, lang));
+            c.cifras.push((t(lang, "planes").into(), van(card)));
+            c.filas
+                .push(Fila::a(t(lang, "abrir-el-tablero"), abrir, Ir::Plan));
+        } else if let Some(card) = self.plan_a_la_vista() {
+            c.titulo = card.name.clone();
+            if let Some(tarea) = &card.current {
+                let de = t(lang, "tarea-de")
+                    .replace("{n}", &tarea.n.to_string())
+                    .replace("{total}", &card.total.to_string());
+                c.cifras.push((tarea.title.clone(), de));
+            }
+            let total = card.total as usize;
+            let hechas = hechas(card).min(total);
+            let ahora = usize::from(card.current.is_some()).min(total - hechas);
+            c.tareas = std::iter::repeat_n(Tarea::Hecha, hechas)
+                .chain(std::iter::repeat_n(Tarea::Ahora, ahora))
+                .chain(std::iter::repeat_n(Tarea::Falta, total - hechas - ahora))
+                .collect();
+            c.filas
+                .push(Fila::a(t(lang, "abrir-el-plan"), abrir, Ir::Plan));
         }
     }
 
@@ -683,11 +935,38 @@ impl App {
         })
     }
 
-    /// Un renglón de un vistazo que lleva a otro lugar de la app: el vistazo se cierra. A dónde lleva cada uno es de
-    /// la tarea 6.
-    pub(crate) fn vistazo_ir(&mut self, _ir: Ir) -> Task<Message> {
+    /// Un renglón de un vistazo que lleva a otro lugar de la app: el vistazo se cierra y se va ahí.
+    pub(crate) fn vistazo_ir(&mut self, ir: Ir) -> Task<Message> {
         self.cerrar_vistazo();
-        Task::none()
+        match ir {
+            Ir::Panel(id) => self.fijar_proyecto(id),
+            Ir::Finder(dir) => {
+                (self.abre_carpeta)(dir.into_os_string());
+                Task::none()
+            }
+            Ir::Worktree(id, w) => {
+                let worktrees: Vec<Worktree> = leido(self, &id)
+                    .map(|l| l.worktrees.iter().map(|(w, _)| w.clone()).collect())
+                    .unwrap_or_default();
+                if w < worktrees.len() {
+                    self.ir_al_worktree(&id, &worktrees, w)
+                } else {
+                    Task::none()
+                }
+            }
+            Ir::Cajon(id) => self.abrir_cajon(Some(id)),
+            Ir::Plan => {
+                let id = match (self.taisho_a_la_vista(), self.plan_a_la_vista()) {
+                    (Some(card), _) => llave(card),
+                    (None, Some(card)) => card.id.clone(),
+                    (None, None) => return Task::none(),
+                };
+                self.ver_plan(id, Vista::Completa);
+                Task::none()
+            }
+            Ir::NombreYCara(id) => self.editar_proyecto(id),
+            Ir::AjustesLados => self.abrir_ajustes_en(crate::ajustes::lados::ID),
+        }
     }
 
     /// Un renglón con botón del vistazo de `plugin`: se lo dice como `clicked` con `layer: "vistazo"`, y el vistazo se
@@ -752,7 +1031,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Instant;
 
     use iced::advanced::widget::Id;
@@ -761,17 +1040,30 @@ mod tests {
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Key, Modifiers};
     use iced::{Size, mouse};
-    use tsuba_plugin::{Cifra, FromPlugin, Renglon};
+    use tsuba_plugin::{
+        BlockedKind, Cifra, FromPlugin, PlanCard, PlanTask, Renglon, RunState, TaishoPlan,
+    };
     use tsuba_term::{Cmd, Mods, MouseAction, MouseButton, MouseInput};
 
     use super::*;
+    use crate::ajustes::SECCIONES;
+    use crate::bindings::Os;
     use crate::header::tests::{is, px};
+    use crate::lados::{Lado, LadoId, Lados};
     use crate::layers::Layers;
     use crate::look::{LENTO, MEDIO, sobre};
     use crate::palette::tests::{Ui, fraunces, space_mono};
+    use crate::panel_proyecto::Leido;
     use crate::panel_proyecto::tests::{donde, textos_de};
+    use crate::panel_proyecto::tests::{llega, wt};
+    use crate::panel_vista::tests::{TRABAJA, dice, en_carpeta};
+    use crate::plan_vista::Vista;
+    use crate::plan_vista::tests::{llega as llega_el_plan, plan_7};
     use crate::sheet_spec::tests::{click, widgets_click};
     use crate::tab_life::tests::{with_projects, with_tabs};
+    use crate::tabs::Tab;
+    use crate::taisho_vista::tests::{al_mando, llega as llega_el_tablero};
+    use crate::taisho_vista::{llave, van};
     use crate::tema::Tema;
     use crate::tocable::tests::{Viva, mano};
 
@@ -1225,7 +1517,8 @@ mod tests {
     fn mirar_without_content_opens_nothing() {
         let mut app = with_tabs(&["kiosko-api"], 0);
         let antes = app.plugins.sent.borrow().len();
-        // Lo de la app (hasta la tarea 6) y un vistazo que su plugin no mandó: no hay qué mostrar.
+        // Lo de la app en una pestaña suelta sin carpeta ni rama, y un vistazo que su plugin no mandó: no hay qué
+        // mostrar.
         for m in [Mira::Carpeta, Mira::Rama, Mira::Lado, ctx()] {
             let _ = app.update(Message::Mirar(m.clone()));
             assert_eq!(app.layers.top(), None, "{m:?}");
@@ -1456,11 +1749,521 @@ mod tests {
             Ir::AjustesLados,
         ] {
             let mut app = with_tabs(&["kiosko-api"], 0);
+            app.abre_carpeta = |_| {};
             con_vistazo(&mut app, Vec::new());
             let _ = app.update(Message::Mirar(ctx()));
             assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())), "{ir:?}");
             let _ = app.update(Message::VistazoIr(ir.clone()));
-            assert_eq!(app.layers.top(), None, "{ir:?}");
+            assert!(
+                !matches!(app.layers.top(), Some(Layer::Vistazo(_))),
+                "{ir:?}"
+            );
+        }
+    }
+
+    // Lo que muestra la app.
+
+    const CASA: &str = "/Users/ana";
+    const RAIZ: &str = "/Users/ana/kiosko-api";
+    const WT: &str = "/Users/ana/kiosko-api-885";
+
+    pub(crate) fn kiosko_id() -> ProyectoId {
+        ProyectoId::Repo(RAIZ.into())
+    }
+
+    /// Los dos worktrees de kiosko-api: el checkout, limpio, y el de las portadas, con tres cambios.
+    fn dos_worktrees() -> Leido {
+        Leido {
+            worktrees: vec![
+                (wt(RAIZ, "main", true), Some(0)),
+                (wt(WT, "feat/885-portadas", false), Some(3)),
+            ],
+            comandos: Vec::new(),
+        }
+    }
+
+    /// kiosko-api con dos pestañas: la primera (panel 100) en su checkout, en `main`, con un agente que trabaja; la
+    /// segunda (101) en el worktree de las portadas. La casa es /Users/ana y sus worktrees ya se leyeron.
+    pub(crate) fn kiosko() -> App {
+        fuentes();
+        let id = kiosko_id();
+        let mut app = with_projects(&[("k1", &id), ("k2", &id)], 0);
+        app.lang = "es";
+        app.os = Os::Mac;
+        app.home = Some(CASA.into());
+        en_carpeta(&mut app, 100, RAIZ);
+        en_carpeta(&mut app, 101, WT);
+        dice(&mut app, 100, "claude", TRABAJA, 70);
+        let _ = app.leer_proyecto(&id, true);
+        llega(&mut app, &id, dos_worktrees());
+        // La rama del pie, la del panel con foco.
+        let _ = app.update(Message::Expire);
+        let _ = app.update(Message::Branch {
+            dir: RAIZ.into(),
+            name: Some("main".into()),
+        });
+        app
+    }
+
+    /// A dónde lleva una fila.
+    fn a_donde(f: &Fila) -> Option<Ir> {
+        match &f.accion {
+            Some(Message::VistazoIr(ir)) => Some(ir.clone()),
+            _ => None,
+        }
+    }
+
+    /// Lo que dice cada fila y a dónde lleva.
+    fn filas_de(c: &Contenido) -> Vec<(&str, &str, Option<Ir>)> {
+        c.filas
+            .iter()
+            .map(|f| (f.texto.as_str(), f.der.as_str(), a_donde(f)))
+            .collect()
+    }
+
+    fn encabezado(c: &Contenido) -> (&str, &str, &str) {
+        (c.rotulo.as_str(), c.titulo.as_str(), c.sub.as_str())
+    }
+
+    #[test]
+    fn the_folder_glance() {
+        let mut app = kiosko();
+        let id = kiosko_id();
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(
+            encabezado(&c),
+            (
+                "Panel del proyecto",
+                "kiosko-api",
+                "~/kiosko-api · 2 pestañas · 1 agente"
+            )
+        );
+        assert_eq!(
+            filas_de(&c),
+            [
+                ("Abrir en Finder", "›", Some(Ir::Finder(RAIZ.into()))),
+                ("Comandos del proyecto", "›", Some(Ir::Panel(id.clone()))),
+                (
+                    "Agentes en este proyecto",
+                    "1 ›",
+                    Some(Ir::Panel(id.clone()))
+                ),
+            ]
+        );
+        // Desde la otra pestaña, su carpeta: la del worktree.
+        app.activar(1);
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(c.sub, "~/kiosko-api-885 · 2 pestañas · 1 agente");
+        assert_eq!(a_donde(&c.filas[0]), Some(Ir::Finder(WT.into())));
+        app.activar(0);
+        // Plural, y en inglés; en Linux, la carpeta se abre con lo que la abra.
+        dice(&mut app, 101, "claude", TRABAJA, 30);
+        app.lang = "en";
+        app.os = Os::Linux;
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(
+            encabezado(&c),
+            (
+                "Project panel",
+                "kiosko-api",
+                "~/kiosko-api · 2 tabs · 2 agents"
+            )
+        );
+        let textos: Vec<_> = filas_de(&c).into_iter().map(|(t, d, _)| (t, d)).collect();
+        assert_eq!(
+            textos,
+            [
+                ("Open the folder", "›"),
+                ("Project commands", "›"),
+                ("Agents in this project", "2 ›"),
+            ]
+        );
+        // Sin agentes, ni la fila ni la cuenta; con una pestaña, en singular.
+        let listo = (RunState::Done, BlockedKind::None, "Listo");
+        dice(&mut app, 100, "claude", listo, 10);
+        dice(&mut app, 101, "claude", listo, 10);
+        app.lang = "es";
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(c.sub, "~/kiosko-api · 2 pestañas");
+        assert_eq!(c.filas.len(), 2);
+        let _ = app.update(Message::CloseTab(101));
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(c.sub, "~/kiosko-api · 1 pestaña");
+        app.lang = "en";
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(c.sub, "~/kiosko-api · 1 tab");
+        app.lang = "es";
+        app.os = Os::Mac;
+
+        // En una carpeta que no es proyecto: solo abrirla.
+        app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
+        en_carpeta(&mut app, 102, "/Users/ana/notas");
+        app.activar(app.tabs.len() - 1);
+        let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
+        assert_eq!(encabezado(&c), ("Carpeta", "notas", "~/notas"));
+        assert_eq!(
+            filas_de(&c),
+            [(
+                "Abrir en Finder",
+                "›",
+                Some(Ir::Finder("/Users/ana/notas".into()))
+            )]
+        );
+    }
+
+    #[test]
+    fn the_branch_glance() {
+        let mut app = kiosko();
+        let id = kiosko_id();
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        assert_eq!(
+            (c.rotulo.as_str(), c.titulo.as_str()),
+            ("Worktrees del proyecto", "main")
+        );
+        // En el orden del cajón; la de aquí, sin acción, y a la derecha de las otras lo que dice el cajón.
+        assert_eq!(
+            filas_de(&c),
+            [
+                ("main", "aquí", None),
+                (
+                    "feat/885-portadas",
+                    "3 cambios ›",
+                    Some(Ir::Worktree(id.clone(), 1))
+                ),
+                ("+ nuevo worktree", "", Some(Ir::Cajon(id.clone()))),
+            ]
+        );
+        let aqui: Vec<bool> = c.filas.iter().map(|f| f.aqui).collect();
+        assert_eq!(aqui, [true, false, false]);
+        // Con un agente que trabaja ahí, lo dice como el cajón.
+        app.badges
+            .insert(101, ("agentes".into(), RunState::Working));
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        assert_eq!(c.filas[1].der, "trabajando ›");
+        // En inglés.
+        app.lang = "en";
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        assert_eq!(
+            (c.rotulo.as_str(), c.filas[0].der.as_str()),
+            ("Project worktrees", "here")
+        );
+        assert_eq!(c.filas[2].texto, "+ new worktree");
+        app.lang = "es";
+
+        // Con más de 5: las 5 primeras y el cajón.
+        let mut siete = dos_worktrees();
+        for n in 1..=5 {
+            let dir = format!("{RAIZ}-{n}");
+            siete
+                .worktrees
+                .push((wt(&dir, &format!("rama-{n}"), false), None));
+        }
+        let _ = app.leer_proyecto(&id, true);
+        llega(&mut app, &id, siete);
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        let ultimas: Vec<_> = filas_de(&c)[4..].to_vec();
+        assert_eq!(
+            ultimas,
+            [
+                ("rama-3", "›", Some(Ir::Worktree(id.clone(), 4))),
+                ("Ver los 7 en el cajón", "›", Some(Ir::Cajon(id.clone()))),
+                ("+ nuevo worktree", "", Some(Ir::Cajon(id.clone()))),
+            ]
+        );
+        app.lang = "en";
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        assert_eq!(c.filas[5].texto, "See all 7 in the drawer");
+
+        // Sin leer todavía, solo «+ nuevo worktree»; al abrirlo, se leen.
+        app.paneles.clear();
+        app.lang = "es";
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        assert_eq!(
+            filas_de(&c),
+            [("+ nuevo worktree", "", Some(Ir::Cajon(id.clone())))]
+        );
+        app.sitios_de_prueba = vec![(Mira::Rama, PIEZA)];
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Rama)));
+        assert!(app.paneles[&id].en_vuelo, "se mandó a leer");
+    }
+
+    /// Los lados de prueba: el de por omisión («公 Trabajo»), «私 Personal» y «外 Estudio».
+    fn tres_lados() -> Lados {
+        let lado = |id: &str, nombre: &str, kanji| Lado {
+            id: LadoId(id.into()),
+            nombre: nombre.into(),
+            kanji,
+        };
+        Lados {
+            otros: vec![
+                lado("personal", "Personal", '私'),
+                lado("estudio", "Estudio", '外'),
+            ],
+            ..Lados::default()
+        }
+    }
+
+    #[test]
+    fn the_account_glance() {
+        let mut app = kiosko();
+        let id = kiosko_id();
+        app.lados = tres_lados();
+        app.proyectos
+            .cambiar(&id, None, None, None, None, Some(LadoId("personal".into())));
+        let c = app.contenido(&Mira::Lado).expect("la cuenta");
+        assert_eq!(
+            encabezado(&c),
+            (
+                "Cuenta de este proyecto",
+                "私 Personal",
+                "kiosko-api vive en este lado"
+            )
+        );
+        let marcas: Vec<_> = c.filas.iter().map(|f| f.marca.as_deref()).collect();
+        assert_eq!(marcas, [Some("公"), Some("私"), Some("外"), None]);
+        let ir = Some(Ir::NombreYCara(id.clone()));
+        assert_eq!(
+            filas_de(&c),
+            [
+                ("Trabajo", "", ir.clone()),
+                ("Personal", "aquí", None),
+                ("Estudio", "", ir),
+                ("Ajustes → Lados", "›", Some(Ir::AjustesLados)),
+            ]
+        );
+        let aqui: Vec<bool> = c.filas.iter().map(|f| f.aqui).collect();
+        assert_eq!(aqui, [false, true, false, false]);
+        // En inglés, con el nombre de la sección como la da Ajustes; en el de por omisión, ese es el de aquí.
+        app.lang = "en";
+        app.proyectos.cambiar(&id, None, None, None, None, None);
+        let c = app.contenido(&Mira::Lado).expect("la cuenta");
+        assert_eq!(
+            encabezado(&c),
+            (
+                "This project's account",
+                "公 Work",
+                "kiosko-api lives on this side"
+            )
+        );
+        assert_eq!(c.filas[0].der, "here");
+        assert!(c.filas[0].aqui);
+        assert_eq!(c.filas[3].texto, "Settings → Sides");
+    }
+
+    /// Un plan de cinco tareas: dos hechas y la tercera corriendo.
+    fn de_cinco() -> PlanCard {
+        let mut card = plan_7();
+        card.name = "El pie que lleva a algún lado".into();
+        card.total = 5;
+        card.finished.truncate(2);
+        card.current = Some(PlanTask {
+            n: 3,
+            title: "El foco con Tab".into(),
+            started: None,
+        });
+        card.pending.truncate(2);
+        card
+    }
+
+    /// El ctx de `agentes` para el panel 100, que pide el avance debajo.
+    fn con_avance(app: &mut App) {
+        let pane = app.pane_ref(100);
+        let ctx = Vistazo {
+            avance: true,
+            ..de_ctx()
+        };
+        let modelo = Vistazo {
+            id: "modelo".into(),
+            campos: vec![1],
+            ..de_ctx()
+        };
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Vistazos {
+                pane,
+                vistazos: vec![ctx, modelo],
+            },
+        ));
+    }
+
+    #[test]
+    fn the_context_glance_adds_the_plan() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        app.lang = "es";
+        app.os = Os::Mac;
+        con_avance(&mut app);
+        let solo = Contenido::de_plugin("agentes", &de_ctx());
+        // Sin plan: solo lo del plugin.
+        let c = app.contenido(&ctx()).expect("el ctx");
+        assert_eq!(encabezado(&c), encabezado(&solo));
+        assert_eq!(c.cifras, solo.cifras);
+        assert!(c.tareas.is_empty());
+        assert_eq!(filas_de(&c), filas_de(&solo));
+
+        llega_el_plan(&mut app, 100, Some(de_cinco()));
+        let c = app.contenido(&ctx()).expect("el ctx");
+        assert_eq!(c.titulo, "El pie que lleva a algún lado");
+        assert_eq!(c.medidor, Some(0.23));
+        let mut cifras = solo.cifras.clone();
+        cifras.push(("El foco con Tab".into(), "3 de 5".into()));
+        assert_eq!(c.cifras, cifras);
+        use Tarea::{Ahora, Falta, Hecha};
+        assert_eq!(c.tareas, [Hecha, Hecha, Ahora, Falta, Falta]);
+        let mut filas = filas_de(&solo);
+        filas.push(("Abrir el plan", "⌘⇧E ›", Some(Ir::Plan)));
+        assert_eq!(filas_de(&c), filas);
+        // El otro vistazo del plugin no lo pide.
+        let modelo = Mira::Plugin {
+            plugin: "agentes".into(),
+            id: "modelo".into(),
+        };
+        let m = app.contenido(&modelo).expect("el modelo");
+        assert!(m.tareas.is_empty() && m.titulo == solo.titulo);
+        // En inglés y en Linux.
+        app.lang = "en";
+        app.os = Os::Linux;
+        let c = app.contenido(&ctx()).expect("el ctx");
+        assert_eq!(c.cifras.last().map(|(_, v)| v.as_str()), Some("3 of 5"));
+        assert_eq!(
+            filas_de(&c).last().map(|(t, d, _)| (*t, *d)),
+            Some(("Open the plan", "Ctrl+Shift+E ›"))
+        );
+        app.lang = "es";
+        app.os = Os::Mac;
+
+        // Con el tablero del taisho en la pestaña, el tablero: el plan no sale.
+        let mut tablero = al_mando();
+        tablero.plans.push(TaishoPlan {
+            name: "Los avisos".into(),
+            done: 1,
+            total: 4,
+            ..TaishoPlan::default()
+        });
+        llega_el_tablero(&mut app, 100, Some(tablero.clone()));
+        let c = app.contenido(&ctx()).expect("el ctx");
+        assert_eq!(
+            (c.titulo.as_str(), c.sub.as_str()),
+            ("kiosko-api", "taisho · 4 planes")
+        );
+        let mut cifras = solo.cifras.clone();
+        cifras.push(("planes".into(), van(&tablero)));
+        assert_eq!(c.cifras, cifras);
+        assert!(c.tareas.is_empty());
+        let mut filas = filas_de(&solo);
+        filas.push(("Abrir el tablero", "⌘⇧E ›", Some(Ir::Plan)));
+        assert_eq!(filas_de(&c), filas);
+    }
+
+    #[test]
+    fn each_row_goes_where_it_says() {
+        thread_local! {
+            static ABIERTAS: std::cell::RefCell<Vec<std::ffi::OsString>> = const {
+                std::cell::RefCell::new(Vec::new())
+            };
+        }
+        let id = kiosko_id();
+        // Abre el vistazo de la carpeta y va a `ir`.
+        let ve = |app: &mut App, ir: Ir| {
+            app.sitios_de_prueba = vec![(Mira::Carpeta, PIEZA)];
+            let _ = app.update(Message::Mirar(Mira::Carpeta));
+            assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Carpeta)));
+            let task = app.vistazo_ir(ir.clone());
+            assert!(
+                !matches!(app.layers.top(), Some(Layer::Vistazo(_))),
+                "{ir:?}"
+            );
+            task
+        };
+
+        let mut app = kiosko();
+        let _ = ve(&mut app, Ir::Panel(id.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Proyecto(id.clone())));
+
+        let mut app = kiosko();
+        let _ = ve(&mut app, Ir::Cajon(id.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert_eq!(app.cajon.arriba, Some(id.clone()));
+
+        // A la pestaña que ya está en ese worktree, con el foco.
+        let mut app = kiosko();
+        let _ = ve(&mut app, Ir::Worktree(id.clone(), 1));
+        assert_eq!((app.active, app.focused), (1, Some(101)));
+        // A uno sin pestaña: la abre en su carpeta, ubicándola en un hilo.
+        let mut tres = dos_worktrees();
+        tres.worktrees
+            .push((wt("/Users/ana/kiosko-api-qr", "feat/qr", false), None));
+        let _ = app.leer_proyecto(&id, true);
+        llega(&mut app, &id, tres);
+        let abre = ve(&mut app, Ir::Worktree(id.clone(), 2));
+        assert_eq!(abre.units(), 1);
+        assert_eq!(app.tabs.len(), 2);
+
+        // La vista completa del plan de la pestaña, y la del tablero.
+        let mut app = kiosko();
+        let card = de_cinco();
+        llega_el_plan(&mut app, 100, Some(card.clone()));
+        app.ver_plan(card.id.clone(), Vista::Pastilla);
+        let _ = ve(&mut app, Ir::Plan);
+        assert_eq!(app.vista_de_plan(&card.id), Vista::Completa);
+        let tablero = al_mando();
+        llega_el_tablero(&mut app, 100, Some(tablero.clone()));
+        app.ver_plan(llave(&tablero), Vista::Pastilla);
+        let _ = ve(&mut app, Ir::Plan);
+        assert_eq!(app.vista_de_plan(&llave(&tablero)), Vista::Completa);
+
+        let mut app = kiosko();
+        let _ = ve(&mut app, Ir::NombreYCara(id.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::NombreYCara));
+        assert_eq!(app.edicion.as_ref().map(|e| &e.id), Some(&id));
+
+        let mut app = kiosko();
+        let _ = ve(&mut app, Ir::AjustesLados);
+        let lados = SECCIONES
+            .iter()
+            .position(|s| s.0 == crate::ajustes::lados::ID);
+        assert_eq!(Some(app.ajustes.elegida), lados);
+        assert!(app.ajustes.ventana.is_some());
+
+        // La carpeta: lo que se le pasaría al sistema, sin lanzar nada.
+        let mut app = kiosko();
+        app.abre_carpeta = |arg| ABIERTAS.with(|a| a.borrow_mut().push(arg));
+        let _ = ve(&mut app, Ir::Finder(RAIZ.into()));
+        assert_eq!(ABIERTAS.with(|a| a.borrow().clone()), [RAIZ]);
+    }
+
+    #[test]
+    fn every_app_row_that_acts_shows_the_hand() {
+        crate::caras::tests::ghost_font_installed();
+        let mut app = kiosko();
+        app.lados = tres_lados();
+        con_avance(&mut app);
+        llega_el_plan(&mut app, 100, Some(de_cinco()));
+        dice(&mut app, 101, "claude", TRABAJA, 30);
+        for m in [Mira::Carpeta, Mira::Rama, Mira::Lado, ctx()] {
+            let c = app.contenido(&m).expect("con contenido");
+            // El «aquí» no se toca; lo demás, sí.
+            for f in &c.filas {
+                assert_eq!(f.accion.is_none(), f.aqui, "{m:?}: {}", f.texto);
+            }
+            let at = en(&c);
+            let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+            let v = Viva::de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+            for f in &c.filas {
+                // La última vez que sale: el título de la rama dice lo mismo que su «aquí».
+                let (_, r) = textos
+                    .iter()
+                    .rev()
+                    .find(|(t, _)| *t == f.texto)
+                    .expect("la fila se ve");
+                let sobre = mouse::Cursor::Available(r.center());
+                let espera = if f.aqui {
+                    mouse::Interaction::Idle
+                } else {
+                    mouse::Interaction::Pointer
+                };
+                assert_eq!(mano(&v, sobre), espera, "{m:?}: {}", f.texto);
+            }
         }
     }
 }

@@ -3180,6 +3180,31 @@ mod tests {
     }
 
     #[test]
+    fn the_branch_glance_closes_when_the_focus_leaves_git() {
+        use crate::layers::Layer;
+        use crate::panel_vista::tests::en_carpeta;
+        use crate::proyecto::ProyectoId;
+        use crate::tabs::Tab;
+
+        // kiosko-api en `main`, con su rama en el pie, y una pestaña suelta en una carpeta sin git.
+        let mut app = crate::vistazo::tests::kiosko();
+        app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
+        en_carpeta(&mut app, 102, "/Users/ana/notas");
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Rama)));
+        assert!(app.vistazo_rect(&Mira::Rama).is_some(), "sobre su pieza");
+        // El foco pasa a la suelta, y git dice que ahí no hay rama: la pieza se va, y el vistazo con ella.
+        app.activar(2);
+        let _ = app.update(Message::Expire);
+        let _ = app.update(Message::Branch {
+            dir: "/Users/ana/notas".into(),
+            name: None,
+        });
+        assert_eq!(app.pie().rama, None);
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
     fn a_notice_that_takes_the_piece_closes_its_glance() {
         use std::time::Duration;
 

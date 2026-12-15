@@ -189,7 +189,7 @@ pub fn ventana(tamano: Size) -> window::Settings {
 
 /// El nombre de una sección en la columna y en su título, en `lang`. Los de las cuentas son marcas y no se traducen;
 /// el id de los demás es su clave en el catálogo.
-fn nombre(id: &'static str, lang: &str) -> &'static str {
+pub(crate) fn nombre(id: &'static str, lang: &str) -> &'static str {
     match id {
         "github" => "GitHub",
         "claude" => "Claude",
@@ -253,9 +253,10 @@ impl App {
         window::resize(id, cabe)
     }
 
-    /// Cmd+/: la ventana de ajustes en la sección Atajos; si ya está abierta, le da el foco y cambia de sección.
-    pub(crate) fn abrir_atajos(&mut self) -> Task<Message> {
-        let i = SECCIONES.iter().position(|s| s.0 == atajos::ID);
+    /// La ventana de ajustes en la sección `id` (Atajos con Cmd+/, Lados desde el vistazo de la cuenta); si ya está
+    /// abierta, le da el foco y cambia de sección.
+    pub(crate) fn abrir_ajustes_en(&mut self, id: &str) -> Task<Message> {
+        let i = SECCIONES.iter().position(|s| s.0 == id);
         let i = i.unwrap_or(self.ajustes.elegida);
         if self.ajustes.ventana.is_none() {
             self.ajustes.elegida = i;
@@ -448,7 +449,7 @@ impl App {
         self.bindings.let_go();
         match resuelta {
             Resolved::Action(Action::Ajustes) => self.abrir_ajustes(),
-            Resolved::Action(Action::Atajos) => self.abrir_atajos(),
+            Resolved::Action(Action::Atajos) => self.abrir_ajustes_en(atajos::ID),
             Resolved::Action(Action::ClosePane) => self.cerrar_ajustes(),
             Resolved::Action(Action::Quit) => self.salir_desde_ajustes(),
             _ => Task::none(),

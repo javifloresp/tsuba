@@ -1261,6 +1261,18 @@ impl App {
         (cortar(&nombre_wt(&worktrees[w]), advance, room), valor)
     }
 
+    /// Lo que dice a la derecha el worktree `w` de `id` con `cambios`, sin ser el de «aquí» (`valor_wt`): el estado de
+    /// sus agentes o cuántos cambios tiene. El vistazo de la rama dice lo mismo.
+    pub(crate) fn dice_wt(
+        &self,
+        id: &ProyectoId,
+        worktrees: &[Worktree],
+        w: usize,
+        cambios: Option<u32>,
+    ) -> Option<String> {
+        valor_wt(false, self.estado_wt(id, worktrees, w), cambios).map(|v| v.texto)
+    }
+
     /// El estado más urgente de los agentes de las pestañas de `id` que están en el worktree `w` (`urgent`).
     fn estado_wt(&self, id: &ProyectoId, worktrees: &[Worktree], w: usize) -> Option<RunState> {
         urgent(

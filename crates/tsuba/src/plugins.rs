@@ -12,6 +12,7 @@
 #[cfg(test)]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -158,31 +159,43 @@ pub fn web_url(url: &str) -> bool {
     web && host && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Abre `url` con el navegador del sistema: `open` en la Mac, `xdg-open` en Linux, en un hilo aparte (arrancar un
-/// proceso no es cosa del hilo de la interfaz). La URL va como un argumento, sin shell.
+/// Abre `url` con el navegador del sistema (`abrir_con_el_sistema`). Quien la pide ya vio que es web (`web_url`).
 pub fn system_open(url: &str) {
-    let url = url.to_owned();
+    abrir_con_el_sistema(url.into());
+}
+
+/// Abre `arg`, una URL o una carpeta, con lo que el sistema tenga para ella (`orden_para_abrir`), en un hilo aparte
+/// (arrancar un proceso no es cosa del hilo de la interfaz).
+pub fn abrir_con_el_sistema(arg: OsString) {
+    let opened = std::thread::Builder::new()
+        .name("tsuba abre con el sistema".into())
+        .spawn(move || {
+            let mut orden = orden_para_abrir(&arg);
+            if let Err(err) = orden.status() {
+                let programa = orden.get_program().to_string_lossy();
+                eprintln!("tsuba: no pude abrir con {programa}: {err}");
+            }
+        });
+    if let Err(err) = opened {
+        eprintln!("tsuba: no pude abrir con el sistema: {err}");
+    }
+}
+
+/// Lo que abre `arg` con el sistema: `open` en la Mac, `xdg-open` en Linux, con `arg` como su único argumento, sin
+/// shell, sin entrada y sin salida.
+pub(crate) fn orden_para_abrir(arg: &OsStr) -> Command {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    let opened = std::thread::Builder::new()
-        .name("tsuba abre una URL".into())
-        .spawn(move || {
-            let run = Command::new(program)
-                .arg(&url)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if let Err(err) = run {
-                eprintln!("tsuba: no pude abrir una URL con {program}: {err}");
-            }
-        });
-    if let Err(err) = opened {
-        eprintln!("tsuba: no pude abrir una URL: {err}");
-    }
+    let mut orden = Command::new(program);
+    orden
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    orden
 }
 
 /// Los plugins de la app.
@@ -2362,6 +2375,25 @@ done
             OPENED.with(|o| o.borrow().clone()),
             ["https://x", "HTTP://docs.rs/iced"]
         );
+    }
+
+    #[test]
+    fn the_system_opens_a_folder_as_one_argument() {
+        // Una carpeta con espacios: va entera, como un solo argumento, sin shell.
+        let dir = std::ffi::OsString::from("/Users/ana/kiosko api");
+        let orden = orden_para_abrir(&dir);
+        let programa = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(orden.get_program(), programa);
+        let args: Vec<_> = orden.get_args().collect();
+        assert_eq!(args, [dir.as_os_str()]);
+        // La URL, por el mismo camino.
+        let url = orden_para_abrir("https://x".as_ref());
+        assert_eq!(url.get_program(), programa);
+        assert_eq!(url.get_args().collect::<Vec<_>>(), ["https://x"]);
     }
 
     #[test]

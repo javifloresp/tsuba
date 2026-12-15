@@ -5,6 +5,7 @@
 //! (`Activate`, `Deactivate`, `Resize` y el foco) lo decide `sync` comparando lo que se ve con lo que ya se mandó.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -376,10 +377,6 @@ pub enum Message {
     /// `layer: "vistazo"`, y el vistazo se cierra.
     VistazoClic(String, ButtonId),
     /// Un renglón del vistazo que lleva a otro lugar de la app (`App::vistazo_ir`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "lo mandan los vistazos de la app (tarea 6)")
-    )]
     VistazoIr(Ir),
     /// Un clic en el evento del pie: el botón que trae su campo. Va al plugin que mandó esos campos como
     /// `ToPlugin::Clicked` con `layer: "footer"` (`App::footer_click`).
@@ -809,6 +806,8 @@ pub struct App {
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
+    /// Cómo se abre una carpeta con el sistema (`plugins::abrir_con_el_sistema`); las pruebas ponen el suyo.
+    pub(crate) abre_carpeta: fn(OsString),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
     pub(crate) asomado: Option<ProyectoId>,
     /// Lo que se leyó de cada proyecto que se asomó o se fijó, y si hay una lectura en vuelo.
@@ -1046,6 +1045,7 @@ impl App {
             agentes_mov: crate::agentes_vista::AgentesMov::default(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
+            abre_carpeta: crate::plugins::abrir_con_el_sistema,
             asomado: None,
             paneles: HashMap::new(),
             paneles_pedido: 0,
