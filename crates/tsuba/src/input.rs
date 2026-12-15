@@ -110,6 +110,13 @@ impl App {
                     Resolved::Action(Action::ClosePane) if self.pagina_encendida() => {
                         return self.action(Action::ClosePane);
                     }
+                    // Con el foco en un renglón del cajón, ⌘V pega en su campo, como una letra (`cajon_pegado`). Con el
+                    // foco en el campo, ya pegó él (`from_field`).
+                    Resolved::Action(Action::Paste)
+                        if !from_field && self.layers.top() == Some(&Layer::Cajon) =>
+                    {
+                        return iced::clipboard::read().map(Message::CajonPegado);
+                    }
                     Resolved::Action(action) if (kept || from_field) && action.on_pane() => {}
                     // En un campo, ⌘⇧ y una flecha eligen el texto.
                     Resolved::Action(Action::MoverPestana(_)) if from_field => {}

@@ -311,6 +311,8 @@ pub enum Message {
     CajonRama(String),
     /// Lo pegado en el campo «Rama»: no pasa por el filtro de ⌘.
     CajonRamaPegada(String),
+    /// Lo copiado, tras un ⌘V con el foco en un renglón del cajón: va al final de su campo (`App::cajon_pegado`).
+    CajonPegado(Option<String>),
     /// Enter en el campo «Rama»: crea el worktree de esa rama en ese proyecto, fuera del hilo de la interfaz.
     NuevoWorktree(ProyectoId, String),
     /// Volvió lo que lee el cajón al abrirse, fuera del hilo de la interfaz (`cajon::leer`), con el número de su
@@ -1381,6 +1383,7 @@ impl App {
             Message::CajonRama(rama)
                 if !self.typed(self.cajon.rama.as_ref().map_or("", |(_, r)| r), &rama) => {}
             Message::CajonRama(rama) | Message::CajonRamaPegada(rama) => self.cajon_rama(rama),
+            Message::CajonPegado(pegado) => return self.cajon_pegado(pegado),
             Message::NuevoWorktree(id, rama) => return self.nuevo_worktree(id, rama),
             Message::WorktreesListos(pedido, leidos) => self.worktrees_listos(pedido, leidos),
             Message::WorktreeFallido(err) => self.inform(
