@@ -1719,6 +1719,23 @@ fn with_no_radius_the_ring_is_square() {
 }
 
 #[test]
+fn a_ring_on_a_fractional_edge_is_not_cut() {
+    // La pieza empieza en 10.6: la orilla de afuera del anillo cae en 7.6, a media columna. La ventana corta el anillo
+    // por la derecha, y el renderer lo recorta entonces con una máscara sin suavizar: sin el px de más
+    // (`expand(1.0)`), la columna 7 quedaría negra.
+    let ventana = Size::new(112.0, FILA.height);
+    let pieza = iced::widget::Row::with_children([Element::new(boton(0))]).padding(Padding {
+        left: 10.6,
+        top: 10.6,
+        ..Padding::ZERO
+    });
+    let mut v = Viva::de(pieza.into(), ventana);
+    tab(&mut v, false);
+    let p = v.pixeles(SIN_PUNTERO);
+    assert_ne!(px(&p, ventana.width, 7.0, 10.6 + H / 2.0), [0, 0, 0]);
+}
+
+#[test]
 fn a_focus_lost_between_press_and_release_sends_nothing() {
     let t0 = Instant::now();
     let mut v = fila(vec![boton(0), boton(1)]);

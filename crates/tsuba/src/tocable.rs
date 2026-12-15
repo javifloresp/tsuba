@@ -991,8 +991,8 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_mut::<Pulso>();
-        // Un clic (o un dedo) en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si es suyo.
-        // Apagado lo pierde al instante; inerte lo conserva para fundirse con su hoja, y lo pierde al volver a
+        // Un clic (o un dedo) en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si
+        // es suyo. Apagado lo pierde al instante; inerte lo conserva para fundirse con su hoja, y lo pierde al volver a
         // responder (su hoja se reabre sobre el mismo árbol).
         if matches!(
             event,
