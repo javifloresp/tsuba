@@ -468,7 +468,8 @@ fn lugar_del_grabado(g: Grabado, dentro: Size) -> Rectangle {
 }
 
 /// El fondo de un vistazo que mide `dentro` sin su borde: el grabado, tenue, que solo funde `Fundido::vistazo` (como
-/// la `mask` del boceto) hacia la izquierda y hacia abajo para no tapar las cifras, y el kanji fantasma arriba a la derecha. Todo con el alfa de la capa; no se toca.
+/// la `mask` del boceto) hacia la izquierda y hacia abajo para no tapar las cifras, y el kanji fantasma arriba a la
+/// derecha. Todo con el alfa de la capa; no se toca.
 fn fondo<'a>((g, kanji): (Grabado, Option<char>), dentro: Size, alfa: f32) -> Element<'a, Message> {
     let lugar = lugar_del_grabado(g, dentro);
     let radio = VISTAZO_RADIO - BORDE;
@@ -943,8 +944,8 @@ impl App {
 
     /// El lado del panel con foco, el que dice su pieza (`.sube#s-cuenta`), y los demás como los lista Ajustes →
     /// Lados: el de por omisión primero. Otro lado lleva a «Nombre y cara» del proyecto, donde se elige; en «Sueltas»,
-    /// que no tiene, a Ajustes → Lados. Dice que el proyecto vive ahí solo si es su lado. Uno que ya no está en la lista es «sin lado», como en
-    /// la pieza, y ninguno es el de aquí.
+    /// que no tiene, a Ajustes → Lados. Dice que el proyecto vive ahí solo si es su lado. Uno que ya no está en la
+    /// lista es «sin lado», como en la pieza, y ninguno es el de aquí.
     fn de_la_cuenta(&self) -> Option<Contenido> {
         let tab = self.tabs.get(self.active)?;
         let id = &tab.proyecto;

@@ -2166,12 +2166,15 @@ done
         assert_eq!(abre(&app, 0), de("a-ci", "ci"));
         assert_eq!(abre(&app, 1), de("agentes", "ctx"));
         assert_eq!(abre(&app, 2), de("agentes", "modelo"));
-        assert_eq!(abre(&app, 3), None);
+        assert!(
+            matches!(&app.footer_fields()[3], Field::Event { button, .. } if button == "github-prs")
+        );
         assert_eq!(
-            abre(&app, 4),
+            abre(&app, 3),
             None,
             "el evento de a-ci es su campo 0, que no abre nada"
         );
+        assert_eq!(abre(&app, 4), None, "el evento de agentes tampoco");
         assert_eq!(abre(&app, 5), None);
 
         // Una lista vacía quita los de ese plugin para ese panel; los del otro se quedan.
