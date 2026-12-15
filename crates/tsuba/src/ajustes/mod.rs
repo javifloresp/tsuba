@@ -575,6 +575,7 @@ pub(crate) mod tests {
     use crate::look::{ALZADO, AMBER, DIM, GREEN, INK, NEGRO};
     use crate::panel_proyecto::tests::{donde, textos_de};
     use crate::tab_life::tests::with_tabs;
+    use crate::tocable::tests::Viva;
 
     /// Las acciones que hace `task` sin esperar nada: abrir o enfocar una ventana, escribir el portapapeles…
     pub(crate) fn acciones(task: Task<Message>) -> Vec<Hace<Message>> {
@@ -1416,6 +1417,168 @@ pub(crate) mod tests {
         }
         // Lo de abajo baja con ellos.
         assert!(en("Permisos").y > mas.y + mas.height);
+    }
+
+    /// La sección de ejemplo con solo «Copiar y abrir GitHub», sin renglones, y lo que le haga `cambia`.
+    fn con_un_boton(cambia: impl FnOnce(&mut Button)) -> App {
+        con_renglones(&[], |d| {
+            d.buttons.truncate(1);
+            cambia(&mut d.buttons[0]);
+        })
+    }
+
+    /// La caja de ese botón: lo que cambia al apagarlo.
+    fn caja_del_boton() -> Rectangle {
+        let apagado = con_un_boton(|b| b.off = Some("porque sí".into()));
+        cambian(&con_un_boton(|_| {}), &apagado, 0)
+    }
+
+    /// Lo que pone el puntero sobre `v`.
+    fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
+        v.element.as_widget().mouse_interaction(
+            &v.tree,
+            iced::advanced::Layout::new(&v.node),
+            cursor,
+            &Rectangle::with_size(v.size),
+            &v.renderer,
+        )
+    }
+
+    #[test]
+    fn a_plugin_button_answers_with_time() {
+        let caja = caja_del_boton();
+        let app = con_un_boton(|_| {});
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        let c = caja.center();
+        let (fuera, encima) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(c));
+        // Su fondo, a la izquierda del ícono.
+        let fondo =
+            |v: &mut Viva<'_>, cursor| px(&v.pixeles(cursor), TAMANO.width, caja.x + 5.0, c.y);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        let reposo = fondo(&mut v, fuera);
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(mouse::Event::CursorMoved { position: c }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = fondo(&mut v, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lleno = fondo(&mut v, encima);
+        assert_ne!(reposo, lleno);
+        for i in 0..3 {
+            let (a, b) = (reposo[i].min(lleno[i]), reposo[i].max(lleno[i]));
+            assert!(
+                (a..=b).contains(&medio[i]),
+                "{reposo:?} {medio:?} {lleno:?}"
+            );
+        }
+        assert!(
+            medio != reposo && medio != lleno,
+            "{reposo:?} {medio:?} {lleno:?}"
+        );
+        // Soltarlo encima manda su clic al plugin.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::AjustesClic(b)] if b == "copiar"),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
+    fn a_disabled_plugin_button_is_off_and_says_why() {
+        // Secundario: sin relleno, su borde se mide solo. El renderer de las pruebas pinta el borde encima del relleno,
+        // y en uno relleno el 40 % se apilaría (64 %).
+        let caja = caja_del_boton();
+        let apagado = con_un_boton(|b| {
+            b.primary = false;
+            b.off = Some("porque sí".into());
+        });
+        let activo = con_un_boton(|b| b.primary = false);
+        let c = caja.center();
+        let (fuera, encima) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(c));
+        // Lo más claro de su borde izquierdo, sobre la placa.
+        let f = crate::look::alzado();
+        let placa: u32 = [f.r, f.g, f.b]
+            .map(|c| (c * 255.0).round() as u32)
+            .iter()
+            .sum();
+        let luz = |pixels: &[u8]| {
+            (caja.y as u32 + 1..(caja.y + caja.height) as u32 - 1)
+                .map(|y| {
+                    let p = px(pixels, TAMANO.width, caja.x, y as f32);
+                    p.map(u32::from).iter().sum::<u32>().saturating_sub(placa)
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        let mut v = Viva::de(vista_de(&apagado), TAMANO);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        let quieto = v.pixeles(fuera);
+        let mut vivo = Viva::de(vista_de(&activo), TAMANO);
+        vivo.cuadro(t0, fuera);
+        let (a, b) = (luz(&quieto), luz(&vivo.pixeles(fuera)));
+        assert!(f64::from(a) <= 0.45 * f64::from(b), "{a} {b}");
+        // Sin mano, y no se queda con el clic.
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(mouse::Event::CursorMoved { position: c }, encima);
+        v.cuadro(t0, encima);
+        let (_, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert_eq!(status, event::Status::Ignored);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        // Encima, sale su globo arriba y el botón no se enciende: lo único que cambia es el globo, del ancho de «porque
+        // sí» con su aire (9 de cada lado).
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let con_globo = v.pixeles(encima);
+        let w = TAMANO.width as usize;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, usize::MAX, 0, 0);
+        for (i, (p, q)) in quieto.chunks(4).zip(con_globo.chunks(4)).enumerate() {
+            if p != q {
+                let (x, y) = (i % w, i / w);
+                (x0, y0) = (x0.min(x), y0.min(y));
+                (x1, y1) = (x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+        assert!(x0 < x1, "no salió el globo");
+        assert!(y1 as f32 <= caja.y, "{y1} {caja:?}");
+        let texto = "porque sí".chars().count() as f32 * crate::font::ui_advance() * 11.0
+            / crate::look::UI_SIZE;
+        let ancho = (x1 - x0) as f32;
+        assert!((ancho - (texto + 18.0)).abs() <= 1.5, "{ancho} {texto}");
+    }
+
+    #[test]
+    fn while_the_sheet_changes_its_buttons_do_nothing() {
+        crate::palette::tests::space_mono();
+        let b = Button {
+            text: "Usar un token".into(),
+            icon: String::new(),
+            button: TOKEN.into(),
+            primary: false,
+            off: None,
+            menu: Vec::new(),
+        };
+        let clic = Message::AjustesClic(TOKEN.into());
+        let estilo = crate::tocable::secundario();
+        let avance = crate::font::ui_advance();
+        let boton = vista::boton_que(&b, estilo, 1.0, avance, false, false, clic);
+        let mut v = Viva::de(boton, Size::new(200.0, 40.0));
+        let encima = mouse::Cursor::Available(Point::new(20.0, 16.0));
+        v.cuadro(std::time::Instant::now(), encima);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: Point::new(20.0, 16.0),
+            },
+            encima,
+        );
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 
     /// El borde derecho de la columna del texto: 300 de las secciones, 64 de margen y 360 de ancho.
