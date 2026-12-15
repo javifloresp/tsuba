@@ -22,10 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::text::{IntoFragment, LineHeight, Text, Wrapping};
-use iced::widget::{
-    column, container, mouse_area, opaque, operation, pin, row, space, text, text_input,
-};
-use iced::{Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Task, mouse};
+use iced::widget::{column, container, opaque, operation, pin, row, space, text, text_input};
+use iced::{Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Task};
 use tsuba_plugin::RunState;
 
 use crate::app::{App, Message};
@@ -49,6 +47,7 @@ use crate::proyecto::{ProyectoId, Worktree, crear_worktree, worktrees};
 use crate::rail::{CaraRiel, cara_de, caras_del_riel};
 use crate::tab_life::ubicada;
 use crate::tabs::Tab;
+use crate::tocable::{self, Estilo, Tocable};
 
 /// El `text_input` de buscar y el de la rama de «+ nuevo worktree».
 pub const CAMPO: &str = "tsuba.cajon";
@@ -908,11 +907,9 @@ impl App {
         let caras = caras_del_riel(self);
         let mut list = column![self.campo(alpha, open)];
         if lineas.is_empty() && room >= OP_H {
-            list = list.push(pastilla(
+            list = list.push(caja(
                 letra(NOTHING, UI_FONT, OP_SIZE, fade(look::tenue(), alpha)),
                 OP_H,
-                false,
-                alpha,
             ));
         }
         let en = lineas
@@ -922,12 +919,10 @@ impl App {
         for l in &lineas[ventana(&altos, en, room)] {
             list = list.push(match l {
                 Linea::Grupo { n, cuantos } => grupo(*n, *cuantos, alpha),
-                Linea::Cargando => sangria(
+                Linea::Cargando => sangria(caja(
                     letra(CARGANDO, UI_FONT, MAS_SIZE, fade(look::tenue(), alpha)),
                     WT_H,
-                    false,
-                    alpha,
-                ),
+                )),
                 Linea::Renglon(k) => {
                     self.renglon(&filas, renglones[*k], *k, &caras, ancho, alpha, open)
                 }
@@ -1001,8 +996,10 @@ impl App {
         .into()
     }
 
-    /// El renglón `k`, el de la fila `f` (y su worktree `w`), en lo de adentro de un cajón de `ancho`; el elegido, en la
-    /// pastilla hueso.
+    /// El renglón `k`, el de la fila `f` (y su worktree `w`), en lo de adentro de un cajón de `ancho`: un `Tocable` que
+    /// lo elige con un clic, y el elegido cruza a la pastilla hueso en `MEDIO` (`tocable::pastilla`). Los worktrees y
+    /// «+ nuevo worktree» van con sangría, y su pastilla con ellos. El campo «Rama» no se toca: el cursor dice dónde se
+    /// está.
     #[allow(clippy::too_many_arguments)]
     fn renglon<'a>(
         &'a self,
@@ -1016,7 +1013,18 @@ impl App {
     ) -> Element<'a, Message> {
         let elegido = k == self.cajon.chosen;
         let del_riel = |id: &ProyectoId| caras.iter().find(|c| &c.id == id);
-        let band = match (&filas[f], w) {
+        let toca = |contenido: Element<'a, Message>, alto: f32, estilo: Estilo| {
+            let t = Tocable::new(caja(contenido, alto), estilo)
+                .elegida(tocable::pastilla(), elegido)
+                .on_press(Some(Message::CajonElegir(k)))
+                .inerte(!open)
+                .alfa(alpha)
+                .reducir(self.reducir)
+                .width(Fill)
+                .radio(OP_RADIUS);
+            Element::new(t)
+        };
+        match (&filas[f], w) {
             (Fila::Abierto { id, .. }, None) => {
                 let (cara, estado) =
                     del_riel(id).map_or((cara_de(self, id), None), |c| (&c.cara, c.estado));
@@ -1024,47 +1032,31 @@ impl App {
                     let hace = cuando(self.usado(id), ahora());
                     (!hace.is_empty()).then(|| Valor::tenue(hace))
                 });
-                let nombre = (self.proyectos.nombre(id), look::suave());
-                self.op(
-                    cara,
-                    *id == self.proyecto_activo,
-                    nombre,
-                    valor,
-                    ancho,
-                    elegido,
-                    None,
-                    alpha,
-                )
+                let nombre = (self.proyectos.nombre(id), None);
+                let activa = *id == self.proyecto_activo;
+                let op = self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha);
+                toca(op, OP_H, tocable::op())
             }
             (Fila::Abierto { id, worktrees }, Some(w)) => {
                 let (rama, valor) = self.partes_wt(id, worktrees, w, ancho);
-                self.wt(rama, valor, elegido, alpha)
+                sangria(toca(
+                    self.wt(rama, valor, elegido, alpha),
+                    WT_H,
+                    op_apagado(),
+                ))
             }
             (Fila::NuevoWorktree(id), _) => match &self.cajon.rama {
-                // El campo «Rama» toma el lugar del renglón, sin pastilla: el cursor dice dónde se está.
                 Some((de, rama)) if de == id && open => {
-                    sangria(campo_rama(id, rama, alpha), MAS_H, false, alpha)
+                    sangria(caja(campo_rama(id, rama, alpha), MAS_H))
                 }
                 _ => {
-                    let tinta = if elegido {
-                        look::negro()
-                    } else {
-                        look::apagado()
-                    };
-                    let texto = letra(NUEVO, UI_FONT, MAS_SIZE, fade(tinta, alpha));
-                    sangria(texto, MAS_H, elegido, alpha)
+                    let texto = letra_suelta(NUEVO, UI_FONT, MAS_SIZE);
+                    sangria(toca(texto.into(), MAS_H, op_apagado()))
                 }
             },
             (Fila::Todo { id, hace, existe }, _) => {
                 // Uno que ya no está en el disco va con el nombre tenue.
-                let nombre = (
-                    self.proyectos.nombre(id),
-                    if *existe {
-                        look::suave()
-                    } else {
-                        look::tenue()
-                    },
-                );
+                let nombre = (self.proyectos.nombre(id), (!*existe).then(look::tenue));
                 let valor = if self.cajon.quitar.as_ref() == Some(id) {
                     Some(Valor {
                         texto: QUITAR.into(),
@@ -1074,55 +1066,46 @@ impl App {
                 } else {
                     (!hace.is_empty()).then(|| Valor::tenue(hace.clone()))
                 };
-                self.op(
+                let quitar = Some(Message::CajonQuitar(id.clone()));
+                let op = self.op(
                     cara_de(self, id),
                     false,
                     nombre,
                     valor,
                     ancho,
                     elegido,
-                    open.then(|| Message::CajonQuitar(id.clone())),
+                    quitar,
                     alpha,
-                )
+                );
+                toca(op, OP_H, tocable::op())
             }
             (Fila::Sueltas(n), _) => {
                 let id = ProyectoId::Sueltas;
                 let cara = del_riel(&id).map_or_else(|| cara_de(self, &id), |c| &c.cara);
-                let nombre = (self.proyectos.nombre(&id), look::suave());
+                let nombre = (self.proyectos.nombre(&id), None);
                 let activa = id == self.proyecto_activo;
                 let valor = Some(self.valor_sueltas(*n));
-                self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha)
+                let op = self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha);
+                toca(op, OP_H, tocable::op())
             }
             (Fila::AbrirCarpeta, _) => {
-                let tinta = if elegido {
-                    look::negro()
-                } else {
-                    look::apagado()
-                };
-                let texto = letra(ABRIR, UI_FONT, OP_SIZE, fade(tinta, alpha));
-                pastilla(texto, OP_H, elegido, alpha)
+                let texto = letra_suelta(ABRIR, UI_FONT, OP_SIZE);
+                toca(texto.into(), OP_H, op_apagado())
             }
-        };
-        if open {
-            mouse_area(band)
-                .on_press(Message::CajonElegir(k))
-                .interaction(mouse::Interaction::Pointer)
-                .into()
-        } else {
-            band
         }
     }
 
-    /// Un renglón de proyecto (`.op`) en un cajón de `ancho`: su cara chica (D6; encendida la del activo, como en el
-    /// riel), la columna de la marca, su nombre en `color`, cortado con «…», y su valor entero a la derecha. El elegido
-    /// va en la pastilla hueso: la cara y el texto en negro, la marca «//» en negro al 45 % y el valor al 65 %. Con
-    /// `quitar`, termina con una × que lo manda.
+    /// Lo de adentro de un renglón de proyecto (`.op`) en un cajón de `ancho`: su cara chica (D6; encendida la del
+    /// activo, como en el riel), la columna de la marca, su nombre, cortado con «…», y su valor entero a la derecha. El
+    /// nombre va sin color, en la tinta de su `Tocable`, que cruza con él; si trae `color` (uno que ya no está en el
+    /// disco), va en él. El elegido va en la pastilla hueso: la cara y el nombre con color en negro, la marca «//» en
+    /// negro al 45 % y el valor al 65 %, de golpe. Con `quitar`, termina con una × que lo manda.
     #[allow(clippy::too_many_arguments)]
     fn op<'a>(
         &self,
         cara: &Tramada,
         activa: bool,
-        (nombre, color): (String, Color),
+        (nombre, color): (String, Option<Color>),
         valor: Option<Valor>,
         ancho: f32,
         elegido: bool,
@@ -1133,26 +1116,22 @@ impl App {
         let valor_w = equis_w + valor.as_ref().map_or(0.0, |v| GAP + self.valor_w(v));
         let room = ancho - 2.0 * OP_PAD - CARA - MARCA_W - 2.0 * GAP - valor_w;
         let nombre = cortar(&nombre, self.avance(OP_SIZE), room);
-        let (cara, marca, color): (Element<'a, Message>, Element<'a, Message>, Color) = if elegido {
+        let (cara, marca): (Element<'a, Message>, Element<'a, Message>) = if elegido {
             let marca = letra(
                 MARCA,
                 UI_FONT,
                 OP_SIZE,
                 fade(look::marca_en_pastilla(), alpha),
             );
-            (
-                caras::dibujar_en_pastilla(cara, CARA, alpha),
-                marca.into(),
-                look::negro(),
-            )
+            (caras::dibujar_en_pastilla(cara, CARA, alpha), marca.into())
         } else {
-            (
-                caras::dibujar(cara, CARA, activa, alpha),
-                space().into(),
-                color,
-            )
+            (caras::dibujar(cara, CARA, activa, alpha), space().into())
         };
-        let nombre = letra(nombre, UI_FONT, OP_SIZE, fade(color, alpha));
+        let nombre = letra_suelta(nombre, UI_FONT, OP_SIZE);
+        let nombre = match color {
+            Some(c) => nombre.color(fade(if elegido { look::negro() } else { c }, alpha)),
+            None => nombre,
+        };
         let mut r = row![
             cara,
             container(marca).width(MARCA_W),
@@ -1164,22 +1143,24 @@ impl App {
             r = r.push(valor_vista(v, elegido, alpha));
         }
         if let Some(quitar) = quitar {
-            let tinta = if elegido {
-                look::valor_en_pastilla()
-            } else {
-                look::tenue()
-            };
-            let equis = letra(EQUIS, UI_FONT, OP_SIZE, fade(tinta, alpha));
-            r = r.push(
-                mouse_area(container(equis).center_x(EQUIS_W).center_y(Fill))
-                    .on_press(quitar)
-                    .interaction(mouse::Interaction::Pointer),
-            );
+            // Su renglón le pasa cada evento antes de atenderlo, y se retira si ella lo capturó: apretarla no lo presiona.
+            let equis = container(letra_suelta(EQUIS, UI_FONT, OP_SIZE))
+                .center_x(EQUIS_W)
+                .center_y(Fill);
+            let equis = Tocable::new(equis, tocable::cruz(look::tenue()))
+                .elegida(cruz_en_pastilla(), elegido)
+                .on_press(Some(quitar))
+                .inerte(!self.cajon_open())
+                .alfa(alpha)
+                .reducir(self.reducir)
+                .height(Fill);
+            r = r.push(Element::new(equis));
         }
-        pastilla(r, OP_H, elegido, alpha)
+        r.into()
     }
 
-    /// Un renglón de worktree (`.wt`): «rama · línea · valor», la rama en la letra de la terminal.
+    /// Lo de adentro de un renglón de worktree (`.wt`): «rama · línea · valor», la rama en la letra de la terminal y
+    /// sin color, en la tinta de su `Tocable`. La línea y el valor del elegido pasan a los de la pastilla de golpe.
     fn wt<'a>(
         &self,
         rama: String,
@@ -1187,19 +1168,19 @@ impl App {
         elegido: bool,
         alpha: f32,
     ) -> Element<'a, Message> {
-        let (tinta, linea) = if elegido {
-            (look::negro(), linea_en_pastilla())
+        let linea = if elegido {
+            linea_en_pastilla()
         } else {
-            (look::apagado(), look::linea_suave())
+            look::linea_suave()
         };
-        let rama = letra(rama, grid_font(&self.family), WT_SIZE, fade(tinta, alpha));
+        let rama = letra_suelta(rama, grid_font(&self.family), WT_SIZE);
         let mut r = row![rama, raya(Fill, 1.0, fade(linea, alpha))]
             .spacing(GAP)
             .align_y(Center);
         if let Some(v) = valor {
             r = r.push(valor_vista(v, elegido, alpha));
         }
-        sangria(r, WT_H, elegido, alpha)
+        r.into()
     }
 
     /// La rama del worktree `w` de `id` y su valor (`valor_wt`) en un cajón de `ancho`: el valor se queda entero y la
@@ -1393,30 +1374,34 @@ fn grupo<'a>(n: u8, cuantos: usize, alpha: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Un renglón de `alto` con `contenido` entre márgenes de `OP_PAD`; el elegido, en la pastilla hueso de esquinas de
-/// `OP_RADIUS` (`.op.on`).
-fn pastilla<'a>(
-    contenido: impl Into<Element<'a, Message>>,
-    alto: f32,
-    elegido: bool,
-    alpha: f32,
-) -> Element<'a, Message> {
-    let fondo = elegido.then(|| fade(look::tinta(), alpha));
+/// Un renglón de `alto` con `contenido` entre márgenes de `OP_PAD`, centrado en su alto.
+fn caja<'a>(contenido: impl Into<Element<'a, Message>>, alto: f32) -> Element<'a, Message> {
     container(contenido)
         .width(Fill)
         .height(alto)
         .padding([0.0, OP_PAD])
         .align_y(Center)
         .clip(true)
-        .style(move |_| container::Style {
-            background: fondo.map(Background::Color),
-            border: Border {
-                radius: OP_RADIUS.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        })
         .into()
+}
+
+/// La × de un proyecto de «Todos» sobre la pastilla hueso (H7): sin caja, la letra en `look::valor_en_pastilla`; encima,
+/// en negro, porque la tinta de `tocable::cruz` no se vería sobre la tinta; presionada, en `look::marca_en_pastilla` y
+/// encogida a `ENCOGE_ICONO`.
+fn cruz_en_pastilla() -> Estilo {
+    let mut e = tocable::cruz(look::valor_en_pastilla());
+    e.encima.tinta = look::negro();
+    e.presionado.tinta = look::marca_en_pastilla();
+    e
+}
+
+/// Un renglón con la letra en `apagado` (`.wt`, «+ nuevo worktree» y «+ abrir carpeta…»): el de un proyecto
+/// (`tocable::op`) con su reposo un escalón más abajo. Encima sube a la tinta, y presionado a `suave`, como `.op` y
+/// `.renglon` del boceto.
+fn op_apagado() -> Estilo {
+    let mut e = tocable::op();
+    e.reposo.tinta = look::apagado();
+    e
 }
 
 /// Pide una carpeta con el selector de la Mac y abre ahí una pestaña, del proyecto de la carpeta (`Message::Ubicada`,
@@ -1448,14 +1433,9 @@ fn con_aviso(dir: PathBuf, abre: Message) -> Vec<Message> {
     std::iter::once(abre).chain(aviso).collect()
 }
 
-/// `pastilla` con la sangría de los worktrees (`.wt`): su texto empieza a `WT_X`.
-fn sangria<'a>(
-    contenido: impl Into<Element<'a, Message>>,
-    alto: f32,
-    elegido: bool,
-    alpha: f32,
-) -> Element<'a, Message> {
-    container(pastilla(contenido, alto, elegido, alpha))
+/// `renglon` con la sangría de los worktrees (`.wt`): su caja empieza a `WT_X - OP_PAD`, y su texto a `WT_X`.
+fn sangria<'a>(renglon: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(renglon)
         .padding(Padding {
             left: WT_X - OP_PAD,
             ..Padding::ZERO
@@ -1499,13 +1479,14 @@ pub(crate) fn nombre_wt(w: &Worktree) -> String {
     })
 }
 
-/// Una línea en `font` a `size`, sin partirse.
+/// Una línea en `font` a `size`, sin partirse, en `color`.
 fn letra<'a>(content: impl IntoFragment<'a>, font: Font, size: f32, color: Color) -> Text<'a> {
-    text(content)
-        .font(font)
-        .size(size)
-        .wrapping(Wrapping::None)
-        .color(color)
+    letra_suelta(content, font, size).color(color)
+}
+
+/// `letra` sin color propio: va en la tinta del `Tocable` que la lleva, y cruza con él (H6).
+fn letra_suelta<'a>(content: impl IntoFragment<'a>, font: Font, size: f32) -> Text<'a> {
+    text(content).font(font).size(size).wrapping(Wrapping::None)
 }
 
 /// La hoja del cajón (`.cajon`): `look::alzado` con su borde de 1 px, opaco (`look::filo`), fundidos con `alpha`.
@@ -1529,11 +1510,11 @@ fn borde(color: Color, radio: f32) -> Border {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Location};
-    use iced::{Size, window};
+    use iced::{Size, mouse, window};
 
     use super::*;
     use crate::bindings::{Action, Bindings, Os, Resolved};
@@ -1542,13 +1523,15 @@ mod tests {
     use crate::header::{cells, text_width};
     use crate::layers::Layer;
     use crate::look::{
-        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, LENTO, MARCA_EN_PASTILLA, NEGRO,
-        VALOR_EN_PASTILLA,
+        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, LENTO, MARCA_EN_PASTILLA, MEDIO, MUTED,
+        NEGRO, RAPIDO, SOFT_INK, VALOR_EN_PASTILLA, sobre,
     };
+    use crate::palette::tests::Ui;
     use crate::proyecto::carpeta_nueva;
     use crate::proyecto::tests::{TempDir, git, repo};
     use crate::tab_life::tests::{ready, with_projects};
     use crate::tab_life::ubicada;
+    use crate::tocable::FONDO_ENCIMA;
 
     fn repo_id(name: &str) -> ProyectoId {
         ProyectoId::Repo(PathBuf::from(format!("/x/{name}")))
@@ -2563,6 +2546,10 @@ mod tests {
             *f == abierto(&repo_id("kiosko"), vec![wt("/x/kiosko", "main", true)])
         });
         let (y, _) = caja_de(&app, linea_de(&app, kiosko));
+        // Su nombre no trae color: va en el de reposo de su `Tocable`, `suave`, como antes.
+        let nombre_w = text_width(cells("kiosko"), adv(&app, OP_SIZE));
+        let (_, claro) = extremes(&pixels, w, (marca.0 + MARCA_W + GAP, y, nombre_w, OP_H));
+        assert!(stroke_of(claro, SOFT_INK, ALZADO), "{claro:?}");
         let (fx, fy) = (x0 + OP_PAD, y + (OP_H - CARA) / 2.0);
         let bg = px(&pixels, w, fx - 2.0, fy);
         assert!(is(bg, ALZADO));
@@ -2590,6 +2577,10 @@ mod tests {
         assert_eq!(h, WT_H);
         assert!(!inked(&pixels, w, (x0, y, WT_X - 2.0, WT_H)), "con sangría");
         assert!(inked(&pixels, w, (x0 + WT_X, y, 20.0, WT_H)), "la rama");
+        // En `apagado`, el reposo de su `Tocable`, como antes.
+        let rama_w = text_width(cells("feat/x"), crate::font::advance(&app.family, WT_SIZE));
+        let (_, claro) = extremes(&pixels, w, (x0 + WT_X, y, rama_w, WT_H));
+        assert!(stroke_of(claro, MUTED, ALZADO), "{claro:?}");
         let cambios_w = text_width(cells("3 cambios"), adv(&app, VALOR_SIZE));
         assert!(
             inked(
@@ -2632,6 +2623,141 @@ mod tests {
             inked(&pixels, w, (x0 + cw - OP_PAD - uno_w, y, uno_w, OP_H)),
             "cuántas"
         );
+    }
+
+    /// El ratón de `ev` por la interfaz, y la app asentada después: cada mensaje que no es un cuadro pone su reloj en
+    /// `Instant::now()`, unos ms después de abrirse el cajón, que se vería apenas fundido.
+    fn raton(ui: &mut Ui, app: &mut App, ev: mouse::Event) {
+        ui.mouse(app, ev);
+        asentar(app);
+    }
+
+    fn asentar(app: &mut App) {
+        let _ = app.update(Message::Frame(app.now + LENTO));
+    }
+
+    /// El centro del renglón `r` del cajón: a lo ancho de lo de adentro, a media altura.
+    fn centro(app: &App, r: usize) -> Point {
+        let (y, h) = caja_de(app, linea_de(app, r));
+        let (x0, cw) = adentro(app);
+        Point::new(x0 + cw / 2.0, y + h / 2.0)
+    }
+
+    /// El fondo del renglón `r`: un px a 2 de su orilla izquierda (tras la sangría, si la lleva), a media altura, donde
+    /// no hay letra.
+    fn fondo_de(app: &App, pixels: &[u8], r: usize) -> [u8; 3] {
+        let (y, h) = caja_de(app, linea_de(app, r));
+        let filas = filas(app, &app.cajon.buscar);
+        let sangria = match renglones(&filas)[r] {
+            (f, Some(_)) if matches!(filas[f], Fila::Abierto { .. }) => WT_X - OP_PAD,
+            (f, _) if matches!(filas[f], Fila::NuevoWorktree(_)) => WT_X - OP_PAD,
+            _ => 0.0,
+        };
+        px(
+            pixels,
+            app.window.width,
+            adentro(app).0 + sangria + 2.0,
+            y + h / 2.0,
+        )
+    }
+
+    #[test]
+    fn the_keys_move_the_pill_and_the_pointer_keeps_its_row() {
+        crate::palette::tests::space_mono();
+        let t0 = Instant::now();
+        let mut app = drawn();
+        // Los de `drawn`: tsuba, sus worktrees main y feat/x, «+ nuevo worktree»…
+        assert_eq!(app.cajon.chosen, 0);
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let position = centro(&app, 2);
+        raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        let pixels = ui.pixeles(&app);
+        assert!(is(fondo_de(&app, &pixels, 0), INK));
+        assert!(is(fondo_de(&app, &pixels, 1), ALZADO));
+        assert!(is(fondo_de(&app, &pixels, 2), encima));
+        // Flecha abajo: la pastilla pasa de 0 a 1 con tiempo, en `MEDIO`; a la mitad, ninguno es hoja ni tinta.
+        let t1 = t0 + Duration::from_millis(500);
+        let _ = app.update(Message::CajonMover(1));
+        asentar(&mut app);
+        assert_eq!(app.cajon.chosen, 1);
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + MEDIO / 2);
+        let pixels = ui.pixeles(&app);
+        for r in [0, 1] {
+            let p = fondo_de(&app, &pixels, r);
+            assert!(!is(p, INK) && !is(p, ALZADO), "{r}: {p:?}");
+        }
+        ui.cuadro(&mut app, t1 + MEDIO);
+        let pixels = ui.pixeles(&app);
+        assert!(is(fondo_de(&app, &pixels, 0), ALZADO));
+        assert!(is(fondo_de(&app, &pixels, 1), INK));
+        // El puntero no se movió: el 2 sigue con tinta al 6 %.
+        assert!(is(fondo_de(&app, &pixels, 2), encima));
+    }
+
+    #[test]
+    fn pressing_the_cross_does_not_press_the_row() {
+        crate::palette::tests::space_mono();
+        let t0 = Instant::now();
+        let mut app = drawn();
+        let mictlan = renglon(&app, |f, _| matches!(f, Fila::Todo { .. }));
+        let (_, at) = crate::panel_proyecto::tests::textos_bajo_el_encabezado(&app)
+            .into_iter()
+            .find(|(t, _)| t == EQUIS)
+            .expect("la ×");
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let position = at.center();
+        raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        assert!(is(fondo_de(&app, &ui.pixeles(&app), mictlan), encima));
+        // Apretar la ×: a `RAPIDO`, el renglón sigue encendido, sin el 16 % y sin encogerse (su orilla sigue en su
+        // lugar). Al soltar, la × pregunta y el renglón no se elige, que abriría el proyecto y cerraría el cajón.
+        let t1 = t0 + Duration::from_millis(500);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        );
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        let p = fondo_de(&app, &ui.pixeles(&app), mictlan);
+        assert!(is(p, encima), "{p:?}");
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        );
+        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert_eq!(app.cajon.chosen, 0);
+        assert_eq!(app.cajon.quitar, Some(repo_id("mictlan")));
+    }
+
+    #[test]
+    fn a_drawer_row_is_a_hand() {
+        use crate::tocable::tests::{Viva, mano};
+
+        let mut app = drawn();
+        let size = Size::new(app.window.width, app.window.height);
+        let kiosko = renglon(
+            &app,
+            |f, _| matches!(f, Fila::Abierto { id, .. } if *id == repo_id("kiosko")),
+        );
+        let sobre_el = mouse::Cursor::Available(centro(&app, kiosko));
+        let v = Viva::de(app.cajon_view(), size);
+        assert_eq!(mano(&v, sobre_el), mouse::Interaction::Pointer);
+        drop(v);
+        // Cerrado, mientras se funde, ya no responde: la flecha de siempre, que no pide nada.
+        let _ = app.action(Action::Cajon);
+        assert_ne!(app.layers.top(), Some(&Layer::Cajon));
+        let v = Viva::de(app.cajon_view(), size);
+        assert_eq!(mano(&v, sobre_el), mouse::Interaction::None);
     }
 
     #[test]
