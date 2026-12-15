@@ -54,6 +54,13 @@ pub struct Leido {
     pub comandos: Vec<Comando>,
 }
 
+impl Leido {
+    /// Los worktrees, sin sus cambios.
+    pub fn lista(&self) -> Vec<Worktree> {
+        self.worktrees.iter().map(|(w, _)| w.clone()).collect()
+    }
+}
+
 /// `git worktree list` en `root` y `git status --porcelain` en cada worktree que sigue en el disco (fuera de un repo, o
 /// si git falla, sin worktrees), y los comandos de `root`. Corre procesos y lee el disco: nunca en el hilo de la
 /// interfaz.
@@ -219,9 +226,9 @@ impl App {
     /// `id`. Sin saber su carpeta, o sin haber leído los worktrees, la de su pestaña o la del checkout principal.
     fn rama_de(&self, id: &ProyectoId, tab: &Tab, pane: PaneId) -> Option<String> {
         // Un repo tiene al menos su checkout: una lista vacía es que git falló.
-        let todos: Option<Vec<Worktree>> = leido(self, id)
+        let todos = leido(self, id)
             .filter(|l| !l.worktrees.is_empty())
-            .map(|l| l.worktrees.iter().map(|(w, _)| w.clone()).collect());
+            .map(Leido::lista);
         if let (Some(dir), Some(todos)) = (carpeta_de(self, pane), &todos) {
             return worktree_de(dir, todos).map(|i| nombre_wt(&todos[i]));
         }
@@ -406,15 +413,7 @@ impl App {
         if self.layers.top() != Some(&Layer::Proyecto(id.clone())) {
             return Task::none();
         }
-        let Some(lista) = leido(self, id)
-            .map(|l| {
-                l.worktrees
-                    .iter()
-                    .map(|(w, _)| w.clone())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|l| w < l.len())
-        else {
+        let Some(lista) = leido(self, id).map(Leido::lista).filter(|l| w < l.len()) else {
             return Task::none();
         };
         self.ir_al_worktree(id, &lista, w)

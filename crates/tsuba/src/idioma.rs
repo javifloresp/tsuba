@@ -806,6 +806,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "{nombre} lives on this side",
     ),
     ("tarea-de", "{n} de {total}", "{n} of {total}"),
+    // Lo que dice un worktree en el vistazo de la rama, como el cajón (`cajon::dice_de_wt`).
+    ("wt-pide-permiso", "pide permiso", "asks permission"),
+    ("wt-termino", "terminó", "finished"),
+    ("wt-fallo", "falló", "failed"),
+    ("wt-en-espera", "en espera", "idle"),
     ("abrir-el-plan", "Abrir el plan", "Open the plan"),
     ("abrir-el-tablero", "Abrir el tablero", "Open the board"),
     ("tareas", "tareas", "tasks"),

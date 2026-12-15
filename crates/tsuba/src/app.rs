@@ -806,7 +806,8 @@ pub struct App {
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
-    /// Cómo se abre una carpeta con el sistema (`plugins::abrir_con_el_sistema`); las pruebas ponen el suyo.
+    /// Cómo se abre una carpeta con el sistema (`plugins::abrir_con_el_sistema`). En las pruebas no lanza nada; la que lo
+    /// mira pone el suyo.
     pub(crate) abre_carpeta: fn(OsString),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
     pub(crate) asomado: Option<ProyectoId>,
@@ -1045,7 +1046,11 @@ impl App {
             agentes_mov: crate::agentes_vista::AgentesMov::default(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
-            abre_carpeta: crate::plugins::abrir_con_el_sistema,
+            abre_carpeta: if cfg!(test) {
+                |_| {}
+            } else {
+                crate::plugins::abrir_con_el_sistema
+            },
             asomado: None,
             paneles: HashMap::new(),
             paneles_pedido: 0,

@@ -1242,7 +1242,7 @@ fn worktrees_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
         lista.push(Bloque::Renglon(Box::new(r)));
         return lista;
     };
-    let todos: Vec<Worktree> = l.worktrees.iter().map(|(w, _)| w.clone()).collect();
+    let todos = l.lista();
     let activo = aqui(app, id, &todos);
     lista.extend(l.worktrees.iter().enumerate().map(|(i, (wt, cambios))| {
         let mut nota: Vec<(String, Color)> = cambios
