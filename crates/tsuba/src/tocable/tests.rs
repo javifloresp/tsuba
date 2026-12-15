@@ -114,6 +114,29 @@ impl<'a> Viva<'a> {
         let shot = Size::new(self.size.width as u32, self.size.height as u32);
         Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
     }
+
+    /// El puntero llega a `p` en `t0` y se queda: lo que dibuja antes, a medio `MEDIO` y en `t0 + MEDIO`.
+    pub(crate) fn llega(&mut self, p: Point, t0: Instant) -> [Vec<u8>; 3] {
+        let (fuera, sobre) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(p));
+        self.cuadro(t0, fuera);
+        let reposo = self.pixeles(fuera);
+        self.raton(mouse::Event::CursorMoved { position: p }, sobre);
+        self.cuadro(t0, sobre);
+        self.cuadro(t0 + MEDIO / 2, sobre);
+        let medio = self.pixeles(sobre);
+        self.cuadro(t0 + MEDIO, sobre);
+        [reposo, medio, self.pixeles(sobre)]
+    }
+
+    /// Aprieta en `p` en `t` sin soltar: lo que dibuja en `t + RAPIDO`.
+    pub(crate) fn aprieta(&mut self, p: Point, t: Instant) -> Vec<u8> {
+        let sobre = mouse::Cursor::Available(p);
+        self.raton(mouse::Event::CursorMoved { position: p }, sobre);
+        self.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre);
+        self.cuadro(t, sobre);
+        self.cuadro(t + RAPIDO, sobre);
+        self.pixeles(sobre)
+    }
 }
 
 /// Donde se dibuja: el `Tocable` de prueba mide `W` × `H` desde la esquina, y sobra lugar para apuntar afuera.
