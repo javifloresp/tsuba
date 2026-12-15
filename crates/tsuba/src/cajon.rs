@@ -424,6 +424,17 @@ fn contenido_w(w: f32) -> f32 {
     (w - 2.0 - 2.0 * PAD_X).max(0.0)
 }
 
+/// ⌫ al final de `s`, como en un `text_input`: la última letra (grafema), o con `palabra` la última palabra.
+fn borra(s: &mut String, palabra: bool) {
+    let v = text_input::Value::new(s);
+    let hasta = if palabra {
+        v.previous_start_of_word(v.len())
+    } else {
+        v.len().saturating_sub(1)
+    };
+    *s = v.until(hasta).to_string();
+}
+
 /// Las líneas que se ven en `room` de alto, de las que miden `altos`: todas si caben; si no, las que dejan ver la línea
 /// `en`, la del renglón elegido.
 fn ventana(altos: &[f32], en: usize, room: f32) -> Range<usize> {
@@ -862,10 +873,11 @@ impl App {
     }
 
     /// Lo que se escribe con el foco en un renglón (por Tab), que no se quedó ningún campo: vuelve al campo, al de la
-    /// rama si está abierto, y se hace ahí, como en Spotlight. Una letra se escribe al final y ⌫ borra la última. Una
-    /// tecla muerta («´») solo devuelve el foco: sin un campo enfocado no hay IME (winit no llama a `interpretKeyEvents`)
-    /// y llega sola, sin texto y con `modified_key` en `Unidentified` (iced no tiene `Key::Dead`). `None` si el cajón no
-    /// está arriba, con ⌘ o ⌃, o con una tecla que no escribe (Enter, F5).
+    /// rama si está abierto, y se hace ahí, como en Spotlight. Una letra se escribe al final y ⌫ borra la última, o la
+    /// última palabra con ⌥ (Ctrl en Linux), como en el campo. Una tecla muerta («´») solo devuelve el foco: sin un
+    /// campo enfocado no hay IME (winit no llama a `interpretKeyEvents`) y llega sola, sin texto y con `modified_key` en
+    /// `Unidentified` (iced no tiene `Key::Dead`). `None` si el cajón no está arriba, con ⌘, con ⌃ (salvo ⌫) o con una
+    /// tecla que no escribe (Enter, F5).
     pub(crate) fn cajon_escribe(&mut self, ev: &keyboard::Event) -> Option<Task<Message>> {
         let keyboard::Event::KeyPressed {
             key,
@@ -877,13 +889,18 @@ impl App {
         else {
             return None;
         };
-        if !self.cajon_open() || modifiers.logo() || modifiers.control() {
+        if !self.cajon_open() || modifiers.logo() {
             return None;
         }
         if matches!(key, Key::Named(Named::Backspace)) {
-            return Some(self.cajon_cambia(|s| {
-                s.pop();
-            }));
+            let palabra = match self.os {
+                Os::Mac => modifiers.alt(),
+                Os::Linux => modifiers.control(),
+            };
+            return Some(self.cajon_cambia(|s| borra(s, palabra)));
+        }
+        if modifiers.control() {
+            return None;
         }
         if matches!(modified_key, Key::Unidentified) {
             return Some(self.cajon_cambia(|_| {}));
@@ -894,12 +911,14 @@ impl App {
         Some(self.cajon_cambia(|s| s.push_str(t)))
     }
 
-    /// ⌘V con el foco en un renglón del cajón: lo copiado va al final de su campo, como una letra (`cajon_escribe`).
+    /// ⌘V con el foco en un renglón del cajón: lo copiado va al final de su campo, como una letra (`cajon_escribe`), y
+    /// sin lo de control (saltos de línea, tabs), como lo pega el campo.
     pub(crate) fn cajon_pegado(&mut self, pegado: Option<String>) -> Task<Message> {
         if !self.cajon_open() {
             return Task::none();
         }
-        self.cajon_cambia(|s| s.push_str(pegado.as_deref().unwrap_or_default()))
+        let pegado = pegado.unwrap_or_default();
+        self.cajon_cambia(|s| s.extend(pegado.chars().filter(|c| !c.is_control())))
     }
 
     /// Cambia lo escrito en el campo de la rama, si está abierto, o en el de buscar, y le devuelve el foco.
@@ -2779,6 +2798,59 @@ mod tests {
         ui.hace(&app, task);
         assert!(ui.focused(&app, RAMA));
         assert_eq!(rama(&app), Some("xyz"));
+    }
+
+    #[test]
+    fn paste_on_a_row_drops_line_breaks_and_tabs() {
+        // Como el campo (iced quita lo de control al pegar): de varias líneas queda una sola.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(Message::CajonPegado(Some("u\nb\ta\r".into())));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "tsuba");
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "x");
+        let task = app.update(Message::CajonPegado(Some("y\nz".into())));
+        ui.hace(&app, task);
+        assert_eq!(rama(&app), Some("xyz"));
+    }
+
+    #[test]
+    fn with_command_the_drawer_does_not_write() {
+        // En la Mac, ⌘ sin atajo se descarta antes de llegar aquí (`Bindings::resolve`): se prueba la guarda directo.
+        let (mut app, _ui) = con_ts_en_un_renglon();
+        let y = || Key::Character("y".into());
+        let atras = || Key::Named(Named::Backspace);
+        for m in [
+            tecla(y(), y(), Some("y"), Modifiers::LOGO),
+            tecla(atras(), atras(), None, Modifiers::LOGO),
+            tecla(atras(), atras(), None, Modifiers::LOGO | Modifiers::ALT),
+        ] {
+            let Message::Key(ev) = m else { unreachable!() };
+            assert!(app.cajon_escribe(&ev).is_none());
+            assert_eq!(app.cajon.buscar, "ts");
+        }
+    }
+
+    #[test]
+    fn word_backspace_on_a_row_erases_a_word() {
+        // Como el campo: ⌥⌫ (Ctrl+⌫ en Linux) borra la última palabra, no la última letra.
+        let atras = || Key::Named(Named::Backspace);
+        let salto = |app: &App| match app.os {
+            Os::Mac => Modifiers::ALT,
+            Os::Linux => Modifiers::CTRL,
+        };
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(tecla(atras(), atras(), None, salto(&app)));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "");
+        // Con el campo «Rama» abierto, en él (en otro cajón: el ⌥ de antes se queda en `modifiers` y no deja elegir).
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "fix/foco");
+        let task = app.update(tecla(atras(), atras(), None, salto(&app)));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(rama(&app), Some("fix/"));
     }
 
     /// Si algún px de `[x, x + w) × [y, y + h)` tiene un canal de más de 60: texto o una línea marcada, no la hoja.
