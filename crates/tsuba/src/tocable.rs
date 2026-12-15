@@ -563,6 +563,8 @@ pub(crate) struct Tocable<'a> {
     reducir: bool,
     marcas: Vec<Rectangle>,
     marca: [Color; 2],
+    /// Lleva el anillo aunque iced no le dé el foco (`Tocable::anillo`).
+    anillo: bool,
 }
 
 /// La tecla que aprieta lo enfocado, como un clic.
@@ -821,6 +823,7 @@ impl<'a> Tocable<'a> {
             reducir: false,
             marcas: Vec::new(),
             marca: [fade(look::tinta(), 0.0); 2],
+            anillo: false,
         }
     }
 
@@ -884,6 +887,13 @@ impl<'a> Tocable<'a> {
     pub(crate) fn marcas(mut self, r: Vec<Rectangle>, reposo: Color, encima: Color) -> Self {
         self.marcas = r;
         self.marca = [reposo, encima];
+        self
+    }
+
+    /// Lleva el anillo aunque iced no le dé el foco: la pestaña de la capa partida, cuyo foco guarda la app
+    /// (`Partida::foco`) y mueve `partida_tecla`.
+    pub(crate) fn anillo(mut self, si: bool) -> Self {
+        self.anillo = si;
         self
     }
 
@@ -1162,7 +1172,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 pinta,
             );
         }
-        if pulso.foco && self.on_press.is_some() {
+        if self.anillo || pulso.foco && self.on_press.is_some() {
             anillo(renderer, b, self.radio, alfa, viewport);
         }
     }
@@ -1180,6 +1190,144 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+/// El anillo del foco de `Tocable` alrededor de lo que envuelve, cuando `si`: para lo que tiene el foco de la app sin ser
+/// un `Tocable` (la pestaña activa de la capa partida, que no tiene clic). Se mide, se dibuja y recibe como lo que
+/// envuelve, y no se enfoca.
+pub(crate) struct Anillo<'a> {
+    content: Element<'a, Message>,
+    si: bool,
+    radio: f32,
+    alfa: f32,
+}
+
+impl<'a> Anillo<'a> {
+    pub(crate) fn new(content: impl Into<Element<'a, Message>>, si: bool) -> Anillo<'a> {
+        Anillo {
+            content: content.into(),
+            si,
+            radio: 0.0,
+            alfa: 1.0,
+        }
+    }
+
+    /// El radio de las esquinas de lo que envuelve, como `Tocable::radio`.
+    pub(crate) fn radio(mut self, r: f32) -> Self {
+        self.radio = r;
+        self
+    }
+
+    /// El fundido de su hoja, como `Tocable::alfa`.
+    pub(crate) fn alfa(mut self, a: f32) -> Self {
+        self.alfa = a;
+        self
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for Anillo<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        if self.si {
+            anillo(renderer, layout.bounds(), self.radio, self.alfa, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 }
 

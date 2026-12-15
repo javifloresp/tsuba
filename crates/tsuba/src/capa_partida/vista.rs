@@ -55,8 +55,6 @@ const SEG_X: f32 = 12.0;
 const SEG_GAP: f32 = 8.0;
 const SEG_LETRA: f32 = 12.0;
 const ICONO: f32 = 14.0;
-/// El anillo del foco del teclado, por dentro de la pestaña (el `outline` del boceto, que va por fuera).
-const FOCO: f32 = 2.0;
 
 /// El margen de las dos mitades, a los lados (spec 5.1: 24 px).
 const MARGEN: f32 = 24.0;
@@ -582,8 +580,8 @@ fn pestanas_ancho(tabs: &[Tab], c: &Ctx<'_>) -> f32 {
 /// El grupo de pestañas (`.seg`): segmentos con borde de 1 px y la activa rellena de hueso con letra negra, sin clic ni
 /// mano. Las otras se encienden como una `opcion` (letra `apagado`, `suave` encima), con las esquinas de `RADIO - 1` en
 /// las cuatro, y un clic la pide al plugin; su texto va sin color y toma la letra del estado (el ícono, un `canvas`, va
-/// en la de reposo). La del foco del teclado lleva su anillo, que cambia de golpe. Mientras la capa se va, no
-/// responden.
+/// en la de reposo). La del foco del teclado (`Partida::foco`) lleva el anillo común por fuera, que cambia de golpe:
+/// `Tocable::anillo`, y en la activa, que no es `Tocable`, `tocable::Anillo`. Mientras la capa se va, no responden.
 fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a, Message> {
     if tabs.is_empty() {
         return space().into();
@@ -615,32 +613,12 @@ fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a
         .spacing(SEG_GAP)
         .align_y(Center);
         let r = RADIO - 1.0;
-        let anillo = (foco == Some(i)).then(|| {
-            fade(
-                if t.active {
-                    look::negro()
-                } else {
-                    look::tinta()
-                },
-                a,
-            )
-        });
-        let dentro = container(dentro)
-            .padding([0.0, SEG_X - FOCO])
-            .height(Fill)
-            .align_y(Center)
-            .style(move |_| container::Style {
-                border: Border {
-                    color: anillo.unwrap_or_else(nada),
-                    width: if anillo.is_some() { 1.0 } else { 0.0 },
-                    radius: 4.0.into(),
-                },
-                ..container::Style::default()
-            });
+        let con_foco = foco == Some(i);
         let seg = container(dentro)
-            .padding(FOCO)
+            .padding([0.0, SEG_X])
             .width(pestana_ancho(t, c))
-            .height(Fill);
+            .height(Fill)
+            .align_y(Center);
         fila = fila.push(if t.active {
             let radio = match (i == 0, i + 1 == n) {
                 (true, true) => border::radius(r),
@@ -649,14 +627,15 @@ fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a
                 (false, false) => border::radius(0),
             };
             let relleno = fade(look::tinta(), a);
-            Element::from(seg.style(move |_| container::Style {
+            let seg = seg.style(move |_| container::Style {
                 background: Some(relleno.into()),
                 border: Border {
                     radius: radio,
                     ..Border::default()
                 },
                 ..container::Style::default()
-            }))
+            });
+            Element::new(tocable::Anillo::new(seg, con_foco).radio(r).alfa(a))
         } else {
             Element::new(
                 Tocable::new(seg, tocable::opcion(nada(), look::apagado(), look::suave()))
@@ -666,7 +645,8 @@ fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a
                     .alfa(a)
                     .on_press(Some(c.clic(&t.button)))
                     .inerte(!c.abierta)
-                    .reducir(c.reducir),
+                    .reducir(c.reducir)
+                    .anillo(con_foco),
             )
         });
     }
@@ -2326,6 +2306,97 @@ mod tests {
         );
         assert!(p.moviendo(&s, t0 + ms(550), false));
         assert!(!p.moviendo(&s, t0 + ms(550), true));
+    }
+
+    #[test]
+    fn the_split_tabs_wear_the_common_ring() {
+        use crate::tocable::FOCO_HUECO;
+        use crate::tocable::tests::{Viva, mano};
+
+        crate::palette::tests::space_mono();
+        let c = ctx(caja(440.0));
+        // PR, activa (rellena de tinta), e Issues tras ella; el grupo, con lugar alrededor para el anillo de fuera.
+        let tabs = split(false).tabs;
+        let m = 6.0;
+        let size = Size::new(pestanas_ancho(&tabs, &c) + 2.0 * m, SEG_H + 2.0 * m);
+        let pinta = |foco: Option<usize>| {
+            let grupo = container(pestanas(&tabs, foco, &c)).padding(m);
+            Viva::de(grupo.into(), size).pixeles(mouse::Cursor::Unavailable)
+        };
+        let en = |p: &[u8], x: f32, y: f32| px(p, size.width, x, y);
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        // Cada pestaña empieza tras el borde del grupo: su orilla de arriba, en `m + 1`. El anillo, 1 px a
+        // `FOCO_HUECO` por fuera de ella; el de antes iba por dentro, a 2 px.
+        let arriba = m + 1.0;
+        let (anillo, hueco, dentro) =
+            (arriba - FOCO_HUECO - 1.0, arriba - FOCO_HUECO, arriba + 2.0);
+        let w0 = pestana_ancho(&tabs[0], &c);
+        let pr = m + 1.0 + w0 / 2.0;
+        let issues = m + 1.0 + w0 + 1.0 + pestana_ancho(&tabs[1], &c) / 2.0;
+
+        // Con el foco en Issues: tinta por fuera, el hueco en negro, y por dentro nada (ni el anillo de antes).
+        let p = pinta(Some(1));
+        assert!(
+            is(en(&p, issues, anillo), tinta),
+            "{:?}",
+            en(&p, issues, anillo)
+        );
+        assert!(
+            is(en(&p, issues, hueco), negro),
+            "{:?}",
+            en(&p, issues, hueco)
+        );
+        assert!(
+            is(en(&p, issues, dentro), negro),
+            "{:?}",
+            en(&p, issues, dentro)
+        );
+        // PR, sin el foco, sin anillo.
+        assert!(is(en(&p, pr, anillo), negro), "{:?}", en(&p, pr, anillo));
+
+        // Con el foco en la activa: también por fuera y en tinta, también a su izquierda; por dentro, solo su relleno
+        // (antes, un anillo negro).
+        let p = pinta(Some(0));
+        assert!(is(en(&p, pr, anillo), tinta), "{:?}", en(&p, pr, anillo));
+        assert!(is(en(&p, pr, hueco), negro), "{:?}", en(&p, pr, hueco));
+        assert!(is(en(&p, pr, dentro), tinta), "{:?}", en(&p, pr, dentro));
+        let medio = m + SEG_H / 2.0;
+        assert!(
+            is(en(&p, anillo, medio), tinta),
+            "{:?}",
+            en(&p, anillo, medio)
+        );
+        assert!(
+            is(en(&p, issues, anillo), negro),
+            "{:?}",
+            en(&p, issues, anillo)
+        );
+
+        // Sin foco, ningún anillo.
+        let p = pinta(None);
+        assert!(is(en(&p, pr, anillo), negro) && is(en(&p, issues, anillo), negro));
+
+        // El anillo no cambia la mano: la lleva la que responde al clic, con el anillo o sin él; la activa, que no tiene
+        // clic, no, aunque lo lleve; y mientras la capa se va, ninguna.
+        let mano_en = |c: &Ctx<'_>, foco: Option<usize>, x: f32| {
+            let grupo = container(pestanas(&tabs, foco, c)).padding(m);
+            mano(
+                &Viva::de(grupo.into(), size),
+                mouse::Cursor::Available(Point::new(x, medio)),
+            )
+        };
+        for foco in [None, Some(0), Some(1)] {
+            assert_eq!(mano_en(&c, foco, issues), mouse::Interaction::Pointer);
+            assert_ne!(mano_en(&c, foco, pr), mouse::Interaction::Pointer);
+        }
+        let yendose = Ctx {
+            abierta: false,
+            ..ctx(caja(440.0))
+        };
+        assert_ne!(
+            mano_en(&yendose, Some(1), issues),
+            mouse::Interaction::Pointer
+        );
     }
 
     #[test]
