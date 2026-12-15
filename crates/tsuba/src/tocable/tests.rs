@@ -169,7 +169,8 @@ fn escala_en(v: &Viva<'_>, t: Instant) -> f32 {
     ctl().en(e, pulso(v).encogido(t)).escala
 }
 
-fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
+/// Lo que pone el puntero sobre `v`.
+pub(crate) fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
     v.element.as_widget().mouse_interaction(
         &v.tree,
         Placement::new(&v.node),
