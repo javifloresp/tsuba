@@ -522,18 +522,22 @@ fn barra<'a>(
         ..Padding::ZERO
     });
 
-    let borde = fade(look::borde(), a);
-    let x = container(icon("x", ICONO, fade(look::apagado(), a)))
-        .center(CARA)
-        .style(move |_| container::Style::default().border(caja(borde)));
-    let x: Element<'a, Message> = if c.abierta {
-        mouse_area(x)
-            .on_press(Message::CloseLayer)
-            .interaction(mouse::Interaction::Pointer)
-            .into()
-    } else {
-        x.into()
-    };
+    // La «×» (`.ctl`, pieza 9), en la caja de la barra. Su ícono es un `canvas`: no toma la letra del estado y va en la
+    // de reposo, fundido con la hoja.
+    let estilo = tocable::ctl();
+    let x = Element::new(
+        Tocable::new(
+            container(icon("x", ICONO, fade(estilo.reposo.tinta, a))).center(CARA),
+            estilo,
+        )
+        .radio(RADIO)
+        .width(CARA)
+        .height(CARA)
+        .alfa(a)
+        .on_press(Some(Message::CloseLayer))
+        .inerte(!c.abierta)
+        .reducir(c.reducir),
+    );
     container(
         row![quien, vivo, pestanas(&s.tabs, p.foco, c), x]
             .spacing(BARRA_GAP)
@@ -1702,7 +1706,7 @@ mod tests {
 
     use super::*;
     use crate::font::ui_advance;
-    use crate::header::tests::render;
+    use crate::header::tests::{is, render};
     use crate::look::FILO;
 
     use crate::capa_partida::tests::{boton, ms, split};
@@ -1844,6 +1848,60 @@ mod tests {
         // dibujan con tiny-skia, que sí lo compone.
         assert_eq!(hoja_estilo(1.0).border.color, FILO);
         assert_eq!(hoja_estilo(0.5).border.color, fade(FILO, 0.5));
+    }
+
+    #[test]
+    fn the_close_is_a_box_that_answers() {
+        use crate::tocable::tests::{Viva, mano};
+        crate::palette::tests::space_mono();
+        let (s, t0) = (split(false), Instant::now());
+        let p = Partida::nueva(t0);
+        let at = caja(440.0);
+        let mut v = Viva::de(vista(&s, &p, t0, &ctx(at)), Size::new(at.w, at.h));
+        v.cuadro(t0, mouse::Cursor::Unavailable);
+        // La caja de la «×», al final de la barra y centrada en su alto: su orilla derecha y un px adentro, lejos del
+        // signo.
+        let derecha = 1.0 + (at.w - 2.0) - BARRA_X;
+        let centro = Point::new(derecha - CARA / 2.0, 1.0 + (BARRA - 1.0) / 2.0);
+        let (orilla, adentro) = (
+            Point::new(derecha - 1.0, centro.y),
+            Point::new(derecha - 3.0, centro.y),
+        );
+        let fondo = look::sobre(look::capa(), look::capa().a, Color::BLACK);
+        let en = |pixels: &[u8], q: Point| px(pixels, at.w, q.x, q.y);
+        let reposo = v.pixeles(mouse::Cursor::Unavailable);
+        let borde = look::sobre(look::borde(), look::borde().a, fondo);
+        assert!(is(en(&reposo, orilla), borde), "{:?}", en(&reposo, orilla));
+        assert!(
+            is(en(&reposo, adentro), fondo),
+            "{:?}",
+            en(&reposo, adentro)
+        );
+        // Encima y asentado: el fondo al 6 % y el borde al 70 %, con mano.
+        let cursor = mouse::Cursor::Available(centro);
+        v.raton(mouse::Event::CursorMoved { position: centro }, cursor);
+        v.cuadro(t0, cursor);
+        v.cuadro(t0 + look::MEDIO, cursor);
+        let encima = v.pixeles(cursor);
+        let tinta = look::tinta();
+        let seis = look::sobre(tinta, crate::tocable::FONDO_ENCIMA, fondo);
+        assert!(is(en(&encima, adentro), seis), "{:?}", en(&encima, adentro));
+        // tiny-skia pinta el borde sobre el relleno (wgpu no los apila, `solid.wgsl`).
+        let setenta = look::sobre(tinta, crate::tocable::BORDE_ENCIMA, seis);
+        assert!(
+            is(en(&encima, orilla), setenta),
+            "{:?}",
+            en(&encima, orilla)
+        );
+        assert_eq!(mano(&v, cursor), mouse::Interaction::Pointer);
+        // Soltarla encima cierra la capa.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), cursor);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), cursor);
+        assert!(
+            matches!(&v.mensajes[..], [Message::CloseLayer]),
+            "{:?}",
+            v.mensajes
+        );
     }
 
     #[test]

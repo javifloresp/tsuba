@@ -15,7 +15,8 @@ use crate::agentes_vista::{self, a_medias, alto_del_bloque, bloque, quietos};
 use crate::app::{App, Message};
 use crate::chrome::{FOOT, RAIL};
 use crate::dossier::{
-    ROTULO, con_halo_fuerte, enmascarado, fantasma, lamina_de, linea, raya, rotulo,
+    ROTULO, con_halo_fuerte, con_halo_heredado, enmascarado, fantasma, lamina_de, linea, raya,
+    rotulo,
 };
 use crate::grabados::Grabado;
 use crate::grid::PaneId;
@@ -29,6 +30,7 @@ use crate::panel_vista::{cortado, placa_estilo};
 use crate::salir::AlVolver;
 use crate::status::desde;
 use crate::taisho_vista::llave;
+use crate::tocable::{self, Tocable};
 
 // Las medidas del boceto.
 
@@ -42,12 +44,14 @@ const ABAJO: f32 = 10.0;
 pub(crate) const MARGEN: f32 = 16.0;
 const ADENTRO: f32 = W - 2.0;
 const ROOM: f32 = ADENTRO - 2.0 * MARGEN;
-/// El rótulo con «–» y «×» (`.cabeza`): su alto, la letra de los dos, lo que mide cada uno para el clic y lo que mide
-/// su signo.
+/// El rótulo con «–» y «×» (`.cabeza`): su alto y la letra de los dos.
 const CABEZA: f32 = 26.0;
 const CTL: f32 = 12.0;
-const CTL_W: f32 = 18.0;
-const SIGNO: f32 = 7.0;
+/// La caja de «–» y «×» (`.ctl`, pieza 9), lo que las separa (`.par`) y lo que se sale del renglón del rótulo, a la
+/// derecha y abajo, centrada en él: cuelga sobre lo de arriba del nombre.
+const CAJA: f32 = 24.0;
+const CAJA_GAP: f32 = 6.0;
+const CAJA_FUERA: f32 = (CAJA - CTL) / 2.0;
 /// El nombre (`.titulo`): su letra, su alto, lo de arriba y lo que lo separa de la cuenta, y la letra de esta.
 const NOMBRE: f32 = 22.0;
 const NOMBRE_H: f32 = 23.0;
@@ -570,7 +574,7 @@ fn tarjeta<'a>(app: &'a App, forma: Forma<'a>) -> Element<'a, Message> {
     }
     let cuenta = format!("{}/{}", self::hechas(card), card.total);
     let mut c: Column<'a, Message> = column![
-        cabeza(rotulo, &card.id),
+        cabeza(rotulo, &card.id, app.reducir),
         titulo(&card.name, cuenta, ROOM, advance),
         sub(&card.branch, card.started, ROOM, hora, advance, lang),
         avance(card),
@@ -625,21 +629,18 @@ fn fondo<'a>(dentro: Size, completa: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// El rótulo («計 · PLAN 7»), con «–» para esconder la tarjeta o el tablero `id` y «×» para cerrarlos.
-pub(crate) fn cabeza<'a>(texto: String, id: &str) -> Element<'a, Message> {
+/// El rótulo («計 · PLAN 7»), con «–» para esconder la tarjeta o el tablero `id` y «×» para cerrarlos: cada uno en su
+/// caja de `CAJA` (`tocable::ctl`), con su signo en la letra del estado y su halo. Mide `CAJA_FUERA` más que `CABEZA`,
+/// lo que cuelga la caja; `titulo` se lo quita a lo de arriba del nombre.
+pub(crate) fn cabeza<'a>(texto: String, id: &str, reducir: bool) -> Element<'a, Message> {
     let ctl = |signo: &str, vista| {
-        boton(
-            container(con_halo_fuerte(
-                signo.to_owned(),
-                UI_FONT,
-                CTL,
-                CTL,
-                look::suave(),
-                look::alzado(),
-            ))
-            .center_x(CTL_W)
-            .align_bottom(CABEZA),
-            Message::VistaDePlan(id.to_owned(), vista),
+        let signo = con_halo_heredado(signo.to_owned(), UI_FONT, CTL, CTL, look::alzado(), 2);
+        Element::new(
+            Tocable::new(container(signo).center(CAJA), tocable::ctl())
+                .width(CAJA)
+                .height(CAJA)
+                .on_press(Some(Message::VistaDePlan(id.to_owned(), vista)))
+                .reducir(reducir),
         )
     };
     row![
@@ -647,15 +648,12 @@ pub(crate) fn cabeza<'a>(texto: String, id: &str) -> Element<'a, Message> {
             .width(Fill)
             .align_bottom(CABEZA)
             .clip(true),
-        ctl("–", Vista::Pastilla),
-        ctl("×", Vista::Cerrada),
+        container(row![ctl("–", Vista::Pastilla), ctl("×", Vista::Cerrada)].spacing(CAJA_GAP))
+            .padding(Padding::ZERO.top(CABEZA - CTL - CAJA_FUERA)),
     ]
-    // Los dos botones miden más que su signo: el «×» queda en el margen.
-    .padding(
-        Padding::ZERO
-            .left(MARGEN)
-            .right(MARGEN - (CTL_W - SIGNO) / 2.0),
-    )
+    .spacing(CAJA_GAP)
+    .height(CABEZA + CAJA_FUERA)
+    .padding(Padding::ZERO.left(MARGEN).right(MARGEN - CAJA_FUERA))
     .into()
 }
 
@@ -668,7 +666,8 @@ fn boton<'a>(dentro: impl Into<Element<'a, Message>>, clic: Message) -> Element<
         .into()
 }
 
-/// El nombre y cuántas van, en `room` px: si no caben, se corta el nombre.
+/// El nombre y cuántas van, en `room` px: si no caben, se corta el nombre. Va bajo `cabeza`, que ya ocupa `CAJA_FUERA`
+/// de lo de arriba.
 pub(crate) fn titulo<'a>(
     nombre: &str,
     cuenta: String,
@@ -690,8 +689,8 @@ pub(crate) fn titulo<'a>(
         ),
     ]
     .align_y(iced::Alignment::End)
-    .height(NOMBRE_TOP + NOMBRE_H)
-    .padding(Padding::from([0.0, MARGEN]).top(NOMBRE_TOP))
+    .height(NOMBRE_TOP - CAJA_FUERA + NOMBRE_H)
+    .padding(Padding::from([0.0, MARGEN]).top(NOMBRE_TOP - CAJA_FUERA))
     .into()
 }
 
@@ -1051,7 +1050,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::bindings::Action;
     use crate::grid::PaneId;
-    use crate::header::tests::{px, render, render_a};
+    use crate::header::tests::{is, px, render, render_a};
     use crate::look::tests::poner;
     use crate::look::{self, ALZADO, LENTO, NEGRO, RUST, sobre};
     use crate::palette::PALETTE;
@@ -1274,6 +1273,35 @@ pub(crate) mod tests {
         assert!(t.contains(&"計 · PLAN".to_owned()), "{t:?}");
         assert!(t.contains(&"plan-7-github".to_owned()), "{t:?}");
         assert!(!t.contains(&"3 min".to_owned()), "{t:?}");
+    }
+
+    #[test]
+    fn hide_and_close_have_a_box() {
+        let app = con(plan_7());
+        let r = app.tarjeta_rect().unwrap();
+        let pixels = render(app.view(), VENTANA);
+        let at = |x: f32, y: f32| px(&pixels, VENTANA.width, x, y);
+        // Las dos cajas de 24 px, separadas `CAJA_GAP`, centradas en el renglón del rótulo y `CAJA_FUERA` más allá del
+        // margen: sus orillas, con borde; entre las dos, la placa.
+        let derecha = r.x + 1.0 + ADENTRO - (MARGEN - CAJA_FUERA);
+        let y = r.y + 1.0 + CABEZA - CTL / 2.0;
+        let alzado = look::alzado();
+        let borde = look::sobre(look::borde(), look::borde().a, alzado);
+        let izquierda = derecha - 2.0 * CAJA - CAJA_GAP;
+        for x in [
+            derecha - 1.0,
+            derecha - CAJA,
+            izquierda + CAJA - 1.0,
+            izquierda,
+        ] {
+            assert!(is(at(x, y), borde), "{x}: {:?}", at(x, y));
+        }
+        assert!(is(at(derecha - CAJA - CAJA_GAP / 2.0, y), alzado));
+        assert!(is(at(derecha - 3.0, y), alzado));
+        // El nombre empieza donde antes, bajo la caja: ella cuelga sobre lo de arriba de él.
+        let nombre = donde(&textos(&app), "GitHub, nativo");
+        assert_eq!(nombre.y, r.y + 1.0 + CABEZA + NOMBRE_TOP, "{nombre:?}");
+        assert!(y + CAJA / 2.0 <= nombre.y, "{nombre:?}");
     }
 
     #[test]

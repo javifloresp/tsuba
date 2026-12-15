@@ -203,7 +203,7 @@ pub(crate) fn con_halo<'a>(
     color: Color,
     fondo: Color,
 ) -> Element<'a, Message> {
-    halo_de(texto, font, size, alto, color, fondo, 1)
+    halo_de(texto, font, size, alto, Some(color), fondo, 1)
 }
 
 /// Como `con_halo`, con el halo a 1 y 2 px (16 copias): para los valores tenues que caen sobre un grabado (`.encima
@@ -216,25 +216,40 @@ pub(crate) fn con_halo_fuerte<'a>(
     color: Color,
     fondo: Color,
 ) -> Element<'a, Message> {
-    halo_de(texto, font, size, alto, color, fondo, 2)
+    halo_de(texto, font, size, alto, Some(color), fondo, 2)
 }
 
-/// `texto` sobre su halo de `alcance` px.
+/// Como `con_halo` (`alcance` 1) o `con_halo_fuerte` (2), pero la letra toma el color del que la contiene: la de un
+/// `Tocable`, que cambia con su estado. El halo se queda en `fondo`.
+pub(crate) fn con_halo_heredado<'a>(
+    texto: String,
+    font: Font,
+    size: f32,
+    alto: f32,
+    fondo: Color,
+    alcance: u8,
+) -> Element<'a, Message> {
+    halo_de(texto, font, size, alto, None, fondo, alcance)
+}
+
+/// `texto` sobre su halo de `alcance` px, en `color` o, sin él, en el del que lo contiene.
 fn halo_de<'a>(
     texto: String,
     font: Font,
     size: f32,
     alto: f32,
-    color: Color,
+    color: Option<Color>,
     fondo: Color,
     alcance: u8,
 ) -> Element<'a, Message> {
-    let encima = text(texto.clone())
+    let mut encima = text(texto.clone())
         .font(font)
         .size(size)
         .line_height(LineHeight::Absolute(alto.into()))
-        .wrapping(Wrapping::None)
-        .color(color);
+        .wrapping(Wrapping::None);
+    if let Some(color) = color {
+        encima = encima.color(color);
+    }
     let halo = Halo {
         content: texto,
         font,

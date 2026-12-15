@@ -440,7 +440,7 @@ impl App {
             desplaza,
         } = forma;
         let mut c: Column<'_, Message> = column![
-            cabeza(format!("{KANJI} · Taisho"), &llave(card)),
+            cabeza(format!("{KANJI} · Taisho"), &llave(card), self.reducir),
             titulo(&field_text(&card.title), van(card), ROOM, advance),
             sub(
                 &cuantos(card, lang),
@@ -1378,12 +1378,13 @@ pub(crate) mod tests {
             let encima = Rectangle::new(Point::new(18.0, h - 60.0), Size::new(150.0, 40.0));
             assert!(tinta(&app, encima) > 100, "{alto}: {}", tinta(&app, encima));
         }
-        // En una placa baja tampoco se corta: arriba de sus 16 px no hay nada y debajo, el casco.
+        // En una placa baja tampoco se corta: arriba de sus 16 px no hay nada y debajo, el casco. Se mira a la izquierda
+        // de las cajas de «–» y «×», que llegan a 65 px de la orilla.
         let mut card = al_mando();
         card.plans.truncate(1);
         let app = con(card);
-        let cielo = Rectangle::new(Point::new(60.0, 2.0), Size::new(150.0, 13.0));
-        let casco = Rectangle::new(Point::new(60.0, 17.0), Size::new(150.0, 30.0));
+        let cielo = Rectangle::new(Point::new(70.0, 2.0), Size::new(150.0, 13.0));
+        let casco = Rectangle::new(Point::new(70.0, 17.0), Size::new(150.0, 30.0));
         assert_eq!(tinta(&app, cielo), 0);
         assert!(tinta(&app, casco) > 30, "{}", tinta(&app, casco));
     }

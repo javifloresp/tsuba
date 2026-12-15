@@ -408,6 +408,8 @@ fn the_buttons_read_in_every_theme() {
             ("secundario", secundario()),
             ("principal", principal()),
             ("peligro", peligro()),
+            ("si", si()),
+            ("ir", ir()),
         ] {
             for (estado, a) in [
                 ("reposo", e.reposo),
@@ -420,6 +422,104 @@ fn the_buttons_read_in_every_theme() {
                 assert!(k >= umbral, "{nombre}, {pieza}, {estado}: {k}");
             }
         }
+    }
+}
+
+#[test]
+fn yes_and_go_follow_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, suave, apagado, alzado) = (
+        look::tinta(),
+        look::suave(),
+        look::apagado(),
+        look::alzado(),
+    );
+    let lleno = |a: f32| Aspecto {
+        fondo: fade(tinta, a),
+        borde: tinta,
+        tinta,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    assert_eq!(
+        si(),
+        Estilo {
+            reposo: lleno(0.14),
+            encima: lleno(0.28),
+            presionado: Aspecto {
+                tinta: suave,
+                escala: ENCOGE,
+                ..lleno(0.36)
+            },
+        }
+    );
+    // «Ir ›» sin caja: su fondo es el de la placa, que despega la letra del grabado.
+    let ir_en = |letra: Color, escala: f32, flecha: f32| Aspecto {
+        fondo: alzado,
+        borde: fade(tinta, 0.0),
+        tinta: letra,
+        escala,
+        flecha,
+    };
+    assert_eq!(
+        ir(),
+        Estilo {
+            reposo: ir_en(apagado, 1.0, 0.0),
+            encima: ir_en(tinta, 1.0, FLECHA_PX),
+            presionado: ir_en(tinta, ENCOGE, FLECHA_PX),
+        }
+    );
+    assert_eq!((FLECHA_PX, FLECHA_HUECO), (2.0, 6.0));
+}
+
+#[test]
+fn the_arrow_moves_with_sale_and_the_colors_with_ease() {
+    let t0 = Instant::now();
+    let flecha = |s| Tocable::new(letra("Ir"), ir()).flecha(letra(s));
+    let mut v = encendida(
+        flecha("›")
+            .width(W)
+            .height(H)
+            .on_press(Some(Message::CloseLayer)),
+        t0 - MEDIO,
+    );
+    // `encendida` lo deja asentado en `t0`; se apaga y se mira a la mitad.
+    v.raton(
+        mouse::Event::CursorMoved {
+            position: Point::new(150.0, 45.0),
+        },
+        FUERA,
+    );
+    v.cuadro(t0, FUERA);
+    let medio = t0 + MEDIO / 2;
+    let (encima, _) = pulso(&v).en(medio);
+    let corrido = pulso(&v).corrido(medio);
+    assert!((encima - (1.0 - ease(0.5))).abs() < 1e-4, "{encima}");
+    assert!((corrido - (1.0 - sale(0.5))).abs() < 1e-4, "{corrido}");
+    assert_eq!(v.cuadro(t0 + MEDIO, FUERA).0, RedrawRequest::Wait);
+    assert_eq!(pulso(&v).corrido(t0 + MEDIO), 0.0);
+}
+
+#[test]
+fn the_arrow_sits_after_its_text_and_does_not_move_the_layout() {
+    let con = |s| {
+        Tocable::new(letra("Ir"), ir())
+            .flecha(letra(s))
+            .height(H)
+            .on_press(Some(Message::CloseLayer))
+    };
+    let v = Viva::de(Element::new(con("›")), VENTANA);
+    let hijos = v.node.children();
+    let (texto, flecha) = (hijos[0].bounds(), hijos[1].bounds());
+    assert_eq!(texto.x, 0.0);
+    assert!(
+        (flecha.x - (texto.width + FLECHA_HUECO)).abs() < 1e-4,
+        "{texto:?} {flecha:?}"
+    );
+    assert!((v.node.bounds().width - (flecha.x + flecha.width)).abs() < 1e-4);
+    // Cada uno, centrado en su alto.
+    for b in [texto, flecha] {
+        assert!((b.y + b.height / 2.0 - H / 2.0).abs() < 1e-4, "{b:?}");
     }
 }
 

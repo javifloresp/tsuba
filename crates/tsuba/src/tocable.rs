@@ -7,17 +7,17 @@
 //! `with_transformation`, así que ni el layout ni el lugar donde recibe el clic cambian. El texto escalado se vuelve a
 //! rasterizar a su tamaño (tiny-skia y wgpu), y no sale borroso (`the_shrunk_text_stays_sharp`).
 //!
-//! Los colores van con `ease` y lo que se mueve (el encogido) con `sale`, cada curva sobre el tiempo de su tramo, como
-//! una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir el puntero y
-//! al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
+//! Los colores van con `ease` y lo que se mueve (el encogido y la flecha) con `sale`, cada curva sobre el tiempo de su
+//! tramo, como una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir
+//! el puntero y al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
 
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
 use iced::{
-    Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme,
-    Transformation, mouse, touch, window,
+    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    Transformation, Vector, mouse, touch, window,
 };
 
 use crate::app::Message;
@@ -43,6 +43,10 @@ pub(crate) const ENCOGE_RENGLON: f32 = 0.99;
 /// llega al 3:1 sobre su fondo al 20 % en 11 de los 14 temas (2.57 en hueso). Es la mezcla más oscura, de centésima en
 /// centésima, que llega a 3:1 en todos (`the_buttons_read_in_every_theme`): el mínimo es 3.05, en hueso.
 pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
+/// Lo que avanza una flecha «›» encima y presionado (`translateX(2px)`).
+pub(crate) const FLECHA_PX: f32 = 2.0;
+/// Lo que separa el texto de su flecha (`.btn { gap: 6px }`).
+pub(crate) const FLECHA_HUECO: f32 = 6.0;
 
 /// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
 /// centro y lo que se corre su flecha a la derecha, en px.
@@ -196,6 +200,54 @@ pub(crate) fn peligro() -> Estilo {
     }
 }
 
+/// «Sí» en un aviso (pieza 12, `.aviso .si`): lleno de tinta al 14 %, con borde y letra en tinta. Encima, el fondo al
+/// 28 %; presionado, al 36 %, la letra vuelve a `suave` y se encoge a `ENCOGE`.
+pub(crate) fn si() -> Estilo {
+    let tinta = look::tinta();
+    let lleno = |a: f32| Aspecto {
+        fondo: fade(tinta, a),
+        borde: tinta,
+        tinta,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: lleno(0.14),
+        encima: lleno(0.28),
+        presionado: Aspecto {
+            tinta: look::suave(),
+            escala: ENCOGE,
+            ..lleno(0.36)
+        },
+    }
+}
+
+/// «Ir ›» en un aviso (pieza 12, `.aviso .ir`): sin caja, sobre el fondo de la placa (`alzado`), que despega la letra
+/// del grabado. La letra sube de `apagado` a tinta encima, la flecha avanza `FLECHA_PX`, y presionado se encoge a
+/// `ENCOGE`.
+pub(crate) fn ir() -> Estilo {
+    let reposo = Aspecto {
+        fondo: look::alzado(),
+        borde: fade(look::tinta(), 0.0),
+        tinta: look::apagado(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    let encima = Aspecto {
+        tinta: look::tinta(),
+        flecha: FLECHA_PX,
+        ..reposo
+    };
+    Estilo {
+        reposo,
+        encima,
+        presionado: Aspecto {
+            escala: ENCOGE,
+            ..encima
+        },
+    }
+}
+
 /// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
 /// encima y presionado, en `encima`; presionado se encoge a `ENCOGE`.
 pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
@@ -251,6 +303,7 @@ pub(crate) fn proyecto() -> Estilo {
 /// él `Message` y todas sus variantes, que dejarían de contar como código muerto (`expect(dead_code)` de Linux).
 pub(crate) struct Tocable<'a> {
     content: Element<'a, Message>,
+    flecha: Option<Element<'a, Message>>,
     estilo: Estilo,
     on_press: Option<Message>,
     inerte: bool,
@@ -271,6 +324,8 @@ pub(crate) struct Pulso {
     presionado: Tramo,
     /// Lo presionado de la escala: el mismo camino que `presionado`, con `sale`.
     encoge: Tramo,
+    /// Lo encendido de la flecha: el mismo camino que `encima`, con `sale`.
+    corre: Tramo,
     /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
     quiere: (f32, f32),
     now: Option<Instant>,
@@ -283,6 +338,7 @@ impl Pulso {
             encima: Tramo::new(0.0).con(ease),
             presionado: Tramo::new(0.0).con(ease),
             encoge: Tramo::new(0.0).con(sale),
+            corre: Tramo::new(0.0).con(sale),
             quiere: (0.0, 0.0),
             now: None,
         }
@@ -296,6 +352,11 @@ impl Pulso {
     /// Lo presionado de la escala en `now`, ya con `sale`.
     pub(crate) fn encogido(&self, now: Instant) -> f32 {
         self.encoge.at(now)
+    }
+
+    /// Lo encendido de la flecha en `now`, ya con `sale`.
+    pub(crate) fn corrido(&self, now: Instant) -> f32 {
+        self.corre.at(now)
     }
 
     /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
@@ -335,7 +396,10 @@ impl Pulso {
     }
 
     fn moving(&self, now: Instant) -> bool {
-        self.encima.moving(now) || self.presionado.moving(now) || self.encoge.moving(now)
+        self.encima.moving(now)
+            || self.presionado.moving(now)
+            || self.encoge.moving(now)
+            || self.corre.moving(now)
     }
 }
 
@@ -343,6 +407,7 @@ impl<'a> Tocable<'a> {
     pub(crate) fn new(content: impl Into<Element<'a, Message>>, estilo: Estilo) -> Tocable<'a> {
         Tocable {
             content: content.into(),
+            flecha: None,
             estilo,
             on_press: None,
             inerte: false,
@@ -354,6 +419,13 @@ impl<'a> Tocable<'a> {
             marcas: Vec::new(),
             marca: [fade(look::tinta(), 0.0); 2],
         }
+    }
+
+    /// Una flecha tras su contenido, separada `FLECHA_HUECO`, cada uno centrado en su alto: se dibuja corrida lo que
+    /// dice `Aspecto::flecha`, sin mover el layout. Solo se dibuja: no recibe eventos.
+    pub(crate) fn flecha(mut self, f: impl Into<Element<'a, Message>>) -> Self {
+        self.flecha = Some(f.into());
+        self
     }
 
     /// Lo que manda al soltarlo encima. `None`: apagado.
@@ -424,11 +496,17 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
     }
 
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
+        std::iter::once(&self.content)
+            .chain(&self.flecha)
+            .map(Tree::new)
+            .collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+        match &self.flecha {
+            Some(f) => tree.diff_children(&[&self.content, f]),
+            None => tree.diff_children(std::slice::from_ref(&self.content)),
+        }
     }
 
     fn layout(
@@ -437,11 +515,37 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::padded(limits, self.width, self.height, Padding::ZERO, |limits| {
-            self.content
-                .as_widget_mut()
-                .layout(&mut tree.children[0], renderer, limits)
-        })
+        let Some(flecha) = &mut self.flecha else {
+            return layout::padded(limits, self.width, self.height, Padding::ZERO, |limits| {
+                self.content
+                    .as_widget_mut()
+                    .layout(&mut tree.children[0], renderer, limits)
+            });
+        };
+        // `[contenido, flecha]` en fila, cada uno centrado en su alto.
+        let limits = limits.width(self.width).height(self.height);
+        let (contenido, resto) = tree.children.split_at_mut(1);
+        let f = flecha
+            .as_widget_mut()
+            .layout(&mut resto[0], renderer, &limits.loose());
+        let antes = Size::new(f.size().width + FLECHA_HUECO, 0.0);
+        let c = self.content.as_widget_mut().layout(
+            &mut contenido[0],
+            renderer,
+            &limits.loose().shrink(antes),
+        );
+        let (cs, fs) = (c.size(), f.size());
+        let size = limits.resolve(
+            self.width,
+            self.height,
+            Size::new(cs.width + antes.width, cs.height.max(fs.height)),
+        );
+        let c = c.move_to(Point::new(0.0, (size.height - cs.height) / 2.0));
+        let f = f.move_to(Point::new(
+            cs.width + FLECHA_HUECO,
+            (size.height - fs.height) / 2.0,
+        ));
+        layout::Node::with_children(size, vec![c, f])
     }
 
     fn operate(
@@ -505,6 +609,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             let (encima, presionado) = pulso.quiere;
             let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
             pulso.encima.ir(encima, dura(MEDIO), at);
+            pulso.corre.ir(encima, dura(MEDIO), at);
             let baja = presionado > pulso.presionado.destino();
             let dura = dura(if baja { RAPIDO } else { MEDIO });
             pulso.presionado.ir(presionado, dura, at);
@@ -528,19 +633,21 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_ref::<Pulso>();
-        let (encima, presionado, encogido) = match pulso.now {
+        let (encima, presionado, encogido, corrido) = match pulso.now {
             Some(now) => {
                 let (e, p) = pulso.en(now);
-                (e, p, pulso.encogido(now))
+                (e, p, pulso.encogido(now), pulso.corrido(now))
             }
             None => (
                 pulso.encima.destino(),
                 pulso.presionado.destino(),
                 pulso.encoge.destino(),
+                pulso.corre.destino(),
             ),
         };
         let color = self.estilo.en(encima, presionado);
         let escala = self.estilo.en(encima, encogido).escala;
+        let corre = self.estilo.en(corrido, encogido).flecha;
         let alfa = if self.on_press.is_some() {
             self.alfa
         } else {
@@ -565,17 +672,33 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                     fondo,
                 );
             }
+            let style = renderer::Style {
+                text_color: fade(color.tinta, alfa),
+            };
+            let mut hijos = layout.children();
             self.content.as_widget().draw(
                 &tree.children[0],
                 r,
                 theme,
-                &renderer::Style {
-                    text_color: fade(color.tinta, alfa),
-                },
-                layout.children().next().expect("su contenido"),
+                &style,
+                hijos.next().expect("su contenido"),
                 cursor,
                 viewport,
             );
+            if let Some(f) = &self.flecha {
+                let lugar = hijos.next().expect("su flecha");
+                r.with_translation(Vector::new(corre, 0.0), |r| {
+                    f.as_widget().draw(
+                        &tree.children[1],
+                        r,
+                        theme,
+                        &style,
+                        lugar,
+                        cursor,
+                        viewport,
+                    );
+                });
+            }
             for m in &self.marcas {
                 r.fill_quad(
                     renderer::Quad {
