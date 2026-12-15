@@ -657,14 +657,14 @@ pub(crate) fn cabeza<'a>(texto: String, id: &str, reducir: bool) -> Element<'a, 
     .into()
 }
 
-/// Un botón sin caja, que responde como un renglón: encima, la tinta al 6 %; presionado, al 16 %, y se encoge a
-/// `ENCOGE`. Lo de adentro trae su color, el de los rótulos (`apagado`).
+/// Un botón sin caja y de ancho completo, que responde como un renglón: encima, la tinta al 6 %; presionado, al 16 %, y
+/// se encoge a `ENCOGE_RENGLON`. Lo de adentro trae su color, el de los rótulos (`apagado`).
 fn boton<'a>(
     dentro: impl Into<Element<'a, Message>>,
     clic: Message,
     reducir: bool,
 ) -> Element<'a, Message> {
-    let estilo = tocable::renglon(look::apagado(), look::tinta()).encoge(tocable::ENCOGE);
+    let estilo = tocable::renglon(look::apagado(), look::tinta());
     let boton = Tocable::new(dentro, estilo)
         .width(Fill)
         .on_press(Some(clic))
@@ -1868,6 +1868,43 @@ pub(crate) mod tests {
         assert!(is(p, sobre(look::tinta(), FONDO_PRESION, negro)), "{p:?}");
         let p = px(&pixels, w, orilla, y);
         assert!(!is(p, negro), "{p:?}");
+    }
+
+    #[test]
+    fn the_plan_buttons_shrink_like_rows() {
+        use std::time::Instant;
+
+        use crate::look::RAPIDO;
+        use crate::tocable::{ENCOGE, ENCOGE_RENGLON, FONDO_PRESION};
+
+        let mut app = mesa(3, VENTANA);
+        llega(&mut app, 100, Some(plan_7()));
+        let r = donde(&textos(&app), "FALTAN");
+        let w = app.window.width;
+        let t0 = Instant::now();
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let antes = ui.pixeles(&app);
+        // De ancho completo: con `ENCOGE`, su orilla se correría más de 4 px; con `ENCOGE_RENGLON`, menos de 2.
+        let boton_w = ADENTRO - 2.0 * MARGEN;
+        assert!(boton_w * (1.0 - ENCOGE) / 2.0 > 4.0);
+        assert!(boton_w * (1.0 - ENCOGE_RENGLON) / 2.0 < 2.0);
+        for ev in [
+            mouse::Event::CursorMoved { position: medio(r) },
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        ] {
+            ui.mouse(&mut app, ev);
+            crate::agentes_vista::tests::asentar(&mut app);
+        }
+        let t1 = t0 + Duration::from_millis(500);
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        // Presionado, el 16 % llega a 3 px de su orilla, arriba de su letra.
+        let (x, y) = (r.x + 3.0, r.y - 6.0);
+        let [r8, g, b] = px(&antes, w, x, y);
+        let presion = sobre(look::tinta(), FONDO_PRESION, Color::from_rgb8(r8, g, b));
+        let p = px(&ui.pixeles(&app), w, x, y);
+        assert!(is(p, presion), "{p:?} contra {presion:?}");
     }
 
     #[test]
