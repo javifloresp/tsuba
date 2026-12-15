@@ -1,9 +1,8 @@
-//! El riel: la columna de 64 px a la izquierda, entre el encabezado y el pie. Va en espejo: arriba buscar, abajo
-//! avisos y, entre los dos grupos, los metadatos en vertical. Bajo buscar van las caras de los proyectos abiertos, con
-//! el estado de sus agentes en la esquina, y el conteo de los que no caben. Al pasar el mouse por una cara se asoma el
-//! resumen de su proyecto; un clic en la del activo fija su panel (`panel_proyecto.rs`), uno en otra cambia a su
-//! proyecto, y uno en el conteo abre el cajón de proyectos; buscar y avisos todavía no hacen nada: van tenues y con
-//! un `tooltip` que dice qué plan los trae. Un clic en el riel no arrastra la ventana (`frame::zone_at` solo arrastra
+//! El riel: la columna de 64 px a la izquierda, entre el encabezado y el pie. Arriba van las caras de los proyectos
+//! abiertos, con el estado de sus agentes en la esquina, y el conteo de los que no caben; abajo, la campana de los
+//! avisos y, entre los dos grupos, los metadatos en vertical. Al pasar el mouse por una cara se asoma el resumen de su
+//! proyecto; un clic en la del activo fija su panel (`panel_proyecto.rs`), uno en otra cambia a su proyecto, y uno en
+//! el conteo abre el cajón de proyectos. Un clic en el riel no arrastra la ventana (`frame::zone_at` solo arrastra
 //! desde el encabezado).
 //!
 //! Las caras se traman en el hilo de `caras::Tramador` y llegan como una forma sin color (`Message::CarasListas`); el
@@ -23,7 +22,8 @@ use iced::widget::{
     canvas as canvas_widget, column, container, mouse_area, pin, space, stack, text, tooltip,
 };
 use iced::{
-    Border, Center, Color, Element, Fill, Point, Rectangle, Renderer, Task, Theme, Vector, mouse,
+    Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Renderer, Task, Theme, Vector,
+    mouse,
 };
 use tsuba_plugin::RunState;
 
@@ -32,6 +32,7 @@ use crate::caras::{self, FACE_PX, Fuente, Tramada, kanji_generico};
 use crate::chrome::{Chrome, RAIL};
 use crate::font::ui_advance;
 use crate::header::{STATE_DOT, state_dot, urgent};
+use crate::idioma::t;
 use crate::layout::Rect;
 use crate::look::{self, ICON_W, UI_FONT, UI_SIZE};
 use crate::proyecto::ProyectoId;
@@ -46,9 +47,6 @@ pub const META: &str = concat!(
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
 );
-
-const SEARCH_TIP: &str = "Llega en el plan 3, las capas";
-const BELL_TIP: &str = "Llega con el plan de agentes";
 
 /// Lado de cada celda del riel: los íconos y las caras (`.cell` del boceto marco v2).
 const CELL: f32 = 40.0;
@@ -74,6 +72,14 @@ const COUNT_H: f32 = UI_SIZE + 2.0 * COUNT_PAD[0];
 const SEP_H: f32 = 2.0 * SEP_MARGIN + 1.0;
 /// Los metadatos van en tenue al 70 %.
 const META_ALPHA: f32 = 0.7;
+/// Lo que separa el número de la campana de las orillas de arriba y de la derecha de su celda: junto al hombro de la
+/// campana, sin tocarla.
+const BADGE_PAD: Padding = Padding {
+    top: 3.0,
+    right: 6.0,
+    bottom: 0.0,
+    left: 0.0,
+};
 /// Alrededor del texto de un `tooltip`.
 const TIP_PAD: f32 = 6.0;
 
@@ -246,7 +252,7 @@ impl App {
     }
 }
 
-/// Lo que entra en un riel bajo, además de buscar, avisos, sus dos separadores y los metadatos.
+/// Lo que entra en un riel bajo, además de la campana, su separador y los metadatos.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fit {
     /// Cuántas caras.
@@ -258,20 +264,15 @@ struct Fit {
 impl Fit {
     /// Lo que mide la columna con los metadatos en 0: los rellenos, las piezas fijas y un `GAP` entre cada dos.
     fn height(self) -> f32 {
-        // Buscar, su separador, los metadatos, el otro separador y avisos; luego las caras y el conteo.
-        let items = 5 + self.faces + usize::from(self.count);
+        // Los metadatos, el separador y la campana; luego las caras y el conteo.
+        let items = 3 + self.faces + usize::from(self.count);
         let count = if self.count { COUNT_H } else { 0.0 };
-        2.0 * PAD
-            + 2.0 * CELL
-            + 2.0 * SEP_H
-            + self.faces as f32 * CELL
-            + count
-            + (items - 1) as f32 * GAP
+        2.0 * PAD + CELL + SEP_H + self.faces as f32 * CELL + count + (items - 1) as f32 * GAP
     }
 }
 
 /// Qué cabe de `n` caras en un riel de `height`: todas, sin conteo; si no caben, sale la última y entra el conteo, y
-/// luego salen las demás; al final, el conteo. `None` si ni buscar y avisos caben: el riel queda vacío.
+/// luego salen las demás; al final, el conteo. `None` si ni la campana cabe: el riel queda vacío.
 /// Los metadatos se acomodan en lo que sobre.
 fn fit(height: f32, n: usize) -> Option<Fit> {
     let mut fit = Fit {
@@ -310,12 +311,9 @@ fn shown<'c>(caras: &'c [CaraRiel], activo: &ProyectoId, fit: Fit) -> (Vec<&'c C
     (shown, more)
 }
 
-/// Dónde empieza la celda de la cara `i` en el riel: bajo buscar y su separador, una tras otra.
+/// Dónde empieza la celda de la cara `i` en el riel: desde arriba, una tras otra.
 fn face_at(i: usize) -> Point {
-    Point::new(
-        (RAIL - CELL) / 2.0,
-        PAD + CELL + GAP + SEP_H + GAP + i as f32 * (CELL + GAP),
-    )
+    Point::new((RAIL - CELL) / 2.0, PAD + i as f32 * (CELL + GAP))
 }
 
 /// La línea de los metadatos, con la shell de `$SHELL`.
@@ -347,14 +345,17 @@ fn meta_line(shell: Option<&OsStr>) -> String {
     }
 }
 
-/// El riel, del ancho de `chrome.rail` y a todo lo alto de donde se ponga: buscar, un separador, las caras de `caras` (la de `activo`, encendida) y el conteo arriba;
-/// los metadatos centrados entre los dos grupos; un separador y avisos abajo.
+/// El riel, del ancho de `chrome.rail` y a todo lo alto de donde se ponga: las caras de `caras` (la de `activo`,
+/// encendida) y el conteo arriba; los metadatos centrados entre los dos grupos; un separador y la campana abajo.
 /// En un riel bajo solo se arma lo que cabe (`fit`): nada queda fuera del riel, ni escondido donde su `tooltip`
 /// pudiera salir sin verse.
 pub fn rail<'a>(
     chrome: &Chrome,
     caras: Vec<CaraRiel>,
     activo: &ProyectoId,
+    esperan: usize,
+    abre: bool,
+    lang: &'static str,
 ) -> Element<'a, Message> {
     let rail = chrome.rail;
     let mut items: Vec<Element<'a, Message>> = Vec::new();
@@ -362,7 +363,6 @@ pub fn rail<'a>(
     // derecha, como en el boceto, y una celda no dibuja fuera de sí.
     let mut dots: Vec<Element<'a, Message>> = Vec::new();
     if let Some(fit) = fit(rail.h, caras.len()) {
-        items.extend([inert(Glyph::Search, SEARCH_TIP), separator()]);
         let (shown, more) = shown(&caras, activo, fit);
         for (i, cara) in shown.into_iter().enumerate() {
             if cara.estado.is_some() {
@@ -376,7 +376,7 @@ pub fn rail<'a>(
             items.push(count(more));
         }
         items.push(canvas_widget(Meta).width(Fill).height(Fill).into());
-        items.extend([separator(), inert(Glyph::Bell, BELL_TIP)]);
+        items.extend([separator(), bell(esperan, abre, lang)]);
     }
 
     let column = column(items)
@@ -391,13 +391,51 @@ pub fn rail<'a>(
         .into()
 }
 
-/// Un ícono que todavía no hace nada, con su `tooltip`.
-pub fn inert<'a>(glyph: Glyph, tip: &'static str) -> Element<'a, Message> {
-    hint(
-        canvas_widget(glyph).width(CELL).height(CELL),
-        tip,
-        Position::Right,
-    )
+/// El rótulo de la campana: cuántos avisos esperan.
+fn bell_tip(esperan: usize, lang: &'static str) -> String {
+    match esperan {
+        0 => t(lang, "nada-te-espera").to_owned(),
+        1 => t(lang, "un-aviso-espera").to_owned(),
+        n => t(lang, "n-avisos-esperan").replace("{n}", &n.to_string()),
+    }
+}
+
+/// La campana de los avisos, con su `tooltip`. Con `esperan` permisos y preguntas que esperan (`Pila::esperan`) va en
+/// la tinta y lleva su número arriba a la derecha, en ámbar, como lo que espera en el resto de la app; sin ninguno, va
+/// tenue y sin número. Si `abre` (algo espera y la ventana de avisos se puede mostrar), un clic los vuelve a mostrar
+/// (`Message::AbrirAvisos`), con la mano; si no, no hace nada.
+fn bell<'a>(esperan: usize, abre: bool, lang: &'static str) -> Element<'a, Message> {
+    let mut cell = stack![
+        canvas_widget(Glyph::Bell {
+            espera: esperan > 0
+        })
+        .width(CELL)
+        .height(CELL)
+    ];
+    if esperan > 0 {
+        cell = cell.push(
+            container(
+                text(esperan.to_string())
+                    .font(UI_FONT)
+                    .size(UI_SIZE)
+                    .line_height(1.0)
+                    .wrapping(Wrapping::None)
+                    .color(look::ambar()),
+            )
+            .padding(BADGE_PAD)
+            .width(CELL)
+            .height(CELL)
+            .align_right(CELL)
+            .align_top(CELL),
+        );
+    }
+    let mut pick = mouse_area(cell);
+    if abre && esperan > 0 {
+        pick = pick
+            .on_press(Message::AbrirAvisos)
+            .interaction(mouse::Interaction::Pointer);
+    }
+    hint(pick, bell_tip(esperan, lang), Position::Right)
 }
 
 /// Un ícono que manda `press` con un clic, con su `tooltip`: el engrane del pie.
@@ -562,10 +600,8 @@ impl canvas::Program<Message> for Meta {
 /// Los íconos del riel y el del pie, con los trazos del boceto en su cuadro de 18 px, centrado en la celda.
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    /// La lupa: un círculo y su mango.
-    Search,
-    /// La campana: `M5 12V8a4 4 0 0 1 8 0v4l1.5 2h-11z` y el badajo, `M7.5 16h3`.
-    Bell,
+    /// La campana: `M5 12V8a4 4 0 0 1 8 0v4l1.5 2h-11z` y el badajo, `M7.5 16h3`. Con algo que `espera`, en la tinta.
+    Bell { espera: bool },
     /// El engrane de los ajustes: un círculo de radio 2.5 y ocho rayos.
     Gear,
 }
@@ -587,14 +623,9 @@ impl canvas::Program<Message> for Glyph {
         let origin = Vector::new((bounds.width - ICON) / 2.0, (bounds.height - ICON) / 2.0);
         let p = |x: f32, y: f32| Point::new(x, y) + origin;
         let path = match self {
-            Glyph::Search => Path::new(|b| {
-                b.circle(p(8.0, 8.0), 5.0);
-                b.move_to(p(12.0, 12.0));
-                b.line_to(p(16.0, 16.0));
-            }),
             // El arco va en dos cuartos de Bézier y no con `arc`, que empieza un trazo nuevo: así la campana es
             // de una pieza y `close` vuelve a (5, 12), como en el SVG.
-            Glyph::Bell => Path::new(|b| {
+            Glyph::Bell { .. } => Path::new(|b| {
                 b.move_to(p(5.0, 12.0));
                 b.line_to(p(5.0, 8.0));
                 b.bezier_curve_to(p(5.0, 8.0 - K), p(9.0 - K, 4.0), p(9.0, 4.0));
@@ -625,11 +656,13 @@ impl canvas::Program<Message> for Glyph {
                 }
             }),
         };
+        let color = match self {
+            Glyph::Bell { espera: true } => look::tinta(),
+            Glyph::Bell { espera: false } | Glyph::Gear => look::tenue(),
+        };
         frame.stroke(
             &path,
-            Stroke::default()
-                .with_width(ICON_W)
-                .with_color(look::tenue()),
+            Stroke::default().with_width(ICON_W).with_color(color),
         );
         vec![frame.into_geometry()]
     }
@@ -852,11 +885,11 @@ mod tests {
         assert_eq!(
             fit,
             Fit {
-                faces: 2,
+                faces: 4,
                 count: true
             }
         );
-        // Se ven la primera y la activa, en el lugar de la última que cabe; las otras diez van en el conteo.
+        // Se ven las tres primeras y la activa, en el lugar de la última que cabe; las otras ocho van en el conteo.
         let shown_ids = |activo: &ProyectoId, fit: Fit| {
             let (shown, more) = shown(&caras, activo, fit);
             let ids: Vec<ProyectoId> = shown.into_iter().map(|c| c.id.clone()).collect();
@@ -864,7 +897,15 @@ mod tests {
         };
         assert_eq!(
             shown_ids(&app.proyecto_activo, fit),
-            (vec![projects[0].clone(), projects[11].clone()], 10)
+            (
+                vec![
+                    projects[0].clone(),
+                    projects[1].clone(),
+                    projects[2].clone(),
+                    projects[11].clone()
+                ],
+                8
+            )
         );
         // Si el activo cabe, cada una se queda en su lugar.
         let five = Fit {
@@ -878,10 +919,10 @@ mod tests {
             count: true,
         };
         assert_eq!(shown_ids(&projects[11], none), (Vec::new(), 12));
-        // En la vista de verdad: la segunda celda es la encendida y bajo ella está el conteo.
+        // En la vista de verdad: la cuarta celda es la encendida y bajo ella está el conteo.
         let pixels = render(app.view(), size(&app));
-        assert_ne!(frame_px(&app, &pixels, 1), frame_px(&app, &pixels, 0));
-        let below = cell(&app, 2);
+        assert_ne!(frame_px(&app, &pixels, 3), frame_px(&app, &pixels, 0));
+        let below = cell(&app, 4);
         let w = app.window.width;
         let bg = px(&pixels, w, below.x - 4.0, below.y + 4.0);
         let count_drawn = (0..COUNT_H as usize).any(|dy| {
@@ -1226,27 +1267,27 @@ mod tests {
             faces: 4,
             count: false,
         };
-        // Cuatro caras sin conteo: 8 de relleno, 40 + 13 + 4 × 40 + 13 + 40 y 8 separaciones de 6.
-        assert_eq!(four.height(), 322.0);
+        // Cuatro caras sin conteo: 8 de relleno, 4 × 40 + 13 + 40 y 6 separaciones de 6.
+        assert_eq!(four.height(), 257.0);
         assert_eq!(fit(600.0, 4), Some(four));
-        assert_eq!(fit(322.0, 4), Some(four));
+        assert_eq!(fit(257.0, 4), Some(four));
         // Un poco menos y ya no cabe la cuarta: la suma el conteo.
         let three = Fit {
             faces: 3,
             count: true,
         };
-        assert_eq!(fit(321.0, 4), Some(three));
+        assert_eq!(fit(256.0, 4), Some(three));
         // Sin proyectos abiertos, ni caras ni conteo.
         let bare = Fit {
             faces: 0,
             count: false,
         };
         assert_eq!(fit(600.0, 0), Some(bare));
-        // A 100 ni buscar y avisos con sus separadores (138): nada. A 0 tampoco.
-        assert_eq!(bare.height(), 138.0);
-        assert_eq!(fit(100.0, 4), None);
+        // A 60 ni la campana con su separador (73): nada. A 0 tampoco.
+        assert_eq!(bare.height(), 73.0);
+        assert_eq!(fit(60.0, 4), None);
         assert_eq!(fit(0.0, 0), None);
-        assert_eq!(fit(138.0, 4), Some(bare));
+        assert_eq!(fit(73.0, 4), Some(bare));
         // A cualquier altura y con cualquier número de caras: lo que entra cabe, el conteo dice las que faltan, y una
         // pieza más (la cara siguiente o el conteo) ya no.
         for n in 0..14 {
@@ -1296,8 +1337,197 @@ mod tests {
                 &Chrome::new(iced::Size::new(w, h), crate::bindings::Os::Linux),
                 caras.clone(),
                 &repo_id("2"),
+                3,
+                true,
+                "es",
             );
         }
+    }
+
+    /// Una pregunta del panel `pane` que espera.
+    fn pregunta(pane: &str, desde: u64) -> tsuba_plugin::Aviso {
+        tsuba_plugin::Aviso {
+            id: format!("{pane}:pregunta:{desde}"),
+            pane: pane.into(),
+            clase: tsuba_plugin::Clase::Pregunta,
+            titulo: "¿El corte lleva las propinas?".into(),
+            detalle: Vec::new(),
+            cambio: None,
+            nota: None,
+            agente: "claude".into(),
+            desde,
+            botones: Vec::new(),
+            soltar: Some(format!("pregunta:soltar:{desde}")),
+            vence: Some(format!("pregunta:soltar:{desde}")),
+        }
+    }
+
+    /// La esquina de arriba a la izquierda de la celda de la campana, en px de un riel de `rail`.
+    fn bell_cell(rail: Rect) -> Point {
+        Point::new(rail.x + (RAIL - CELL) / 2.0, rail.y + rail.h - PAD - CELL)
+    }
+
+    #[test]
+    fn the_bell_says_how_many_wait() {
+        assert_eq!(bell_tip(0, "es"), "Nada te espera.");
+        assert_eq!(bell_tip(1, "es"), "1 aviso te espera.");
+        assert_eq!(bell_tip(3, "es"), "3 avisos te esperan.");
+        assert_eq!(bell_tip(0, "en"), "Nothing is waiting for you.");
+        assert_eq!(bell_tip(1, "en"), "1 notice is waiting for you.");
+        assert_eq!(bell_tip(12, "en"), "12 notices are waiting for you.");
+    }
+
+    #[test]
+    fn the_bell_shows_how_many_wait_in_amber() {
+        crate::palette::tests::space_mono();
+        let mut app = with_projects(&[("a1", &repo_id("a"))], 0);
+        let w = app.window.width;
+        // Los px de la celda de la campana: arriba a la derecha va el número, abajo a la izquierda el cuerpo y el badajo.
+        let celda = |app: &App, x: std::ops::Range<usize>, y: std::ops::Range<usize>| {
+            let pixels = render(app.view(), size(app));
+            let at = bell_cell(app.chrome.rail);
+            y.flat_map(|dy| x.clone().map(move |dx| (dx, dy)))
+                .map(|(dx, dy)| px(&pixels, w, at.x + dx as f32, at.y + dy as f32))
+                .collect::<Vec<_>>()
+        };
+        // Ámbar: más rojo que azul, lejos de la tinta, el fondo y lo tenue, que son grises o hueso.
+        let ambar = |p: &[u8; 3]| i16::from(p[0]) - i16::from(p[2]) > 60;
+        let luz = |ps: &[[u8; 3]]| ps.iter().map(|p| u32::from(p[1])).max().unwrap_or(0);
+        let numero = 22..CELL as usize;
+        let cuerpo = 12..28;
+
+        // Sin nada que espere, sin número, y la campana tenue.
+        assert!(!celda(&app, numero.clone(), 0..14).iter().any(ambar));
+        let tenue = luz(&celda(&app, cuerpo.clone(), 18..30));
+        // Dos preguntas esperan: el número, en ámbar, y la campana, en la tinta.
+        app.avisos.poner(
+            vec![pregunta("4127-3", 100), pregunta("4127-5", 200)],
+            app.now,
+        );
+        assert_eq!(app.avisos.esperan().0, 2);
+        assert!(celda(&app, numero.clone(), 0..14).iter().any(ambar));
+        let viva = luz(&celda(&app, cuerpo.clone(), 18..30));
+        assert!(viva > tenue + 20, "{viva} contra {tenue}");
+        // El número no toca la campana.
+        assert!(!celda(&app, cuerpo, 14..CELL as usize).iter().any(ambar));
+        // Cerradas con «×», ya no esperan: vuelve a estar tenue y sin número.
+        app.avisos.cerrar("4127-3:pregunta:100");
+        app.avisos.cerrar("4127-5:pregunta:200");
+        assert!(!celda(&app, numero, 0..14).iter().any(ambar));
+        assert_eq!(luz(&celda(&app, 12..28, 18..30)), tenue);
+    }
+
+    /// Lo que hace un riel de 64 × 400 con `esperan` y `abre` bajo un clic en el centro de la campana: lo que manda y
+    /// la forma del puntero.
+    fn bell_click(esperan: usize, abre: bool) -> (Vec<Message>, mouse::Interaction) {
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::{Shell, clipboard};
+
+        crate::palette::tests::space_mono();
+        let size = Size::new(RAIL, 400.0);
+        let chrome = Chrome::new(
+            Size::new(800.0, 400.0 + 44.0 + 38.0),
+            crate::bindings::Os::Mac,
+        );
+        let renderer = crate::header::tests::headless();
+        let mut element = rail(
+            &chrome,
+            Vec::new(),
+            &ProyectoId::Sueltas,
+            esperan,
+            abre,
+            "es",
+        );
+        let mut tree = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        let at = bell_cell(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: RAIL,
+            h: size.height,
+        });
+        let cursor = mouse::Cursor::Available(at + Vector::new(CELL / 2.0, CELL / 2.0));
+        let viewport = Rectangle::with_size(size);
+        let mano = element.as_widget().mouse_interaction(
+            &tree,
+            Layout::new(&node),
+            cursor,
+            &viewport,
+            &renderer,
+        );
+        let mut messages = Vec::new();
+        for ev in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            element.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(ev),
+                Layout::new(&node),
+                cursor,
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &viewport,
+            );
+        }
+        (messages, mano)
+    }
+
+    #[test]
+    fn the_bell_opens_only_when_something_waits() {
+        let abre = |m: &[Message]| m.iter().any(|m| matches!(m, Message::AbrirAvisos));
+        // Con algo que espera y los avisos a la vista, la mano y el clic.
+        let (messages, mano) = bell_click(2, true);
+        assert!(abre(&messages), "{messages:?}");
+        assert_eq!(mano, mouse::Interaction::Pointer);
+        // Sin nada que espere, o sin ventana de avisos (Linux, `[avisos] mostrar = false`), ni mano ni clic.
+        for (esperan, activos) in [(0, true), (0, false), (2, false)] {
+            let (messages, mano) = bell_click(esperan, activos);
+            assert!(!abre(&messages), "{esperan} {activos}: {messages:?}");
+            assert_ne!(mano, mouse::Interaction::Pointer, "{esperan} {activos}");
+        }
+    }
+
+    /// Un clic de verdad en la campana vuelve a mostrar los que esperan, escondidos con «–», en la ventana de avisos.
+    /// Esa ventana solo se abre en la Mac (`App::avisos_activos`).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clicking_the_bell_shows_again_what_waits() {
+        use crate::avisos::Fila;
+
+        crate::palette::tests::space_mono();
+        let mut app = with_projects(&[("a1", &repo_id("a"))], 0);
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let avisos = vec![pregunta("4127-3", 100), pregunta("4127-5", 200)];
+        let ids: Vec<String> = avisos.iter().map(|a| a.id.clone()).collect();
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            tsuba_plugin::FromPlugin::Avisos { avisos },
+        ));
+        let vistas = |app: &App| -> Vec<String> {
+            app.avisos_filas
+                .iter()
+                .filter_map(|f| match f {
+                    Fila::Aviso { aviso, .. } => Some(aviso.id.clone()),
+                    Fila::Mas { .. } => None,
+                })
+                .collect()
+        };
+        assert_eq!(vistas(&app), ids);
+        for id in &ids {
+            app.avisos.esconder(id);
+        }
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        assert!(vistas(&app).is_empty());
+        let at = bell_cell(app.chrome.rail);
+        crate::sheet_spec::tests::click(&mut app, at + Vector::new(CELL / 2.0, CELL / 2.0));
+        assert_eq!(vistas(&app), ids);
+        // Siguen esperando, igual que antes.
+        assert_eq!(app.avisos.esperan().0, 2);
     }
 
     #[test]

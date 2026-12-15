@@ -512,6 +512,17 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Nada te espera.",
         "Nothing is waiting for you.",
     ),
+    // La campana del riel (`rail.rs`): cuántos avisos esperan; sin ninguno, `nada-te-espera`.
+    (
+        "un-aviso-espera",
+        "1 aviso te espera.",
+        "1 notice is waiting for you.",
+    ),
+    (
+        "n-avisos-esperan",
+        "{n} avisos te esperan.",
+        "{n} notices are waiting for you.",
+    ),
     (
         "mientras-no-estabas",
         "mientras no estabas",

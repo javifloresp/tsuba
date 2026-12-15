@@ -113,6 +113,8 @@ pub enum Message {
     AvisosVista(window::Id),
     /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
     EnAviso(crate::avisos::vista::Toque),
+    /// Un clic en la campana del riel: vuelve a mostrar los avisos que esperan (`Pila::mostrar_los_que_esperan`).
+    AbrirAvisos,
     /// Lo que pide Kandy, la app de la barra de menús (`avisos/kandy.rs`).
     #[cfg_attr(
         not(target_os = "macos"),
@@ -1177,6 +1179,7 @@ impl App {
             Message::AvisosVista(id) => self.avisos_vista(id),
             Message::EnAviso(toque) => return self.en_aviso(toque),
             Message::Kandy(pide) => return self.en_kandy(pide),
+            Message::AbrirAvisos => self.avisos.mostrar_los_que_esperan(),
             Message::AbrirAjustes => return self.abrir_ajustes(),
             Message::AjustesElegir(i) => return self.elegir_seccion(i),
             Message::AjustesMonitor(id, monitor) => return self.ajustes_en_monitor(id, monitor),

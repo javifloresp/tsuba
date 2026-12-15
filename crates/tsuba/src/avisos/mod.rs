@@ -357,6 +357,13 @@ impl Pila {
         self.cerrados.insert(id.to_owned());
     }
 
+    /// La campana del riel: los que esperan y se escondieron con «–» se vuelven a ver en su lugar de la pila. Ya se
+    /// soltaron a la terminal, así que vuelven como recordatorio, solo con «Ir ›» y «×», y sin sonar. Solo se esconde
+    /// lo que espera (un Terminó y uno soltado llevan «×»), así que son todos los escondidos.
+    pub fn mostrar_los_que_esperan(&mut self) {
+        self.escondidos.clear();
+    }
+
     /// «+N»: se ven todas, hasta que vuelvan a caber bajo `TOPE`.
     pub fn desplegar(&mut self) {
         self.desplegada = true;
@@ -883,6 +890,61 @@ mod tests {
         // Cerrado con «×», ya no.
         pila.cerrar("4127-3:permiso:100");
         assert_eq!(pila.esperan(), (0, None));
+    }
+
+    #[test]
+    fn the_bell_shows_again_what_waits() {
+        let t0 = Instant::now();
+        let mut pila = Pila::default();
+        let permiso = aviso("4127-3", Clase::Permiso, 100);
+        let pregunta = aviso("4127-5", Clase::Pregunta, 200);
+        let otra = aviso("4127-6", Clase::Pregunta, 300);
+        let termino = aviso("4127-7", Clase::Termino, 400);
+        pila.poner(
+            vec![
+                permiso.clone(),
+                pregunta.clone(),
+                otra.clone(),
+                termino.clone(),
+            ],
+            t0,
+        );
+        pila.filas(&nadie(), siempre, t0);
+        assert_eq!(pila.recien_vistos().len(), 4);
+        // El permiso y la pregunta se esconden con «–» y se sueltan a la terminal; la otra se cierra con «×».
+        pila.esconder(&permiso.id);
+        pila.esconder(&pregunta.id);
+        pila.cerrar(&otra.id);
+        assert_eq!(pila.a_soltar(&nadie(), true, ESPERA, t0).len(), 2);
+        assert_eq!(
+            ids(&pila.filas(&nadie(), siempre, t0)),
+            [termino.id.as_str()]
+        );
+        // La campana los vuelve a mostrar, en su lugar de la pila; el cerrado no vuelve.
+        let t1 = t0 + Duration::from_secs(5);
+        pila.mostrar_los_que_esperan();
+        let filas = pila.filas(&nadie(), siempre, t1);
+        assert_eq!(
+            ids(&filas),
+            [
+                permiso.id.as_str(),
+                pregunta.id.as_str(),
+                termino.id.as_str()
+            ]
+        );
+        // Ya soltados: vuelven como recordatorio, sin opciones, y no suenan otra vez.
+        for fila in &filas[..2] {
+            let Fila::Aviso { botones, .. } = fila else {
+                panic!("{fila:?}");
+            };
+            assert_eq!(botones, &Vec::new());
+        }
+        assert!(pila.soltado(&permiso.id) && pila.soltado(&pregunta.id));
+        assert!(pila.recien_vistos().is_empty());
+        assert_eq!(pila.esperan(), (2, Some(Clase::Permiso)));
+        // Recién vueltos, el candado de los clics cuenta desde aquí.
+        assert!(!pila.quieto(&permiso.id, t1 + GUARDA - MS));
+        assert!(pila.quieto(&permiso.id, t1 + GUARDA));
     }
 
     #[test]
