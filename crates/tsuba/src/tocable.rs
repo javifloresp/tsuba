@@ -21,7 +21,7 @@ use iced::{
 };
 
 use crate::app::Message;
-use crate::look::{self, MEDIO, RAPIDO, ease, fade};
+use crate::look::{self, MEDIO, RAPIDO, ease, fade, sale};
 use crate::motion::Tramo;
 use crate::registro_vista::mezcla;
 
@@ -110,7 +110,7 @@ pub(crate) fn ctl() -> Estilo {
 }
 
 /// Algo que se toca, con su `Estilo`. Sin `on_press` está apagado: en reposo al 40 %, sin mano y sin quedarse con los
-/// eventos. Inerte (su hoja se va o aún no responde) se ve como en reposo y tampoco responde.
+/// eventos. Inerte (su hoja se va o aún no responde) tampoco responde, y lo que traía vuelve a reposo a su tiempo.
 ///
 /// Se vuelve `Element` con `Element::new`, como los demás widgets propios, y no con un `impl From<Tocable> for
 /// Element<Message>`: rustc tomaría ese `impl` (un rasgo y un tipo públicos de iced) por alcanzable desde fuera, y con
@@ -145,7 +145,7 @@ impl Pulso {
             apretado: false,
             encima: Tramo::new(0.0).con(ease),
             presionado: Tramo::new(0.0).con(ease),
-            encoge: Tramo::new(0.0),
+            encoge: Tramo::new(0.0).con(sale),
             quiere: (0.0, 0.0),
             now: None,
         }
@@ -159,6 +159,42 @@ impl Pulso {
     /// Lo presionado de la escala en `now`, ya con `sale`.
     pub(crate) fn encogido(&self, now: Instant) -> f32 {
         self.encoge.at(now)
+    }
+
+    /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
+    /// sigue encima, manda `on_press`. Y a dónde van sus tramos.
+    fn atiende(
+        &mut self,
+        event: &Event,
+        sobre: bool,
+        on_press: &Option<Message>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. })
+                if sobre =>
+            {
+                self.apretado = true;
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerLifted { .. })
+                if self.apretado =>
+            {
+                self.apretado = false;
+                if let Some(m) = on_press.clone().filter(|_| sobre) {
+                    shell.publish(m);
+                }
+                shell.capture_event();
+            }
+            Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
+            _ => {}
+        }
+        self.quiere = (
+            f32::from(u8::from(sobre)),
+            f32::from(u8::from(sobre && self.apretado)),
+        );
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -186,7 +222,7 @@ impl<'a> Tocable<'a> {
         self
     }
 
-    /// Se ve como en reposo, pero no responde: su hoja se va o aún no recibe.
+    /// No responde: su hoja se va o aún no recibe. Lo que traía (encendido, presionado) vuelve a reposo a su tiempo.
     pub(crate) fn inerte(mut self, si: bool) -> Self {
         self.inerte = si;
         self
@@ -294,39 +330,20 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         );
         let pulso = tree.state.downcast_mut::<Pulso>();
         if !self.responde() {
-            // Se dibuja en reposo: cuando vuelva a responder, empieza desde ahí.
-            *pulso = Pulso::reposo();
+            // No responde ni se queda con nada, pero lo que traía vuelve a reposo a su tiempo, sin saltar: el «×» que
+            // cerró su hoja se suelta mientras ella se funde.
+            pulso.apretado = false;
+            pulso.quiere = (0.0, 0.0);
+        } else if shell.is_event_captured() {
             return;
+        } else {
+            pulso.atiende(
+                event,
+                cursor.is_over(layout.bounds()),
+                &self.on_press,
+                shell,
+            );
         }
-        if shell.is_event_captured() {
-            return;
-        }
-        let sobre = cursor.is_over(layout.bounds());
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. })
-                if sobre =>
-            {
-                pulso.apretado = true;
-                shell.capture_event();
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerLifted { .. })
-                if pulso.apretado =>
-            {
-                pulso.apretado = false;
-                if let Some(m) = self.on_press.clone().filter(|_| sobre) {
-                    shell.publish(m);
-                }
-                shell.capture_event();
-            }
-            Event::Touch(touch::Event::FingerLost { .. }) => pulso.apretado = false,
-            _ => {}
-        }
-        pulso.quiere = (
-            f32::from(u8::from(sobre)),
-            f32::from(u8::from(sobre && pulso.apretado)),
-        );
         if let Event::Window(window::Event::RedrawRequested(at)) = event {
             let at = *at;
             pulso.now = Some(at);
@@ -357,7 +374,6 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
     ) {
         let pulso = tree.state.downcast_ref::<Pulso>();
         let (encima, presionado, encogido) = match pulso.now {
-            _ if !self.responde() => (0.0, 0.0, 0.0),
             Some(now) => {
                 let (e, p) = pulso.en(now);
                 (e, p, pulso.encogido(now))
@@ -449,7 +465,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::app::Message;
     use crate::header::tests::{headless, is, px, render_a};
-    use crate::look::{self, UI_FONT, fade, sale, sobre};
+    use crate::look::{self, UI_FONT, fade, sobre};
     use crate::tema::Tema;
 
     /// Una vista con su árbol de widgets, para mandarle eventos con su instante y ver cómo queda.
@@ -831,12 +847,16 @@ pub(crate) mod tests {
         // Encogido a 0.94 sobre su centro: el borde se corre 100 × 0.06 / 2 = 3 px hacia adentro.
         assert_eq!(columna(&pixels, 0.0), 0);
         assert!(columna(&pixels, 3.0) > 400, "{}", columna(&pixels, 3.0));
-        // Donde se recibe el clic no cambia: en la esquina, fuera de lo dibujado, también cierra.
+        // Donde se recibe el clic no se encoge: en la esquina, fuera de lo dibujado, sigue presionado, con mano, y al
+        // soltar ahí cierra; y otro apretar en la esquina también es suyo.
         let esquina = Point::new(1.0, 1.0);
         let en_esquina = mouse::Cursor::Available(esquina);
-        let mut v = Viva::de(Element::new(viva()), VENTANA);
         v.raton(mouse::Event::CursorMoved { position: esquina }, en_esquina);
-        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), en_esquina);
+        v.cuadro(t0 + ms(900), en_esquina);
+        let pixels = v.pixeles(en_esquina);
+        assert_eq!(columna(&pixels, 0.0), 0);
+        assert!(columna(&pixels, 3.0) > 400, "{}", columna(&pixels, 3.0));
+        assert_eq!(mano(&v, en_esquina), mouse::Interaction::Pointer);
         v.raton(
             mouse::Event::ButtonReleased(mouse::Button::Left),
             en_esquina,
@@ -846,6 +866,8 @@ pub(crate) mod tests {
             "{:?}",
             v.mensajes
         );
+        let (_, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), en_esquina);
+        assert_eq!(status, Status::Captured);
     }
 
     #[test]
@@ -868,6 +890,59 @@ pub(crate) mod tests {
                 .0,
             RedrawRequest::Wait
         );
+        // Al salir se mueve, y asentado afuera tampoco pide nada.
+        let afuera = Point::new(150.0, 45.0);
+        assert_eq!(
+            v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA)
+                .0,
+            RedrawRequest::NextFrame
+        );
+        let t1 = t0 + ms(500);
+        assert_eq!(v.cuadro(t1, FUERA).0, RedrawRequest::NextFrame);
+        assert_eq!(v.cuadro(t1 + MEDIO, FUERA).0, RedrawRequest::Wait);
+        assert_eq!(v.cuadro(t1 + ms(400), FUERA).0, RedrawRequest::Wait);
+        assert_eq!(
+            v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA)
+                .0,
+            RedrawRequest::Wait
+        );
+    }
+
+    #[test]
+    fn going_inert_returns_to_rest_without_a_jump() {
+        let t0 = Instant::now();
+        let mut v = encendida(viva(), t0);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+        let t1 = t0 + ms(500);
+        v.cuadro(t1, ENCIMA);
+        v.cuadro(t1 + RAPIDO, ENCIMA);
+        let presionada = el_px(&v.pixeles(ENCIMA), FONDO);
+        // Su clic cerró la hoja: la vista se vuelve a armar con el mismo árbol, ya inerte.
+        v.element = Element::new(viva().inerte(true));
+        v.tree.diff(v.element.as_widget());
+        let t2 = t0 + ms(800);
+        assert_eq!(v.cuadro(t2, ENCIMA).0, RedrawRequest::NextFrame);
+        // A la mitad, entre presionado y reposo, en la escala y en lo dibujado.
+        let medio = t2 + ms(90);
+        assert_eq!(v.cuadro(medio, ENCIMA).0, RedrawRequest::NextFrame);
+        let escala = escala_en(&v, medio);
+        assert!(ENCOGE_ICONO < escala && escala < 1.0, "{escala}");
+        let fondo = color_en(&v, medio).fondo.a;
+        assert!(0.0 < fondo && fondo < FONDO_PRESION, "{fondo}");
+        let p = el_px(&v.pixeles(ENCIMA), FONDO);
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        assert!(
+            0 < suma(p) && suma(p) < suma(presionada),
+            "{p:?} {presionada:?}"
+        );
+        // Al final, en reposo y sin pedir cuadros: como uno que nunca se tocó.
+        assert_eq!(v.cuadro(t2 + MEDIO, ENCIMA).0, RedrawRequest::Wait);
+        assert_eq!(pulso(&v).en(t2 + MEDIO), (0.0, 0.0));
+        assert_eq!(pulso(&v).encogido(t2 + MEDIO), 0.0);
+        let quieta = v.pixeles(ENCIMA);
+        let mut nueva = Viva::de(Element::new(viva()), VENTANA);
+        assert!(quieta == nueva.pixeles(mouse::Cursor::Unavailable));
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 
     #[test]
