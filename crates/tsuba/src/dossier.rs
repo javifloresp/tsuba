@@ -27,6 +27,7 @@ use crate::header::{cells, cortar, text_width};
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::tema::Tema;
 use crate::tinte::{Forma, Tenida};
+use crate::tocable;
 
 /// El rótulo (`.rotulo`).
 pub(crate) const ROTULO: f32 = 11.0;
@@ -622,6 +623,9 @@ impl Widget<Message, Theme, Renderer> for Desvanece<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        // Lo que se funde al pie, para que `tocable::muestra` no deje ahí lo enfocado. Antes de su `scrollable`.
+        let alto = DESVANECE.min(layout.bounds().height);
+        operation.custom(None, layout.bounds(), &mut tocable::FundeAbajo(alto));
         self.scroll
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);

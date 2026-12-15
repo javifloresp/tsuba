@@ -811,11 +811,18 @@ pub(crate) fn recorre(id: Id, atras: bool) -> Task<Message> {
     iced::advanced::widget::operate(operation::scope(id, rodea(atras)))
 }
 
+/// Lo que se funde al pie de un `scrollable` (`dossier::desvanece`): lo anuncia con `Operation::custom` justo antes de
+/// él, y `muestra` no deja lo enfocado debajo.
+pub(crate) struct FundeAbajo(pub(crate) f32);
+
 /// Lo enfocado, si cae fuera de lo que se ve del `scrollable` que lo contiene, se desplaza lo justo para verse entero
-/// con su anillo (`FOCO_HUECO + FOCO_ANCHO` de margen), hacia abajo o hacia arriba (D4). Solo el `scrollable` más
-/// cercano. En dos pasadas (F10): un `scrollable` presta su estado solo mientras se anuncia, antes de su contenido. La
-/// primera lleva la pila de los que envuelven a cada enfocable y halla cuál y a dónde; la segunda le pide `scroll_to` a
-/// ese, por su número de orden.
+/// con su anillo (`FOCO_HUECO + FOCO_ANCHO` de margen), hacia abajo o hacia arriba (D4); si al pie se funde
+/// (`FundeAbajo`), por encima de lo fundido, salvo al final de la lista, donde ya no se funde. En dos pasadas (F10): un
+/// `scrollable` presta su estado solo mientras se anuncia, antes de su contenido. La primera lleva la pila de los que
+/// envuelven a cada enfocable y halla cuál y a dónde; la segunda le pide `scroll_to` a ese, por su número de orden.
+///
+/// Solo mueve el `scrollable` más cercano: con uno dentro de otro, el de fuera se quedaría donde está. Hoy en Tsuba no
+/// hay enfocables en desplazables anidados.
 pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
     /// Un `scrollable` recorrido: su número de orden, dónde está, lo que mide su contenido y cuánto va desplazado. Sin
     /// `anchor_bottom` (Tsuba no lo usa), su desplazamiento es lo que pide `scroll_to`.
@@ -825,14 +832,18 @@ pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
         bounds: Rectangle,
         contenido: Rectangle,
         va: Vector,
+        /// Lo que se funde al pie (`FundeAbajo`).
+        funde: f32,
     }
 
     impl Marco {
-        /// A dónde desplazarlo para ver `r` entero; `None` si ya se ve o si no puede.
+        /// A dónde desplazarlo para ver `r` entero, y encima de lo que se funde al pie; `None` si ya se ve o si no
+        /// puede. Al final de la lista no se funde nada, y el recorte de `eje` no deja pasar de ahí.
         fn para_ver(&self, r: Rectangle) -> Option<AbsoluteOffset<Option<f32>>> {
             let (b, c) = (self.bounds, self.contenido);
+            let alto = r.height + self.funde;
             let x = eje(r.x, r.width, b.x, b.width, c.width, self.va.x);
-            let y = eje(r.y, r.height, b.y, b.height, c.height, self.va.y);
+            let y = eje(r.y, alto, b.y, b.height, c.height, self.va.y);
             (x.is_some() || y.is_some()).then_some(AbsoluteOffset { x, y })
         }
     }
@@ -841,6 +852,8 @@ pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
         vistos: usize,
         /// El que acaba de anunciarse: el `traverse` que sigue es el de su contenido.
         anunciado: Option<Marco>,
+        /// Lo que se funde al pie del `scrollable` que se anuncia después.
+        funde: f32,
         pila: Vec<Marco>,
         destino: Option<(usize, AbsoluteOffset<Option<f32>>)>,
     }
@@ -859,8 +872,15 @@ pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
                 bounds,
                 contenido,
                 va,
+                funde: std::mem::take(&mut self.funde),
             });
             self.vistos += 1;
+        }
+
+        fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn std::any::Any) {
+            if let Some(FundeAbajo(alto)) = state.downcast_ref() {
+                self.funde = *alto;
+            }
         }
 
         fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
@@ -920,6 +940,7 @@ pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
     Busca {
         vistos: 0,
         anunciado: None,
+        funde: 0.0,
         pila: Vec::new(),
         destino: None,
     }

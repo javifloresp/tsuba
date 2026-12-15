@@ -1649,6 +1649,15 @@ pub(crate) mod tests {
         let antes = app.ajustes.elegida;
         assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::ArrowDown)), None);
         assert_ne!(app.ajustes.elegida, antes);
+        // Quitar el anillo no deja nada pidiendo cuadros: pasado el cruce de la pestaña elegida, en reposo.
+        let t = app.now;
+        ui.cuadro(&mut app, t);
+        let despues = t + std::time::Duration::from_secs(1);
+        ui.cuadro(&mut app, despues);
+        assert_eq!(
+            ui.cuadro(&mut app, despues),
+            iced::window::RedrawRequest::Wait
+        );
     }
 
     #[test]

@@ -1819,12 +1819,19 @@ const LISTA_ID: &str = "lista";
 /// Diez botones de `H` en un `scrollable` de `ALTO_LISTA`, y uno más después, fuera de él (F10); todo en un contenedor
 /// con `LISTA_ID`, como una capa.
 fn lista<'a>() -> Viva<'a> {
+    lista_con(false)
+}
+
+/// `lista`, y con `funde` su `scrollable` va en `desvanece`, como en Temas, Lados, Fuente, Atajos y «Nombre y cara».
+fn lista_con<'a>(funde: bool) -> Viva<'a> {
     let dentro = iced::widget::Column::with_children((0..10).map(|n| Element::new(boton(n))));
-    let todo = iced::widget::column![
-        iced::widget::scrollable(dentro).height(ALTO_LISTA),
-        Element::new(boton(10)),
-    ]
-    .padding(LEJOS);
+    let scroll = iced::widget::scrollable(dentro).height(ALTO_LISTA);
+    let scroll = if funde {
+        crate::dossier::desvanece(scroll, look::alzado())
+    } else {
+        scroll.into()
+    };
+    let todo = iced::widget::column![scroll, Element::new(boton(10))].padding(LEJOS);
     Viva::de(container(todo).id(LISTA_ID).into(), LISTA)
 }
 
@@ -1912,6 +1919,31 @@ fn the_focused_one_scrolls_into_view() {
 }
 
 #[test]
+fn the_focused_one_stays_clear_of_the_fade() {
+    // Con `desvanece` al pie, baja hasta dejarlo encima de lo fundido, no debajo.
+    use crate::dossier::DESVANECE;
+    let mut v = lista_con(true);
+    enfoca(&mut v, 4);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(
+        desplazados(&mut v),
+        [5.0 * H + MARGEN + DESVANECE - ALTO_LISTA]
+    );
+    // Su línea de abajo, en tinta entera, justo encima de lo que se funde.
+    let p = v.pixeles(SIN_PUNTERO);
+    let y = LEJOS + ALTO_LISTA - DESVANECE - 1.0;
+    assert!(casi(px(&p, LISTA.width, LEJOS + W / 2.0, y), look::tinta()));
+    // El 9, al final de la lista, donde ya no se funde nada: baja solo hasta el final, sin margen.
+    enfoca(&mut v, 9);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(desplazados(&mut v), [10.0 * H - ALTO_LISTA]);
+    // Y de vuelta al 4, que quedó arriba: sube como sin fundido.
+    enfoca(&mut v, 4);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(desplazados(&mut v), [4.0 * H - MARGEN]);
+}
+
+#[test]
 fn tab_shows_what_it_focuses() {
     // En la misma operación, no en una tarea aparte: iced corre lo encadenado de una operación antes de redibujar, y
     // una segunda tarea llegaría después, sin pedir el cuadro que la mostraría.
@@ -1966,6 +1998,8 @@ fn arrows_put_the_tab_focus_away() {
     // Con lo que pide la app (`quita_foco`): solo dentro de su contenedor.
     let mut v = lista();
     enfoca(&mut v, 3);
+    let t0 = Instant::now();
+    assert_eq!(v.cuadro(t0, SIN_PUNTERO).0, RedrawRequest::Wait);
     for op in crate::ajustes::tests::acciones(quita_foco(Id::new(LISTA_ID), None)) {
         let iced_runtime::Action::Widget(mut op) = op else {
             panic!("una operación");
@@ -1973,4 +2007,6 @@ fn arrows_put_the_tab_focus_away() {
         v.opera(op.as_mut());
     }
     assert_eq!(enfocada(&mut v), None);
+    // Y en reposo no pide cuadros.
+    assert_eq!(v.cuadro(t0, SIN_PUNTERO).0, RedrawRequest::Wait);
 }

@@ -2815,6 +2815,33 @@ mod tests {
         assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
         let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
         assert_eq!(anillo, hueco);
+        // En reposo: solo el parpadeo del cursor del campo, ningún cuadro seguido.
+        assert_ne!(ahora_mismo(&mut ui, &mut app), RedrawRequest::NextFrame);
+        assert_ne!(ahora_mismo(&mut ui, &mut app), RedrawRequest::NextFrame);
+    }
+
+    #[test]
+    fn arrows_leave_the_cursor_where_it_was() {
+        // Con el foco ya en el campo, ↓ no se lo vuelve a dar: le movería el cursor al final.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        ui.hace(&app, operation::focus(CAMPO));
+        ui.hace(&app, operation::move_cursor_to_front(CAMPO));
+        let abajo = || Key::Named(Named::ArrowDown);
+        let tecla_de = |key: Key, text: Option<&str>| keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::KeyK),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        };
+        let antes = app.cajon.chosen;
+        ui.teclea(&mut app, tecla_de(abajo(), None));
+        assert_ne!(app.cajon.chosen, antes);
+        assert!(ui.focused(&app, CAMPO));
+        ui.teclea(&mut app, tecla_de(Key::Character("x".into()), Some("x")));
+        assert_eq!(app.cajon.buscar, "xts");
     }
 
     #[test]
