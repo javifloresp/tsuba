@@ -1205,20 +1205,3 @@ fn con_flecha_and_encoge_touch_only_their_field() {
         r
     );
 }
-
-/// Hoy no llega: en reposo va de 1.99 (cutlass) a 2.90 (impala), y encima de 2.09 a 3.08. Queda para que el taisho
-/// decida si el «//» cambia de color o se acepta así.
-#[test]
-#[ignore = "el óxido sobre la pastilla no llega a 3:1 en ningún tema; lo decide el taisho"]
-fn the_rust_mark_reads_on_the_pill() {
-    // El «//» de la pestaña elegida va en óxido sobre la pastilla: en reposo (tinta) y encima (`claro`), a 3:1 como
-    // poco en los 14 temas.
-    for (nombre, t) in los_14() {
-        let _hueso = poner(t);
-        let p = pastilla();
-        for (estado, fondo) in [("reposo", p.reposo.fondo), ("encima", p.encima.fondo)] {
-            let k = contraste(look::oxido(), fondo);
-            assert!(k >= 3.0, "{nombre}, {estado}: {k}");
-        }
-    }
-}

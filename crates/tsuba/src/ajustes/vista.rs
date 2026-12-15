@@ -312,10 +312,7 @@ fn op<'a>(
     reducir: bool,
 ) -> Element<'a, Message> {
     let k = if on {
-        Color {
-            a: 0.55,
-            ..look::negro()
-        }
+        fade(look::negro(), 0.55)
     } else {
         look::tenue()
     };
