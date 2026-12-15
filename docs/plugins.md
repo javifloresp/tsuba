@@ -832,7 +832,8 @@ FIN
 - **Si el elegido no lo toma:** a los 10 minutos el tablero vuelve a ofrecer. Por esa misma oferta el plugin no elige otra
   vez: solo la persona, o un `--relevo` nuevo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
-  Si una sesión lleva varios mandos, sale el que cambió después.
+  Si una sesión lleva varios mandos, sale el que ofrece el relevo, para que la oferta se vea; si no, el que cambió después
+  de los que llevan planes; uno sin planes sale solo si no hay otro.
 - **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
   el comando lo dice en la salida; se arregla con `tsuba-agentes instalar`.
 - **Tomar lo que no se ofrece:** `--tomar` sale con 1. `--tomar --sin-relevo` va solo si la persona lo pide porque quien
