@@ -71,6 +71,7 @@ mod taisho_vista;
 mod tema;
 mod temas;
 mod tinte;
+mod tocable;
 mod view;
 
 use iced::{Color, theme, window};

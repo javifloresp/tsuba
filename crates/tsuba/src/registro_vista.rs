@@ -55,6 +55,7 @@ use crate::sheet_spec::{
     MAX_CELL, MAX_CELLS, MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, cabeza_view, cut, line,
     list_view, lista, on, plate, tone,
 };
+use crate::tocable::{self, Tocable};
 
 /// Lo ancho de la hoja (`.hoja { width: 820px }`): menos, si el cuerpo no da.
 pub(crate) const ANCHO: f32 = 820.0;
@@ -467,24 +468,26 @@ fn texto<'a>(s: String, size: f32, color: Color, alpha: f32) -> Element<'a, Mess
     linea(s, UI_FONT, size, size, color, alpha)
 }
 
-/// El «×» de la cabeza (`.ctl`), que cierra la capa como Esc, y dónde va: 24 × 24 centrado en la fila de la cabeza,
-/// `EQUIS_FUERA` más allá del margen derecho. Al pasar, su letra en tinta y su borde; presionado, se hunde y se tiñe.
+/// El «×» de la cabeza (`.ctl`, pieza 9), que cierra la capa como Esc, y dónde va: 24 × 24 centrado en la fila de la
+/// cabeza, `EQUIS_FUERA` más allá del margen derecho. Mientras la hoja se va, se ve pero ya no responde.
 fn equis<'a>(w: f32, p: &Placed, m: &Momento) -> (Element<'a, Message>, Point) {
     let alpha = p.alpha;
     let fila_h = CABEZA - CABEZA_TOP;
     let x = w - PAD_X + EQUIS_FUERA - EQUIS;
     // Arriba a la derecha el grabado aún no empieza (su máscara lo funde arriba): su letra va sin halo y toma el color
-    // de la tecla.
-    let tecla = Tecla::new(container(sin_color("×".into(), LETRA)).center(EQUIS))
-        .width(EQUIS)
-        .height(EQUIS)
-        .on_press(p.open.then_some(Message::CloseLayer))
-        .letra(fade(look::suave(), alpha), fade(look::tinta(), alpha))
-        .borde(Color::TRANSPARENT, fade(look::linea_suave(), alpha))
-        .fondo(fade(look::tinta(), PRESIONADO * alpha))
-        .reducir(m.reducir);
+    // del `Tocable`.
+    let cruz = Tocable::new(
+        container(sin_color("×".into(), LETRA)).center(EQUIS),
+        tocable::ctl(),
+    )
+    .width(EQUIS)
+    .height(EQUIS)
+    .on_press(Some(Message::CloseLayer))
+    .inerte(!p.open)
+    .alfa(alpha)
+    .reducir(m.reducir);
     (
-        Element::new(tecla),
+        Element::new(cruz),
         Point::new(x, CABEZA_TOP + (fila_h - EQUIS) / 2.0),
     )
 }
@@ -1883,7 +1886,6 @@ mod tests {
     use iced::advanced::widget::Tree;
     use std::time::{Duration, Instant};
 
-    use iced::advanced::{Shell, clipboard};
     use iced::{Color, Point, Rectangle, Size, Theme, mouse};
     use tsuba_plugin::{Anchor, Chip, Column, FromPlugin, Rest, Row, Share, ToPlugin, Tone, Total};
 
@@ -1895,6 +1897,7 @@ mod tests {
     use crate::sheet_spec::lista;
     use crate::sheet_spec::tests::{bright, click_in, opened, to_uno};
     use crate::tab_life::tests::with_tabs;
+    use crate::tocable::tests::Viva;
 
     /// Una ventana alta: lo de arriba cabe entero sobre la tabla.
     const ALTA: Size = Size::new(1400.0, 1200.0);
@@ -3506,76 +3509,6 @@ mod tests {
         assert!(!bright(&en_columna(&encima, at, i, n, medio_de(0))));
     }
 
-    /// Una vista de `app` con su árbol de widgets, para mandarle eventos y ver cómo queda.
-    struct Viva<'a> {
-        element: Element<'a, Message>,
-        tree: Tree,
-        node: iced::advanced::layout::Node,
-        renderer: iced::Renderer,
-        mensajes: Vec<Message>,
-    }
-
-    impl<'a> Viva<'a> {
-        fn de(app: &'a crate::app::App) -> Viva<'a> {
-            let renderer = headless();
-            let mut element = app.view();
-            let mut tree = Tree::new(element.as_widget());
-            let node = element.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &Limits::new(Size::ZERO, ALTA),
-            );
-            Viva {
-                element,
-                tree,
-                node,
-                renderer,
-                mensajes: Vec::new(),
-            }
-        }
-
-        fn manda(&mut self, ev: iced::Event, cursor: mouse::Cursor) {
-            let mut shell = Shell::new(&mut self.mensajes);
-            self.element.as_widget_mut().update(
-                &mut self.tree,
-                &ev,
-                Placement::new(&self.node),
-                cursor,
-                &self.renderer,
-                &mut clipboard::Null,
-                &mut shell,
-                &Rectangle::with_size(ALTA),
-            );
-        }
-
-        fn cuadro(&mut self, t: Instant, cursor: mouse::Cursor) {
-            self.manda(
-                iced::Event::Window(iced::window::Event::RedrawRequested(t)),
-                cursor,
-            );
-        }
-
-        fn raton(&mut self, ev: mouse::Event, cursor: mouse::Cursor) {
-            self.manda(iced::Event::Mouse(ev), cursor);
-        }
-
-        /// Cada vez en un renderer nuevo: el de pruebas junta lo dibujado antes.
-        fn pixeles(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
-            self.renderer = headless();
-            self.element.as_widget().draw(
-                &self.tree,
-                &mut self.renderer,
-                &Theme::Dark,
-                &Style::default(),
-                Placement::new(&self.node),
-                cursor,
-                &Rectangle::with_size(ALTA),
-            );
-            let shot = iced::Size::new(ALTA.width as u32, ALTA.height as u32);
-            Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
-        }
-    }
-
     /// Lo más claro de `r`: la suma de los canales del px más claro.
     fn lo_mas_claro(pixels: &[u8], r: Rectangle) -> u32 {
         let mut max = 0;
@@ -3586,16 +3519,6 @@ mod tests {
             }
         }
         max
-    }
-
-    /// La primera fila de px de `r` con algo más claro que `umbral`.
-    fn primera_fila(pixels: &[u8], r: Rectangle, umbral: u32) -> Option<usize> {
-        (r.y as usize..(r.y + r.height).ceil() as usize).find(|&y| {
-            (r.x as usize..(r.x + r.width).ceil() as usize).any(|x| {
-                let p = px(pixels, ALTA.width, x as f32, y as f32);
-                p.iter().map(|&c| u32::from(c)).sum::<u32>() > umbral
-            })
-        })
     }
 
     #[test]
@@ -3609,7 +3532,7 @@ mod tests {
             Size::new(EQUIS, EQUIS),
         );
         let encima = mouse::Cursor::Available(centro);
-        let mut v = Viva::de(&app);
+        let mut v = Viva::de(app.view(), ALTA);
         let t0 = Instant::now();
         v.cuadro(t0, mouse::Cursor::Unavailable);
         let quieta = v.pixeles(mouse::Cursor::Unavailable);
@@ -3626,19 +3549,16 @@ mod tests {
             lo_mas_claro(&lit, equis),
         );
         assert!(q < m && m < l, "{q} {m} {l}");
-        // Y su borde sale en `linea_suave`: la orilla de la caja ya no es la hoja.
+        // Y su borde se aviva, del 36 % al 70 %.
         let orilla = Rectangle::new(caja.position(), Size::new(EQUIS, 1.0));
         assert!(lo_mas_claro(&lit, orilla) > lo_mas_claro(&quieta, orilla));
-        // Presionado, se hunde 1 px y su fondo se tiñe.
-        let umbral = q.max(200);
-        let arriba = primera_fila(&lit, caja, umbral).expect("la letra");
+        // Presionado, su fondo se tiñe.
         v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
         v.cuadro(t0 + ms(500), encima);
         v.cuadro(t0 + ms(800), encima);
-        let hundida = v.pixeles(encima);
-        assert_eq!(primera_fila(&hundida, caja, umbral), Some(arriba + 1));
+        let presionada = v.pixeles(encima);
         let esquina = Rectangle::new(Point::new(caja.x + 2.0, caja.y + 2.0), Size::new(2.0, 2.0));
-        assert!(lo_mas_claro(&hundida, esquina) > lo_mas_claro(&lit, esquina));
+        assert!(lo_mas_claro(&presionada, esquina) > lo_mas_claro(&lit, esquina));
         // Al soltar, cierra la capa, como el clic de siempre.
         v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
         assert!(
@@ -3657,7 +3577,7 @@ mod tests {
         let equis = donde(&textos(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
         let encima = mouse::Cursor::Available(centro);
-        let mut v = Viva::de(&app);
+        let mut v = Viva::de(app.view(), ALTA);
         let t0 = Instant::now();
         v.cuadro(t0, mouse::Cursor::Unavailable);
         let quieta = v.pixeles(mouse::Cursor::Unavailable);
@@ -3685,7 +3605,7 @@ mod tests {
         );
         let p = Point::new(x, base - 4.0);
         let encima = mouse::Cursor::Available(p);
-        let mut v = Viva::de(&app);
+        let mut v = Viva::de(app.view(), ALTA);
         let t0 = Instant::now();
         v.cuadro(t0, mouse::Cursor::Unavailable);
         v.raton(mouse::Event::CursorMoved { position: p }, encima);
