@@ -10,6 +10,7 @@ mod atlas;
 mod avisos;
 mod backend;
 mod bindings;
+mod brillo;
 mod cajon;
 mod capa_partida;
 mod caras;

@@ -108,6 +108,7 @@ impl App {
             opacity: self.opacidad(),
             tab: slide,
             pagina: self.pagina_en_la_placa(),
+            haz: None,
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -144,6 +145,7 @@ impl App {
                 panes: &panes,
                 badges: &badges,
                 agentes: &agentes,
+                brillos: &[],
                 // Sin pestañas en la fila, ninguna ficha es la activa.
                 active: self.en_fila(self.active).unwrap_or(usize::MAX),
                 // Las que pasan bajo la levantada no enseñan su ×.
@@ -411,6 +413,7 @@ mod tests {
             opacity,
             tab,
             pagina: None,
+            haz: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

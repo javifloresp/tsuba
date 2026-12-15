@@ -8,6 +8,7 @@ use iced::{Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::app::Message;
 use crate::bindings::Os;
+use crate::brillo::{self, Haz};
 use crate::chrome::{AXIS, BAR, Chrome, PANEL_GAP, RAIL};
 use crate::layout::Rect;
 use crate::look::{self, marco, terminal};
@@ -21,7 +22,7 @@ pub(crate) const TERMINAL_RADIUS: f32 = 10.0;
 /// Dónde empieza la ficha activa: llega hasta la terminal, con `AXIS` a media altura.
 const TAB_TOP: f32 = 2.0 * AXIS - BAR;
 /// Radio con que la ficha activa se abre hacia la terminal, abajo a cada lado.
-const TAB_FLARE: f32 = 6.0;
+pub(crate) const TAB_FLARE: f32 = 6.0;
 
 /// Las cuatro esquinas de la placa: (0, 0), (W, 0), (W, H) y (0, H).
 pub fn plate_points(size: Size) -> [Point; 4] {
@@ -165,10 +166,25 @@ pub fn paneles(size: Size, ancho: Option<f32>) -> (Rect, Option<Rect>) {
 
 /// Agrega a `b` los paneles de una ventana de `size`, de esquinas redondas, y unida a uno por arriba la ficha activa `tab`
 /// (x y ancho). Es un solo contorno por panel: los dos tonos son translúcidos y dos figuras encimadas se notarían.
+fn contorno(b: &mut Builder, size: Size, tab: Option<(f32, f32)>, pagina: Option<Lado>) {
+    for (at, tab) in paneles_y_ficha(size, tab, pagina).into_iter().flatten() {
+        panel(b, &at, tab);
+    }
+}
+
+/// Un panel y la ficha activa (x y ancho), si nace de él y la placa la dibuja.
+type PanelConFicha = (Rect, Option<(f32, f32)>);
+
+/// Los paneles de una ventana de `size` (la terminal y, si se ve, la página), cada uno con la ficha activa `tab` si
+/// nace de él y la placa la dibuja.
 ///
 /// La ficha nace del panel que más tenga debajo. Si se sale de él, la esquina de ese lado queda recta para unirse a ella;
 /// sin página no se sale nunca, y en una ventana angosta, donde pasaría de las esquinas, no se dibuja.
-fn contorno(b: &mut Builder, size: Size, tab: Option<(f32, f32)>, pagina: Option<Lado>) {
+fn paneles_y_ficha(
+    size: Size,
+    tab: Option<(f32, f32)>,
+    pagina: Option<Lado>,
+) -> [Option<PanelConFicha>; 2] {
     let (terminal, pagina) = paneles(size, pagina.map(|l| l.ancho));
     let tab = tab.filter(|(_, w)| *w > 0.0);
     let Some(pagina) = pagina else {
@@ -176,17 +192,78 @@ fn contorno(b: &mut Builder, size: Size, tab: Option<(f32, f32)>, pagina: Option
             let r = radio(&terminal);
             x - TAB_FLARE >= terminal.x + r && x + w + TAB_FLARE <= terminal.x + terminal.w - r
         };
-        panel(b, &terminal, tab.filter(cabe));
-        return;
+        return [Some((terminal, tab.filter(cabe))), None];
     };
     let debajo = |p: &Rect, (x, w): (f32, f32)| (x + w).min(p.x + p.w) - x.max(p.x);
     let de_la_pagina = tab.is_some_and(|t| debajo(&pagina, t) > debajo(&terminal, t));
-    panel(b, &terminal, tab.filter(|_| !de_la_pagina));
-    panel(b, &pagina, tab.filter(|_| de_la_pagina));
+    [
+        Some((terminal, tab.filter(|_| !de_la_pagina))),
+        Some((pagina, tab.filter(|_| de_la_pagina))),
+    ]
+}
+
+/// El camino del haz de la ficha activa `tab` (`brillo`): solo su borde, abierto, del pie de su curva izquierda (o de su
+/// orilla, si de ese lado no hay curva) al de la derecha, sin bajar por el panel. Es el mismo tramo que dibuja la placa.
+/// `None` donde la placa no dibuja la ficha: sin ficha, de ancho 0 o donde no cabe.
+pub(crate) fn camino_de_la_ficha(
+    size: Size,
+    tab: Option<(f32, f32)>,
+    pagina: Option<Lado>,
+) -> Option<Path> {
+    let (at, tab) = paneles_y_ficha(size, tab, pagina)
+        .into_iter()
+        .flatten()
+        .find_map(|(at, tab)| Some((at, tab?)))?;
+    if at.w <= 0.0 || at.h <= 0.0 {
+        return None;
+    }
+    Some(Path::new(|b| {
+        borde_de_la_ficha(b, tab, at.y, lados(&at, tab), Builder::move_to);
+    }))
 }
 
 fn radio(p: &Rect) -> f32 {
     TERMINAL_RADIUS.min(p.w / 2.0).min(p.h / 2.0)
+}
+
+/// Si la ficha `(x, w)` cae antes de la esquina redonda de `at`, a la izquierda y a la derecha: de ese lado se abre con
+/// una curva hacia el panel.
+fn lados(at: &Rect, (x, w): (f32, f32)) -> (bool, bool) {
+    let r = radio(at);
+    (
+        x - TAB_FLARE >= at.x + r,
+        x + w + TAB_FLARE <= at.x + at.w - r,
+    )
+}
+
+/// El borde de la ficha `(x, w)` sobre la orilla `y0` del panel: del pie de la izquierda sube, cruza arriba y baja al
+/// pie de la derecha. Con `izquierda` o `derecha`, de ese lado se abre con una curva de `TAB_FLARE`. `desde` lleva el
+/// trazo a su primer punto: `line_to` si sigue a la orilla del panel, `move_to` si empieza ahí.
+fn borde_de_la_ficha(
+    b: &mut Builder,
+    (x, w): (f32, f32),
+    y0: f32,
+    (izquierda, derecha): (bool, bool),
+    desde: fn(&mut Builder, Point),
+) {
+    let p = Point::new;
+    let t = TERMINAL_RADIUS.min(w / 2.0);
+    if izquierda {
+        desde(b, p(x - TAB_FLARE, y0));
+        b.arc_to(p(x, y0), p(x, y0 - TAB_FLARE), TAB_FLARE);
+    } else {
+        desde(b, p(x, y0));
+    }
+    b.line_to(p(x, TAB_TOP + t));
+    b.arc_to(p(x, TAB_TOP), p(x + t, TAB_TOP), t);
+    b.line_to(p(x + w - t, TAB_TOP));
+    b.arc_to(p(x + w, TAB_TOP), p(x + w, TAB_TOP + t), t);
+    if derecha {
+        b.line_to(p(x + w, y0 - TAB_FLARE));
+        b.arc_to(p(x + w, y0), p(x + w + TAB_FLARE, y0), TAB_FLARE);
+    } else {
+        b.line_to(p(x + w, y0));
+    }
 }
 
 /// Un panel de esquinas redondas, con la ficha `tab` unida por arriba.
@@ -197,29 +274,10 @@ fn panel(b: &mut Builder, at: &Rect, tab: Option<(f32, f32)>) {
     let (x0, y0, x1, y1) = (at.x, at.y, at.x + at.w, at.y + at.h);
     let p = Point::new;
     let r = radio(at);
-    // De cada lado, si la ficha cae antes de la esquina redonda.
-    let (izquierda, derecha) = tab.map_or((true, true), |(x, w)| {
-        (x - TAB_FLARE >= x0 + r, x + w + TAB_FLARE <= x1 - r)
-    });
+    let (izquierda, derecha) = tab.map_or((true, true), |t| lados(at, t));
     b.move_to(if izquierda { p(x0 + r, y0) } else { p(x0, y0) });
-    if let Some((x, w)) = tab {
-        let t = TERMINAL_RADIUS.min(w / 2.0);
-        if izquierda {
-            b.line_to(p(x - TAB_FLARE, y0));
-            b.arc_to(p(x, y0), p(x, y0 - TAB_FLARE), TAB_FLARE);
-        } else {
-            b.line_to(p(x, y0));
-        }
-        b.line_to(p(x, TAB_TOP + t));
-        b.arc_to(p(x, TAB_TOP), p(x + t, TAB_TOP), t);
-        b.line_to(p(x + w - t, TAB_TOP));
-        b.arc_to(p(x + w, TAB_TOP), p(x + w, TAB_TOP + t), t);
-        if derecha {
-            b.line_to(p(x + w, y0 - TAB_FLARE));
-            b.arc_to(p(x + w, y0), p(x + w + TAB_FLARE, y0), TAB_FLARE);
-        } else {
-            b.line_to(p(x + w, y0));
-        }
+    if let Some(tab) = tab {
+        borde_de_la_ficha(b, tab, y0, (izquierda, derecha), Builder::line_to);
     }
     if derecha {
         b.line_to(p(x1 - r, y0));
@@ -252,6 +310,8 @@ pub struct Plate {
     pub tab: Option<(f32, f32)>,
     /// La página de la pestaña, si se ve.
     pub pagina: Option<Lado>,
+    /// El haz de la activa si su agente trabaja: va por el borde de su ficha (`camino_de_la_ficha`).
+    pub haz: Option<Haz>,
     pub chrome: Chrome,
     pub controls: Vec<Rect>,
     pub os: Os,
@@ -292,6 +352,11 @@ impl canvas::Program<Message> for Plate {
                 ..terminal(self.opacity).into()
             },
         );
+        if let Some(haz) = self.haz
+            && let Some(camino) = camino_de_la_ficha(size, self.tab, self.pagina)
+        {
+            brillo::pintar(&mut frame, &camino, haz);
+        }
         frame.stroke(
             &polygon(&outline(size, BORDER_W / 2.0)),
             Stroke::default()

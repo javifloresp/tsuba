@@ -20,6 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::agente_dibujo::{Agente, marca};
 use crate::app::Message;
+use crate::brillo::{Anillos, Haz};
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
 use crate::layout::Rect;
@@ -414,6 +415,8 @@ pub struct HeaderState<'a> {
     pub badges: &'a [Option<RunState>],
     /// El agente de cada pestaña, en su orden, si corre alguno (`App::agente_de`).
     pub agentes: &'a [Option<Agente>],
+    /// El haz de cada ficha de la fila, en su orden, si va en una pastilla (`brillo::Anillos`).
+    pub brillos: &'a [Option<Haz>],
     pub active: usize,
     /// La ficha que tiene el mouse encima: muestra su ×.
     pub hover: Option<usize>,
@@ -429,8 +432,9 @@ pub struct HeaderState<'a> {
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, y encima la línea de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado
-/// nada a `state`: la fila se calcula en cada vista y no vive tanto como ella.
+/// `state.layout`, y encima los anillos del haz de las que trabajan (`brillo::Anillos`) y la línea de la marca. La forma
+/// de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado nada a `state`: la fila se
+/// calcula en cada vista y no vive tanto como ella.
 ///
 /// Una ficha va en tinta mientras la forma de la activa (`frame::Plate`) cubre su centro, también al deslizarse.
 pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
@@ -510,6 +514,23 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .align_y(Center))
     .position(at(brand_x));
 
+    let anillos = Anillos(
+        geometry
+            .xs
+            .iter()
+            .zip(&geometry.widths)
+            .zip(state.brillos)
+            .filter_map(|((&x, &width), haz)| {
+                let r = Rectangle {
+                    x: x - header.x,
+                    y: PILL_Y,
+                    width,
+                    height: PILL_H,
+                };
+                Some((r, (*haz)?))
+            })
+            .collect(),
+    );
     let lines = Lines {
         brand_end: brand_x + brand_w - header.x,
     };
@@ -518,6 +539,7 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     stack![
         items,
         stack(fichas).width(Fill).height(Fill),
+        canvas_widget(anillos).width(Fill).height(Fill),
         canvas_widget(lines).width(Fill).height(Fill),
     ]
     .width(header.w)
@@ -1522,6 +1544,7 @@ pub(crate) mod tests {
                     panes: &panes,
                     badges: &[],
                     agentes: &[],
+                    brillos: &[],
                     active: 0,
                     hover: None,
                     levantada: None,
@@ -1596,6 +1619,7 @@ pub(crate) mod tests {
                 panes: &[0, 1, 2],
                 badges,
                 agentes: &[],
+                brillos: &[],
                 active: 0,
                 hover: None,
                 levantada: None,
@@ -1745,6 +1769,7 @@ pub(crate) mod tests {
                 Some(Agente::Gemini),
                 Some(Agente::OpenCode),
             ],
+            brillos: &[],
             active: 0,
             hover: None,
             levantada: None,
