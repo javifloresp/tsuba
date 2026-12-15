@@ -3183,9 +3183,12 @@ mod tests {
         let ctx = de_agentes("ctx");
         let _ = app.update(Message::Mirar(ctx.clone()));
         assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx.clone())));
-        // Llega un Status sin el CTX, con su vistazo aún en la lista: su pieza ya no está, y se cierra.
+        // Llega un Status sin el CTX, con su vistazo aún en la lista: su pieza ya no está. Sus vistazos pueden venir
+        // detrás, así que espera al mensaje siguiente, sea cual sea, y ahí se cierra.
         manda(&mut app, "agentes", vec![trabaja()]);
         assert!(app.vistazo_de("agentes", "ctx").is_some());
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx.clone())));
+        let _ = app.update(Message::Clock(a_las(HORA + 1)));
         assert_eq!(app.layers.top(), None);
 
         // El gasto, el primero que se va al angostar la ventana.
@@ -3204,6 +3207,36 @@ mod tests {
         angosta(&mut app, 650.0);
         assert!(!hay(&textos(&app), "$17.54"));
         assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_status_does_not_close_the_glance_before_its_glances() {
+        use crate::layers::Layer;
+
+        // Los campos de `claude`: el gasto es el 4.
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        let antes: &[(&str, &[u8])] = &[("ctx", &[0]), ("limites", &[2, 3]), ("gasto", &[4])];
+        vistazos(&mut app, antes);
+        let gasto = de_agentes("gasto");
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        let abierto = Some(Layer::Vistazo(gasto.clone()));
+        assert_eq!(app.layers.top().cloned(), abierto);
+        // Se reinicia la de 5 h: llegan los campos sin ella y, en otro mensaje, los vistazos con sus índices nuevos.
+        // Entre los dos el gasto apunta al campo 4, que ya no existe, pero su pieza sigue en el pie.
+        let mut sin_5h = claude(trabaja());
+        sin_5h.remove(2);
+        manda(&mut app, "agentes", sin_5h);
+        assert_eq!(
+            app.layers.top().cloned(),
+            abierto,
+            "se cerró entre los dos mensajes"
+        );
+        vistazos(
+            &mut app,
+            &[("ctx", &[0]), ("limites", &[2]), ("gasto", &[3])],
+        );
+        assert_eq!(app.layers.top().cloned(), abierto);
+        assert!(app.vistazo_rect(&gasto).is_some());
     }
 
     #[test]

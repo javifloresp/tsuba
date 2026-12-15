@@ -1150,6 +1150,11 @@ impl App {
             | Message::PluginOff(name, _) => Some(name.clone()),
             _ => None,
         };
+        // Los campos de un plugin llegan antes que los vistazos que los acompañan (`vistazo_sin_lugar`).
+        let campos_de = match &message {
+            Message::Plugin(name, FromPlugin::Status { .. }) => Some(name.clone()),
+            _ => None,
+        };
         let task = self.handle(message);
         let panel = self.leer_panel_nuevo(before.as_ref());
         self.layer_left(before, by.as_deref());
@@ -1162,7 +1167,7 @@ impl App {
         let pagina = self.acomodar_pagina();
         // El pie pudo cambiar (campos, aviso, pastilla, rama, lado, página, ventana): un vistazo cuya pieza se fue, o que
         // ya no tiene qué mostrar, no se queda arriba sin pintarse.
-        self.vistazo_sin_lugar();
+        self.vistazo_sin_lugar(campos_de.as_deref());
         let read = self.track_branch();
         let caras = self.pedir_caras();
         let avisos = self.mover_avisos();

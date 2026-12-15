@@ -1099,8 +1099,12 @@ impl App {
     /// id) o se apagó, o su pieza se fue del pie (`status::sitios`): el campo dejó de llegar o ya no cabe (la ventana,
     /// un aviso, una pastilla, la página). Arriba e invisible se comería Tab, Esc y el primer clic. Corre tras cada
     /// mensaje (`App::update`); sin un vistazo arriba no hace la cuenta.
-    pub(crate) fn vistazo_sin_lugar(&mut self) {
+    ///
+    /// Tras un `Status` de `campos_de`, a uno de sus vistazos se le da hasta el mensaje siguiente: sus `Vistazos`
+    /// llegan aparte, y si cambió cuántos campos hay, los índices viejos no apuntan a su pieza.
+    pub(crate) fn vistazo_sin_lugar(&mut self, campos_de: Option<&str>) {
         if let Some(Layer::Vistazo(m)) = self.layers.top()
+            && !matches!(m, Mira::Plugin { plugin, .. } if Some(plugin.as_str()) == campos_de)
             && self.vistazo_rect(m).is_none()
         {
             self.layers.close(self.now);
