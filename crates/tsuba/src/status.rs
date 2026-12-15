@@ -3123,14 +3123,14 @@ mod tests {
         }
     }
 
-    /// Los vistazos que manda `agentes` para el panel 100.
-    fn vistazos(app: &mut App, de: &[(&str, u8)]) {
+    /// Los vistazos que manda `agentes` para el panel 100, cada uno con los campos que lo abren.
+    fn vistazos(app: &mut App, de: &[(&str, &[u8])]) {
         let pane = app.pane_ref(100);
         let vistazos = de
             .iter()
-            .map(|(id, campo)| tsuba_plugin::Vistazo {
+            .map(|(id, campos)| tsuba_plugin::Vistazo {
                 id: (*id).into(),
-                campos: vec![*campo],
+                campos: campos.to_vec(),
                 rotulo: "Rótulo".into(),
                 titulo: (*id).into(),
                 sub: String::new(),
@@ -3152,7 +3152,7 @@ mod tests {
         use crate::layers::Layer;
 
         let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
-        vistazos(&mut app, &[("ctx", 0), ("gasto", 4)]);
+        vistazos(&mut app, &[("ctx", &[0]), ("gasto", &[4])]);
         let ctx = de_agentes("ctx");
         let _ = app.update(Message::Mirar(ctx.clone()));
         assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx.clone())));
@@ -3177,5 +3177,50 @@ mod tests {
         angosta(&mut app, 650.0);
         assert!(!hay(&textos(&app), "$17.54"));
         assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_notice_that_takes_the_piece_closes_its_glance() {
+        use std::time::Duration;
+
+        use crate::layers::Layer;
+
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(Size::new(
+            1000.0, 800.0,
+        ))));
+        vistazos(&mut app, &[("gasto", &[4])]);
+        let gasto = de_agentes("gasto");
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(gasto)));
+        assert!(hay(&textos(&app), "$17.54"));
+        // Un aviso largo le quita lugar al «$»: con el siguiente mensaje, cualquiera, el vistazo ya no se queda arriba.
+        app.inform(
+            "No se pudo crear el worktree: la carpeta ya existe".into(),
+            Duration::from_secs(60),
+        );
+        let _ = app.update(Message::Clock(a_las(HORA)));
+        assert!(!hay(&textos(&app), "$17.54"));
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn the_limits_glance_sits_on_the_first_of_its_pieces() {
+        use crate::layers::Layer;
+
+        // 5 h y 7 d abren el mismo vistazo: se ancla en el 5 h, el primero, como el boceto.
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        vistazos(&mut app, &[("limites", &[2, 3])]);
+        let limites = de_agentes("limites");
+        let _ = app.update(Message::Mirar(limites.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(limites.clone())));
+        let at = app.vistazo_rect(&limites).expect("con su pieza");
+        let vistos = textos(&app);
+        let (cinco, siete) = (donde(&vistos, "5 h"), donde(&vistos, "7 d"));
+        assert!(
+            (at.x - (cinco.x - PIEZA_PAD)).abs() <= 1.0,
+            "{at:?} {cinco:?}"
+        );
+        assert!(at.x < siete.x - PIEZA_PAD - 1.0, "{at:?} {siete:?}");
     }
 }

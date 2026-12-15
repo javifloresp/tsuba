@@ -704,8 +704,9 @@ impl App {
     }
 
     /// Cierra el vistazo de arriba si ya no se puede pintar (`vistazo_rect`): su plugin lo quitó (`Vistazos []`, otro
-    /// id) o se apagó, o su pieza se fue del pie (`status::sitios`): el campo dejó de llegar o no cupo en la ventana.
-    /// Arriba e invisible se comería Tab, Esc y el primer clic.
+    /// id) o se apagó, o su pieza se fue del pie (`status::sitios`): el campo dejó de llegar o ya no cabe (la ventana,
+    /// un aviso, una pastilla, la página). Arriba e invisible se comería Tab, Esc y el primer clic. Corre tras cada
+    /// mensaje (`App::update`); sin un vistazo arriba no hace la cuenta.
     pub(crate) fn vistazo_sin_lugar(&mut self) {
         if let Some(Layer::Vistazo(m)) = self.layers.top()
             && self.vistazo_rect(m).is_none()
@@ -1428,7 +1429,10 @@ mod tests {
         // El plugin se apaga con su vistazo abierto: también.
         con_vistazo(&mut app, Vec::new());
         let _ = app.update(Message::Mirar(ctx()));
-        app.plugin_off("agentes", "agentes se apagó".into());
+        let _ = app.update(Message::PluginOff(
+            "agentes".into(),
+            "agentes se apagó".into(),
+        ));
         assert_eq!(app.layers.top(), None);
         // Otro panel toma el foco: lo que mostraba ya no es suyo.
         con_vistazo(&mut app, Vec::new());

@@ -1155,6 +1155,9 @@ impl App {
         self.tick_aviso();
         let scroll = self.tick_layers();
         let pagina = self.acomodar_pagina();
+        // El pie pudo cambiar (campos, aviso, pastilla, rama, lado, página, ventana): un vistazo cuya pieza se fue, o que
+        // ya no tiene qué mostrar, no se queda arriba sin pintarse.
+        self.vistazo_sin_lugar();
         let read = self.track_branch();
         let caras = self.pedir_caras();
         let avisos = self.mover_avisos();
