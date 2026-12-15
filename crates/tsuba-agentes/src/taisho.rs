@@ -198,8 +198,9 @@ fn de_carpeta(dir: &Path) -> String {
     one_line(&nombre.to_string_lossy(), MAX_TEXTO)
 }
 
-/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después. Cada plan lleva quién
-/// trabaja en él por dentro (`dentro`), y el tablero se recorta a TOPE_TARJETA.
+/// El tablero de cada panel donde corre quien manda; de varios mandos, el que cambió después, con los que tienen planes
+/// antes que los vacíos. Cada plan lleva quién trabaja en él por dentro (`dentro`), y el tablero se recorta a
+/// TOPE_TARJETA.
 pub fn tarjetas(
     avances: &Avances,
     panes: &Panes,
@@ -220,7 +221,9 @@ pub fn tarjetas(
         let manda = |pane: &&PaneRef| corre(&mando.1.session, pane, panes, relanzar);
         if let Some(pane) = panes.refs().find(manda) {
             let suyo = suyos.entry(pane).or_insert(mando);
-            if mando.1.updated > suyo.1.updated {
+            // Uno con planes gana a uno sin ellos, aunque el vacío haya cambiado después.
+            let pesa = |m: &Mando| (!m.plans.is_empty(), m.updated);
+            if pesa(&mando.1) > pesa(&suyo.1) {
                 *suyo = mando;
             }
         }
@@ -897,6 +900,27 @@ mod tests {
             program: None,
         });
         assert!(mesa.tableros(&[de("a", m)], &[]).is_empty());
+    }
+
+    #[test]
+    fn an_empty_mando_does_not_hide_one_with_plans() {
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        let planes = [plan("uno", "Uno", "s-ana", 3)];
+        let sin_planes = mando(obra, &[]);
+        let mut con_planes = mando(obra, &["uno"]);
+        con_planes.updated -= 1;
+        for mandos in [
+            [de("a", con_planes.clone()), de("b", sin_planes.clone())],
+            [de("b", sin_planes.clone()), de("a", con_planes)],
+        ] {
+            let t = mesa.tableros(&mandos, &planes);
+            assert_eq!(t["1-1"].id, "a");
+        }
+        // Solo en su panel, el vacío sí sale: también avisa de un relevo.
+        let t = mesa.tableros(&[de("b", sin_planes)], &planes);
+        assert_eq!(t["1-1"].id, "b");
     }
 
     #[test]
