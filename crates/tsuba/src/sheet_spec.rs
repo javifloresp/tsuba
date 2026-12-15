@@ -18,18 +18,18 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    Id, Text, button, canvas, column, container, opaque, pin, row, scrollable, space, text,
+    Id, Text, button, column, container, opaque, pin, row, scrollable, space, text,
 };
 use iced::{
-    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Renderer,
-    Size, Task, Theme, mouse,
+    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Size, Task,
 };
 use tsuba_plugin::{Anchor, ButtonId, Chip, LayerId, Row, Sheet, Tick, ToPlugin, Tone};
 
 use crate::agente_vista;
 use crate::app::{App, Message};
 use crate::dossier::{
-    LABEL, LINEA_MIN, ROW_GAP, ROW_H, VALOR, con_halo, con_halo_fuerte, desvanece, fila,
+    LABEL, LINEA_MIN, ROW_GAP, ROW_H, VALOR, con_halo, con_halo_fuerte, con_halo_heredado,
+    desvanece, fila,
 };
 use crate::layers::{Layer, barra};
 use crate::layout::Rect;
@@ -1493,8 +1493,8 @@ pub(crate) fn section_row<'a>(
     row_view(plugin, id, &rows[i], &p, &l, &widths, Ready::Terminal)
 }
 
-/// Un archivo de un paso, ya cortado: en `look::tinta` con su halo y subrayado punteado en `look::linea_fuerte`. Su
-/// clic es suyo, no del paso.
+/// Un archivo de un paso, ya cortado (pieza 10, `.enlace`): en tinta con su halo, y un subrayado fino y continuo que se
+/// llena con el puntero encima (`tocable::enlace`). Su clic es suyo, no del paso; mientras su capa se va, no responde.
 fn link<'a>(
     name: &'a str,
     id: &'a str,
@@ -1503,16 +1503,24 @@ fn link<'a>(
     p: &Placed,
 ) -> Element<'a, Message> {
     let w = shown.chars().count() as f32 * adv(p.advance, VALOR);
-    let (ink, dots) = (
-        fade(look::tinta(), p.alpha),
-        fade(look::linea_fuerte(), p.alpha),
-    );
+    let tinta = look::tinta();
     let halo = fade(look::alzado(), p.alpha);
-    let underlined = column![
-        con_halo(shown, UI_FONT, VALOR, LINE - 1.0, ink, halo),
-        canvas(Dots(dots)).width(w).height(1.0)
-    ];
-    bare(underlined).on_press_with(on(name, id, b)).into()
+    let letra = con_halo_heredado(shown, UI_FONT, VALOR, LINE - 1.0, halo, 1);
+    let subrayado = Rectangle::new(Point::new(0.0, LINE - 1.0), Size::new(w, 1.0));
+    Element::new(
+        Tocable::new(letra, tocable::enlace())
+            .width(w)
+            .height(LINE)
+            .marcas(
+                vec![subrayado],
+                fade(tinta, tocable::SUBRAYA * p.alpha),
+                fade(tinta, p.alpha),
+            )
+            .alfa(p.alpha)
+            .on_press(Some(on(name, id, b)()))
+            .inerte(!p.open)
+            .reducir(p.reducir),
+    )
 }
 
 /// El ancho de un botón de un permiso con `t`: su letra a 11 px, su relleno y su borde.
@@ -1550,30 +1558,6 @@ fn ask_button<'a>(
             .inerte(!p.open)
             .reducir(p.reducir),
     )
-}
-
-/// Un subrayado punteado: un px sí y uno no.
-struct Dots(Color);
-
-impl canvas::Program<Message> for Dots {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let mut x = 0.0;
-        while x < bounds.width {
-            frame.fill_rectangle(Point::new(x, 0.0), Size::new(1.0, 1.0), self.0);
-            x += 2.0;
-        }
-        vec![frame.into_geometry()]
-    }
 }
 
 impl App {
@@ -1836,7 +1820,7 @@ pub(crate) mod tests {
     use iced::advanced::{Shell, clipboard};
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Key, Modifiers};
-    use iced::{Point, Rectangle, Size, event, mouse};
+    use iced::{Point, Rectangle, Renderer, Size, Theme, event, mouse};
     use std::time::Duration;
     use tsuba_plugin::{Chip, FromPlugin, Ledger, Rest, Share, Tick, ToPlugin, Tone};
     use tsuba_term::{Mods, MouseAction, MouseButton, MouseInput};
@@ -3109,6 +3093,121 @@ pub(crate) mod tests {
         }));
         assert_eq!(app.layers.top(), Some(&Layer::Palette));
         assert_eq!(closed(&app), 4);
+    }
+
+    /// Dónde se prueba el archivo de un paso: él en la esquina, sobre negro.
+    const ENLACE: Size = Size::new(120.0, 30.0);
+    /// Un px de su subrayado, en su último renglón de px, y uno de su letra, para apuntar.
+    const SUBRAYADO: Point = Point::new(3.0, LINE - 1.0);
+    const LETRA_ENLACE: Point = Point::new(10.0, LINE / 2.0);
+
+    /// El archivo «mmmm» (sin trazos que bajen al subrayado) de un paso, en una capa abierta (`open`) o que se va, con
+    /// su fundido.
+    fn enlace<'a>(open: bool, alpha: f32) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = Placed {
+            at: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: ENLACE.width,
+                h: ENLACE.height,
+            },
+            alpha,
+            rise: 0.0,
+            advance: ui_advance(),
+            font: iced::Font::MONOSPACE,
+            grid_advance: 7.0,
+            offset: 0.0,
+            stick: false,
+            open,
+            top_only: false,
+            momento: None,
+            visto: None,
+            reducir: false,
+        };
+        Viva::de(link("agente", "agente", "mmmm".into(), "f-1", &p), ENLACE)
+    }
+
+    #[test]
+    fn a_link_underline_fills_on_hover() {
+        let mut v = enlace(true, 1.0);
+        let (fuera, encima) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(LETRA_ENLACE),
+        );
+        let subrayado = |v: &mut Viva<'_>, c| {
+            let pixeles = v.pixeles(c);
+            px(&pixeles, ENLACE.width, SUBRAYADO.x, SUBRAYADO.y)
+        };
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        // En reposo, fino: tinta al 40 % sobre lo de atrás.
+        let reposo = subrayado(&mut v, fuera);
+        let fino = look::sobre(look::tinta(), tocable::SUBRAYA, Color::BLACK);
+        assert!(is(reposo, fino), "{reposo:?} contra {fino:?}");
+        // Continuo: el px de al lado también.
+        let pixeles = v.pixeles(fuera);
+        let junto = px(&pixeles, ENLACE.width, SUBRAYADO.x + 1.0, SUBRAYADO.y);
+        assert!(is(junto, fino), "{junto:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: LETRA_ENLACE,
+            },
+            encima,
+        );
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = subrayado(&mut v, encima);
+        assert!(
+            !is(medio, fino) && !is(medio, look::tinta()),
+            "se llena con tiempo: {medio:?}"
+        );
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lleno = subrayado(&mut v, encima);
+        assert!(is(lleno, look::tinta()), "{lleno:?}");
+        // Su clic es suyo.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "agente" && i == "agente" && b == "f-1"),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
+    fn while_its_layer_leaves_a_link_does_not_answer() {
+        let encima = mouse::Cursor::Available(LETRA_ENLACE);
+        let t0 = std::time::Instant::now();
+        let mut v = enlace(false, 1.0);
+        v.cuadro(t0, encima);
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: LETRA_ENLACE,
+            },
+            encima,
+        );
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        // Se funde con su hoja: a la mitad, nada queda más entero que su letra a la mitad (sobre su halo, que se
+        // junta de sus copias), y su subrayado va a la mitad del suyo.
+        let mut v = enlace(false, 0.5);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let hoja = look::sobre(look::tinta(), 0.5, look::alzado()).into_rgba8();
+        let pixeles = v.pixeles(encima);
+        let mas = pixeles
+            .chunks(4)
+            .filter(|p| p.iter().zip(hoja).any(|(&a, b)| a > b.saturating_add(3)))
+            .count();
+        assert_eq!(mas, 0, "{mas} px más opacos que la hoja");
+        let subrayado = px(&pixeles, ENLACE.width, SUBRAYADO.x, SUBRAYADO.y);
+        let medio = look::sobre(look::tinta(), tocable::SUBRAYA * 0.5, Color::BLACK);
+        assert!(is(subrayado, medio), "{subrayado:?} contra {medio:?}");
     }
 
     /// Un permiso de Bash que aprueba `lines`, con «Sí · Siempre · No».

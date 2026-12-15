@@ -47,6 +47,8 @@ pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
 pub(crate) const FLECHA_PX: f32 = 2.0;
 /// Lo que separa el texto de su flecha (`.btn { gap: 6px }`).
 pub(crate) const FLECHA_HUECO: f32 = 6.0;
+/// El subrayado de un enlace en reposo: tinta al 40 % (`.enlace { text-decoration-color }`).
+pub(crate) const SUBRAYA: f32 = 0.4;
 
 /// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
 /// centro y lo que se corre su flecha a la derecha, en px.
@@ -292,7 +294,8 @@ pub(crate) fn ir() -> Estilo {
 }
 
 /// Un chip del rango del consumo (`.rango button`): una `opcion` sin borde, la pastilla la dibuja el rango. Su letra en
-/// `reposo` y, encima, en `encima`.
+/// `reposo` y, encima, en `encima`, con el fondo de tinta al 6 %; presionado, el fondo al 16 %, la letra vuelve a
+/// `reposo` y se encoge a `ENCOGE`.
 pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
     opcion(fade(look::tinta(), 0.0), reposo, encima)
 }
@@ -437,6 +440,12 @@ pub(crate) fn pastilla() -> Estilo {
         presionado: encima,
     }
     .encoge(ENCOGE)
+}
+
+/// El enlace en texto (pieza 10, `.enlace`): sin caja, letra en tinta; presionado, letra `suave` y se encoge a
+/// `ENCOGE`. Su subrayado de 1 px va en `Tocable::marcas`: tinta al `SUBRAYA` en reposo y tinta entera encima.
+pub(crate) fn enlace() -> Estilo {
+    cruz(look::tinta()).encoge(ENCOGE)
 }
 
 /// El borde que pide su cuadro, ya con `alfa` y apagado: de 1 px en `color`, o de ninguno si `color` no se ve. En wgpu
