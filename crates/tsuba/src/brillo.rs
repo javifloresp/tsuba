@@ -135,11 +135,13 @@ impl App {
         tab.brillo.as_ref().map(|b| b.haz(self.now, self.reducir))
     }
 
-    /// `Todo` si algo se mueve (`moving`); `Brillo` si, sin «reducir», alguna ficha de la fila brilla; si no, `Quieto`.
+    /// `Todo` si algo se mueve (`moving`); `Brillo` si, con la ventana a la vista (`se_ve`) y sin «reducir», alguna
+    /// ficha de la fila brilla; si no, `Quieto`.
     pub(crate) fn ritmo(&self) -> Ritmo {
         if self.moving() {
             Ritmo::Todo
-        } else if !self.reducir
+        } else if self.se_ve
+            && !self.reducir
             && self
                 .visibles()
                 .iter()
@@ -324,7 +326,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use iced::widget::canvas;
-    use iced::{Color, Fill, Size};
+    use iced::{Color, Fill, Size, window};
     use tsuba_plugin::RunState;
 
     use super::*;
@@ -743,6 +745,47 @@ mod tests {
         app.tabs[0].grow = Some(Grow::birth(91.0, app.now));
         assert!(app.moving());
         assert_eq!(app.ritmo(), Ritmo::Todo);
+    }
+
+    #[test]
+    fn a_hidden_window_asks_for_nothing_and_resumes_in_phase() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        app.badges
+            .insert(101, ("agentes".into(), RunState::Working));
+        let t0 = app.now + ms(10);
+        let _ = app.update(Message::Frame(t0)); // nace aquí: su `desde` es t0
+        let _ = app.update(Message::Frame(t0 + ENTRA));
+        let _ = app.update(Message::SeVe(false));
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
+        let _ = app.update(Message::SeVe(true));
+        assert_eq!(app.ritmo(), Ritmo::Brillo);
+        let _ = app.update(Message::Frame(t0 + ms(3000)));
+        let haz = brillo(&app, 1).haz(t0 + ms(3000), false);
+        assert_eq!(haz.alfa, 1.0);
+        assert!((haz.giro.unwrap() - giro(ms(3000))).abs() < 1e-2);
+    }
+
+    #[test]
+    fn focusing_the_window_shows_it() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        app.se_ve = false;
+        let _ = app.update(Message::Window(window::Event::Focused));
+        assert!(app.se_ve);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn unfocusing_on_linux_asks_if_it_is_minimized() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        app.window_id = Some(window::Id::unique());
+        let task = app.update(Message::Window(window::Event::Unfocused));
+        assert!(
+            !crate::ajustes::tests::acciones(task).is_empty(),
+            "pregunta si está minimizada"
+        );
+        assert!(app.se_ve, "no cambia hasta que llega la respuesta");
+        let _ = app.update(Message::SeVe(false));
+        assert!(!app.se_ve);
     }
 
     #[test]

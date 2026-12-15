@@ -107,6 +107,9 @@ pub enum Message {
     Ventana(window::Id, Box<Message>),
     /// Se cerró la ventana `id`.
     VentanaCerrada(window::Id),
+    /// Si la ventana principal se ve: en la Mac lo avisa AppKit (`input::si_se_ve`); en Linux, la respuesta de
+    /// `window::is_minimized` al perder el foco.
+    SeVe(bool),
     /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
     /// (`avisos/ventana.rs`).
     AvisosLista(window::Id, Option<Rect>),
@@ -586,6 +589,9 @@ pub struct App {
     /// Las franjas de `window`: se recalculan cuando cambia.
     pub chrome: Chrome,
     pub window_focused: bool,
+    /// Si la ventana principal se ve: ni tapada del todo ni minimizada. Sin ella el brillo no pide cuadros
+    /// (`App::ritmo`). `true` al arrancar; al volver, el haz sigue en fase porque gira con el reloj.
+    pub(crate) se_ve: bool,
     /// La carpeta de la persona: en las pestañas se ve como «~».
     pub home: Option<PathBuf>,
     pub tabs: Vec<Tab>,
@@ -897,6 +903,7 @@ impl App {
             window_id: Some(principal),
             chrome: Chrome::new(Size::ZERO, os),
             window_focused: true,
+            se_ve: true,
             home: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from),
@@ -1158,6 +1165,15 @@ impl App {
             Message::Key(ev) => return self.key(&ev, false),
             Message::FieldKey(ev) => return self.key(&ev, true),
             Message::Window(window::Event::FileDropped(path)) => return self.archivo_soltado(path),
+            // En Linux nadie avisa si la ventana se minimiza: al perder el foco se pregunta. Wayland no lo sabe
+            // (`None`): se toma como que se ve.
+            #[cfg(not(target_os = "macos"))]
+            Message::Window(window::Event::Unfocused) => {
+                self.window_event(window::Event::Unfocused);
+                return self.window_id.map_or_else(Task::none, |id| {
+                    window::is_minimized(id).map(|m| Message::SeVe(m != Some(true)))
+                });
+            }
             Message::Window(ev) => self.window_event(ev),
             Message::Ventana(id, m) if self.window_id == Some(id) => return self.handle(*m),
             Message::Ventana(id, m) if self.ajustes.ventana == Some(id) => {
@@ -1451,6 +1467,7 @@ impl App {
                 }
                 self.aviso_vence(now);
             }
+            Message::SeVe(se_ve) => self.se_ve = se_ve,
             // El instante ya lo guardó `update`; con `medir`, el cuadro también va al banco, con su propio instante.
             #[cfg(feature = "medir")]
             Message::Frame(at) => {
@@ -1482,6 +1499,8 @@ impl App {
             event::listen_with(por_ventana),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::input::menu_quits),
+            #[cfg(target_os = "macos")]
+            Subscription::run(crate::input::si_se_ve),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::avisos::kandy::pedidos).map(Message::Kandy),
         ];
