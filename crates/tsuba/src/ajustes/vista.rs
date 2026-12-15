@@ -6,8 +6,8 @@ use std::time::Instant;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    Column, Row, canvas as lienzo, column, container, mouse_area, pin, rich_text, row, space, span,
-    stack, text, text_input, tooltip,
+    Column, Row, canvas as lienzo, column, container, pin, rich_text, row, space, span, stack,
+    text, text_input, tooltip,
 };
 use iced::{
     Border, Center, Color, Element, Fill, Font, Padding, Pixels, Point, Radians, Rectangle,
@@ -172,7 +172,7 @@ pub fn vista<'a>(
     propio: Propio,
 ) -> Element<'a, Message> {
     container(row![
-        columna(a.elegida, lang),
+        columna(a.elegida, lang, reducir),
         cuerpo(a, ahora, avance, lang, reducir, propio)
     ])
     .width(Fill)
@@ -214,8 +214,8 @@ pub(super) fn borde(color: Color, r: f32) -> Border {
     }
 }
 
-/// La columna de la izquierda.
-fn columna<'a>(elegida: usize, lang: &'static str) -> Element<'a, Message> {
+/// La columna de la izquierda. Con `reducir`, lo elegido cambia de golpe.
+fn columna<'a>(elegida: usize, lang: &'static str, reducir: bool) -> Element<'a, Message> {
     let marca = container(
         row![
             text("鍔")
@@ -266,7 +266,7 @@ fn columna<'a>(elegida: usize, lang: &'static str) -> Element<'a, Message> {
             n += 1;
             col = col.push(grupo_view(n, t(lang, g)));
         }
-        col = col.push(op(nombre(id, lang), kanji, i == elegida, i));
+        col = col.push(op(nombre(id, lang), kanji, i == elegida, i, reducir));
     }
     // La línea suave de su borde derecho (`.nav { border-right }`).
     row![
@@ -300,30 +300,38 @@ fn grupo_view<'a>(n: usize, g: &str) -> Element<'a, Message> {
     .into()
 }
 
-/// Una sección en la columna, con su `nombre`: la elegida, la pastilla hueso con «//».
-fn op<'a>(nombre: &'static str, kanji: char, on: bool, i: usize) -> Element<'a, Message> {
-    let (tinta, marca, k) = if on {
-        (
-            look::negro(),
-            Color {
-                a: 0.45,
-                ..look::negro()
-            },
-            Color {
-                a: 0.55,
-                ..look::negro()
-            },
-        )
+/// Una sección en la columna, con su `nombre`: sin caja y, elegida (`on`), en la pastilla hueso con el «//» en óxido.
+/// Se enciende encima y cruza a elegida con tiempo (`tocable::op` y `tocable::pastilla`); el nombre va sin color propio
+/// para tomar la letra de `Tocable`. El «//» entra de golpe, y el kanji no se enciende: va en `tenue`, o en `negro` al
+/// 55 % sobre la pastilla.
+fn op<'a>(
+    nombre: &'static str,
+    kanji: char,
+    on: bool,
+    i: usize,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let k = if on {
+        Color {
+            a: 0.55,
+            ..look::negro()
+        }
     } else {
-        (look::suave(), Color::TRANSPARENT, look::tenue())
+        look::tenue()
     };
     let mut fila = row![].align_y(Center);
     if on {
-        fila = fila.push(letra(OP_MARCA, OP_LETRA, OP_LETRA, marca));
+        fila = fila.push(letra(OP_MARCA, OP_LETRA, OP_LETRA, look::oxido()));
         fila = fila.push(space().width(OP_MARCA_GAP));
     }
     let fila = fila
-        .push(letra(nombre, OP_LETRA, OP_LETRA, tinta))
+        .push(
+            text(nombre)
+                .font(UI_FONT)
+                .size(OP_LETRA)
+                .line_height(LineHeight::Absolute(OP_LETRA.into()))
+                .wrapping(Wrapping::None),
+        )
         .push(space().width(Fill))
         .push(
             text(kanji.to_string())
@@ -332,21 +340,22 @@ fn op<'a>(nombre: &'static str, kanji: char, on: bool, i: usize) -> Element<'a, 
                 .line_height(1.0)
                 .color(k),
         );
-    let fondo = on.then_some(look::tinta());
-    let caja = container(fila)
-        .padding([0.0, OP_X])
+    Element::new(
+        Tocable::new(
+            container(fila)
+                .padding([0.0, OP_X])
+                .width(Fill)
+                .height(Fill)
+                .align_y(Center),
+            tocable::op(),
+        )
+        .elegida(tocable::pastilla(), on)
+        .on_press(Some(Message::AjustesElegir(i)))
         .width(Fill)
         .height(OP_H)
-        .align_y(Center)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            border: borde(Color::TRANSPARENT, RADIO),
-            ..container::Style::default()
-        });
-    mouse_area(caja)
-        .on_press(Message::AjustesElegir(i))
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+        .radio(RADIO)
+        .reducir(reducir),
+    )
 }
 
 /// El dossier: el grabado y la placa quietos, las hojas que se mueven y «Docs · Estado».

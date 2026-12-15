@@ -351,6 +351,8 @@ impl App {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Instant;
+
     use iced::advanced::clipboard::{Clipboard, Kind};
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::operation::{Operation, Outcome, black_box, focusable};
@@ -358,13 +360,14 @@ pub(crate) mod tests {
     use iced::advanced::{Layout, Shell};
     use iced::keyboard::key::{Code, Physical};
     use iced::keyboard::{self, Location};
+    use iced::window::RedrawRequest;
     use iced::{Point, Rectangle, Renderer, Size, event, mouse, window};
     use tsuba_term::Cmd;
 
     use super::*;
     use crate::bindings::{Action, Bindings, Os};
     use crate::finder::{Group, name};
-    use crate::header::tests::{headless, render};
+    use crate::header::tests::{headless, render, render_en};
     use crate::input::{por_ventana, runtime_event};
     use crate::layout::Dir;
     use crate::look::LENTO;
@@ -480,6 +483,46 @@ pub(crate) mod tests {
             self.board.0 = texto.to_owned();
         }
 
+        /// Lo que mide su ventana.
+        fn tamano(&self, app: &App) -> Size {
+            if app.ajustes.ventana == Some(self.ventana) {
+                app.ajustes.tamano
+            } else {
+                app.window
+            }
+        }
+
+        /// Un cuadro en `t`, como lo manda iced a cada widget (y sus mensajes a la app): lo que piden para el siguiente.
+        pub(crate) fn cuadro(&mut self, app: &mut App, t: Instant) -> RedrawRequest {
+            let event = iced::Event::Window(window::Event::RedrawRequested(t));
+            let mut messages = Vec::new();
+            let (size, cursor) = (self.tamano(app), self.cursor);
+            let pide = self.with(app, |element, tree, layout, renderer, board| {
+                let mut shell = Shell::new(&mut messages);
+                element.as_widget_mut().update(
+                    tree,
+                    &event,
+                    layout,
+                    cursor,
+                    renderer,
+                    board,
+                    &mut shell,
+                    &Rectangle::with_size(size),
+                );
+                shell.redraw_request()
+            });
+            for message in messages {
+                let _ = app.update(message);
+            }
+            pide
+        }
+
+        /// Lo que dibuja la vista de ahora con el estado de su árbol: lo encendido o elegido a medio camino.
+        pub(crate) fn pixeles(&mut self, app: &App) -> Vec<u8> {
+            let size = self.tamano(app);
+            render_en(&mut self.tree, app.ventana(self.ventana), size)
+        }
+
         /// La vista de ahora, dispuesta sobre el árbol.
         fn with<R>(
             &mut self,
@@ -487,11 +530,7 @@ pub(crate) mod tests {
             f: impl FnOnce(&mut Element<'_, Message>, &mut Tree, Layout<'_>, &Renderer, &mut Board) -> R,
         ) -> R {
             let mut element = app.ventana(self.ventana);
-            let size = if app.ajustes.ventana == Some(self.ventana) {
-                app.ajustes.tamano
-            } else {
-                app.window
-            };
+            let size = self.tamano(app);
             self.tree.diff(element.as_widget());
             let node = element.as_widget_mut().layout(
                 &mut self.tree,

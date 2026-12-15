@@ -169,6 +169,15 @@ fn escala_en(v: &Viva<'_>, t: Instant) -> f32 {
     ctl().en(e, pulso(v).encogido(t)).escala
 }
 
+/// Cómo se ve en `t` un `Tocable` con `estilo` que, elegido, va en `elegida`: lo encendido y lo presionado de su
+/// `Pulso`, y su tramo de elegido.
+fn aspecto_en(v: &Viva<'_>, t: Instant, estilo: Estilo, elegida: Estilo) -> Aspecto {
+    let (e, p) = pulso(v).en(t);
+    estilo
+        .en(e, p)
+        .hacia(&elegida.en(e, p), pulso(v).elegido.at(t))
+}
+
 /// Lo que pone el puntero sobre `v`.
 pub(crate) fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
     v.element.as_widget().mouse_interaction(
@@ -462,6 +471,8 @@ fn without_a_border_no_border_is_asked() {
         ("selector", selector(look::apagado(), look::suave())),
         ("proyecto", proyecto()),
         ("cruz", cruz(look::apagado())),
+        ("op", op()),
+        ("pastilla", pastilla()),
     ] {
         let a = [e.reposo.borde.a, e.encima.borde.a, e.presionado.borde.a];
         assert!(
@@ -494,6 +505,8 @@ fn the_buttons_read_in_every_theme() {
             ),
             ("selector", selector(look::apagado(), look::suave())),
             ("selector cubierto", selector(look::tinta(), look::tinta())),
+            ("op", op()),
+            ("pastilla", pastilla()),
         ] {
             for (estado, a) in [
                 ("reposo", e.reposo),
@@ -1047,4 +1060,165 @@ fn the_ficha_x_asks_for_no_border_and_rests_with_wait() {
     let t1 = t0 + ms(500);
     assert_eq!(v.cuadro(t1, FUERA).0, RedrawRequest::NextFrame);
     assert_eq!(v.cuadro(t1 + MEDIO, FUERA).0, RedrawRequest::Wait);
+}
+
+/// Una pestaña del riel de Ajustes de `W` × `H`: `op()` y, elegida (`si`), `pastilla()`.
+fn pestana<'a>(si: bool) -> Tocable<'a> {
+    look::poner_tema(Tema::hueso());
+    Tocable::new(container(letra("Temas")).center(Fill), op())
+        .elegida(pastilla(), si)
+        .width(W)
+        .height(H)
+        .on_press(Some(Message::AjustesElegir(5)))
+}
+
+/// La vista de `v` se vuelve a armar con el mismo árbol, ahora con `t`: como la app tras un mensaje.
+fn rearma<'a>(v: &mut Viva<'a>, t: Tocable<'a>) {
+    v.element = Element::new(t);
+    v.tree.diff(v.element.as_widget());
+}
+
+#[test]
+fn a_chosen_one_crosses_in_medio() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(pestana(false)), VENTANA);
+    assert_eq!(v.cuadro(t0, FUERA).0, RedrawRequest::Wait);
+    rearma(&mut v, pestana(true));
+    // Cualquier evento que la vea elegida pide el cuadro que arranca el cruce.
+    let afuera = Point::new(150.0, 45.0);
+    assert_eq!(
+        v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA)
+            .0,
+        RedrawRequest::NextFrame
+    );
+    assert_eq!(v.cuadro(t0, FUERA).0, RedrawRequest::NextFrame);
+    let (de, a) = (op().reposo.fondo, pastilla().reposo.fondo);
+    let medio = aspecto_en(&v, t0 + MEDIO / 2, op(), pastilla()).fondo;
+    assert!(de.a < medio.a && medio.a < a.a, "{medio:?}");
+    assert!((medio.a - ease(0.5)).abs() < 1e-5, "{medio:?}");
+    assert_eq!(v.cuadro(t0 + MEDIO / 2, FUERA).0, RedrawRequest::NextFrame);
+    let p = el_px(&v.pixeles(FUERA), FONDO);
+    assert!(!is(p, Color::BLACK) && !is(p, tinta_al(1.0)), "{p:?}");
+    // En `MEDIO` llega, y quieto no pide más cuadros.
+    assert_eq!(
+        aspecto_en(&v, t0 + MEDIO, op(), pastilla()),
+        pastilla().reposo
+    );
+    assert_eq!(v.cuadro(t0 + MEDIO, FUERA).0, RedrawRequest::Wait);
+    let p = el_px(&v.pixeles(FUERA), FONDO);
+    assert!(is(p, tinta_al(1.0)), "{p:?}");
+    assert_eq!(v.cuadro(t0 + ms(500), FUERA).0, RedrawRequest::Wait);
+}
+
+#[test]
+fn born_chosen_it_does_not_cross() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(pestana(true)), VENTANA);
+    assert_eq!(v.cuadro(t0, FUERA).0, RedrawRequest::Wait);
+    assert_eq!(aspecto_en(&v, t0, op(), pastilla()), pastilla().reposo);
+    let p = el_px(&v.pixeles(FUERA), FONDO);
+    assert!(is(p, tinta_al(1.0)), "{p:?}");
+    // Elegida no se apaga ni deja de responder.
+    assert_eq!(mano(&v, ENCIMA), mouse::Interaction::Pointer);
+}
+
+#[test]
+fn with_reduce_motion_the_choice_arrives_at_once() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(pestana(false).reducir(true)), VENTANA);
+    v.cuadro(t0, FUERA);
+    rearma(&mut v, pestana(true).reducir(true));
+    assert_eq!(v.cuadro(t0, FUERA).0, RedrawRequest::Wait);
+    assert_eq!(aspecto_en(&v, t0, op(), pastilla()), pastilla().reposo);
+    let p = el_px(&v.pixeles(FUERA), FONDO);
+    assert!(is(p, tinta_al(1.0)), "{p:?}");
+}
+
+#[test]
+fn the_pill_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, suave, claro, negro) = (look::tinta(), look::suave(), look::claro(), look::negro());
+    let nada = fade(tinta, 0.0);
+    let lleno = |c: Color, escala: f32| Aspecto {
+        fondo: c,
+        borde: nada,
+        tinta: negro,
+        escala,
+        flecha: 0.0,
+    };
+    assert_eq!(
+        pastilla(),
+        Estilo {
+            reposo: lleno(tinta, 1.0),
+            encima: lleno(claro, 1.0),
+            presionado: lleno(claro, ENCOGE),
+        }
+    );
+    let sin_caja = |fondo: Color, tinta: Color, escala: f32| Aspecto {
+        fondo,
+        borde: nada,
+        tinta,
+        escala,
+        flecha: 0.0,
+    };
+    assert_eq!(
+        op(),
+        Estilo {
+            reposo: sin_caja(nada, suave, 1.0),
+            encima: sin_caja(fade(tinta, FONDO_ENCIMA), tinta, 1.0),
+            presionado: sin_caja(fade(tinta, FONDO_PRESION), suave, ENCOGE),
+        }
+    );
+}
+
+#[test]
+fn con_flecha_and_encoge_touch_only_their_field() {
+    look::poner_tema(Tema::hueso());
+    let r = renglon(look::suave(), look::tinta());
+    let f = r.con_flecha();
+    assert_eq!([f.encima.flecha, f.presionado.flecha], [FLECHA_PX; 2]);
+    assert_eq!(
+        Estilo {
+            reposo: r.reposo,
+            encima: Aspecto {
+                flecha: r.encima.flecha,
+                ..f.encima
+            },
+            presionado: Aspecto {
+                flecha: r.presionado.flecha,
+                ..f.presionado
+            },
+        },
+        r
+    );
+    assert_eq!(f.reposo, r.reposo);
+    let e = r.encoge(ENCOGE);
+    assert_eq!(e.presionado.escala, ENCOGE);
+    assert_eq!(
+        Estilo {
+            presionado: Aspecto {
+                escala: r.presionado.escala,
+                ..e.presionado
+            },
+            ..e
+        },
+        r
+    );
+}
+
+/// Hoy no llega: en reposo va de 1.99 (cutlass) a 2.90 (impala), y encima de 2.09 a 3.08. Queda para que el taisho
+/// decida si el «//» cambia de color o se acepta así.
+#[test]
+#[ignore = "el óxido sobre la pastilla no llega a 3:1 en ningún tema; lo decide el taisho"]
+fn the_rust_mark_reads_on_the_pill() {
+    // El «//» de la pestaña elegida va en óxido sobre la pastilla: en reposo (tinta) y encima (`claro`), a 3:1 como
+    // poco en los 14 temas.
+    for (nombre, t) in los_14() {
+        let _hueso = poner(t);
+        let p = pastilla();
+        for (estado, fondo) in [("reposo", p.reposo.fondo), ("encima", p.encima.fondo)] {
+            let k = contraste(look::oxido(), fondo);
+            assert!(k >= 3.0, "{nombre}, {estado}: {k}");
+        }
+    }
 }

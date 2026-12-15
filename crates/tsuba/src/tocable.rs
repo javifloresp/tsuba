@@ -9,7 +9,8 @@
 //!
 //! Los colores van con `ease` y lo que se mueve (el encogido y la flecha) con `sale`, cada curva sobre el tiempo de su
 //! tramo, como una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir
-//! el puntero y al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
+//! el puntero y al soltar, y en `RAPIDO` al presionar. Lo elegido cruza de su `Estilo` al de elegido
+//! (`Tocable::elegida`) también en `MEDIO`, con `ease`. Con «reducir movimiento», todo llega en el primer cuadro.
 
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,19 @@ impl Estilo {
     /// su letra).
     pub(crate) fn sin_realce(mut self) -> Estilo {
         self.encima.fondo = fade(self.encima.fondo, 0.0);
+        self
+    }
+
+    /// El mismo, con la flecha corrida `FLECHA_PX` encima y presionado (`.renglon:hover .flecha`).
+    pub(crate) fn con_flecha(mut self) -> Estilo {
+        self.encima.flecha = FLECHA_PX;
+        self.presionado.flecha = FLECHA_PX;
+        self
+    }
+
+    /// El mismo, encogido a `e` al presionarlo (`ENCOGE`, `ENCOGE_ICONO` o `ENCOGE_RENGLON`).
+    pub(crate) fn encoge(mut self, e: f32) -> Estilo {
+        self.presionado.escala = e;
         self
     }
 }
@@ -266,17 +280,15 @@ pub(crate) fn ir() -> Estilo {
     };
     let encima = Aspecto {
         tinta: look::tinta(),
-        flecha: FLECHA_PX,
         ..reposo
     };
     Estilo {
         reposo,
         encima,
-        presionado: Aspecto {
-            escala: ENCOGE,
-            ..encima
-        },
+        presionado: encima,
     }
+    .con_flecha()
+    .encoge(ENCOGE)
 }
 
 /// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
@@ -352,6 +364,51 @@ pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
     }
 }
 
+/// Una pestaña sin elegir del riel de Ajustes (`.op`): sin caja, con la letra en `suave`. Encima, el fondo de tinta al
+/// 6 % y la letra en tinta; presionada, el fondo al 16 %, la letra vuelve a `suave` y se encoge a `ENCOGE`.
+pub(crate) fn op() -> Estilo {
+    let tinta = look::tinta();
+    let quieta = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: fade(tinta, 0.0),
+        tinta: look::suave(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta,
+            ..quieta
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            ..quieta
+        },
+    }
+    .encoge(ENCOGE)
+}
+
+/// Lo elegido en pastilla hueso (`.op[aria-selected]`): lleno de tinta, sin borde y con la letra en `negro`. Encima, lo
+/// lleno pasa a `look::claro()`; presionada, igual que encima, y se encoge a `ENCOGE`.
+pub(crate) fn pastilla() -> Estilo {
+    let lleno = |c: Color| Aspecto {
+        fondo: c,
+        borde: fade(look::tinta(), 0.0),
+        tinta: look::negro(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    let encima = lleno(look::claro());
+    Estilo {
+        reposo: lleno(look::tinta()),
+        encima,
+        presionado: encima,
+    }
+    .encoge(ENCOGE)
+}
+
 /// El borde que pide su cuadro, ya con `alfa` y apagado: de 1 px en `color`, o de ninguno si `color` no se ve. En wgpu
 /// el px del borde lleva su color en vez del relleno (`solid.wgsl`): uno transparente dejaría un aro sin fondo.
 fn borde_de(color: Color, radio: f32) -> Border {
@@ -373,6 +430,9 @@ pub(crate) struct Tocable<'a> {
     content: Element<'a, Message>,
     flecha: Option<Element<'a, Message>>,
     estilo: Estilo,
+    /// Su estilo cuando está elegido, y si lo está.
+    elegida: Estilo,
+    elegido: bool,
     on_press: Option<Message>,
     inerte: bool,
     width: Length,
@@ -394,19 +454,23 @@ pub(crate) struct Pulso {
     encoge: Tramo,
     /// Lo encendido de la flecha: el mismo camino que `encima`, con `sale`.
     corre: Tramo,
+    /// Lo elegido, de 0 a 1 con `ease`: de `estilo` hacia `elegida`.
+    elegido: Tramo,
     /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
     quiere: (f32, f32),
     now: Option<Instant>,
 }
 
 impl Pulso {
-    fn reposo() -> Pulso {
+    /// En reposo y, si nace `elegido`, ya en su estilo de elegido, sin cruzar.
+    fn de(elegido: bool) -> Pulso {
         Pulso {
             apretado: false,
             encima: Tramo::new(0.0).con(ease),
             presionado: Tramo::new(0.0).con(ease),
             encoge: Tramo::new(0.0).con(sale),
             corre: Tramo::new(0.0).con(sale),
+            elegido: Tramo::new(uno_si(elegido)).con(ease),
             quiere: (0.0, 0.0),
             now: None,
         }
@@ -457,10 +521,7 @@ impl Pulso {
             Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
             _ => {}
         }
-        self.quiere = (
-            f32::from(u8::from(sobre)),
-            f32::from(u8::from(sobre && self.apretado)),
-        );
+        self.quiere = (uno_si(sobre), uno_si(sobre && self.apretado));
     }
 
     fn moving(&self, now: Instant) -> bool {
@@ -468,7 +529,13 @@ impl Pulso {
             || self.presionado.moving(now)
             || self.encoge.moving(now)
             || self.corre.moving(now)
+            || self.elegido.moving(now)
     }
+}
+
+/// 1 si `si`, y si no 0: a dónde va un tramo.
+fn uno_si(si: bool) -> f32 {
+    f32::from(u8::from(si))
 }
 
 impl<'a> Tocable<'a> {
@@ -477,6 +544,8 @@ impl<'a> Tocable<'a> {
             content: content.into(),
             flecha: None,
             estilo,
+            elegida: estilo,
+            elegido: false,
             on_press: None,
             inerte: false,
             width: Length::Shrink,
@@ -493,6 +562,14 @@ impl<'a> Tocable<'a> {
     /// dice `Aspecto::flecha`, sin mover el layout. Solo se dibuja: no recibe eventos.
     pub(crate) fn flecha(mut self, f: impl Into<Element<'a, Message>>) -> Self {
         self.flecha = Some(f.into());
+        self
+    }
+
+    /// Su estilo cuando está elegido (`si`). Cruza entre `estilo` y este en `MEDIO` con `ease`, o de golpe con
+    /// `reducir`; el que nace elegido nace en él, sin cruzar. No lo apaga ni cambia dónde recibe el clic.
+    pub(crate) fn elegida(mut self, estilo: Estilo, si: bool) -> Self {
+        self.elegida = estilo;
+        self.elegido = si;
         self
     }
 
@@ -560,7 +637,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Pulso::reposo())
+        tree::State::new(Pulso::de(self.elegido))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -678,6 +755,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
             pulso.encima.ir(encima, dura(MEDIO), at);
             pulso.corre.ir(encima, dura(MEDIO), at);
+            pulso.elegido.ir(uno_si(self.elegido), dura(MEDIO), at);
             let baja = presionado > pulso.presionado.destino();
             let dura = dura(if baja { RAPIDO } else { MEDIO });
             pulso.presionado.ir(presionado, dura, at);
@@ -685,7 +763,9 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             if pulso.moving(at) {
                 shell.request_redraw();
             }
-        } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino()) {
+        } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino())
+            || uno_si(self.elegido) != pulso.elegido.destino()
+        {
             shell.request_redraw();
         }
     }
@@ -701,21 +781,30 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_ref::<Pulso>();
-        let (encima, presionado, encogido, corrido) = match pulso.now {
+        let (encima, presionado, encogido, corrido, elegido) = match pulso.now {
             Some(now) => {
                 let (e, p) = pulso.en(now);
-                (e, p, pulso.encogido(now), pulso.corrido(now))
+                (
+                    e,
+                    p,
+                    pulso.encogido(now),
+                    pulso.corrido(now),
+                    pulso.elegido.at(now),
+                )
             }
             None => (
                 pulso.encima.destino(),
                 pulso.presionado.destino(),
                 pulso.encoge.destino(),
                 pulso.corre.destino(),
+                pulso.elegido.destino(),
             ),
         };
-        let color = self.estilo.en(encima, presionado);
-        let escala = self.estilo.en(encima, encogido).escala;
-        let corre = self.estilo.en(corrido, encogido).flecha;
+        // De su estilo hacia el de elegido, en todo: los colores, la escala y la flecha.
+        let en = |e: f32, p: f32| self.estilo.en(e, p).hacia(&self.elegida.en(e, p), elegido);
+        let color = en(encima, presionado);
+        let escala = en(encima, encogido).escala;
+        let corre = en(corrido, encogido).flecha;
         let alfa = if self.on_press.is_some() {
             self.alfa
         } else {

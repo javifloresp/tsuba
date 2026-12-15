@@ -955,6 +955,139 @@ pub(crate) mod tests {
         assert_eq!(app.ajustes.cambio, antes);
     }
 
+    /// La pestaña de la sección `i` en la columna: de lado a lado de la columna (22 px de margen a cada lado de sus
+    /// 299), 30 de alto, centrada en su nombre.
+    fn pestana(app: &App, i: usize) -> Rectangle {
+        let nombre = nombre(SECCIONES[i].0, app.lang);
+        let (_, r) = textos_de(vista_de(app), TAMANO)
+            .into_iter()
+            .find(|(s, r)| s == nombre && r.x < 300.0)
+            .unwrap_or_else(|| panic!("no está «{nombre}» en la columna"));
+        let y = r.center_y();
+        Rectangle::new(Point::new(22.0, y - 15.0), Size::new(255.0, 30.0))
+    }
+
+    /// Un px del fondo de la pestaña `caja`: a la izquierda de su letra, lejos de las esquinas.
+    fn fondo_de(pixels: &[u8], caja: Rectangle) -> [u8; 3] {
+        px(pixels, TAMANO.width, caja.x + 4.0, caja.center_y())
+    }
+
+    /// Si `p` está estrictamente entre `a` y `b` en cada canal que cambia, y no es ninguno de los dos.
+    fn entre(p: [u8; 3], a: iced::Color, b: iced::Color) -> bool {
+        let (a, b) = (a.into_rgba8(), b.into_rgba8());
+        (0..3).all(|i| a[i].min(b[i]) <= p[i] && p[i] <= a[i].max(b[i]))
+            && (0..3).any(|i| p[i].abs_diff(a[i]) > 3)
+            && (0..3).any(|i| p[i].abs_diff(b[i]) > 3)
+    }
+
+    #[test]
+    fn the_chosen_section_wears_rust_on_its_marks() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let temas = SECCIONES
+            .iter()
+            .position(|s| s.0 == temas::ID)
+            .expect("Temas");
+        let _ = app.update(Message::AjustesElegir(temas));
+        let pixels = render(vista_de(&app), TAMANO);
+        let oxido = crate::look::oxido().into_rgba8();
+        let es_oxido = |p: [u8; 3]| (0..3).all(|i| p[i].abs_diff(oxido[i]) <= 8);
+        let hay_oxido = |r: Rectangle| {
+            (r.y as u32..(r.y + r.height).ceil() as u32).any(|y| {
+                (r.x as u32..(r.x + r.width).ceil() as u32)
+                    .any(|x| es_oxido(px(&pixels, TAMANO.width, x as f32, y as f32)))
+            })
+        };
+        let marca = textos_de(vista_de(&app), TAMANO)
+            .into_iter()
+            .find(|(s, r)| s == "//" && r.x < 300.0)
+            .expect("el «//» en la columna")
+            .1;
+        assert!(pestana(&app, temas).contains(marca.center()), "{marca:?}");
+        assert!(hay_oxido(marca), "sin óxido en el «//»");
+        for i in (0..SECCIONES.len()).filter(|&i| i != temas) {
+            assert!(!hay_oxido(pestana(&app, i)), "óxido en la sección {i}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_section_crosses_in_medio() {
+        use iced::window::RedrawRequest;
+
+        use crate::look::{MEDIO, claro, sobre, tinta};
+        use crate::palette::tests::Ui;
+        use crate::tocable::FONDO_ENCIMA;
+
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        assert_eq!(app.ajustes.elegida, 0);
+        let (vieja, nueva) = (pestana(&app, 0), pestana(&app, 1));
+        let mut ui = Ui::de(&app, id);
+        let t0 = std::time::Instant::now();
+        ui.cuadro(&mut app, t0);
+        ui.mouse(
+            &mut app,
+            mouse::Event::CursorMoved {
+                position: nueva.center(),
+            },
+        );
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(tinta(), FONDO_ENCIMA, ALZADO);
+        let p = fondo_de(&ui.pixeles(&app), nueva);
+        assert!(is(p, encima), "{p:?}");
+        // Clic: la 2 pasa a elegida y la vieja deja de serlo, las dos en `MEDIO`.
+        let t1 = t0 + Duration::from_millis(500);
+        ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
+        ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert_eq!(app.ajustes.elegida, 1);
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + MEDIO / 2);
+        let pixels = ui.pixeles(&app);
+        // La 2, del 6 % hacia la pastilla encendida (`claro`); la vieja, de la pastilla hacia nada.
+        let (n, v) = (fondo_de(&pixels, nueva), fondo_de(&pixels, vieja));
+        assert!(entre(n, encima, claro()), "{n:?}");
+        assert!(entre(v, tinta(), ALZADO), "{v:?}");
+        // En `MEDIO` llegan, y ninguna pide más cuadros.
+        assert_eq!(ui.cuadro(&mut app, t1 + MEDIO), RedrawRequest::Wait);
+        let pixels = ui.pixeles(&app);
+        let (n, v) = (fondo_de(&pixels, nueva), fondo_de(&pixels, vieja));
+        assert!(is(n, claro()), "{n:?}");
+        assert!(is(v, ALZADO), "{v:?}");
+    }
+
+    #[test]
+    fn a_section_is_a_hand_and_lights_on_hover() {
+        use crate::look::{MEDIO, sobre, tinta};
+        use crate::tocable::FONDO_ENCIMA;
+
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let caja = pestana(&app, 1);
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        let (fuera, sobre_ella) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(caja.center()),
+        );
+        assert_eq!(mano(&v, sobre_ella), mouse::Interaction::Pointer);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        assert!(is(fondo_de(&v.pixeles(fuera), caja), ALZADO));
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: caja.center(),
+            },
+            sobre_ella,
+        );
+        v.cuadro(t0, sobre_ella);
+        v.cuadro(t0 + MEDIO, sobre_ella);
+        let p = fondo_de(&v.pixeles(sobre_ella), caja);
+        assert!(is(p, sobre(tinta(), FONDO_ENCIMA, ALZADO)), "{p:?}");
+    }
+
     #[test]
     fn a_plugin_fills_its_section() {
         crate::palette::tests::space_mono();
