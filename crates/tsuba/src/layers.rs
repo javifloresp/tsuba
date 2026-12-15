@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use iced::animation::Easing;
-use iced::widget::{container, opaque, pin, scrollable, stack};
+use iced::widget::{Id, container, opaque, pin, scrollable, stack};
 use iced::{Animation, Background, Border, Color, Element, Point, Shadow, event};
 use tsuba_plugin::LayerId;
 use tsuba_sesion::OtraVersion;
@@ -55,6 +55,24 @@ impl Layer {
             self,
             Layer::Palette | Layer::Cajon | Layer::NombreYCara | Layer::Salir | Layer::Otra(_)
         )
+    }
+
+    /// El id del contenedor de la capa, para Tab (`tocable::recorre`): las que se quedan con las teclas, menos la paleta,
+    /// que ya recorre su lista con ↑ y ↓ (D5); con las demás, Tab va a la shell. Cada una con el suyo, para que la que
+    /// se va y la que llega no compartan `scope`.
+    pub fn foco_id(&self) -> Option<Id> {
+        let id = match self {
+            Layer::Cajon => "capa-cajon",
+            Layer::NombreYCara => "capa-nyc",
+            Layer::Salir => "capa-salir",
+            Layer::Otra(_) => "capa-otra",
+            Layer::Palette | Layer::Preview(_) | Layer::Plugin(..) | Layer::Proyecto(_) => {
+                return None;
+            }
+            #[cfg(test)]
+            Layer::Sheet(_) => return None,
+        };
+        Some(Id::new(id))
     }
 }
 
@@ -287,8 +305,18 @@ impl App {
         }
     }
 
-    /// Una capa en el instante del último cuadro, con su fundido.
+    /// Una capa en el instante del último cuadro, con su fundido. La que tiene `foco_id` va en un contenedor con ese
+    /// id: Tab recorre solo lo de adentro.
     pub fn layer_view(&self, layer: &Layer) -> Element<'_, Message> {
+        let vista = self.layer_content(layer);
+        match layer.foco_id() {
+            Some(id) => container(vista).id(id).into(),
+            None => vista,
+        }
+    }
+
+    /// Lo que dibuja `layer`, sin el contenedor de `layer_view`.
+    fn layer_content(&self, layer: &Layer) -> Element<'_, Message> {
         match layer {
             Layer::Palette => self.palette_view(),
             Layer::Preview(id) => self.preview_view(*id),
@@ -621,6 +649,44 @@ mod tests {
         assert!(app.escape().is_none());
         let _ = app.update(Message::Key(esc()));
         assert_eq!(keys(&app, pane), 2);
+    }
+
+    #[test]
+    fn only_layers_that_keep_keys_have_a_focus_id() {
+        let otra = Layer::Otra(OtraVersion {
+            version: 1,
+            pid: 2,
+            terminales: 3,
+        });
+        let con: Vec<_> = [Layer::Cajon, Layer::NombreYCara, Layer::Salir, otra]
+            .iter()
+            .map(|l| l.foco_id().expect("se queda con las teclas"))
+            .collect();
+        // Cada una con el suyo: la que se va y la que llega no comparten `scope`.
+        for (i, a) in con.iter().enumerate() {
+            assert!(con[i + 1..].iter().all(|b| a != b), "{con:?}");
+        }
+        // La paleta recorre su lista con ↑ y ↓; las demás dejan pasar las teclas a la shell (D5).
+        for sin in [
+            Layer::Palette,
+            Layer::Preview(1),
+            Layer::Plugin("github".into(), "prs".into()),
+            Layer::Proyecto(ProyectoId::Sueltas),
+        ] {
+            assert_eq!(sin.foco_id(), None, "{sin:?}");
+        }
+    }
+
+    #[test]
+    fn tab_without_a_layer_still_reaches_the_shell() {
+        let mut app = with_tabs(&["a"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let tab = || press(Key::Named(Named::Tab), Code::Tab, Some("\t"));
+        let _ = app.update(Message::Key(tab()));
+        assert_eq!(keys(&app, pane), 1, "sin capa, Tab va a la shell");
+        app.layers.open(Layer::Cajon, app.now);
+        let _ = app.update(Message::Key(tab()));
+        assert_eq!(keys(&app, pane), 1, "con el cajón, no");
     }
 
     /// La pulsación del atajo de `c` («v», «a»…): Cmd+c en la Mac y Ctrl+Shift+c en Linux.

@@ -27,6 +27,7 @@ use crate::metrics::Metrics;
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::palette::palette_key;
 use crate::tabs::RENAME;
+use crate::tocable;
 
 /// Líneas por cada paso de una rueda con muescas.
 const WHEEL_LINES: f32 = 3.0;
@@ -45,6 +46,14 @@ impl App {
                 ..
             } => {
                 self.modifiers = *modifiers;
+                // Tab y ⇧Tab recorren lo que se toca en la capa de arriba que se queda con las teclas (`foco_id`); sin
+                // ella, Tab va a la shell. Antes que la regla del campo: si un campo lo trajera, Tab sale de él.
+                if let Some(atras) = tab(key, *modifiers)
+                    && let Some(id) = self.layers.top().and_then(Layer::foco_id)
+                {
+                    self.bindings.let_go();
+                    return tocable::recorre(id, atras);
+                }
                 // Alt+Enter que se quedó un campo solo divide desde la paleta (Ruling R12); en el de renombrar fue
                 // guardar, y nada más, como en el plan 2.
                 if from_field && !modifiers.logo() && self.layers.top() != Some(&Layer::Palette) {
@@ -91,7 +100,12 @@ impl App {
                     .bindings
                     .resolve(key, modified_key, *modifiers, *repeat)
                 {
-                    Resolved::PassThrough if kept || from_field => {}
+                    // Con el foco en un renglón del cajón, lo que se escribe vuelve a su campo (`cajon_escribe`).
+                    Resolved::PassThrough if kept || from_field => {
+                        if let Some(task) = self.cajon_escribe(ev) {
+                            return task;
+                        }
+                    }
                     // Con el foco en la página, también al escribir su dirección, ⌘W la cierra a ella.
                     Resolved::Action(Action::ClosePane) if self.pagina_encendida() => {
                         return self.action(Action::ClosePane);

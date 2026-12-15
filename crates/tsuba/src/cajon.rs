@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::keyboard::key::Named;
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::text::{IntoFragment, LineHeight, Text, Wrapping};
 use iced::widget::{column, container, opaque, operation, pin, row, space, text, text_input};
 use iced::{Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Task};
@@ -861,6 +861,34 @@ impl App {
         }
     }
 
+    /// Una letra que no se quedó ningún campo (el foco está en un renglón, por Tab): vuelve al campo, al de la rama si
+    /// está abierto, y se escribe ahí, al final, como en Spotlight. `None` si el cajón no está arriba o `ev` no escribe:
+    /// con ⌘ o ⌃, o sin texto que se vea (Enter, ⌫).
+    pub(crate) fn cajon_escribe(&mut self, ev: &keyboard::Event) -> Option<Task<Message>> {
+        let keyboard::Event::KeyPressed {
+            text: Some(t),
+            modifiers,
+            ..
+        } = ev
+        else {
+            return None;
+        };
+        if !self.cajon_open()
+            || modifiers.logo()
+            || modifiers.control()
+            || t.is_empty()
+            || t.chars().any(char::is_control)
+        {
+            return None;
+        }
+        if let Some((_, rama)) = &mut self.cajon.rama {
+            rama.push_str(t);
+            return Some(operation::focus(RAMA));
+        }
+        self.cajon_buscar(format!("{}{t}", self.cajon.buscar));
+        Some(operation::focus(CAMPO))
+    }
+
     /// Un clic en el cajón fuera de un campo le quita el foco: se le devuelve al que está, para que lo que se escriba
     /// siga llegando al cajón.
     pub(crate) fn keep_cajon_focus(&self) -> Task<Message> {
@@ -1512,6 +1540,8 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    use iced::advanced::widget::operation::focusable::{Count, count};
+    use iced::advanced::widget::operation::{Outcome, scope};
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Location};
     use iced::{Size, mouse, window};
@@ -2359,6 +2389,185 @@ mod tests {
         app.bindings = Bindings::new(Os::Linux);
         chord(&mut app, "o", Code::KeyO, ctrl | shift);
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+    }
+
+    /// Tab (⇧Tab con `atras`) en la principal, como llega del teclado, y lo que pide sobre la interfaz. El reloj de la
+    /// app vuelve a donde estaba: la tecla lo pone en `Instant::now()`, cuando el cajón apenas empezaba a verse.
+    fn tab(app: &mut App, ui: &mut Ui, atras: bool) {
+        let m = if atras {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let t = app.now;
+        let task = app.update(press(Key::Named(Named::Tab), Code::Tab, m));
+        let _ = app.update(Message::Frame(t));
+        ui.hace(app, task);
+    }
+
+    /// El cajón se cierra con el reloj de la app (`Message::CloseLayer` lo pondría en `Instant::now()`, y se iría desde
+    /// casi no verse), y un cuadro a un cuarto de su fundido.
+    fn a_medio_irse(app: &mut App, ui: &mut Ui) {
+        app.layers.close(app.now);
+        let _ = app.update(Message::Frame(app.now + LENTO / 4));
+        ahora_mismo(ui, app);
+    }
+
+    /// Un cuadro en el instante de la app.
+    fn ahora_mismo(ui: &mut Ui, app: &mut App) {
+        let t = app.now;
+        ui.cuadro(app, t);
+    }
+
+    /// Cuántos enfocables hay en `capa` y cuál tiene el foco.
+    fn en_la_capa(ui: &mut Ui, app: &App, capa: &Layer) -> Count {
+        let id = capa.foco_id().expect("con id");
+        match ui.run(app, &mut scope(id, count())) {
+            Outcome::Some(c) => c,
+            _ => Count::default(),
+        }
+    }
+
+    /// El cajón de `drawn`, sin subir ni bajar al irse (solo se funde), con el foco en su campo como al abrirlo, y
+    /// luego Tab: el primer renglón, el elegido, tiene el foco.
+    fn en_el_primer_renglon() -> (App, Ui) {
+        crate::palette::tests::space_mono();
+        let mut app = drawn();
+        app.reducir = true;
+        let mut ui = Ui::new(&app);
+        ahora_mismo(&mut ui, &mut app);
+        ui.hace(&app, iced::widget::operation::focus(CAMPO));
+        tab(&mut app, &mut ui, false);
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+        (app, ui)
+    }
+
+    /// Lo que tiene la columna del anillo del primer renglón (a 3 px de su orilla izquierda) y la del hueco (a 2), a
+    /// media altura.
+    fn anillo_y_hueco(app: &App, ui: &mut Ui) -> ([u8; 3], [u8; 3]) {
+        let (y, h) = caja_de(app, linea_de(app, 0));
+        let x = adentro(app).0;
+        let p = ui.pixeles(app);
+        let en = |dx: f32| px(&p, app.window.width, x - dx, y + h / 2.0);
+        (en(3.0), en(2.0))
+    }
+
+    fn luz(p: [u8; 3]) -> u32 {
+        p.iter().map(|&c| u32::from(c)).sum()
+    }
+
+    #[test]
+    fn tab_leaves_the_drawer_field() {
+        // El campo no se queda con Tab (`text_input` no tiene rama para él): llega como tecla y no como `from_field`.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        assert!(!ui.focused(&app, CAMPO));
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+        // ⇧Tab vuelve al campo.
+        tab(&mut app, &mut ui, true);
+        assert!(ui.focused(&app, CAMPO));
+        // Si llegara de un campo, igual: Tab va antes que esa regla.
+        let hechas = crate::ajustes::tests::acciones(app.key(&tecla_tab(), true));
+        assert!(
+            hechas
+                .iter()
+                .any(|h| matches!(h, iced_runtime::Action::Widget(_))),
+            "Tab recorre"
+        );
+    }
+
+    fn tecla_tab() -> keyboard::Event {
+        let Message::Key(ev) = press(Key::Named(Named::Tab), Code::Tab, Modifiers::empty()) else {
+            unreachable!()
+        };
+        ev
+    }
+
+    #[test]
+    fn a_leaving_layer_gives_up_the_focus() {
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let (entero, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert!(luz(entero) > luz(hueco) + 300, "{entero:?} {hueco:?}");
+        // Se cierra con el foco en el renglón: mientras se funde, ya no se recorre, y el anillo se funde con él.
+        a_medio_irse(&mut app, &mut ui);
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).total, 0);
+        let alpha = app.layers.alpha(&Layer::Cajon, app.now);
+        assert!(0.0 < alpha && alpha < 1.0, "{alpha}");
+        let (medio, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert!(
+            luz(hueco) < luz(medio) && luz(medio) < luz(entero),
+            "{medio:?} {hueco:?} {entero:?}"
+        );
+        // Sin capa arriba, el siguiente Tab va a la shell, no al cajón que se va.
+        let hechas = crate::ajustes::tests::acciones(app.update(Message::Key(tecla_tab())));
+        assert!(hechas.is_empty(), "{}", hechas.len());
+
+        // Si la que llega es otra hoja («Nombre y cara», con ⌘E), Tab recorre la nueva. Con el reloj de la app, como
+        // `a_medio_irse`.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let _ = app.editar_proyecto(repo_id("tsuba"));
+        assert_eq!(app.layers.top(), Some(&Layer::NombreYCara));
+        let _ = app.update(Message::Frame(app.now + LENTO / 4));
+        ahora_mismo(&mut ui, &mut app);
+        assert!(app.layers.alpha(&Layer::Cajon, app.now) > 0.0);
+        tab(&mut app, &mut ui, false);
+        assert_eq!(
+            en_la_capa(&mut ui, &app, &Layer::NombreYCara).focused,
+            Some(0)
+        );
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).total, 0);
+    }
+
+    #[test]
+    fn a_reopened_layer_starts_without_focus() {
+        // Vuelve antes de terminar de irse, sobre el mismo árbol: nace sin foco y sin anillo.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        a_medio_irse(&mut app, &mut ui);
+        app.layers.open(Layer::Cajon, app.now);
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        ahora_mismo(&mut ui, &mut app);
+        let c = en_la_capa(&mut ui, &app, &Layer::Cajon);
+        assert!(c.total > 1, "{c:?}");
+        assert_eq!(c.focused, None);
+        let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert_eq!(anillo, hueco);
+    }
+
+    #[test]
+    fn a_letter_on_a_row_goes_back_to_the_field() {
+        // Con el foco en un renglón, lo que se escribe vuelve al campo y se escribe ahí, como en Spotlight.
+        let con = |c: &str, modifiers| {
+            Message::Key(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyK),
+                location: Location::Standard,
+                modifiers,
+                text: Some(c.into()),
+                repeat: false,
+            })
+        };
+        let letra = |c| con(c, Modifiers::empty());
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let task = app.update(letra("k"));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "k");
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
+        // Con el campo «Rama» abierto, a él.
+        let _ = app.update(Message::CajonBuscar(String::new()));
+        let nuevo = renglon(&app, |f, _| matches!(f, Fila::NuevoWorktree(_)));
+        let _ = app.update(Message::CajonElegir(nuevo));
+        assert!(app.cajon.rama.is_some());
+        ui.hace(&app, iced::widget::operation::focus(RAMA));
+        tab(&mut app, &mut ui, false);
+        assert!(!ui.focused(&app, RAMA));
+        let task = app.update(letra("x"));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(app.cajon.rama.as_ref().map(|(_, r)| r.as_str()), Some("x"));
+        // Con ⌃ no escribe.
+        let _ = app.update(con("j", Modifiers::CTRL));
+        assert_eq!(app.cajon.rama.as_ref().map(|(_, r)| r.as_str()), Some("x"));
     }
 
     /// Si algún px de `[x, x + w) × [y, y + h)` tiene un canal de más de 60: texto o una línea marcada, no la hoja.
