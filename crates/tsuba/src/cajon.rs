@@ -47,7 +47,7 @@ use crate::proyecto::{ProyectoId, Worktree, crear_worktree, worktrees};
 use crate::rail::{CaraRiel, cara_de, caras_del_riel};
 use crate::tab_life::ubicada;
 use crate::tabs::Tab;
-use crate::tocable::{self, Estilo, Tocable};
+use crate::tocable::{self, ENCOGE_RENGLON, Estilo, Tocable};
 
 /// El `text_input` de buscar y el de la rama de «+ nuevo worktree».
 pub const CAMPO: &str = "tsuba.cajon";
@@ -998,8 +998,8 @@ impl App {
 
     /// El renglón `k`, el de la fila `f` (y su worktree `w`), en lo de adentro de un cajón de `ancho`: un `Tocable` que
     /// lo elige con un clic, y el elegido cruza a la pastilla hueso en `MEDIO` (`tocable::pastilla`). Los worktrees y
-    /// «+ nuevo worktree» van con sangría, y su pastilla con ellos. El campo «Rama» no se toca: el cursor dice dónde se
-    /// está.
+    /// «+ nuevo worktree» van con sangría, y su pastilla con ellos. Presionado, encoge a `ENCOGE_RENGLON`, como un
+    /// renglón grande. El campo «Rama» no se toca: el cursor dice dónde se está.
     #[allow(clippy::too_many_arguments)]
     fn renglon<'a>(
         &'a self,
@@ -1014,8 +1014,8 @@ impl App {
         let elegido = k == self.cajon.chosen;
         let del_riel = |id: &ProyectoId| caras.iter().find(|c| &c.id == id);
         let toca = |contenido: Element<'a, Message>, alto: f32, estilo: Estilo| {
-            let t = Tocable::new(caja(contenido, alto), estilo)
-                .elegida(tocable::pastilla(), elegido)
+            let t = Tocable::new(caja(contenido, alto), estilo.encoge(ENCOGE_RENGLON))
+                .elegida(tocable::pastilla().encoge(ENCOGE_RENGLON), elegido)
                 .on_press(Some(Message::CajonElegir(k)))
                 .inerte(!open)
                 .alfa(alpha)
@@ -2737,6 +2737,46 @@ mod tests {
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
         assert_eq!(app.cajon.chosen, 0);
         assert_eq!(app.cajon.quitar, Some(repo_id("mictlan")));
+    }
+
+    #[test]
+    fn a_pressed_row_shrinks_like_a_row() {
+        use crate::tocable::{ENCOGE, FONDO_PRESION};
+
+        crate::palette::tests::space_mono();
+        // El elegido (tsuba, en la pastilla) y uno que no (kiosko): presionados, los dos encogen a `ENCOGE_RENGLON`, un
+        // renglón grande, y no a `ENCOGE`, que en todo el ancho se come más de 4 px de cada orilla.
+        for (nombre, lleno) in [
+            ("tsuba", look::claro()),
+            ("kiosko", sobre(INK, FONDO_PRESION, ALZADO)),
+        ] {
+            let t0 = Instant::now();
+            let mut app = drawn();
+            let r = renglon(
+                &app,
+                |f, _| matches!(f, Fila::Abierto { id, .. } if *id == repo_id(nombre)),
+            );
+            let mut ui = Ui::new(&app);
+            ui.cuadro(&mut app, t0);
+            let position = centro(&app, r);
+            raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+            raton(
+                &mut ui,
+                &mut app,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+            );
+            ui.cuadro(&mut app, t0);
+            ui.cuadro(&mut app, t0 + MEDIO);
+            let pixels = ui.pixeles(&app);
+            let (x0, cw) = adentro(&app);
+            let w = app.window.width;
+            let orilla = |e: f32| x0 + cw * (1.0 - e) / 2.0;
+            assert!(orilla(ENCOGE) > orilla(ENCOGE_RENGLON) + 2.0, "{cw}");
+            let p = px(&pixels, w, orilla(ENCOGE_RENGLON) + 1.0, position.y);
+            assert!(is(p, lleno), "{nombre}: {p:?}");
+            let p = px(&pixels, w, orilla(ENCOGE_RENGLON) - 1.0, position.y);
+            assert!(is(p, ALZADO), "{nombre}: {p:?}");
+        }
     }
 
     #[test]

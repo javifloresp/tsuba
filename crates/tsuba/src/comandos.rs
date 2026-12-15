@@ -761,7 +761,7 @@ mod tests {
         let root = tmp.dir("php");
         fs::write(
             root.join("composer.json"),
-            r#"{"name": "x/y", "scripts": {"test": "pest", "pint:test": ["@php a", "b"], "a b": "x",
+            r#"{"name": "x/y", "scripts": {"test": "pest", "lint:fix": ["@php a", "b"], "a b": "x",
                 "post-autoload-dump": ["x"], "pre-install-cmd": "y", "lint": "x"}}"#,
         )
         .unwrap();
@@ -778,7 +778,7 @@ mod tests {
             [
                 ("npm run dev", "package.json"),
                 ("composer run test", "composer.json"),
-                ("composer run pint:test", "composer.json"),
+                ("composer run lint:fix", "composer.json"),
                 ("composer run 'a b'", "composer.json"),
                 ("composer run lint", "composer.json"),
                 ("just test", "justfile"),
