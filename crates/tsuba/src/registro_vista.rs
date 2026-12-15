@@ -615,9 +615,7 @@ fn rango<'a>(
                 .center_y(BOTON_H),
             if c.pressed {
                 // El elegido no se enciende ni se oscurece al presionarlo, como el boceto: solo se encoge.
-                let mut elegido = estilo.sin_realce();
-                elegido.presionado.fondo = fade(look::tinta(), 0.0);
-                elegido
+                estilo.sin_caja()
             } else {
                 estilo
             },

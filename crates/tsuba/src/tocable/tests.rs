@@ -396,6 +396,18 @@ fn a_row_follows_the_mock() {
         },
         s
     );
+    // Sin caja, tampoco al presionar: la letra, la mano y el encogido.
+    assert_eq!(
+        Estilo {
+            presionado: Aspecto {
+                fondo: nada,
+                ..r.presionado
+            },
+            ..s
+        },
+        r.sin_caja()
+    );
+    assert_eq!(nada, super::nada());
 }
 
 #[test]

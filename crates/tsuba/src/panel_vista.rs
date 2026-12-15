@@ -652,10 +652,9 @@ fn cabeza<'a>(app: &'a App, id: &ProyectoId, at: Rect, p: &Pluma) -> Element<'a,
         alpha,
     );
     // Sobre el grabado, sin caja: la mano y, al presionarlo, el encogido.
-    let mut estilo = tocable::renglon(look::tinta(), look::tinta())
+    let estilo = tocable::renglon(look::tinta(), look::tinta())
         .encoge(ENCOGE)
-        .sin_realce();
-    estilo.presionado.fondo = fade(look::tinta(), 0.0);
+        .sin_caja();
     let nombre = p.boton(nombre, Message::EditarProyecto(id.clone()), estilo);
     let mut quien = column![Element::new(nombre)];
     if let ProyectoId::Repo(root) = id {

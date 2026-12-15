@@ -99,6 +99,13 @@ impl Estilo {
         self
     }
 
+    /// El mismo, sin fondo ni encima ni presionado: su letra, su mano y su encogido, y nada más.
+    pub(crate) fn sin_caja(self) -> Estilo {
+        let mut s = self.sin_realce();
+        s.presionado.fondo = fade(s.presionado.fondo, 0.0);
+        s
+    }
+
     /// El mismo, con la flecha corrida `FLECHA_PX` encima y presionado (`.renglon:hover .flecha`).
     pub(crate) fn con_flecha(mut self) -> Estilo {
         self.encima.flecha = FLECHA_PX;
@@ -143,13 +150,17 @@ pub(crate) fn ctl() -> Estilo {
     }
 }
 
+/// Lo que no se ve: un fondo, un borde o una letra transparentes.
+pub(crate) fn nada() -> Color {
+    fade(look::tinta(), 0.0)
+}
+
 /// La × de una ficha (pieza 5, `.ficha .x`): sin caja. La letra en `reposo`, en tinta con el puntero encima; presionada,
 /// en `suave` y encogida a `ENCOGE_ICONO`.
 pub(crate) fn cruz(reposo: Color) -> Estilo {
-    let nada = fade(look::tinta(), 0.0);
     let quieta = Aspecto {
-        fondo: nada,
-        borde: nada,
+        fondo: nada(),
+        borde: nada(),
         tinta: reposo,
         escala: 1.0,
         flecha: 0.0,
@@ -303,11 +314,10 @@ pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
 /// Un proyecto del consumo (`.registro .proy`): sin caja ni letra propia (lo que lleva trae su color, y sus marcas las
 /// enciende `Tocable::marcas`); presionado, solo se encoge a `ENCOGE_RENGLON`.
 pub(crate) fn proyecto() -> Estilo {
-    let nada = fade(look::tinta(), 0.0);
     let quieto = Aspecto {
-        fondo: nada,
-        borde: nada,
-        tinta: nada,
+        fondo: nada(),
+        borde: nada(),
+        tinta: nada(),
         escala: 1.0,
         flecha: 0.0,
     };
@@ -379,8 +389,8 @@ pub(crate) fn opcion(borde: Color, reposo: Color, encima: Color) -> Estilo {
     .encoge(ENCOGE)
 }
 
-/// Lo elegido que no se enciende (el chip elegido de una capa, el segmento elegido del agente): su `fondo`, su `borde`
-/// y su `tinta` de hoy, en reposo y encima; presionado, solo se encoge a `ENCOGE`.
+/// Lo elegido que no se enciende: su `fondo`, su `borde` y su `tinta` de hoy, en reposo y encima; presionado, solo se
+/// encoge a `ENCOGE`.
 pub(crate) fn quieto(fondo: Color, borde: Color, tinta: Color) -> Estilo {
     let quieta = Aspecto {
         fondo,

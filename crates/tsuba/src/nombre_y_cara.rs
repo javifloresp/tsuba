@@ -38,7 +38,7 @@ use crate::proyecto::{ProyectoId, nombre_por_omision};
 use crate::proyectos::{Cara, Lema};
 use crate::rail::{EMPTY, cara_de};
 use crate::salir::{BUTTON_H, act};
-use crate::tocable::{self, ENCOGE, ENCOGE_RENGLON, Tocable};
+use crate::tocable::{self, ENCOGE, ENCOGE_RENGLON, Tocable, nada};
 
 /// Los kanji que se eligen en «Bushidō», en su orden. 道 también: solo es la cara genérica de «Sueltas».
 pub const BUSHIDO: [char; 8] = ['道', '義', '勇', '仁', '礼', '誠', '忠', '忍'];
@@ -1046,8 +1046,7 @@ fn pestanas<'a>(e: &Edicion, alpha: f32, open: bool, reducir: bool) -> Element<'
                 .style(move |_| container::Style::default().background(under)),
         ];
         // Sin caja, ni encima ni presionada: la pestaña es su letra y su raya.
-        let mut estilo = tocable::opcion(nada(), look::apagado(), look::suave()).sin_realce();
-        estilo.presionado.fondo = nada();
+        let estilo = tocable::opcion(nada(), look::apagado(), look::suave()).sin_caja();
         Element::new(
             Tocable::new(tab, estilo)
                 .elegida(tocable::quieto(nada(), nada(), look::tinta()), on)
@@ -1309,11 +1308,6 @@ fn grande_sin_elegir() -> tocable::Estilo {
 /// El grabado o la cara elegida: no se enciende, con la letra en tinta, y encoge como un renglón.
 fn grande_elegida() -> tocable::Estilo {
     tocable::quieto(nada(), nada(), look::tinta()).encoge(ENCOGE_RENGLON)
-}
-
-/// Lo que no se ve: sin fondo o sin borde.
-fn nada() -> Color {
-    fade(look::tinta(), 0.0)
 }
 
 /// Un borde recto de 1 px.
@@ -2319,6 +2313,8 @@ mod tests {
             "{l:?} contra {suave:?}"
         );
         assert!(is(en(&lit, 1.0, 1.0), negro), "sin caja");
+        let p = v.aprieta(del, t0 + ms(500));
+        assert!(is(en(&p, 1.0, 1.0), negro), "sin caja al presionar");
         // La elegida conserva su raya de tinta; bajo la otra queda la línea suave de todas.
         let raya = TAB_H - 1.0;
         let linea = sobre(look::linea_suave(), look::linea_suave().a, negro);

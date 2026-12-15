@@ -33,7 +33,7 @@ use crate::sheet_spec::{
     MAX_CHARS, MAX_CHIP, MAX_CHIPS, MAX_LABEL, Placed, bare, cut, fijos_view, list_view, lista, on,
     plate, tone,
 };
-use crate::tocable::{self, Tocable};
+use crate::tocable::{self, Tocable, nada};
 
 /// Lo ancho de la ficha, con su raya a la derecha.
 pub const FICHA_W: f32 = 280.0;
@@ -350,8 +350,6 @@ fn segmento<'a>(
         .size(SEG_SIZE)
         .line_height(LineHeight::Absolute(SEG_SIZE.into()))
         .wrapping(Wrapping::None);
-    let tinta = look::tinta();
-    let nada = fade(tinta, 0.0);
     Element::new(
         Tocable::new(
             container(label).padding(Padding {
@@ -362,7 +360,7 @@ fn segmento<'a>(
             }),
             tocable::opcion(look::borde(), look::apagado(), look::suave()),
         )
-        .elegida(tocable::quieto(nada, nada, tinta), c.pressed)
+        .elegida(tocable::quieto(nada(), nada(), look::tinta()), c.pressed)
         .width(w)
         .height(SEG_H)
         .alfa(p.alpha)

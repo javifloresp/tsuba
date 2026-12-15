@@ -30,7 +30,7 @@ use crate::look::{
 };
 use crate::md;
 use crate::sheet_spec::{cut, tone};
-use crate::tocable::{self, ENCOGE_RENGLON, Estilo, Tocable};
+use crate::tocable::{self, ENCOGE_RENGLON, Estilo, Tocable, nada};
 
 use super::{LUGARES, Partida, menu_de};
 
@@ -631,7 +631,7 @@ fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a
             .align_y(Center)
             .style(move |_| container::Style {
                 border: Border {
-                    color: anillo.unwrap_or(Color::TRANSPARENT),
+                    color: anillo.unwrap_or_else(nada),
                     width: if anillo.is_some() { 1.0 } else { 0.0 },
                     radius: 4.0.into(),
                 },
@@ -1591,11 +1591,6 @@ fn letra_de<'a>(s: String, font: Font, size: f32, alto: f32) -> iced::widget::Te
         .size(size)
         .line_height(LineHeight::Absolute(alto.into()))
         .wrapping(Wrapping::None)
-}
-
-/// Lo que no se ve: sin fondo o sin borde.
-fn nada() -> Color {
-    fade(look::tinta(), 0.0)
 }
 
 /// Un rectángulo liso de `color`.
