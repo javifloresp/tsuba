@@ -1688,6 +1688,12 @@ mod tests {
         mover(&mut app, Point::new(700.0, 600.0));
         assert_eq!(app.asomado, None);
         assert!(!hay(&textos(&app), "CLIC PARA FIJARLO"));
+        // La cara de otro proyecto, la segunda del riel, ya está dentro del cuerpo: su resumen va alineado con ella.
+        let b = repo_id("bodega");
+        app.tabs.push(crate::tabs::Tab::new(300, b.clone()));
+        let otra = cara_rect(&app, &b).expect("la segunda cara se ve");
+        assert!(otra.y > cara.y && otra.y >= app.body().y);
+        assert_eq!(app.resumen_rect(&b).y, otra.y);
     }
 
     /// Un proyecto como el del boceto: tsuba con su lema, la máscara, su uso, dos worktrees (uno con un agente

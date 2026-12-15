@@ -402,8 +402,8 @@ fn bell_tip(esperan: usize, lang: &'static str) -> String {
 
 /// La campana de los avisos, con su `tooltip`. Con `esperan` permisos y preguntas que esperan (`Pila::esperan`) va en
 /// la tinta y lleva su número arriba a la derecha, en ámbar, como lo que espera en el resto de la app; sin ninguno, va
-/// tenue y sin número. Si `abre` (algo espera y la ventana de avisos se puede mostrar), un clic los vuelve a mostrar
-/// (`Message::AbrirAvisos`), con la mano; si no, no hace nada.
+/// tenue y sin número. Si `abre` (hay escondidos con «–» y la ventana de avisos se puede mostrar), un clic los vuelve a
+/// mostrar (`Message::AbrirAvisos`), con la mano; si no, no hace nada.
 fn bell<'a>(esperan: usize, abre: bool, lang: &'static str) -> Element<'a, Message> {
     let mut cell = stack![
         canvas_widget(Glyph::Bell {
@@ -1420,17 +1420,13 @@ mod tests {
     /// Lo que hace un riel de 64 × 400 con `esperan` y `abre` bajo un clic en el centro de la campana: lo que manda y
     /// la forma del puntero.
     fn bell_click(esperan: usize, abre: bool) -> (Vec<Message>, mouse::Interaction) {
-        use iced::advanced::layout::{Layout, Limits};
-        use iced::advanced::{Shell, clipboard};
-
         crate::palette::tests::space_mono();
         let size = Size::new(RAIL, 400.0);
         let chrome = Chrome::new(
             Size::new(800.0, 400.0 + 44.0 + 38.0),
             crate::bindings::Os::Mac,
         );
-        let renderer = crate::header::tests::headless();
-        let mut element = rail(
+        let element = rail(
             &chrome,
             Vec::new(),
             &ProyectoId::Sueltas,
@@ -1438,18 +1434,31 @@ mod tests {
             abre,
             "es",
         );
-        let mut tree = Tree::new(element.as_widget());
-        let node =
-            element
-                .as_widget_mut()
-                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
         let at = bell_cell(Rect {
             x: 0.0,
             y: 0.0,
             w: RAIL,
             h: size.height,
         });
-        let cursor = mouse::Cursor::Available(at + Vector::new(CELL / 2.0, CELL / 2.0));
+        click_y_mano(element, size, at + Vector::new(CELL / 2.0, CELL / 2.0))
+    }
+
+    /// Lo que manda `element`, dibujado en `size`, bajo un clic en `p`, y la forma del puntero ahí.
+    fn click_y_mano(
+        mut element: Element<'_, Message>,
+        size: Size,
+        p: Point,
+    ) -> (Vec<Message>, mouse::Interaction) {
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::{Shell, clipboard};
+
+        let renderer = crate::header::tests::headless();
+        let mut tree = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        let cursor = mouse::Cursor::Available(p);
         let viewport = Rectangle::with_size(size);
         let mano = element.as_widget().mouse_interaction(
             &tree,
@@ -1480,7 +1489,7 @@ mod tests {
     #[test]
     fn the_bell_opens_only_when_something_waits() {
         let abre = |m: &[Message]| m.iter().any(|m| matches!(m, Message::AbrirAvisos));
-        // Con algo que espera y los avisos a la vista, la mano y el clic.
+        // Con algo escondido que mostrar, la mano y el clic.
         let (messages, mano) = bell_click(2, true);
         assert!(abre(&messages), "{messages:?}");
         assert_eq!(mano, mouse::Interaction::Pointer);
@@ -1490,6 +1499,29 @@ mod tests {
             assert!(!abre(&messages), "{esperan} {activos}: {messages:?}");
             assert_ne!(mano, mouse::Interaction::Pointer, "{esperan} {activos}");
         }
+        // En la app: dos esperan y se ven en la ventana de avisos, ninguno escondido. El clic no cambiaría nada: ni mano
+        // ni clic, aunque el número diga 2.
+        let mut app = with_projects(&[("a1", &repo_id("a"))], 0);
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        app.avisos.poner(
+            vec![pregunta("4127-3", 100), pregunta("4127-5", 200)],
+            app.now,
+        );
+        assert_eq!(app.avisos.esperan().0, 2);
+        let centro = bell_cell(app.chrome.rail) + Vector::new(CELL / 2.0, CELL / 2.0);
+        let (messages, mano) = click_y_mano(app.view(), size(&app), centro);
+        assert!(!abre(&messages), "{messages:?}");
+        assert_ne!(mano, mouse::Interaction::Pointer);
+        // Con uno escondido con «–», sí, donde hay ventana de avisos (la Mac).
+        app.avisos.esconder("4127-3:pregunta:100");
+        let (messages, mano) = click_y_mano(app.view(), size(&app), centro);
+        assert_eq!(abre(&messages), app.avisos_activos(), "{messages:?}");
+        assert_eq!(mano == mouse::Interaction::Pointer, app.avisos_activos());
+        // Cerrado con «×», ya no hay escondido que mostrar.
+        app.avisos.cerrar("4127-3:pregunta:100");
+        let (messages, mano) = click_y_mano(app.view(), size(&app), centro);
+        assert!(!abre(&messages), "{messages:?}");
+        assert_ne!(mano, mouse::Interaction::Pointer);
     }
 
     /// Un clic de verdad en la campana vuelve a mostrar los que esperan, escondidos con «–», en la ventana de avisos.
