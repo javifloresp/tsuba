@@ -527,8 +527,8 @@ enum Input {
     Turns(PaneRef, PathBuf, Vec<Turn>),
     /// Las sesiones de Claude Code y Codex, para el consumo, con los nombres de los lados (`consumo::side_names`).
     Usage(Vec<Session>, Vec<(Option<String>, String)>),
-    /// Lo que gastaron los agentes, para el vistazo del gasto de un panel.
-    Gasto(PaneRef, hoy::Gasto),
+    /// Lo que gastaron los agentes, para el vistazo del gasto de un panel, y cuándo se leyó.
+    Gasto(PaneRef, hoy::Gasto, SystemTime),
     /// «Uso» de un proyecto (`FromPlugin::ProjectSection`) o una sección de los ajustes
     /// (`FromPlugin::SettingsSection`), tal cual se manda.
     Section(FromPlugin),
@@ -911,7 +911,7 @@ fn run(
                 usage.loaded(sessions);
                 Vec::new()
             }
-            Input::Gasto(pane, g) => panes.poner_gasto(&pane, g, now),
+            Input::Gasto(pane, g, leido) => panes.poner_gasto(&pane, g, leido, now),
             Input::Section(section) => vec![section],
             Input::Avance(nuevos) => {
                 avances = nuevos;
@@ -1079,7 +1079,7 @@ fn read_usage(
         }
         for (pane, dirs) in gastos {
             let g = hoy::gasto(&sessions, &dirs, now);
-            if tx.send(Input::Gasto(pane, g)).is_err() {
+            if tx.send(Input::Gasto(pane, g, now)).is_err() {
                 return;
             }
         }

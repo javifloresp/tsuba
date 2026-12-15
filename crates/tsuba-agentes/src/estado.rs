@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone, Vistazo};
 
 use crate::codex::{CodexEvent, CodexUsage};
+use crate::consumo::Range;
 use crate::hoy::Gasto;
 use crate::idioma::t;
 use crate::lineas::{self, Capture};
@@ -77,8 +78,9 @@ pub struct PaneState {
     capture: Option<Capture>,
     /// El uso que dijo el rollout de Codex.
     codex_usage: CodexUsage,
-    /// Lo que gastaron los agentes hoy y en la semana, leído la última vez que se abrió el vistazo del gasto.
-    gasto: Option<Gasto>,
+    /// Lo que gastaron los agentes hoy y en la semana, leído la última vez que se abrió el vistazo del gasto, y cuándo
+    /// se leyó: pasada la medianoche ya no es de hoy.
+    gasto: Option<(Gasto, SystemTime)>,
     /// La ficha que ya se mandó.
     shown: Option<RunState>,
     /// Los campos del pie que ya se mandaron.
@@ -201,6 +203,12 @@ impl PaneState {
         lang: &str,
     ) -> Vec<Vistazo> {
         let de_la_cuenta;
+        // Lo que se leyó otro día no es de hoy ni de esta semana: no sale.
+        let gasto = self
+            .gasto
+            .as_ref()
+            .filter(|(_, leido)| *leido >= Range::Today.start(now))
+            .map(|(g, _)| g);
         let d = match (self.agent, &self.capture) {
             (Some(Agent::Claude), Some(c)) => {
                 de_la_cuenta = lineas::limits(c, limits);
@@ -213,7 +221,7 @@ impl PaneState {
                     cost: c.cost_usd,
                     duration: c.duration,
                     limits: &de_la_cuenta,
-                    gasto: self.gasto.as_ref(),
+                    gasto,
                 }
             }
             (Some(Agent::Codex), _) => {
@@ -227,7 +235,7 @@ impl PaneState {
                     cost: None,
                     duration: None,
                     limits: &u.limits,
-                    gasto: self.gasto.as_ref(),
+                    gasto,
                 }
             }
             _ => return Vec::new(),
@@ -449,6 +457,15 @@ impl Panes {
                 if p.agent.is_some() && !text.is_empty() {
                     p.notice = Some((text.clone(), now));
                 }
+                pane
+            }
+            // Se abrió el vistazo del gasto y se relee (`main::pide_al_consumo`): lo leído la vez anterior se va, y
+            // mientras llega lo nuevo el vistazo dice solo lo de la sesión.
+            ToPlugin::Vistazo { pane, id, .. } if id == vistazos::GASTO => {
+                let Some(p) = self.each.get_mut(pane) else {
+                    return Vec::new();
+                };
+                p.gasto = None;
                 pane
             }
             // Ruling R10: el shell terminó el comando que corría el agente (los comandos del agente no mandan OSC
@@ -676,13 +693,20 @@ impl Panes {
         self.refresh(pane, now)
     }
 
-    /// El gasto de hoy y la semana para el vistazo del gasto del panel: se queda hasta que su agente se va. Devuelve
-    /// los vistazos si cambiaron. No crea paneles, y uno que llega cuando su agente ya se fue no se guarda.
-    pub fn poner_gasto(&mut self, pane: &str, g: Gasto, now: SystemTime) -> Vec<FromPlugin> {
+    /// El gasto de hoy y la semana para el vistazo del gasto del panel, leído en `leido`: se queda hasta que su agente
+    /// se va, se vuelve a abrir el vistazo o empieza otro día. Devuelve los vistazos si cambiaron. No crea paneles, y
+    /// uno que llega cuando su agente ya se fue no se guarda.
+    pub fn poner_gasto(
+        &mut self,
+        pane: &str,
+        g: Gasto,
+        leido: SystemTime,
+        now: SystemTime,
+    ) -> Vec<FromPlugin> {
         let Some(p) = self.each.get_mut(pane).filter(|p| p.agent.is_some()) else {
             return Vec::new();
         };
-        p.gasto = Some(g);
+        p.gasto = Some((g, leido));
         self.refresh(pane, now)
     }
 
@@ -1103,10 +1127,34 @@ mod tests {
         assert_eq!(sent(&out), Vec::<String>::new());
     }
 
+    /// Las cifras del vistazo del gasto de `pane` en lo que se mandó.
+    fn cifras(out: &[FromPlugin], pane: &str) -> Vec<(String, String)> {
+        let vistazos = out
+            .iter()
+            .find_map(|m| match m {
+                FromPlugin::Vistazos { pane: p, vistazos } if p == pane => Some(vistazos),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{out:?}"));
+        let gasto = vistazos.iter().find(|v| v.id == "gasto").unwrap();
+        gasto
+            .cifras
+            .iter()
+            .map(|c| (c.nombre.clone(), c.valor.clone()))
+            .collect()
+    }
+
+    /// Lo de hoy, la semana y el proyecto que lee el vistazo del gasto.
+    fn gasto_leido() -> crate::hoy::Gasto {
+        crate::hoy::Gasto {
+            hoy: Some(7.0),
+            semana: Some(10.0),
+            proyecto_hoy: Some(2.0),
+        }
+    }
+
     #[test]
     fn the_spend_goes_to_its_pane() {
-        use tsuba_plugin::Cifra;
-
         use crate::hoy::Gasto;
 
         let mut panes = Panes::default();
@@ -1120,26 +1168,9 @@ mod tests {
             );
             let _ = panes.capture(capture(&format!("s-{pane}"), pane, 10.0, at(1)), at(1));
         }
-        // Las cifras del vistazo del gasto de `pane` en lo que se mandó.
-        let cifras = |out: &[FromPlugin], pane: &str| -> Vec<(String, String)> {
-            let vistazos = out
-                .iter()
-                .find_map(|m| match m {
-                    FromPlugin::Vistazos { pane: p, vistazos } if p == pane => Some(vistazos),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{out:?}"));
-            let gasto = vistazos.iter().find(|v| v.id == "gasto").unwrap();
-            let par = |c: &Cifra| (c.nombre.clone(), c.valor.clone());
-            gasto.cifras.iter().map(par).collect()
-        };
         let par = |nombre: &str, valor: &str| (nombre.to_owned(), valor.to_owned());
-        let g = Gasto {
-            hoy: Some(7.0),
-            semana: Some(10.0),
-            proyecto_hoy: Some(2.0),
-        };
-        let out = panes.poner_gasto("p1", g.clone(), at(2));
+        let g = gasto_leido();
+        let out = panes.poner_gasto("p1", g.clone(), at(2), at(2));
         // Solo los vistazos de p1: el pie no cambia y p2 tampoco.
         assert_eq!(sent(&out), ["vistazos p1 [ctx modelo limites gasto]"]);
         assert_eq!(
@@ -1151,30 +1182,84 @@ mod tests {
             ]
         );
         // El mismo otra vez: nada.
-        assert!(panes.poner_gasto("p1", g.clone(), at(2)).is_empty());
+        assert!(panes.poner_gasto("p1", g.clone(), at(2), at(2)).is_empty());
         // Sin lo del proyecto, esa cifra no sale.
         let sin = Gasto {
             proyecto_hoy: None,
             ..g.clone()
         };
-        let out = panes.poner_gasto("p1", sin, at(2));
+        let out = panes.poner_gasto("p1", sin, at(2), at(2));
         assert_eq!(
             cifras(&out, "p1"),
             [par("hoy", "$7.00"), par("esta semana", "$10.00")]
         );
         // Un panel que la app no abrió no nace.
-        assert!(panes.poner_gasto("p3", g.clone(), at(2)).is_empty());
+        assert!(panes.poner_gasto("p3", g.clone(), at(2), at(2)).is_empty());
         assert!(!panes.knows("p3"));
         // El gasto es del agente: cuando se va, se va con él, y uno que llega después no se guarda.
-        let _ = panes.poner_gasto("p2", g.clone(), at(2));
+        let _ = panes.poner_gasto("p2", g.clone(), at(2), at(2));
         let end = ToPlugin::CommandEnd {
             pane: "p2".into(),
             exit: Some(0),
         };
         let _ = panes.apply(&end, at(3));
-        assert!(panes.poner_gasto("p2", g, at(3)).is_empty());
+        assert!(panes.poner_gasto("p2", g, at(3), at(3)).is_empty());
         let out = panes.capture(capture("s-p2", "p2", 10.0, at(4)), at(4));
         assert_eq!(cifras(&out, "p2"), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn yesterdays_spend_is_not_today() {
+        use crate::consumo::Range;
+
+        let ninguna = Vec::<(String, String)>::new();
+        // Un día de verdad, en la zona del sistema: lo de ayer se leyó a las 23:00 y hoy es la 1:00.
+        let medianoche = Range::Today.start(SystemTime::now());
+        let hora = Duration::from_secs(3600);
+        let (ayer, hoy, luego) = (medianoche - hora, medianoche + hora, medianoche + 2 * hora);
+        let mut panes = opened(Some("/r"));
+        let _ = panes.capture(capture("s", P, 10.0, ayer), ayer);
+        let out = panes.poner_gasto(P, gasto_leido(), ayer, ayer);
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Pasada la medianoche, «hoy» ya no es ese: la primera captura de hoy lo quita.
+        let out = panes.capture(capture("s", P, 10.0, hoy), hoy);
+        assert_eq!(cifras(&out, P), ninguna);
+        // Tampoco sale uno leído ayer que llega hoy.
+        assert!(panes.poner_gasto(P, gasto_leido(), ayer, hoy).is_empty());
+        // Uno leído hoy se queda todo el día.
+        let _ = panes.poner_gasto(P, gasto_leido(), hoy, hoy);
+        let out = panes.capture(capture("s", P, 20.0, luego), luego);
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+    }
+
+    #[test]
+    fn reopening_the_spend_glance_forgets_the_old_figures() {
+        let ninguna = Vec::<(String, String)>::new();
+        let abre = |id: &str| ToPlugin::Vistazo {
+            pane: P.into(),
+            id: id.into(),
+            dirs: vec![PathBuf::from("/Users/ana/kiosko-api")],
+        };
+        let mut panes = opened(Some("/r"));
+        let _ = panes.capture(capture("s", P, 10.0, at(1)), at(1));
+        let out = panes.poner_gasto(P, gasto_leido(), at(2), at(2));
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Otro vistazo no lo toca.
+        assert!(panes.apply(&abre("ctx"), at(3)).is_empty());
+        // Al reabrir el del gasto, lo leído antes se va mientras se relee: queda solo lo de la sesión.
+        let out = panes.apply(&abre("gasto"), at(4));
+        assert_eq!(cifras(&out, P), ninguna);
+        // Hasta que llega lo nuevo.
+        let out = panes.poner_gasto(P, gasto_leido(), at(5), at(5));
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Un panel que la app no abrió no nace.
+        let otro = ToPlugin::Vistazo {
+            pane: "p9".into(),
+            id: "gasto".into(),
+            dirs: Vec::new(),
+        };
+        assert!(panes.apply(&otro, at(6)).is_empty());
+        assert!(!panes.knows("p9"));
     }
 
     #[test]
