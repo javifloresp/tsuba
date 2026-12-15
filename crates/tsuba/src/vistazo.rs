@@ -801,11 +801,15 @@ impl App {
         let leidos = leido(self, id).map_or(&[][..], |l| l.worktrees.as_slice());
         let worktrees: Vec<Worktree> = leidos.iter().map(|(w, _)| w.clone()).collect();
         let aqui = cajon::aqui(self, id, &worktrees);
-        let mut filas: Vec<Fila> = leidos
-            .iter()
-            .enumerate()
-            .take(WORKTREES)
-            .map(|(w, (wt, cambios))| {
+        // Los primeros; si el de aquí no cae entre ellos, ocupa el último lugar.
+        let mut vistos: Vec<usize> = (0..leidos.len().min(WORKTREES)).collect();
+        if let Some(a) = aqui.filter(|&a| a >= WORKTREES) {
+            vistos[WORKTREES - 1] = a;
+        }
+        let mut filas: Vec<Fila> = vistos
+            .into_iter()
+            .map(|w| {
+                let (wt, cambios) = &leidos[w];
                 if aqui == Some(w) {
                     return Fila::aqui(nombre_wt(wt), lang);
                 }
@@ -837,23 +841,26 @@ impl App {
         })
     }
 
-    /// El lado del proyecto de la pestaña (`.sube#s-cuenta`) y los demás, como los lista Ajustes → Lados: el de por
-    /// omisión primero. Otro lado lleva a «Nombre y cara» del proyecto, donde se elige. «Sueltas» no tiene lado.
+    /// El lado del panel con foco, el que dice su pieza (`.sube#s-cuenta`), y los demás como los lista Ajustes →
+    /// Lados: el de por omisión primero. Otro lado lleva a «Nombre y cara» del proyecto, donde se elige; en «Sueltas»,
+    /// que no tiene, a Ajustes → Lados, y sin decir dónde vive. Uno que ya no está en la lista es «sin lado», como en
+    /// la pieza, y ninguno es el de aquí.
     fn de_la_cuenta(&self) -> Option<Contenido> {
         let tab = self.tabs.get(self.active)?;
         let id = &tab.proyecto;
-        if *id == ProyectoId::Sueltas {
-            return None;
-        }
         let lang = self.lang;
-        let suyo = self.lado_de(id);
+        let suyo = self.focused.and_then(|p| self.panes.get(&p)?.lado.clone());
+        let ir = match id {
+            ProyectoId::Repo(_) => Ir::NombreYCara(id.clone()),
+            ProyectoId::Sueltas => Ir::AjustesLados,
+        };
         let lados = std::iter::once((None, self.lados.omision.kanji)).chain(
             self.lados
                 .otros
                 .iter()
                 .map(|l| (Some(l.id.clone()), l.kanji)),
         );
-        let mut titulo = String::new();
+        let mut titulo = t(lang, "lado-quitado").to_owned();
         let mut filas: Vec<Fila> = lados
             .map(|(lado, kanji)| {
                 let nombre = nombre_lado(lado.as_ref(), &self.lados, lang);
@@ -861,7 +868,7 @@ impl App {
                     titulo = format!("{kanji} {nombre}");
                     Fila::aqui(nombre, lang)
                 } else {
-                    Fila::a(nombre, "", Ir::NombreYCara(id.clone()))
+                    Fila::a(nombre, "", ir.clone())
                 };
                 Fila {
                     marca: Some(kanji.to_string()),
@@ -878,7 +885,12 @@ impl App {
         Some(Contenido {
             rotulo: t(lang, "vistazo-cuenta").into(),
             titulo,
-            sub: t(lang, "vive-en-este-lado").replace("{nombre}", &self.proyectos.nombre(id)),
+            sub: match id {
+                ProyectoId::Repo(_) => {
+                    t(lang, "vive-en-este-lado").replace("{nombre}", &self.proyectos.nombre(id))
+                }
+                ProyectoId::Sueltas => String::new(),
+            },
             medidor: None,
             cifras: Vec::new(),
             tareas: Vec::new(),
@@ -898,7 +910,7 @@ impl App {
         if let Some(card) = self.taisho_a_la_vista() {
             c.titulo = card.title.clone();
             c.sub = format!("taisho · {}", cuantos(card, lang));
-            c.cifras.push((t(lang, "planes").into(), van(card)));
+            c.cifras.push((t(lang, "tareas").into(), van(card)));
             c.filas
                 .push(Fila::a(t(lang, "abrir-el-tablero"), abrir, Ir::Plan));
         } else if let Some(card) = self.plan_a_la_vista() {
@@ -1970,6 +1982,25 @@ pub(crate) mod tests {
                 ("+ nuevo worktree", "", Some(Ir::Cajon(id.clone()))),
             ]
         );
+        // Si el de aquí cae después de los 5 primeros, ocupa el último lugar.
+        app.panes.get_mut(&101).expect("el panel").pwd = Some(format!("{RAIZ}-5").into());
+        app.activar(1);
+        let c = app.contenido(&Mira::Rama).expect("la rama");
+        let vistas: Vec<_> = filas_de(&c).into_iter().map(|(t, d, _)| (t, d)).collect();
+        assert_eq!(
+            vistas,
+            [
+                ("main", "limpio ›"),
+                ("feat/885-portadas", "3 cambios ›"),
+                ("rama-1", "›"),
+                ("rama-2", "›"),
+                ("rama-5", "aquí"),
+                ("Ver los 7 en el cajón", "›"),
+                ("+ nuevo worktree", ""),
+            ]
+        );
+        assert!(c.filas[4].aqui);
+        app.activar(0);
         app.lang = "en";
         let c = app.contenido(&Mira::Rama).expect("la rama");
         assert_eq!(c.filas[5].texto, "See all 7 in the drawer");
@@ -1989,7 +2020,7 @@ pub(crate) mod tests {
     }
 
     /// Los lados de prueba: el de por omisión («公 Trabajo»), «私 Personal» y «外 Estudio».
-    fn tres_lados() -> Lados {
+    pub(crate) fn tres_lados() -> Lados {
         let lado = |id: &str, nombre: &str, kanji| Lado {
             id: LadoId(id.into()),
             nombre: nombre.into(),
@@ -2009,8 +2040,13 @@ pub(crate) mod tests {
         let mut app = kiosko();
         let id = kiosko_id();
         app.lados = tres_lados();
+        // El del panel, el que dice su pieza, aunque el proyecto esté en otro.
+        let en = |app: &mut App, lado: Option<&str>| {
+            app.panes.get_mut(&100).expect("el panel").lado = lado.map(|l| LadoId(l.into()));
+        };
+        en(&mut app, Some("personal"));
         app.proyectos
-            .cambiar(&id, None, None, None, None, Some(LadoId("personal".into())));
+            .cambiar(&id, None, None, None, None, Some(LadoId("estudio".into())));
         let c = app.contenido(&Mira::Lado).expect("la cuenta");
         assert_eq!(
             encabezado(&c),
@@ -2036,7 +2072,7 @@ pub(crate) mod tests {
         assert_eq!(aqui, [false, true, false, false]);
         // En inglés, con el nombre de la sección como la da Ajustes; en el de por omisión, ese es el de aquí.
         app.lang = "en";
-        app.proyectos.cambiar(&id, None, None, None, None, None);
+        en(&mut app, None);
         let c = app.contenido(&Mira::Lado).expect("la cuenta");
         assert_eq!(
             encabezado(&c),
@@ -2049,6 +2085,12 @@ pub(crate) mod tests {
         assert_eq!(c.filas[0].der, "here");
         assert!(c.filas[0].aqui);
         assert_eq!(c.filas[3].texto, "Settings → Sides");
+        // Uno que ya no está en la lista: «sin lado», como la pieza, y ninguno es el de aquí.
+        app.lang = "es";
+        en(&mut app, Some("quitado"));
+        let c = app.contenido(&Mira::Lado).expect("la cuenta");
+        assert_eq!(c.titulo, "sin lado");
+        assert!(c.filas.iter().all(|f| !f.aqui && f.accion.is_some()));
     }
 
     /// Un plan de cinco tareas: dos hechas y la tercera corriendo.
@@ -2147,7 +2189,7 @@ pub(crate) mod tests {
             ("kiosko-api", "taisho · 4 planes")
         );
         let mut cifras = solo.cifras.clone();
-        cifras.push(("planes".into(), van(&tablero)));
+        cifras.push(("tareas".into(), van(&tablero)));
         assert_eq!(c.cifras, cifras);
         assert!(c.tareas.is_empty());
         let mut filas = filas_de(&solo);

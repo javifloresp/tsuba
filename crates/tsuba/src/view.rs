@@ -21,6 +21,7 @@ use crate::layers::Layer;
 use crate::layout::{Dir, Rect};
 use crate::look;
 use crate::paths::Direccion;
+use crate::proyecto::ProyectoId;
 use crate::rail;
 use crate::status::{self, NoticeKind, Pie};
 use crate::tabs::{Tab, folder_name, tab_label};
@@ -268,6 +269,10 @@ impl App {
                 .get(self.active)
                 .and_then(|tab| folder_name(carpeta(self, tab)?, self.home.as_deref())),
             rama: self.branch.name(),
+            rama_abre: self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.proyecto != ProyectoId::Sueltas),
             fields,
             miras: (0..fields.len())
                 .map(|i| {

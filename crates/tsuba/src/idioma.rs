@@ -808,7 +808,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("tarea-de", "{n} de {total}", "{n} of {total}"),
     ("abrir-el-plan", "Abrir el plan", "Open the plan"),
     ("abrir-el-tablero", "Abrir el tablero", "Open the board"),
-    ("planes", "planes", "plans"),
+    ("tareas", "tareas", "tasks"),
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,

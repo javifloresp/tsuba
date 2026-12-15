@@ -192,6 +192,8 @@ pub struct Pie<'a> {
     /// El nombre de la carpeta.
     pub carpeta: Option<String>,
     pub rama: Option<&'a str>,
+    /// Si la rama abre su vistazo: solo en un proyecto, que tiene worktrees (`vistazo.rs`).
+    pub rama_abre: bool,
     /// Los campos de los plugins. Si uno es el evento de un agente, todos son de su plugin (`plugins::Campos`).
     pub fields: &'a [Field],
     /// Lo que abre cada uno de `fields`, si abre algo; uno de más o de menos no abre nada.
@@ -356,7 +358,8 @@ impl<'a> Evento<'a> {
 #[derive(Clone, Debug, PartialEq)]
 enum Pieza<'a> {
     Carpeta(String),
-    Rama(String),
+    /// La rama, y si abre su vistazo (`Pie::rama_abre`).
+    Rama(String, bool),
     /// Un campo que no es un evento, con lo que abre, si abre algo.
     Campo(&'a Field, Option<Mira>),
     Aviso(String, NoticeKind),
@@ -368,11 +371,11 @@ enum Pieza<'a> {
 }
 
 impl<'a> Pieza<'a> {
-    /// Lo que abre al tocarla: la carpeta, la rama y el lado, siempre; un campo, si su plugin lo dice.
+    /// Lo que abre al tocarla: la carpeta y el lado, siempre; la rama, en un proyecto; un campo, si su plugin lo dice.
     fn mira(&self) -> Option<Mira> {
         match self {
             Pieza::Carpeta(_) => Some(Mira::Carpeta),
-            Pieza::Rama(_) => Some(Mira::Rama),
+            Pieza::Rama(_, abre) => abre.then_some(Mira::Rama),
             Pieza::Campo(_, mira) => mira.clone(),
             Pieza::Lado(..) => Some(Mira::Lado),
             Pieza::Aviso(..) | Pieza::Evento(_) | Pieza::Pastilla(_) | Pieza::Reloj(_) => None,
@@ -399,7 +402,7 @@ impl<'a> Pieza<'a> {
     fn ancho(&self, advance: f32) -> f32 {
         let width = |s: &str| width(s, advance);
         let dibuja = match self {
-            Pieza::Carpeta(s) | Pieza::Rama(s) => ICON + GAP + width(s),
+            Pieza::Carpeta(s) | Pieza::Rama(s, _) => ICON + GAP + width(s),
             Pieza::Campo(field, _) => ancho_de(field, advance),
             Pieza::Aviso(s, _) => width(s),
             Pieza::Evento(e) => e.fijo(advance) + width(&e.dice),
@@ -435,10 +438,15 @@ impl<'a> Pieza<'a> {
                 con_icono("folder", look::apagado(), suelta(s, advance)),
                 look::apagado(),
             ),
-            Pieza::Rama(s) => (
-                con_icono("git-branch", look::apagado(), suelta(s, advance)),
-                look::tinta(),
-            ),
+            // La que no abre nada, en tinta como siempre, sin `Tocable`.
+            Pieza::Rama(s, abre) => {
+                let s = if abre {
+                    suelta(s, advance)
+                } else {
+                    label(s, look::tinta(), advance)
+                };
+                (con_icono("git-branch", look::apagado(), s), look::tinta())
+            }
             Pieza::Campo(field, _) => (campo(field, advance, mira.is_some()), look::apagado()),
             Pieza::Lado(kanji, s) => {
                 let kanji = kanji.map(|k| {
@@ -651,7 +659,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     let piezas: Vec<(Pieza<'a>, u16)> = carpeta
         .map(|s| (Pieza::Carpeta(s), KEEP_CARPETA))
         .into_iter()
-        .chain(rama.map(|s| (Pieza::Rama(s), KEEP_RAMA)))
+        .chain(rama.map(|s| (Pieza::Rama(s, pie.rama_abre), KEEP_RAMA)))
         .chain(campos)
         .collect();
     let mut orden: Vec<usize> = (0..piezas.len()).collect();
@@ -1266,6 +1274,7 @@ mod tests {
         Pie {
             carpeta: Some("tsuba".into()),
             rama: Some("main"),
+            rama_abre: true,
             fields,
             miras: Vec::new(),
             abierta: None,
@@ -2845,6 +2854,24 @@ mod tests {
             mano(&v, sobre_el(&textos, "main")),
             mouse::Interaction::Pointer
         );
+        // La rama fuera de un proyecto no abre nada: ni mano ni sitio, y en su tinta de siempre.
+        let sin_proyecto = || Pie {
+            rama_abre: false,
+            ..pie(&fields)
+        };
+        let textos = en_barra(1400.0, sin_proyecto());
+        let (element, size) = solo_el_pie(1400.0, sin_proyecto());
+        let v = Viva::de(element, size);
+        assert_eq!(
+            mano(&v, sobre_el(&textos, "main")),
+            mouse::Interaction::None
+        );
+        let chrome = Chrome::new(ventana(1400.0), Os::Linux);
+        let miras: Vec<Mira> = sitios(&chrome, &sin_proyecto())
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        assert!(miras.contains(&Mira::Carpeta) && !miras.contains(&Mira::Rama));
     }
 
     #[test]
@@ -3177,6 +3204,75 @@ mod tests {
         angosta(&mut app, 650.0);
         assert!(!hay(&textos(&app), "$17.54"));
         assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_loose_tab_with_git_has_a_still_branch_and_opens_its_account() {
+        use crate::lados::LadoId;
+        use crate::layers::Layer;
+        use crate::panel_vista::tests::en_carpeta;
+        use crate::proyecto::ProyectoId;
+        use crate::tabs::Tab;
+        use crate::vistazo::Ir;
+        use crate::vistazo::tests::{kiosko, tres_lados};
+
+        // Una pestaña suelta en un repo que no es proyecto, con rama, en el lado «私 Personal».
+        let mut app = kiosko();
+        app.lados = tres_lados();
+        app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
+        en_carpeta(&mut app, 102, "/Users/ana/notas");
+        app.panes.get_mut(&102).expect("el panel").lado = Some(LadoId("personal".into()));
+        app.activar(2);
+        let _ = app.update(Message::Expire);
+        let _ = app.update(Message::Branch {
+            dir: "/Users/ana/notas".into(),
+            name: Some("main".into()),
+        });
+        let pie = app.pie();
+        assert_eq!((pie.rama, pie.rama_abre), (Some("main"), false));
+        // La rama: sin sitio ni mano, y tocarla no abre nada.
+        let chrome = app.chrome_del_pie();
+        let miras: Vec<Mira> = sitios(&chrome, &app.pie())
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        assert!(
+            !miras.contains(&Mira::Rama) && miras.contains(&Mira::Lado),
+            "{miras:?}"
+        );
+        {
+            let ventana = app.window;
+            let textos = textos_de(footer(&chrome, app.pie()), ventana);
+            let v = crate::tocable::tests::Viva::de(footer(&chrome, app.pie()), ventana);
+            assert_eq!(
+                crate::tocable::tests::mano(&v, sobre_el(&textos, "main")),
+                mouse::Interaction::None
+            );
+        }
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), None);
+        // La cuenta sí abre: los otros lados van a Ajustes → Lados, y no dice dónde vive.
+        let _ = app.update(Message::Mirar(Mira::Lado));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Lado)));
+        let c = app.contenido(&Mira::Lado).expect("la cuenta");
+        assert_eq!((c.titulo.as_str(), c.sub.as_str()), ("私 Personal", ""));
+        let destinos: Vec<_> = c
+            .filas
+            .iter()
+            .map(|f| match &f.accion {
+                Some(Message::VistazoIr(ir)) => Some(ir.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            destinos,
+            [
+                Some(Ir::AjustesLados),
+                None,
+                Some(Ir::AjustesLados),
+                Some(Ir::AjustesLados),
+            ]
+        );
     }
 
     #[test]
