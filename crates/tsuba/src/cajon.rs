@@ -20,12 +20,10 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::keyboard::key::Named;
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::text::{IntoFragment, LineHeight, Text, Wrapping};
-use iced::widget::{
-    column, container, mouse_area, opaque, operation, pin, row, space, text, text_input,
-};
-use iced::{Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Task, mouse};
+use iced::widget::{column, container, opaque, operation, pin, row, space, text, text_input};
+use iced::{Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Task};
 use tsuba_plugin::RunState;
 
 use crate::app::{App, Message};
@@ -37,6 +35,7 @@ use crate::finder::plain;
 use crate::frame::contains;
 use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width, urgent};
+use crate::idioma::t;
 use crate::input::shortcut;
 use crate::layers::Layer;
 use crate::layout::Rect;
@@ -49,6 +48,7 @@ use crate::proyecto::{ProyectoId, Worktree, crear_worktree, worktrees};
 use crate::rail::{CaraRiel, cara_de, caras_del_riel};
 use crate::tab_life::ubicada;
 use crate::tabs::Tab;
+use crate::tocable::{self, ENCOGE_RENGLON, Estilo, Tocable};
 
 /// El `text_input` de buscar y el de la rama de «+ nuevo worktree».
 pub const CAMPO: &str = "tsuba.cajon";
@@ -425,6 +425,17 @@ fn contenido_w(w: f32) -> f32 {
     (w - 2.0 - 2.0 * PAD_X).max(0.0)
 }
 
+/// ⌫ al final de `s`, como en un `text_input`: la última letra (grafema), o con `palabra` la última palabra.
+fn borra(s: &mut String, palabra: bool) {
+    let v = text_input::Value::new(s);
+    let hasta = if palabra {
+        v.previous_start_of_word(v.len())
+    } else {
+        v.len().saturating_sub(1)
+    };
+    *s = v.until(hasta).to_string();
+}
+
 /// Las líneas que se ven en `room` de alto, de las que miden `altos`: todas si caben; si no, las que dejan ver la línea
 /// `en`, la del renglón elegido.
 fn ventana(altos: &[f32], en: usize, room: f32) -> Range<usize> {
@@ -641,7 +652,8 @@ impl App {
     }
 
     /// Elige el renglón `step` más abajo (arriba si es negativo), dando la vuelta. El campo «Rama» vuelve a ser
-    /// «+ nuevo worktree», y el foco, al de buscar.
+    /// «+ nuevo worktree», y el foco, al de buscar: también el de Tab, que se quedaría en un renglón que ya no es el
+    /// elegido (F11).
     pub(crate) fn cajon_mover(&mut self, step: i32) -> Task<Message> {
         if !self.cajon_open() {
             return Task::none();
@@ -653,10 +665,10 @@ impl App {
         let c = &mut self.cajon;
         c.chosen = (c.chosen as i64 + i64::from(step)).rem_euclid(n as i64) as usize;
         c.quitar = None;
-        if c.rama.take().is_some() {
-            return operation::focus(CAMPO);
-        }
-        Task::none()
+        c.rama = None;
+        Layer::Cajon.foco_id().map_or_else(Task::none, |capa| {
+            tocable::quita_foco(capa, Some(CAMPO.into()))
+        })
     }
 
     /// Hace lo del renglón `i`: un proyecto abierto pasa a ser el activo; un worktree va a la pestaña que está en su
@@ -862,6 +874,69 @@ impl App {
         }
     }
 
+    /// Lo que se escribe con el foco en un renglón (por Tab), que no se quedó ningún campo: vuelve al campo, al de la
+    /// rama si está abierto, y se hace ahí, como en Spotlight. Una letra se escribe al final y ⌫ borra la última, o la
+    /// última palabra con ⌥ (Ctrl en Linux), como en el campo. Una tecla muerta («´») solo devuelve el foco: sin un
+    /// campo enfocado no hay IME (winit no llama a `interpretKeyEvents`) y llega sola, sin texto y con `modified_key`
+    /// en `Unidentified` (iced no tiene `Key::Dead`). `None` si el cajón no está arriba, con ⌘, con ⌃ (salvo ⌫) o con
+    /// una tecla que no escribe (Enter, F5).
+    pub(crate) fn cajon_escribe(&mut self, ev: &keyboard::Event) -> Option<Task<Message>> {
+        let keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            text,
+            ..
+        } = ev
+        else {
+            return None;
+        };
+        if !self.cajon_open() || modifiers.logo() {
+            return None;
+        }
+        if matches!(key, Key::Named(Named::Backspace)) {
+            let palabra = match self.os {
+                Os::Mac => modifiers.alt(),
+                Os::Linux => modifiers.control(),
+            };
+            return Some(self.cajon_cambia(|s| borra(s, palabra)));
+        }
+        if modifiers.control() {
+            return None;
+        }
+        if matches!(modified_key, Key::Unidentified) {
+            return Some(self.cajon_cambia(|_| {}));
+        }
+        let t = text
+            .as_deref()
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))?;
+        Some(self.cajon_cambia(|s| s.push_str(t)))
+    }
+
+    /// ⌘V con el foco en un renglón del cajón: lo copiado va al final de su campo, como una letra (`cajon_escribe`), y
+    /// sin lo de control (saltos de línea, tabs), como lo pega el campo.
+    pub(crate) fn cajon_pegado(&mut self, pegado: Option<String>) -> Task<Message> {
+        if !self.cajon_open() {
+            return Task::none();
+        }
+        let pegado = pegado.unwrap_or_default();
+        self.cajon_cambia(|s| s.extend(pegado.chars().filter(|c| !c.is_control())))
+    }
+
+    /// Cambia lo escrito en el campo de la rama, si está abierto, o en el de buscar, y le devuelve el foco.
+    fn cajon_cambia(&mut self, cambio: impl FnOnce(&mut String)) -> Task<Message> {
+        if let Some((_, rama)) = &mut self.cajon.rama {
+            cambio(rama);
+            return operation::focus(RAMA);
+        }
+        let mut buscar = self.cajon.buscar.clone();
+        cambio(&mut buscar);
+        if buscar != self.cajon.buscar {
+            self.cajon_buscar(buscar);
+        }
+        operation::focus(CAMPO)
+    }
+
     /// Un clic en el cajón fuera de un campo le quita el foco: se le devuelve al que está, para que lo que se escriba
     /// siga llegando al cajón.
     pub(crate) fn keep_cajon_focus(&self) -> Task<Message> {
@@ -908,11 +983,9 @@ impl App {
         let caras = caras_del_riel(self);
         let mut list = column![self.campo(alpha, open)];
         if lineas.is_empty() && room >= OP_H {
-            list = list.push(pastilla(
+            list = list.push(caja(
                 letra(NOTHING, UI_FONT, OP_SIZE, fade(look::tenue(), alpha)),
                 OP_H,
-                false,
-                alpha,
             ));
         }
         let en = lineas
@@ -922,12 +995,10 @@ impl App {
         for l in &lineas[ventana(&altos, en, room)] {
             list = list.push(match l {
                 Linea::Grupo { n, cuantos } => grupo(*n, *cuantos, alpha),
-                Linea::Cargando => sangria(
+                Linea::Cargando => sangria(caja(
                     letra(CARGANDO, UI_FONT, MAS_SIZE, fade(look::tenue(), alpha)),
                     WT_H,
-                    false,
-                    alpha,
-                ),
+                )),
                 Linea::Renglon(k) => {
                     self.renglon(&filas, renglones[*k], *k, &caras, ancho, alpha, open)
                 }
@@ -1001,8 +1072,10 @@ impl App {
         .into()
     }
 
-    /// El renglón `k`, el de la fila `f` (y su worktree `w`), en lo de adentro de un cajón de `ancho`; el elegido, en la
-    /// pastilla hueso.
+    /// El renglón `k`, el de la fila `f` (y su worktree `w`), en lo de adentro de un cajón de `ancho`: un `Tocable` que
+    /// lo elige con un clic, y el elegido cruza a la pastilla hueso en `MEDIO` (`tocable::pastilla`). Los worktrees y
+    /// «+ nuevo worktree» van con sangría, y su pastilla con ellos. Presionado, encoge a `ENCOGE_RENGLON`, como un
+    /// renglón grande. El campo «Rama» no se toca: el cursor dice dónde se está.
     #[allow(clippy::too_many_arguments)]
     fn renglon<'a>(
         &'a self,
@@ -1016,7 +1089,18 @@ impl App {
     ) -> Element<'a, Message> {
         let elegido = k == self.cajon.chosen;
         let del_riel = |id: &ProyectoId| caras.iter().find(|c| &c.id == id);
-        let band = match (&filas[f], w) {
+        let toca = |contenido: Element<'a, Message>, alto: f32, estilo: Estilo| {
+            let t = Tocable::new(caja(contenido, alto), estilo.encoge(ENCOGE_RENGLON))
+                .elegida(tocable::pastilla().encoge(ENCOGE_RENGLON), elegido)
+                .on_press(Some(Message::CajonElegir(k)))
+                .inerte(!open)
+                .alfa(alpha)
+                .reducir(self.reducir)
+                .width(Fill)
+                .radio(OP_RADIUS);
+            Element::new(t)
+        };
+        match (&filas[f], w) {
             (Fila::Abierto { id, .. }, None) => {
                 let (cara, estado) =
                     del_riel(id).map_or((cara_de(self, id), None), |c| (&c.cara, c.estado));
@@ -1024,47 +1108,31 @@ impl App {
                     let hace = cuando(self.usado(id), ahora());
                     (!hace.is_empty()).then(|| Valor::tenue(hace))
                 });
-                let nombre = (self.proyectos.nombre(id), look::suave());
-                self.op(
-                    cara,
-                    *id == self.proyecto_activo,
-                    nombre,
-                    valor,
-                    ancho,
-                    elegido,
-                    None,
-                    alpha,
-                )
+                let nombre = (self.proyectos.nombre(id), None);
+                let activa = *id == self.proyecto_activo;
+                let op = self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha);
+                toca(op, OP_H, tocable::op())
             }
             (Fila::Abierto { id, worktrees }, Some(w)) => {
                 let (rama, valor) = self.partes_wt(id, worktrees, w, ancho);
-                self.wt(rama, valor, elegido, alpha)
+                sangria(toca(
+                    self.wt(rama, valor, elegido, alpha),
+                    WT_H,
+                    op_apagado(),
+                ))
             }
             (Fila::NuevoWorktree(id), _) => match &self.cajon.rama {
-                // El campo «Rama» toma el lugar del renglón, sin pastilla: el cursor dice dónde se está.
                 Some((de, rama)) if de == id && open => {
-                    sangria(campo_rama(id, rama, alpha), MAS_H, false, alpha)
+                    sangria(caja(campo_rama(id, rama, alpha), MAS_H))
                 }
                 _ => {
-                    let tinta = if elegido {
-                        look::negro()
-                    } else {
-                        look::apagado()
-                    };
-                    let texto = letra(NUEVO, UI_FONT, MAS_SIZE, fade(tinta, alpha));
-                    sangria(texto, MAS_H, elegido, alpha)
+                    let texto = letra_suelta(NUEVO, UI_FONT, MAS_SIZE);
+                    sangria(toca(texto.into(), MAS_H, op_apagado()))
                 }
             },
             (Fila::Todo { id, hace, existe }, _) => {
                 // Uno que ya no está en el disco va con el nombre tenue.
-                let nombre = (
-                    self.proyectos.nombre(id),
-                    if *existe {
-                        look::suave()
-                    } else {
-                        look::tenue()
-                    },
-                );
+                let nombre = (self.proyectos.nombre(id), (!*existe).then(look::tenue));
                 let valor = if self.cajon.quitar.as_ref() == Some(id) {
                     Some(Valor {
                         texto: QUITAR.into(),
@@ -1074,55 +1142,46 @@ impl App {
                 } else {
                     (!hace.is_empty()).then(|| Valor::tenue(hace.clone()))
                 };
-                self.op(
+                let quitar = Some(Message::CajonQuitar(id.clone()));
+                let op = self.op(
                     cara_de(self, id),
                     false,
                     nombre,
                     valor,
                     ancho,
                     elegido,
-                    open.then(|| Message::CajonQuitar(id.clone())),
+                    quitar,
                     alpha,
-                )
+                );
+                toca(op, OP_H, tocable::op())
             }
             (Fila::Sueltas(n), _) => {
                 let id = ProyectoId::Sueltas;
                 let cara = del_riel(&id).map_or_else(|| cara_de(self, &id), |c| &c.cara);
-                let nombre = (self.proyectos.nombre(&id), look::suave());
+                let nombre = (self.proyectos.nombre(&id), None);
                 let activa = id == self.proyecto_activo;
                 let valor = Some(self.valor_sueltas(*n));
-                self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha)
+                let op = self.op(cara, activa, nombre, valor, ancho, elegido, None, alpha);
+                toca(op, OP_H, tocable::op())
             }
             (Fila::AbrirCarpeta, _) => {
-                let tinta = if elegido {
-                    look::negro()
-                } else {
-                    look::apagado()
-                };
-                let texto = letra(ABRIR, UI_FONT, OP_SIZE, fade(tinta, alpha));
-                pastilla(texto, OP_H, elegido, alpha)
+                let texto = letra_suelta(ABRIR, UI_FONT, OP_SIZE);
+                toca(texto.into(), OP_H, op_apagado())
             }
-        };
-        if open {
-            mouse_area(band)
-                .on_press(Message::CajonElegir(k))
-                .interaction(mouse::Interaction::Pointer)
-                .into()
-        } else {
-            band
         }
     }
 
-    /// Un renglón de proyecto (`.op`) en un cajón de `ancho`: su cara chica (D6; encendida la del activo, como en el
-    /// riel), la columna de la marca, su nombre en `color`, cortado con «…», y su valor entero a la derecha. El elegido
-    /// va en la pastilla hueso: la cara y el texto en negro, la marca «//» en negro al 45 % y el valor al 65 %. Con
-    /// `quitar`, termina con una × que lo manda.
+    /// Lo de adentro de un renglón de proyecto (`.op`) en un cajón de `ancho`: su cara chica (D6; encendida la del
+    /// activo, como en el riel), la columna de la marca, su nombre, cortado con «…», y su valor entero a la derecha. El
+    /// nombre va sin color, en la tinta de su `Tocable`, que cruza con él; si trae `color` (uno que ya no está en el
+    /// disco), va en él. El elegido va en la pastilla hueso: la cara y el nombre con color en negro, la marca «//» en
+    /// negro al 45 % y el valor al 65 %, de golpe. Con `quitar`, termina con una × que lo manda.
     #[allow(clippy::too_many_arguments)]
     fn op<'a>(
         &self,
         cara: &Tramada,
         activa: bool,
-        (nombre, color): (String, Color),
+        (nombre, color): (String, Option<Color>),
         valor: Option<Valor>,
         ancho: f32,
         elegido: bool,
@@ -1133,26 +1192,22 @@ impl App {
         let valor_w = equis_w + valor.as_ref().map_or(0.0, |v| GAP + self.valor_w(v));
         let room = ancho - 2.0 * OP_PAD - CARA - MARCA_W - 2.0 * GAP - valor_w;
         let nombre = cortar(&nombre, self.avance(OP_SIZE), room);
-        let (cara, marca, color): (Element<'a, Message>, Element<'a, Message>, Color) = if elegido {
+        let (cara, marca): (Element<'a, Message>, Element<'a, Message>) = if elegido {
             let marca = letra(
                 MARCA,
                 UI_FONT,
                 OP_SIZE,
                 fade(look::marca_en_pastilla(), alpha),
             );
-            (
-                caras::dibujar_en_pastilla(cara, CARA, alpha),
-                marca.into(),
-                look::negro(),
-            )
+            (caras::dibujar_en_pastilla(cara, CARA, alpha), marca.into())
         } else {
-            (
-                caras::dibujar(cara, CARA, activa, alpha),
-                space().into(),
-                color,
-            )
+            (caras::dibujar(cara, CARA, activa, alpha), space().into())
         };
-        let nombre = letra(nombre, UI_FONT, OP_SIZE, fade(color, alpha));
+        let nombre = letra_suelta(nombre, UI_FONT, OP_SIZE);
+        let nombre = match color {
+            Some(c) => nombre.color(fade(if elegido { look::negro() } else { c }, alpha)),
+            None => nombre,
+        };
         let mut r = row![
             cara,
             container(marca).width(MARCA_W),
@@ -1164,22 +1219,24 @@ impl App {
             r = r.push(valor_vista(v, elegido, alpha));
         }
         if let Some(quitar) = quitar {
-            let tinta = if elegido {
-                look::valor_en_pastilla()
-            } else {
-                look::tenue()
-            };
-            let equis = letra(EQUIS, UI_FONT, OP_SIZE, fade(tinta, alpha));
-            r = r.push(
-                mouse_area(container(equis).center_x(EQUIS_W).center_y(Fill))
-                    .on_press(quitar)
-                    .interaction(mouse::Interaction::Pointer),
-            );
+            // Su renglón le pasa cada evento antes de atenderlo, y se retira si ella lo capturó: apretarla no lo presiona.
+            let equis = container(letra_suelta(EQUIS, UI_FONT, OP_SIZE))
+                .center_x(EQUIS_W)
+                .center_y(Fill);
+            let equis = Tocable::new(equis, tocable::cruz(look::tenue()))
+                .elegida(cruz_en_pastilla(), elegido)
+                .on_press(Some(quitar))
+                .inerte(!self.cajon_open())
+                .alfa(alpha)
+                .reducir(self.reducir)
+                .height(Fill);
+            r = r.push(Element::new(equis));
         }
-        pastilla(r, OP_H, elegido, alpha)
+        r.into()
     }
 
-    /// Un renglón de worktree (`.wt`): «rama · línea · valor», la rama en la letra de la terminal.
+    /// Lo de adentro de un renglón de worktree (`.wt`): «rama · línea · valor», la rama en la letra de la terminal y
+    /// sin color, en la tinta de su `Tocable`. La línea y el valor del elegido pasan a los de la pastilla de golpe.
     fn wt<'a>(
         &self,
         rama: String,
@@ -1187,19 +1244,19 @@ impl App {
         elegido: bool,
         alpha: f32,
     ) -> Element<'a, Message> {
-        let (tinta, linea) = if elegido {
-            (look::negro(), linea_en_pastilla())
+        let linea = if elegido {
+            linea_en_pastilla()
         } else {
-            (look::apagado(), look::linea_suave())
+            look::linea_suave()
         };
-        let rama = letra(rama, grid_font(&self.family), WT_SIZE, fade(tinta, alpha));
+        let rama = letra_suelta(rama, grid_font(&self.family), WT_SIZE);
         let mut r = row![rama, raya(Fill, 1.0, fade(linea, alpha))]
             .spacing(GAP)
             .align_y(Center);
         if let Some(v) = valor {
             r = r.push(valor_vista(v, elegido, alpha));
         }
-        sangria(r, WT_H, elegido, alpha)
+        r.into()
     }
 
     /// La rama del worktree `w` de `id` y su valor (`valor_wt`) en un cajón de `ancho`: el valor se queda entero y la
@@ -1223,6 +1280,19 @@ impl App {
         let room = ancho - WT_X - OP_PAD - 2.0 * GAP - WT_LINEA_MIN - valor_w;
         let advance = crate::font::advance(&self.family, WT_SIZE);
         (cortar(&nombre_wt(&worktrees[w]), advance, room), valor)
+    }
+
+    /// Lo que dice a la derecha el worktree `w` de `id` con `cambios`, sin ser el de «aquí», en `lang` (`dice_de_wt`):
+    /// el vistazo de la rama dice lo que el cajón.
+    pub(crate) fn dice_wt(
+        &self,
+        id: &ProyectoId,
+        worktrees: &[Worktree],
+        w: usize,
+        cambios: Option<u32>,
+        lang: &str,
+    ) -> Option<String> {
+        dice_de_wt(self.estado_wt(id, worktrees, w), cambios, lang)
     }
 
     /// El estado más urgente de los agentes de las pestañas de `id` que están en el worktree `w` (`urgent`).
@@ -1330,6 +1400,26 @@ fn valor_wt(aqui: bool, estado: Option<RunState>, cambios: Option<u32>) -> Optio
     cambios_texto(cambios).map(Valor::tenue)
 }
 
+/// Lo que dice `valor_wt` de un worktree que no es el de «aquí», en `lang`: el estado de sus agentes o cuántos
+/// cambios tiene. En español es lo mismo que el cajón, que todavía no se traduce.
+fn dice_de_wt(estado: Option<RunState>, cambios: Option<u32>, lang: &str) -> Option<String> {
+    if let Some(estado) = estado {
+        let clave = match estado {
+            RunState::Working => "trabajando",
+            RunState::Blocked => "wt-pide-permiso",
+            RunState::Done => "wt-termino",
+            RunState::Error => "wt-fallo",
+            RunState::Idle => "wt-en-espera",
+        };
+        return Some(t(lang, clave).to_owned());
+    }
+    Some(match cambios? {
+        0 => t(lang, "limpio").to_owned(),
+        1 => t(lang, "un-cambio").to_owned(),
+        n => t(lang, "n-cambios").replace("{n}", &n.to_string()),
+    })
+}
+
 /// El valor `v` en su letra de 10.5; sobre la pastilla, en `look::valor_en_pastilla`. El punto de «trabajando»
 /// (`.op .pt`) va en `look::trabajando` en las dos.
 fn valor_vista<'a>(v: Valor, elegido: bool, alpha: f32) -> Element<'a, Message> {
@@ -1393,30 +1483,34 @@ fn grupo<'a>(n: u8, cuantos: usize, alpha: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Un renglón de `alto` con `contenido` entre márgenes de `OP_PAD`; el elegido, en la pastilla hueso de esquinas de
-/// `OP_RADIUS` (`.op.on`).
-fn pastilla<'a>(
-    contenido: impl Into<Element<'a, Message>>,
-    alto: f32,
-    elegido: bool,
-    alpha: f32,
-) -> Element<'a, Message> {
-    let fondo = elegido.then(|| fade(look::tinta(), alpha));
+/// Un renglón de `alto` con `contenido` entre márgenes de `OP_PAD`, centrado en su alto.
+fn caja<'a>(contenido: impl Into<Element<'a, Message>>, alto: f32) -> Element<'a, Message> {
     container(contenido)
         .width(Fill)
         .height(alto)
         .padding([0.0, OP_PAD])
         .align_y(Center)
         .clip(true)
-        .style(move |_| container::Style {
-            background: fondo.map(Background::Color),
-            border: Border {
-                radius: OP_RADIUS.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        })
         .into()
+}
+
+/// La × de un proyecto de «Todos» sobre la pastilla hueso (H7): sin caja, la letra en `look::valor_en_pastilla`; encima,
+/// en negro, porque la tinta de `tocable::cruz` no se vería sobre la tinta; presionada, en `look::marca_en_pastilla` y
+/// encogida a `ENCOGE_ICONO`.
+fn cruz_en_pastilla() -> Estilo {
+    let mut e = tocable::cruz(look::valor_en_pastilla());
+    e.encima.tinta = look::negro();
+    e.presionado.tinta = look::marca_en_pastilla();
+    e
+}
+
+/// Un renglón con la letra en `apagado` (`.wt`, «+ nuevo worktree» y «+ abrir carpeta…»): el de un proyecto
+/// (`tocable::op`) con su reposo un escalón más abajo. Encima sube a la tinta, y presionado a `suave`, como `.op` y
+/// `.renglon` del boceto.
+fn op_apagado() -> Estilo {
+    let mut e = tocable::op();
+    e.reposo.tinta = look::apagado();
+    e
 }
 
 /// Pide una carpeta con el selector de la Mac y abre ahí una pestaña, del proyecto de la carpeta (`Message::Ubicada`,
@@ -1448,14 +1542,9 @@ fn con_aviso(dir: PathBuf, abre: Message) -> Vec<Message> {
     std::iter::once(abre).chain(aviso).collect()
 }
 
-/// `pastilla` con la sangría de los worktrees (`.wt`): su texto empieza a `WT_X`.
-fn sangria<'a>(
-    contenido: impl Into<Element<'a, Message>>,
-    alto: f32,
-    elegido: bool,
-    alpha: f32,
-) -> Element<'a, Message> {
-    container(pastilla(contenido, alto, elegido, alpha))
+/// `renglon` con la sangría de los worktrees (`.wt`): su caja empieza a `WT_X - OP_PAD`, y su texto a `WT_X`.
+fn sangria<'a>(renglon: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(renglon)
         .padding(Padding {
             left: WT_X - OP_PAD,
             ..Padding::ZERO
@@ -1499,13 +1588,14 @@ pub(crate) fn nombre_wt(w: &Worktree) -> String {
     })
 }
 
-/// Una línea en `font` a `size`, sin partirse.
+/// Una línea en `font` a `size`, sin partirse, en `color`.
 fn letra<'a>(content: impl IntoFragment<'a>, font: Font, size: f32, color: Color) -> Text<'a> {
-    text(content)
-        .font(font)
-        .size(size)
-        .wrapping(Wrapping::None)
-        .color(color)
+    letra_suelta(content, font, size).color(color)
+}
+
+/// `letra` sin color propio: va en la tinta del `Tocable` que la lleva, y cruza con él (H6).
+fn letra_suelta<'a>(content: impl IntoFragment<'a>, font: Font, size: f32) -> Text<'a> {
+    text(content).font(font).size(size).wrapping(Wrapping::None)
 }
 
 /// La hoja del cajón (`.cajon`): `look::alzado` con su borde de 1 px, opaco (`look::filo`), fundidos con `alpha`.
@@ -1529,11 +1619,14 @@ fn borde(color: Color, radio: f32) -> Border {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    use iced::advanced::widget::operation::focusable::{Count, count};
+    use iced::advanced::widget::operation::{Outcome, scope};
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Location};
-    use iced::{Size, window};
+    use iced::window::RedrawRequest;
+    use iced::{Size, mouse, window};
 
     use super::*;
     use crate::bindings::{Action, Bindings, Os, Resolved};
@@ -1542,13 +1635,15 @@ mod tests {
     use crate::header::{cells, text_width};
     use crate::layers::Layer;
     use crate::look::{
-        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, LENTO, MARCA_EN_PASTILLA, NEGRO,
-        VALOR_EN_PASTILLA,
+        ALZADO, AMBER, DIM, FILO, INK, KANJI_EN_PASTILLA, LENTO, MARCA_EN_PASTILLA, MEDIO, MUTED,
+        NEGRO, RAPIDO, SOFT_INK, VALOR_EN_PASTILLA, sobre,
     };
+    use crate::palette::tests::Ui;
     use crate::proyecto::carpeta_nueva;
     use crate::proyecto::tests::{TempDir, git, repo};
     use crate::tab_life::tests::{ready, with_projects};
     use crate::tab_life::ubicada;
+    use crate::tocable::FONDO_ENCIMA;
 
     fn repo_id(name: &str) -> ProyectoId {
         ProyectoId::Repo(PathBuf::from(format!("/x/{name}")))
@@ -1795,7 +1890,7 @@ mod tests {
         let _ = app.action(Action::Cajon);
         listos(&mut app, Leidos::default());
         let _ = app.update(Message::Frame(app.now + LENTO));
-        let (_, at) = crate::panel_proyecto::tests::textos(&app)
+        let (_, at) = crate::panel_proyecto::tests::textos_bajo_el_encabezado(&app)
             .into_iter()
             .find(|(t, _)| t == EQUIS)
             .expect("la ×");
@@ -2378,6 +2473,466 @@ mod tests {
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
     }
 
+    /// Tab (⇧Tab con `atras`) en la principal, como llega del teclado, y lo que pide sobre la interfaz. El reloj de la
+    /// app vuelve a donde estaba: la tecla lo pone en `Instant::now()`, cuando el cajón apenas empezaba a verse.
+    fn tab(app: &mut App, ui: &mut Ui, atras: bool) {
+        let m = if atras {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let t = app.now;
+        let task = app.update(press(Key::Named(Named::Tab), Code::Tab, m));
+        let _ = app.update(Message::Frame(t));
+        ui.hace(app, task);
+    }
+
+    /// El cajón se cierra con el reloj de la app (`Message::CloseLayer` lo pondría en `Instant::now()`, y se iría desde
+    /// casi no verse), y un cuadro a un cuarto de su fundido.
+    fn a_medio_irse(app: &mut App, ui: &mut Ui) {
+        app.layers.close(app.now);
+        let _ = app.update(Message::Frame(app.now + LENTO / 4));
+        ahora_mismo(ui, app);
+    }
+
+    /// Un cuadro en el instante de la app, y lo que pide.
+    fn ahora_mismo(ui: &mut Ui, app: &mut App) -> RedrawRequest {
+        let t = app.now;
+        ui.cuadro(app, t)
+    }
+
+    /// Cuántos enfocables hay en `capa` y cuál tiene el foco.
+    fn en_la_capa(ui: &mut Ui, app: &App, capa: &Layer) -> Count {
+        let id = capa.foco_id().expect("con id");
+        match ui.run(app, &mut scope(id, count())) {
+            Outcome::Some(c) => c,
+            _ => Count::default(),
+        }
+    }
+
+    /// El cajón de `drawn`, sin subir ni bajar al irse (solo se funde), con el foco en su campo como al abrirlo, y
+    /// luego Tab: el primer renglón, el elegido, tiene el foco.
+    fn en_el_primer_renglon() -> (App, Ui) {
+        crate::palette::tests::space_mono();
+        let mut app = drawn();
+        app.reducir = true;
+        let mut ui = Ui::new(&app);
+        ahora_mismo(&mut ui, &mut app);
+        ui.hace(&app, iced::widget::operation::focus(CAMPO));
+        tab(&mut app, &mut ui, false);
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+        // El anillo no pide cuadros: en reposo, nada.
+        assert_eq!(ahora_mismo(&mut ui, &mut app), RedrawRequest::Wait);
+        (app, ui)
+    }
+
+    /// Lo que tiene la columna del anillo del primer renglón (a 3 px de su orilla izquierda) y la del hueco (a 2), a
+    /// media altura.
+    fn anillo_y_hueco(app: &App, ui: &mut Ui) -> ([u8; 3], [u8; 3]) {
+        let (y, h) = caja_de(app, linea_de(app, 0));
+        let x = adentro(app).0;
+        let p = ui.pixeles(app);
+        let en = |dx: f32| px(&p, app.window.width, x - dx, y + h / 2.0);
+        (en(3.0), en(2.0))
+    }
+
+    fn luz(p: [u8; 3]) -> u32 {
+        p.iter().map(|&c| u32::from(c)).sum()
+    }
+
+    #[test]
+    fn tab_leaves_the_drawer_field() {
+        // El campo no se queda con Tab (`text_input` no tiene rama para él): llega como tecla y no como `from_field`.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        assert!(!ui.focused(&app, CAMPO));
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+        // ⇧Tab vuelve al campo.
+        tab(&mut app, &mut ui, true);
+        assert!(ui.focused(&app, CAMPO));
+        // Si llegara de un campo, igual: Tab va antes que esa regla.
+        let hechas = crate::ajustes::tests::acciones(app.key(&tecla_tab(), true));
+        assert!(
+            hechas
+                .iter()
+                .any(|h| matches!(h, iced_runtime::Action::Widget(_))),
+            "Tab recorre"
+        );
+    }
+
+    fn tecla_tab() -> keyboard::Event {
+        let Message::Key(ev) = press(Key::Named(Named::Tab), Code::Tab, Modifiers::empty()) else {
+            unreachable!()
+        };
+        ev
+    }
+
+    #[test]
+    fn a_leaving_layer_gives_up_the_focus() {
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let (entero, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert!(luz(entero) > luz(hueco) + 300, "{entero:?} {hueco:?}");
+        // Se cierra con el foco en el renglón: mientras se funde, ya no se recorre, y el anillo se funde con él.
+        a_medio_irse(&mut app, &mut ui);
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).total, 0);
+        let alpha = app.layers.alpha(&Layer::Cajon, app.now);
+        assert!(0.0 < alpha && alpha < 1.0, "{alpha}");
+        let (medio, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert!(
+            luz(hueco) < luz(medio) && luz(medio) < luz(entero),
+            "{medio:?} {hueco:?} {entero:?}"
+        );
+        // Sin capa arriba, el siguiente Tab va a la shell, no al cajón que se va.
+        let hechas = crate::ajustes::tests::acciones(app.update(Message::Key(tecla_tab())));
+        assert!(hechas.is_empty(), "{}", hechas.len());
+
+        // Si la que llega es otra hoja («Nombre y cara», con ⌘E), Tab recorre la nueva. Con el reloj de la app, como
+        // `a_medio_irse`.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let _ = app.editar_proyecto(repo_id("tsuba"));
+        assert_eq!(app.layers.top(), Some(&Layer::NombreYCara));
+        let _ = app.update(Message::Frame(app.now + LENTO / 4));
+        ahora_mismo(&mut ui, &mut app);
+        assert!(app.layers.alpha(&Layer::Cajon, app.now) > 0.0);
+        tab(&mut app, &mut ui, false);
+        assert_eq!(
+            en_la_capa(&mut ui, &app, &Layer::NombreYCara).focused,
+            Some(0)
+        );
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).total, 0);
+    }
+
+    #[test]
+    fn a_reopened_layer_starts_without_focus() {
+        // Vuelve antes de terminar de irse, sobre el mismo árbol: nace sin foco y sin anillo.
+        let (mut app, mut ui) = en_el_primer_renglon();
+        a_medio_irse(&mut app, &mut ui);
+        app.layers.open(Layer::Cajon, app.now);
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        // El primer cuadro le quita el foco que traía (F6), y pide uno para dibujarlo sin anillo. Después, en reposo, nada.
+        ahora_mismo(&mut ui, &mut app);
+        assert_eq!(ahora_mismo(&mut ui, &mut app), RedrawRequest::Wait);
+        let c = en_la_capa(&mut ui, &app, &Layer::Cajon);
+        assert!(c.total > 1, "{c:?}");
+        assert_eq!(c.focused, None);
+        let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert_eq!(anillo, hueco);
+    }
+
+    #[test]
+    fn a_letter_on_a_row_goes_back_to_the_field() {
+        // Con el foco en un renglón, lo que se escribe vuelve al campo y se escribe ahí, como en Spotlight.
+        let con = |c: &str, modifiers| {
+            Message::Key(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: Physical::Code(Code::KeyK),
+                location: Location::Standard,
+                modifiers,
+                text: Some(c.into()),
+                repeat: false,
+            })
+        };
+        let letra = |c| con(c, Modifiers::empty());
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let task = app.update(letra("k"));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "k");
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
+        // Con el campo «Rama» abierto, a él.
+        let _ = app.update(Message::CajonBuscar(String::new()));
+        let nuevo = renglon(&app, |f, _| matches!(f, Fila::NuevoWorktree(_)));
+        let _ = app.update(Message::CajonElegir(nuevo));
+        assert!(app.cajon.rama.is_some());
+        ui.hace(&app, iced::widget::operation::focus(RAMA));
+        tab(&mut app, &mut ui, false);
+        assert!(!ui.focused(&app, RAMA));
+        let task = app.update(letra("x"));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(app.cajon.rama.as_ref().map(|(_, r)| r.as_str()), Some("x"));
+        // Con ⌃ no escribe.
+        let _ = app.update(con("j", Modifiers::CTRL));
+        assert_eq!(app.cajon.rama.as_ref().map(|(_, r)| r.as_str()), Some("x"));
+    }
+
+    /// Una tecla con `modified_key` aparte, como la manda iced en la Mac (`key` sin modificadores).
+    fn tecla(key: Key, modified_key: Key, text: Option<&str>, modifiers: Modifiers) -> Message {
+        Message::Key(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            physical_key: Physical::Code(Code::KeyK),
+            location: Location::Standard,
+            modifiers,
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    /// El cajón con «ts» en el campo y el foco en el primer renglón, por Tab.
+    fn con_ts_en_un_renglon() -> (App, Ui) {
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let _ = app.update(Message::CajonBuscarPegado("ts".into()));
+        ahora_mismo(&mut ui, &mut app);
+        ui.hace(&app, iced::widget::operation::focus(CAMPO));
+        tab(&mut app, &mut ui, false);
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+        (app, ui)
+    }
+
+    /// El campo «Rama» abierto con `rama`, y el foco en el renglón de después, por Tab.
+    fn con_la_rama_en_un_renglon(app: &mut App, ui: &mut Ui, rama: &str) {
+        let _ = app.update(Message::CajonBuscarPegado(String::new()));
+        let nuevo = renglon(app, |f, _| matches!(f, Fila::NuevoWorktree(_)));
+        let _ = app.update(Message::CajonElegir(nuevo));
+        let _ = app.update(Message::CajonRamaPegada(rama.into()));
+        ahora_mismo(ui, app);
+        ui.hace(app, iced::widget::operation::focus(RAMA));
+        tab(app, ui, false);
+        assert!(!ui.focused(app, RAMA));
+    }
+
+    fn rama(app: &App) -> Option<&str> {
+        app.cajon.rama.as_ref().map(|(_, r)| r.as_str())
+    }
+
+    #[test]
+    fn what_does_not_write_leaves_the_focus_on_the_row() {
+        // ⌘ con una letra, una tecla sin texto: ni vuelven al campo ni cambian lo que se busca.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let k = || Key::Character("y".into());
+        for m in [
+            tecla(k(), k(), Some("y"), Modifiers::LOGO),
+            tecla(k(), k(), Some("y"), Modifiers::CTRL),
+            tecla(
+                Key::Named(Named::F5),
+                Key::Named(Named::F5),
+                None,
+                Modifiers::empty(),
+            ),
+        ] {
+            let task = app.update(m);
+            ui.hace(&app, task);
+            assert!(!ui.focused(&app, CAMPO));
+            assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(1));
+            assert_eq!(app.cajon.buscar, "ts");
+        }
+    }
+
+    #[test]
+    fn backspace_on_a_row_erases_in_the_field() {
+        // Como en Spotlight: ⌫ vuelve al campo y borra ahí la última letra.
+        let atras = || Key::Named(Named::Backspace);
+        let borra = || tecla(atras(), atras(), Some("\u{7f}"), Modifiers::empty());
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(borra());
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "t");
+        // Con el campo «Rama» abierto, en él.
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "xy");
+        let task = app.update(borra());
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(rama(&app), Some("x"));
+        // Con ⌘, no: no es del cajón.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(tecla(atras(), atras(), None, Modifiers::LOGO));
+        ui.hace(&app, task);
+        assert!(!ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "ts");
+    }
+
+    #[test]
+    fn a_dead_key_on_a_row_goes_back_to_the_field() {
+        // «´» en un teclado latinoamericano, sin un campo enfocado (sin IME): winit la da sin texto y como
+        // `Key::Dead('´')` (`get_logical_key_char`), que iced vuelve `Unidentified`; su `key`, sin modificadores, es el
+        // acento. Solo devuelve el foco, sin escribir, para que la letra que sigue llegue al campo.
+        let muerta = || {
+            tecla(
+                Key::Character("´".into()),
+                Key::Unidentified,
+                None,
+                Modifiers::empty(),
+            )
+        };
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(muerta());
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "ts");
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
+        // Una letra ya compuesta («é»), como texto: se escribe.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let e = || Key::Character("e".into());
+        let task = app.update(tecla(
+            e(),
+            Key::Character("é".into()),
+            Some("é"),
+            Modifiers::empty(),
+        ));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "tsé");
+        // Con el campo «Rama» abierto, a él.
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "x");
+        let task = app.update(muerta());
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(rama(&app), Some("x"));
+    }
+
+    #[test]
+    fn paste_on_a_row_goes_to_the_field() {
+        let pegar = |app: &App| {
+            let (c, m) = match app.os {
+                Os::Mac => (Key::Character("v".into()), Modifiers::LOGO),
+                Os::Linux => (
+                    Key::Character("V".into()),
+                    Modifiers::CTRL | Modifiers::SHIFT,
+                ),
+            };
+            keyboard::Event::KeyPressed {
+                key: c.clone(),
+                modified_key: c,
+                physical_key: Physical::Code(Code::KeyV),
+                location: Location::Standard,
+                modifiers: m,
+                text: None,
+                repeat: false,
+            }
+        };
+        let lee = |hechas: &[iced_runtime::Action<Message>]| {
+            hechas
+                .iter()
+                .any(|h| matches!(h, iced_runtime::Action::Clipboard(_)))
+        };
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        // Con el foco en el campo, ya pegó él: la app no lee nada.
+        assert!(!lee(&crate::ajustes::tests::acciones(
+            app.key(&pegar(&app), true)
+        )));
+        // Con el foco en un renglón, lee lo copiado, y lo pone al final del campo.
+        assert!(lee(&crate::ajustes::tests::acciones(
+            app.update(Message::Key(pegar(&app)))
+        )));
+        let task = app.update(Message::CajonPegado(Some("uba".into())));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "tsuba");
+        // Sin nada copiado, igual vuelve al campo.
+        ui.hace(&app, iced::widget::operation::focus(CAMPO));
+        tab(&mut app, &mut ui, false);
+        let task = app.update(Message::CajonPegado(None));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "tsuba");
+        // Con el campo «Rama» abierto, a él.
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "x");
+        let task = app.update(Message::CajonPegado(Some("yz".into())));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(rama(&app), Some("xyz"));
+    }
+
+    #[test]
+    fn arrows_give_the_focus_back_to_the_field() {
+        // ↓ mueve la pastilla, no el foco (D2): el anillo de Tab se quedaría en un renglón que ya no es el elegido
+        // (F11).
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let antes = app.cajon.chosen;
+        let abajo = || Key::Named(Named::ArrowDown);
+        let task = app.update(tecla(abajo(), abajo(), None, Modifiers::empty()));
+        ui.hace(&app, task);
+        assert_ne!(app.cajon.chosen, antes);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
+        let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert_eq!(anillo, hueco);
+        // En reposo: solo el parpadeo del cursor del campo, ningún cuadro seguido.
+        assert!(matches!(
+            ahora_mismo(&mut ui, &mut app),
+            RedrawRequest::At(_)
+        ));
+    }
+
+    #[test]
+    fn arrows_leave_the_cursor_where_it_was() {
+        // Con el foco ya en el campo, ↓ no se lo vuelve a dar: le movería el cursor al final.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        ui.hace(&app, operation::focus(CAMPO));
+        ui.hace(&app, operation::move_cursor_to_front(CAMPO));
+        let abajo = || Key::Named(Named::ArrowDown);
+        let tecla_de = |key: Key, text: Option<&str>| keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::KeyK),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        };
+        let antes = app.cajon.chosen;
+        ui.teclea(&mut app, tecla_de(abajo(), None));
+        assert_ne!(app.cajon.chosen, antes);
+        assert!(ui.focused(&app, CAMPO));
+        ui.teclea(&mut app, tecla_de(Key::Character("x".into()), Some("x")));
+        assert_eq!(app.cajon.buscar, "xts");
+    }
+
+    #[test]
+    fn paste_on_a_row_drops_line_breaks_and_tabs() {
+        // Como el campo (iced quita lo de control al pegar): de varias líneas queda una sola.
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(Message::CajonPegado(Some("u\nb\ta\r".into())));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "tsuba");
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "x");
+        let task = app.update(Message::CajonPegado(Some("y\nz".into())));
+        ui.hace(&app, task);
+        assert_eq!(rama(&app), Some("xyz"));
+    }
+
+    #[test]
+    fn with_command_the_drawer_does_not_write() {
+        // En la Mac, ⌘ sin atajo se descarta antes de llegar aquí (`Bindings::resolve`): se prueba la guarda directo.
+        let (mut app, _ui) = con_ts_en_un_renglon();
+        let y = || Key::Character("y".into());
+        let atras = || Key::Named(Named::Backspace);
+        for m in [
+            tecla(y(), y(), Some("y"), Modifiers::LOGO),
+            tecla(atras(), atras(), None, Modifiers::LOGO),
+            tecla(atras(), atras(), None, Modifiers::LOGO | Modifiers::ALT),
+        ] {
+            let Message::Key(ev) = m else { unreachable!() };
+            assert!(app.cajon_escribe(&ev).is_none());
+            assert_eq!(app.cajon.buscar, "ts");
+        }
+    }
+
+    #[test]
+    fn word_backspace_on_a_row_erases_a_word() {
+        // Como el campo: ⌥⌫ (Ctrl+⌫ en Linux) borra la última palabra, no la última letra.
+        let atras = || Key::Named(Named::Backspace);
+        let salto = |app: &App| match app.os {
+            Os::Mac => Modifiers::ALT,
+            Os::Linux => Modifiers::CTRL,
+        };
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        let task = app.update(tecla(atras(), atras(), None, salto(&app)));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(app.cajon.buscar, "");
+        // Con el campo «Rama» abierto, en él (en otro cajón: el ⌥ de antes se queda en `modifiers` y no deja elegir).
+        let (mut app, mut ui) = con_ts_en_un_renglon();
+        con_la_rama_en_un_renglon(&mut app, &mut ui, "fix/foco");
+        let task = app.update(tecla(atras(), atras(), None, salto(&app)));
+        ui.hace(&app, task);
+        assert!(ui.focused(&app, RAMA));
+        assert_eq!(rama(&app), Some("fix/"));
+    }
+
     /// Si algún px de `[x, x + w) × [y, y + h)` tiene un canal de más de 60: texto o una línea marcada, no la hoja.
     fn inked(pixels: &[u8], width: f32, (x, y, w, h): (f32, f32, f32, f32)) -> bool {
         (y as usize..(y + h) as usize).any(|row| {
@@ -2563,6 +3118,10 @@ mod tests {
             *f == abierto(&repo_id("kiosko"), vec![wt("/x/kiosko", "main", true)])
         });
         let (y, _) = caja_de(&app, linea_de(&app, kiosko));
+        // Su nombre no trae color: va en el de reposo de su `Tocable`, `suave`, como antes.
+        let nombre_w = text_width(cells("kiosko"), adv(&app, OP_SIZE));
+        let (_, claro) = extremes(&pixels, w, (marca.0 + MARCA_W + GAP, y, nombre_w, OP_H));
+        assert!(stroke_of(claro, SOFT_INK, ALZADO), "{claro:?}");
         let (fx, fy) = (x0 + OP_PAD, y + (OP_H - CARA) / 2.0);
         let bg = px(&pixels, w, fx - 2.0, fy);
         assert!(is(bg, ALZADO));
@@ -2590,6 +3149,10 @@ mod tests {
         assert_eq!(h, WT_H);
         assert!(!inked(&pixels, w, (x0, y, WT_X - 2.0, WT_H)), "con sangría");
         assert!(inked(&pixels, w, (x0 + WT_X, y, 20.0, WT_H)), "la rama");
+        // En `apagado`, el reposo de su `Tocable`, como antes.
+        let rama_w = text_width(cells("feat/x"), crate::font::advance(&app.family, WT_SIZE));
+        let (_, claro) = extremes(&pixels, w, (x0 + WT_X, y, rama_w, WT_H));
+        assert!(stroke_of(claro, MUTED, ALZADO), "{claro:?}");
         let cambios_w = text_width(cells("3 cambios"), adv(&app, VALOR_SIZE));
         assert!(
             inked(
@@ -2632,6 +3195,181 @@ mod tests {
             inked(&pixels, w, (x0 + cw - OP_PAD - uno_w, y, uno_w, OP_H)),
             "cuántas"
         );
+    }
+
+    /// El ratón de `ev` por la interfaz, y la app asentada después: cada mensaje que no es un cuadro pone su reloj en
+    /// `Instant::now()`, unos ms después de abrirse el cajón, que se vería apenas fundido.
+    fn raton(ui: &mut Ui, app: &mut App, ev: mouse::Event) {
+        ui.mouse(app, ev);
+        asentar(app);
+    }
+
+    fn asentar(app: &mut App) {
+        let _ = app.update(Message::Frame(app.now + LENTO));
+    }
+
+    /// El centro del renglón `r` del cajón: a lo ancho de lo de adentro, a media altura.
+    fn centro(app: &App, r: usize) -> Point {
+        let (y, h) = caja_de(app, linea_de(app, r));
+        let (x0, cw) = adentro(app);
+        Point::new(x0 + cw / 2.0, y + h / 2.0)
+    }
+
+    /// El fondo del renglón `r`: un px a 2 de su orilla izquierda (tras la sangría, si la lleva), a media altura, donde
+    /// no hay letra.
+    fn fondo_de(app: &App, pixels: &[u8], r: usize) -> [u8; 3] {
+        let (y, h) = caja_de(app, linea_de(app, r));
+        let filas = filas(app, &app.cajon.buscar);
+        let sangria = match renglones(&filas)[r] {
+            (f, Some(_)) if matches!(filas[f], Fila::Abierto { .. }) => WT_X - OP_PAD,
+            (f, _) if matches!(filas[f], Fila::NuevoWorktree(_)) => WT_X - OP_PAD,
+            _ => 0.0,
+        };
+        px(
+            pixels,
+            app.window.width,
+            adentro(app).0 + sangria + 2.0,
+            y + h / 2.0,
+        )
+    }
+
+    #[test]
+    fn the_keys_move_the_pill_and_the_pointer_keeps_its_row() {
+        crate::palette::tests::space_mono();
+        let t0 = Instant::now();
+        let mut app = drawn();
+        // Los de `drawn`: tsuba, sus worktrees main y feat/x, «+ nuevo worktree»…
+        assert_eq!(app.cajon.chosen, 0);
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let position = centro(&app, 2);
+        raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        let pixels = ui.pixeles(&app);
+        assert!(is(fondo_de(&app, &pixels, 0), INK));
+        assert!(is(fondo_de(&app, &pixels, 1), ALZADO));
+        assert!(is(fondo_de(&app, &pixels, 2), encima));
+        // Flecha abajo: la pastilla pasa de 0 a 1 con tiempo, en `MEDIO`; a la mitad, ninguno es hoja ni tinta.
+        let t1 = t0 + Duration::from_millis(500);
+        let _ = app.update(Message::CajonMover(1));
+        asentar(&mut app);
+        assert_eq!(app.cajon.chosen, 1);
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + MEDIO / 2);
+        let pixels = ui.pixeles(&app);
+        for r in [0, 1] {
+            let p = fondo_de(&app, &pixels, r);
+            assert!(!is(p, INK) && !is(p, ALZADO), "{r}: {p:?}");
+        }
+        ui.cuadro(&mut app, t1 + MEDIO);
+        let pixels = ui.pixeles(&app);
+        assert!(is(fondo_de(&app, &pixels, 0), ALZADO));
+        assert!(is(fondo_de(&app, &pixels, 1), INK));
+        // El puntero no se movió: el 2 sigue con tinta al 6 %.
+        assert!(is(fondo_de(&app, &pixels, 2), encima));
+    }
+
+    #[test]
+    fn pressing_the_cross_does_not_press_the_row() {
+        crate::palette::tests::space_mono();
+        let t0 = Instant::now();
+        let mut app = drawn();
+        let mictlan = renglon(&app, |f, _| matches!(f, Fila::Todo { .. }));
+        let (_, at) = crate::panel_proyecto::tests::textos_bajo_el_encabezado(&app)
+            .into_iter()
+            .find(|(t, _)| t == EQUIS)
+            .expect("la ×");
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let position = at.center();
+        raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        assert!(is(fondo_de(&app, &ui.pixeles(&app), mictlan), encima));
+        // Apretar la ×: a `RAPIDO`, el renglón sigue encendido, sin el 16 % y sin encogerse (su orilla sigue en su
+        // lugar). Al soltar, la × pregunta y el renglón no se elige, que abriría el proyecto y cerraría el cajón.
+        let t1 = t0 + Duration::from_millis(500);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        );
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        let p = fondo_de(&app, &ui.pixeles(&app), mictlan);
+        assert!(is(p, encima), "{p:?}");
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        );
+        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert_eq!(app.cajon.chosen, 0);
+        assert_eq!(app.cajon.quitar, Some(repo_id("mictlan")));
+    }
+
+    #[test]
+    fn a_pressed_row_shrinks_like_a_row() {
+        use crate::tocable::{ENCOGE, FONDO_PRESION};
+
+        crate::palette::tests::space_mono();
+        // El elegido (tsuba, en la pastilla) y uno que no (kiosko): presionados, los dos encogen a `ENCOGE_RENGLON`, un
+        // renglón grande, y no a `ENCOGE`, que en todo el ancho se come más de 4 px de cada orilla.
+        for (nombre, lleno) in [
+            ("tsuba", look::claro()),
+            ("kiosko", sobre(INK, FONDO_PRESION, ALZADO)),
+        ] {
+            let t0 = Instant::now();
+            let mut app = drawn();
+            let r = renglon(
+                &app,
+                |f, _| matches!(f, Fila::Abierto { id, .. } if *id == repo_id(nombre)),
+            );
+            let mut ui = Ui::new(&app);
+            ui.cuadro(&mut app, t0);
+            let position = centro(&app, r);
+            raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+            raton(
+                &mut ui,
+                &mut app,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+            );
+            ui.cuadro(&mut app, t0);
+            ui.cuadro(&mut app, t0 + MEDIO);
+            let pixels = ui.pixeles(&app);
+            let (x0, cw) = adentro(&app);
+            let w = app.window.width;
+            let orilla = |e: f32| x0 + cw * (1.0 - e) / 2.0;
+            assert!(orilla(ENCOGE) > orilla(ENCOGE_RENGLON) + 2.0, "{cw}");
+            let p = px(&pixels, w, orilla(ENCOGE_RENGLON) + 1.0, position.y);
+            assert!(is(p, lleno), "{nombre}: {p:?}");
+            let p = px(&pixels, w, orilla(ENCOGE_RENGLON) - 1.0, position.y);
+            assert!(is(p, ALZADO), "{nombre}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn a_drawer_row_is_a_hand() {
+        use crate::tocable::tests::{Viva, mano};
+
+        let mut app = drawn();
+        let size = Size::new(app.window.width, app.window.height);
+        let kiosko = renglon(
+            &app,
+            |f, _| matches!(f, Fila::Abierto { id, .. } if *id == repo_id("kiosko")),
+        );
+        let sobre_el = mouse::Cursor::Available(centro(&app, kiosko));
+        let v = Viva::de(app.cajon_view(), size);
+        assert_eq!(mano(&v, sobre_el), mouse::Interaction::Pointer);
+        drop(v);
+        // Cerrado, mientras se funde, ya no responde: la flecha de siempre, que no pide nada.
+        let _ = app.action(Action::Cajon);
+        assert_ne!(app.layers.top(), Some(&Layer::Cajon));
+        let v = Viva::de(app.cajon_view(), size);
+        assert_eq!(mano(&v, sobre_el), mouse::Interaction::None);
     }
 
     #[test]
@@ -2758,7 +3496,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_opens_the_drawer_on_press() {
+    fn the_count_opens_the_drawer_on_release() {
         use crate::palette::tests::Ui;
         use iced::{Point, mouse};
 
@@ -2774,9 +3512,9 @@ mod tests {
         ui.mouse(&mut app, mouse::Event::CursorMoved { position: sobre });
         ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
         assert_eq!(app.layers.top(), None);
-        // Apretar lo abre, y soltar no cambia nada.
+        // Como todo lo que se toca, apretar todavía no lo abre; soltar encima sí.
         ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
-        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert_eq!(app.layers.top(), None);
         ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
         // Con el cajón abierto, otro clic en el conteo lo deja como está: no lo vacía ni vuelve a leer.
@@ -2813,6 +3551,36 @@ mod tests {
         let vista = ventana(&altos, en, room);
         assert!(vista.contains(&en), "{vista:?} sin {en}");
         assert!(altos[vista].iter().sum::<f32>() <= room);
+    }
+
+    #[test]
+    fn the_glance_says_what_the_drawer_says() {
+        // En español, lo mismo que el cajón; en inglés, traducido.
+        let estados = [
+            None,
+            Some(RunState::Working),
+            Some(RunState::Blocked),
+            Some(RunState::Done),
+            Some(RunState::Error),
+            Some(RunState::Idle),
+        ];
+        for estado in estados {
+            for cambios in [None, Some(0), Some(1), Some(3)] {
+                assert_eq!(
+                    dice_de_wt(estado, cambios, "es"),
+                    valor_wt(false, estado, cambios).map(|v| v.texto),
+                    "{estado:?} {cambios:?}"
+                );
+            }
+        }
+        let en = |estado, cambios| dice_de_wt(estado, cambios, "en");
+        assert_eq!(
+            en(Some(RunState::Blocked), Some(3)).as_deref(),
+            Some("asks permission")
+        );
+        assert_eq!(en(None, Some(0)).as_deref(), Some("clean"));
+        assert_eq!(en(None, Some(3)).as_deref(), Some("3 changes"));
+        assert_eq!(en(None, None), None);
     }
 
     #[test]

@@ -54,6 +54,13 @@ pub struct Leido {
     pub comandos: Vec<Comando>,
 }
 
+impl Leido {
+    /// Los worktrees, sin sus cambios.
+    pub fn lista(&self) -> Vec<Worktree> {
+        self.worktrees.iter().map(|(w, _)| w.clone()).collect()
+    }
+}
+
 /// `git worktree list` en `root` y `git status --porcelain` en cada worktree que sigue en el disco (fuera de un repo, o
 /// si git falla, sin worktrees), y los comandos de `root`. Corre procesos y lee el disco: nunca en el hilo de la
 /// interfaz.
@@ -137,6 +144,20 @@ pub struct AgenteAqui<'a> {
     pub pide: bool,
 }
 
+/// Las carpetas de un proyecto en `root` que se les dicen a los plugins: la raíz primero y luego los worktrees de
+/// `leido`; sin leer, solo la raíz.
+pub(crate) fn carpetas(root: &Path, leido: Option<&Leido>) -> Vec<PathBuf> {
+    let worktrees = leido.map_or(&[][..], |l| l.worktrees.as_slice());
+    std::iter::once(root.to_path_buf())
+        .chain(
+            worktrees
+                .iter()
+                .map(|(w, _)| w.dir.clone())
+                .filter(|d| d != root),
+        )
+        .collect()
+}
+
 /// Lo leído de `id`, si ya volvió.
 pub(crate) fn leido<'a>(app: &'a App, id: &ProyectoId) -> Option<&'a Leido> {
     app.paneles.get(id)?.leido.as_ref()
@@ -146,6 +167,13 @@ impl App {
     /// Los agentes de `id` que piden algo, fallaron o trabajan, en ese orden; a igualdad, el que lleva más tiempo, y
     /// uno del que no se sabe desde cuándo, antes. A lo más `AGENTES`.
     pub(crate) fn agentes_de(&self, id: &ProyectoId) -> Vec<AgenteAqui<'_>> {
+        let mut agentes = self.todos_los_agentes_de(id);
+        agentes.truncate(AGENTES);
+        agentes
+    }
+
+    /// `agentes_de`, todos: los que cuenta el vistazo de la carpeta.
+    pub(crate) fn todos_los_agentes_de(&self, id: &ProyectoId) -> Vec<AgenteAqui<'_>> {
         let mut agentes: Vec<AgenteAqui<'_>> =
             self.tabs
                 .iter()
@@ -191,7 +219,6 @@ impl App {
             };
             (urgencia, a.since)
         });
-        agentes.truncate(AGENTES);
         agentes
     }
 
@@ -199,9 +226,9 @@ impl App {
     /// `id`. Sin saber su carpeta, o sin haber leído los worktrees, la de su pestaña o la del checkout principal.
     fn rama_de(&self, id: &ProyectoId, tab: &Tab, pane: PaneId) -> Option<String> {
         // Un repo tiene al menos su checkout: una lista vacía es que git falló.
-        let todos: Option<Vec<Worktree>> = leido(self, id)
+        let todos = leido(self, id)
             .filter(|l| !l.worktrees.is_empty())
-            .map(|l| l.worktrees.iter().map(|(w, _)| w.clone()).collect());
+            .map(Leido::lista);
         if let (Some(dir), Some(todos)) = (carpeta_de(self, pane), &todos) {
             return worktree_de(dir, todos).map(|i| nombre_wt(&todos[i]));
         }
@@ -360,11 +387,7 @@ impl App {
             return;
         };
         let root = root.clone();
-        let mut dirs: Vec<PathBuf> = leido.worktrees.iter().map(|(w, _)| w.dir.clone()).collect();
-        if dirs.first() != Some(&root) {
-            dirs.retain(|d| *d != root);
-            dirs.insert(0, root.clone());
-        }
+        let dirs = carpetas(&root, Some(&leido));
         panel.leido = Some(leido);
         panel.leido_en = Some(self.now);
         panel.en_vuelo = false;
@@ -390,15 +413,7 @@ impl App {
         if self.layers.top() != Some(&Layer::Proyecto(id.clone())) {
             return Task::none();
         }
-        let Some(lista) = leido(self, id)
-            .map(|l| {
-                l.worktrees
-                    .iter()
-                    .map(|(w, _)| w.clone())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|l| w < l.len())
-        else {
+        let Some(lista) = leido(self, id).map(Leido::lista).filter(|l| w < l.len()) else {
             return Task::none();
         };
         self.ir_al_worktree(id, &lista, w)
@@ -554,6 +569,15 @@ pub(crate) mod tests {
 
     pub(crate) fn textos(app: &App) -> Vec<(String, Rectangle)> {
         textos_de(app.view(), app.window)
+    }
+
+    /// Los textos de la vista de `app` bajo el encabezado: sin los de las fichas, que también llevan su «×».
+    pub(crate) fn textos_bajo_el_encabezado(app: &App) -> Vec<(String, Rectangle)> {
+        let abajo = app.chrome.header.y + app.chrome.header.h;
+        textos(app)
+            .into_iter()
+            .filter(|(_, r)| r.y >= abajo)
+            .collect()
     }
 
     /// Los textos de `element` en una ventana de `size`.

@@ -10,6 +10,7 @@ mod atlas;
 mod avisos;
 mod backend;
 mod bindings;
+mod brillo;
 mod cajon;
 mod capa_partida;
 mod caras;
@@ -73,6 +74,7 @@ mod temas;
 mod tinte;
 mod tocable;
 mod view;
+mod vistazo;
 
 use iced::{Color, theme, window};
 

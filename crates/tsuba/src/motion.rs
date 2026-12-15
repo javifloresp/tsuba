@@ -1,14 +1,15 @@
 //! Lo que se mueve en el marco, sin dibujar nada: la pastilla de la ficha activa (`Slide`) y el ancho de la ficha
 //! que nace o se va (`Grow`). Todo dura `MEDIO` con `sale`, y todo se pregunta con un instante: la app guarda el
 //! del último cuadro y pide cuadros solo mientras algo se mueve. La rejilla nunca se anima. Lo del registro del consumo
-//! lleva sus propias duraciones y curvas (`Slide::en`, `paso_con`, `Tramo::con`).
+//! lleva sus propias duraciones y curvas (`Slide::en`, `paso_con`, `Tramo::con`), y también el marco de la ficha que
+//! apuntas (`Marco`).
 
 use std::time::{Duration, Instant};
 
 use iced::Animation;
 use iced::animation::Easing;
 
-use crate::look::{MEDIO, sale};
+use crate::look::{LENTO, MEDIO, ease, sale};
 
 /// La pastilla: su x y su ancho, en px lógicos de la ventana.
 pub struct Slide {
@@ -47,6 +48,85 @@ impl Slide {
 
     pub fn moving(&self, now: Instant) -> bool {
         self.x.is_animating(now) || self.w.is_animating(now)
+    }
+}
+
+/// Cómo va el marco a la ficha que apunta (`Marco::apunta`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hacia {
+    /// Se ve en ella. Si es la misma y la fila se movió, la sigue al instante, como la pastilla.
+    Ella,
+    /// Se ve en ella y la fila se acomoda (una ficha nace, se va o cambia de lugar): la sigue deslizándose, como la
+    /// pastilla.
+    ConLaFila,
+    /// Es la activa: va hacia ella mientras se funde, como en el boceto; así, al seguir a una vecina, sale de la activa
+    /// y no la cruza entera.
+    LaActiva,
+}
+
+/// El marco de la ficha que apuntas: uno solo, que se desliza de una ficha a otra en `LENTO` con `sale`, aparece donde
+/// llegas y se funde en `MEDIO`.
+pub struct Marco {
+    slide: Slide,
+    alfa: Tramo,
+    /// La ficha de la fila a la que va.
+    en: Option<usize>,
+}
+
+impl Marco {
+    /// Apagado.
+    pub fn new() -> Marco {
+        Marco {
+            slide: Slide::en(0.0, 0.0, LENTO, sale),
+            alfa: Tramo::new(0.0).con(ease),
+            en: None,
+        }
+    }
+
+    /// `Some((i, x, w))`: la ficha i de la fila, en `(x, w)`; `None`: nada que apuntar, y se funde donde está. Apagado,
+    /// aparece donde llegas; encendido, se desliza a otra ficha. Con `reducir`, todo llega en el mismo instante.
+    pub fn apunta(
+        &mut self,
+        a: Option<(usize, f32, f32)>,
+        hacia: Hacia,
+        now: Instant,
+        reducir: bool,
+    ) {
+        let dura = if reducir { Duration::ZERO } else { MEDIO };
+        let Some((i, x, w)) = a else {
+            self.alfa.ir(0.0, dura, now);
+            return;
+        };
+        let apagado = self.alfa.at(now) == 0.0;
+        let misma = self.en == Some(i) && hacia == Hacia::Ella && !self.slide.moving(now);
+        if reducir || apagado || misma {
+            self.slide = Slide::en(x, w, LENTO, sale);
+        } else {
+            self.slide.go(x, w, now);
+        }
+        self.en = Some(i);
+        let alfa = if hacia == Hacia::LaActiva { 0.0 } else { 1.0 };
+        self.alfa.ir(alfa, dura, now);
+    }
+
+    /// Su x, su ancho y su alfa en `now`; `None` si no se ve.
+    pub fn at(&self, now: Instant) -> Option<(f32, f32, f32)> {
+        let alfa = self.alfa.at(now);
+        (alfa > 0.0).then(|| {
+            let (x, w) = self.slide.at(now);
+            (x, w, alfa)
+        })
+    }
+
+    /// Si se ve algo que se mueve: ya fundido, lo que le quede de deslizarse no pide cuadros.
+    pub fn moving(&self, now: Instant) -> bool {
+        self.alfa.moving(now) || (self.at(now).is_some() && self.slide.moving(now))
+    }
+}
+
+impl Default for Marco {
+    fn default() -> Marco {
+        Marco::new()
     }
 }
 
@@ -409,5 +489,120 @@ mod tests {
             180.0 * share
         );
         assert_eq!(death.at(t1 + MEDIO), 0.0);
+    }
+
+    /// Un marco ya entero en la ficha 1, en `(100, 80)`, a partir de `t0 + MEDIO`.
+    fn entero(t0: Instant) -> Marco {
+        let mut m = Marco::new();
+        m.apunta(Some((1, 100.0, 80.0)), Hacia::Ella, t0, false);
+        assert_eq!(m.at(t0 + MEDIO), Some((100.0, 80.0, 1.0)));
+        m
+    }
+
+    #[test]
+    fn the_frame_appears_where_you_arrive() {
+        let t0 = Instant::now();
+        let mut m = Marco::new();
+        assert_eq!(m.at(t0), None);
+        assert!(!m.moving(t0));
+        m.apunta(Some((1, 100.0, 80.0)), Hacia::Ella, t0, false);
+        let (x, w, a) = m.at(t0 + MEDIO / 2).unwrap();
+        assert_eq!((x, w), (100.0, 80.0));
+        assert!((a - ease(0.5)).abs() < 1e-3);
+        assert!(m.moving(t0 + MEDIO / 2));
+        assert_eq!(m.at(t0 + MEDIO), Some((100.0, 80.0, 1.0)));
+        assert!(!m.moving(t0 + MEDIO));
+    }
+
+    #[test]
+    fn the_frame_slides_to_the_next_ficha_in_lento() {
+        let t0 = Instant::now();
+        let mut m = entero(t0);
+        let t1 = t0 + MEDIO;
+        m.apunta(Some((2, 200.0, 60.0)), Hacia::Ella, t1, false);
+        let (x, w, a) = m.at(t1 + LENTO / 2).unwrap();
+        assert!((x - (100.0 + 100.0 * sale(0.5))).abs() < 0.05, "x = {x}");
+        assert!((w - (80.0 - 20.0 * sale(0.5))).abs() < 0.05, "w = {w}");
+        assert_eq!(a, 1.0);
+        assert!(m.moving(t1 + LENTO / 2));
+        assert_eq!(m.at(t1 + LENTO), Some((200.0, 60.0, 1.0)));
+        assert!(!m.moving(t1 + LENTO));
+    }
+
+    #[test]
+    fn the_frame_fades_out_in_medio() {
+        let t0 = Instant::now();
+        let mut m = entero(t0);
+        let t2 = t0 + MEDIO;
+        m.apunta(None, Hacia::Ella, t2, false);
+        let (x, w, a) = m.at(t2 + MEDIO / 2).unwrap();
+        assert_eq!((x, w), (100.0, 80.0));
+        assert!((a - (1.0 - ease(0.5))).abs() < 1e-3);
+        assert_eq!(m.at(t2 + MEDIO), None);
+        assert!(!m.moving(t2 + MEDIO));
+        // Ya apagado, aparece donde llegas, sin deslizarse desde donde se fue.
+        let t3 = t2 + MEDIO;
+        m.apunta(Some((3, 400.0, 50.0)), Hacia::Ella, t3, false);
+        assert_eq!(
+            m.at(t3 + MEDIO / 2).map(|(x, w, _)| (x, w)),
+            Some((400.0, 50.0))
+        );
+    }
+
+    #[test]
+    fn on_the_same_ficha_it_follows_the_row() {
+        let t0 = Instant::now();
+        // Con la fila quieta (una etiqueta nueva), al instante, como la pastilla.
+        let mut m = entero(t0);
+        let t1 = t0 + MEDIO;
+        m.apunta(Some((1, 120.0, 90.0)), Hacia::Ella, t1, false);
+        assert_eq!(m.at(t1), Some((120.0, 90.0, 1.0)));
+        assert!(!m.moving(t1));
+        // Mientras la fila se acomoda, deslizándose.
+        let mut m = entero(t0);
+        m.apunta(Some((1, 120.0, 90.0)), Hacia::ConLaFila, t1, false);
+        assert_eq!(m.at(t1), Some((100.0, 80.0, 1.0)));
+        assert!(m.moving(t1));
+        assert_eq!(m.at(t1 + LENTO), Some((120.0, 90.0, 1.0)));
+    }
+
+    #[test]
+    fn toward_the_active_it_slides_while_it_fades() {
+        let t0 = Instant::now();
+        let mut m = entero(t0);
+        let t1 = t0 + MEDIO;
+        m.apunta(Some((0, 20.0, 70.0)), Hacia::LaActiva, t1, false);
+        let (x, _, a) = m.at(t1 + MEDIO / 2).unwrap();
+        assert!(x < 100.0, "va hacia la activa: {x}");
+        assert!((a - (1.0 - ease(0.5))).abs() < 1e-3);
+        // Ya fundido no pide cuadros, aunque el deslizamiento dure algo más.
+        assert_eq!(m.at(t1 + MEDIO), None);
+        assert!(!m.moving(t1 + MEDIO));
+        // A medio fundido, la vecina lo trae de vuelta desde donde iba.
+        let mut m = entero(t0);
+        m.apunta(Some((0, 20.0, 70.0)), Hacia::LaActiva, t1, false);
+        let t2 = t1 + MEDIO / 2;
+        let iba = m.at(t2).unwrap();
+        m.apunta(Some((2, 200.0, 60.0)), Hacia::Ella, t2, false);
+        assert_eq!(m.at(t2), Some(iba));
+        assert_eq!(m.at(t2 + LENTO), Some((200.0, 60.0, 1.0)));
+    }
+
+    #[test]
+    fn with_reduce_the_frame_arrives_on_the_first_frame() {
+        let t0 = Instant::now();
+        let mut m = Marco::new();
+        m.apunta(Some((1, 100.0, 80.0)), Hacia::Ella, t0, true);
+        assert_eq!(m.at(t0), Some((100.0, 80.0, 1.0)));
+        assert!(!m.moving(t0));
+        m.apunta(Some((2, 200.0, 60.0)), Hacia::Ella, t0, true);
+        assert_eq!(m.at(t0), Some((200.0, 60.0, 1.0)));
+        assert!(!m.moving(t0));
+        m.apunta(Some((2, 210.0, 60.0)), Hacia::ConLaFila, t0, true);
+        assert_eq!(m.at(t0), Some((210.0, 60.0, 1.0)));
+        assert!(!m.moving(t0));
+        m.apunta(None, Hacia::Ella, t0, true);
+        assert_eq!(m.at(t0), None);
+        assert!(!m.moving(t0));
     }
 }

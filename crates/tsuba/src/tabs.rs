@@ -26,6 +26,8 @@ pub struct Tab {
     /// Quién es, mientras viva la app: no cambia aunque se dividan o se cierren sus paneles. La Mesa la usa para saber
     /// qué renglón suyo vino de esta pestaña (`App::mesa_de`).
     pub serie: u64,
+    /// Mientras su agente trabaja, y mientras se apaga al dejar de hacerlo (`App::brillos`).
+    pub brillo: Option<crate::brillo::Brillo>,
 }
 
 impl Tab {
@@ -42,6 +44,7 @@ impl Tab {
             proyecto,
             rama: None,
             serie: SERIE.fetch_add(1, Ordering::Relaxed),
+            brillo: None,
         }
     }
 }

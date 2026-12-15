@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Instant;
 
+use iced::advanced::widget::Id;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::{Size, Task, event, mouse, window};
@@ -28,6 +29,7 @@ use tsuba_plugin::{ButtonId, Dossier, ToPlugin};
 use crate::app::{App, Message};
 use crate::bindings::{Action, Os, Resolved};
 use crate::hojas::{self, Cambio};
+use crate::{input, tocable};
 
 use self::fuente::Fuente;
 use self::lados::Seccion;
@@ -187,7 +189,7 @@ pub fn ventana(tamano: Size) -> window::Settings {
 
 /// El nombre de una sección en la columna y en su título, en `lang`. Los de las cuentas son marcas y no se traducen;
 /// el id de los demás es su clave en el catálogo.
-fn nombre(id: &'static str, lang: &str) -> &'static str {
+pub(crate) fn nombre(id: &'static str, lang: &str) -> &'static str {
     match id {
         "github" => "GitHub",
         "claude" => "Claude",
@@ -251,9 +253,10 @@ impl App {
         window::resize(id, cabe)
     }
 
-    /// Cmd+/: la ventana de ajustes en la sección Atajos; si ya está abierta, le da el foco y cambia de sección.
-    pub(crate) fn abrir_atajos(&mut self) -> Task<Message> {
-        let i = SECCIONES.iter().position(|s| s.0 == atajos::ID);
+    /// La ventana de ajustes en la sección `id` (Atajos con Cmd+/, Lados desde el vistazo de la cuenta); si ya está
+    /// abierta, le da el foco y cambia de sección.
+    pub(crate) fn abrir_ajustes_en(&mut self, id: &str) -> Task<Message> {
+        let i = SECCIONES.iter().position(|s| s.0 == id);
         let i = i.unwrap_or(self.ajustes.elegida);
         if self.ajustes.ventana.is_none() {
             self.ajustes.elegida = i;
@@ -316,7 +319,10 @@ impl App {
         a.token = None;
         a.filtro.clear();
         a.lados.olvidar();
-        self.mostrar_seccion()
+        // Por cualquier camino (las flechas, un clic, Cmd+/, «Ajustes → Lados» del vistazo de la cuenta), el anillo de
+        // Tab se quedaría en un botón que ya es de otra sección (F11).
+        let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
+        Task::batch([suelta, self.mostrar_seccion()])
     }
 
     /// ↑ o ← (−1), ↓ o → (+1): la sección de al lado, dando la vuelta.
@@ -389,11 +395,11 @@ impl App {
         self.asentar_aspecto()
     }
 
-    /// Una tecla en la ventana de ajustes: Esc (`esc_ajustes`) y las flechas, que recorren las secciones (dando la
-    /// vuelta; elegir es moverse, como en el boceto, así que Enter y espacio no tienen más que hacer). En Temas, ← y →
-    /// recorren los temas (T13); en Atajos, Cmd+F va al filtro. De los atajos de la app solo valen los que no son de la
-    /// terminal: Cmd+, (le da el foco), Cmd+/ (va a Atajos), salir, y Cmd+W, que cierra esta ventana. Nada llega a la
-    /// terminal.
+    /// Una tecla en la ventana de ajustes: Esc (`esc_ajustes`), Tab y ⇧Tab, que recorren lo que se toca (Enter y
+    /// espacio aprietan el que tiene el foco), y las flechas, que recorren las secciones (dando la vuelta; elegir es
+    /// moverse, como en el boceto) y le quitan el foco a lo que lo tenga. En Temas, ← y → recorren los temas (T13); en
+    /// Atajos, Cmd+F va al filtro. De los atajos de la app solo valen los que no son de la terminal: Cmd+, (le da el
+    /// foco), Cmd+/ (va a Atajos), salir, y Cmd+W, que cierra esta ventana. Nada llega a la terminal.
     fn tecla_ajustes(&mut self, ev: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed {
             key,
@@ -414,6 +420,10 @@ impl App {
         if matches!(key, Key::Named(Named::Escape)) {
             return self.esc_ajustes();
         }
+        if let Some(atras) = input::tab(key, *modifiers) {
+            self.bindings.let_go();
+            return tocable::recorre(Id::new(vista::AJUSTES_ID), atras);
+        }
         if modifiers.is_empty() {
             let (paso, de_lado) = match key {
                 Key::Named(Named::ArrowUp) => (-1, false),
@@ -424,11 +434,13 @@ impl App {
             };
             if paso != 0 {
                 self.bindings.let_go();
-                return if de_lado && self.ajustes.seccion() == temas::ID {
-                    self.mover_tema(paso, *repeat)
-                } else {
-                    self.mover_seccion(paso)
-                };
+                if de_lado && self.ajustes.seccion() == temas::ID {
+                    // Mueven lo elegido, no el foco: el anillo de Tab se quedaría en un lugar que ya es otro (F11).
+                    // Al cambiar de sección lo suelta `elegir_seccion`.
+                    let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
+                    return Task::batch([suelta, self.mover_tema(paso, *repeat)]);
+                }
+                return self.mover_seccion(paso);
             }
         }
         if self.ajustes.seccion() == atajos::ID && atajos::es_filtrar(self.os, key, *modifiers) {
@@ -442,7 +454,7 @@ impl App {
         self.bindings.let_go();
         match resuelta {
             Resolved::Action(Action::Ajustes) => self.abrir_ajustes(),
-            Resolved::Action(Action::Atajos) => self.abrir_atajos(),
+            Resolved::Action(Action::Atajos) => self.abrir_ajustes_en(atajos::ID),
             Resolved::Action(Action::ClosePane) => self.cerrar_ajustes(),
             Resolved::Action(Action::Quit) => self.salir_desde_ajustes(),
             _ => Task::none(),
@@ -560,8 +572,12 @@ pub use vista::vista;
 pub(crate) mod tests {
     use std::time::Duration;
 
+    use iced::advanced::widget::operation::focusable::count;
+    use iced::advanced::widget::operation::{Focusable, Outcome};
+    use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::{Code, Physical};
+    use iced::widget::{row, text};
     use iced::window::Event as Ev;
     use iced::{Element, Point, Rectangle};
     use iced_runtime::Action as Hace;
@@ -573,9 +589,11 @@ pub(crate) mod tests {
     use crate::header::tests::{is, px, render};
     use crate::header::{PILL_H, PILL_Y};
     use crate::look::{ALZADO, AMBER, DIM, GREEN, INK, NEGRO};
+    use crate::palette::tests::Ui;
     use crate::panel_proyecto::tests::{donde, textos_de};
     use crate::tab_life::tests::with_tabs;
     use crate::tocable::tests::Viva;
+    use crate::tocable::{self, Tocable};
 
     /// Las acciones que hace `task` sin esperar nada: abrir o enfocar una ventana, escribir el portapapeles…
     pub(crate) fn acciones(task: Task<Message>) -> Vec<Hace<Message>> {
@@ -953,6 +971,139 @@ pub(crate) mod tests {
         let antes = app.ajustes.cambio;
         let _ = app.update(Message::AjustesElegir(2));
         assert_eq!(app.ajustes.cambio, antes);
+    }
+
+    /// La pestaña de la sección `i` en la columna: de lado a lado de la columna (22 px de margen a cada lado de sus
+    /// 299), 30 de alto, centrada en su nombre.
+    fn pestana(app: &App, i: usize) -> Rectangle {
+        let nombre = nombre(SECCIONES[i].0, app.lang);
+        let (_, r) = textos_de(vista_de(app), TAMANO)
+            .into_iter()
+            .find(|(s, r)| s == nombre && r.x < 300.0)
+            .unwrap_or_else(|| panic!("no está «{nombre}» en la columna"));
+        let y = r.center_y();
+        Rectangle::new(Point::new(22.0, y - 15.0), Size::new(255.0, 30.0))
+    }
+
+    /// Un px del fondo de la pestaña `caja`: a la izquierda de su letra, lejos de las esquinas.
+    fn fondo_de(pixels: &[u8], caja: Rectangle) -> [u8; 3] {
+        px(pixels, TAMANO.width, caja.x + 4.0, caja.center_y())
+    }
+
+    /// Si `p` está estrictamente entre `a` y `b` en cada canal que cambia, y no es ninguno de los dos.
+    fn entre(p: [u8; 3], a: iced::Color, b: iced::Color) -> bool {
+        let (a, b) = (a.into_rgba8(), b.into_rgba8());
+        (0..3).all(|i| a[i].min(b[i]) <= p[i] && p[i] <= a[i].max(b[i]))
+            && (0..3).any(|i| p[i].abs_diff(a[i]) > 3)
+            && (0..3).any(|i| p[i].abs_diff(b[i]) > 3)
+    }
+
+    #[test]
+    fn the_chosen_section_wears_rust_on_its_marks() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let temas = SECCIONES
+            .iter()
+            .position(|s| s.0 == temas::ID)
+            .expect("Temas");
+        let _ = app.update(Message::AjustesElegir(temas));
+        let pixels = render(vista_de(&app), TAMANO);
+        let oxido = crate::look::oxido().into_rgba8();
+        let es_oxido = |p: [u8; 3]| (0..3).all(|i| p[i].abs_diff(oxido[i]) <= 8);
+        let hay_oxido = |r: Rectangle| {
+            (r.y as u32..(r.y + r.height).ceil() as u32).any(|y| {
+                (r.x as u32..(r.x + r.width).ceil() as u32)
+                    .any(|x| es_oxido(px(&pixels, TAMANO.width, x as f32, y as f32)))
+            })
+        };
+        let marca = textos_de(vista_de(&app), TAMANO)
+            .into_iter()
+            .find(|(s, r)| s == "//" && r.x < 300.0)
+            .expect("el «//» en la columna")
+            .1;
+        assert!(pestana(&app, temas).contains(marca.center()), "{marca:?}");
+        assert!(hay_oxido(marca), "sin óxido en el «//»");
+        for i in (0..SECCIONES.len()).filter(|&i| i != temas) {
+            assert!(!hay_oxido(pestana(&app, i)), "óxido en la sección {i}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_section_crosses_in_medio() {
+        use iced::window::RedrawRequest;
+
+        use crate::look::{MEDIO, claro, sobre, tinta};
+        use crate::palette::tests::Ui;
+        use crate::tocable::FONDO_ENCIMA;
+
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        assert_eq!(app.ajustes.elegida, 0);
+        let (vieja, nueva) = (pestana(&app, 0), pestana(&app, 1));
+        let mut ui = Ui::de(&app, id);
+        let t0 = std::time::Instant::now();
+        ui.cuadro(&mut app, t0);
+        ui.mouse(
+            &mut app,
+            mouse::Event::CursorMoved {
+                position: nueva.center(),
+            },
+        );
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let encima = sobre(tinta(), FONDO_ENCIMA, ALZADO);
+        let p = fondo_de(&ui.pixeles(&app), nueva);
+        assert!(is(p, encima), "{p:?}");
+        // Clic: la 2 pasa a elegida y la vieja deja de serlo, las dos en `MEDIO`.
+        let t1 = t0 + Duration::from_millis(500);
+        ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
+        ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert_eq!(app.ajustes.elegida, 1);
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + MEDIO / 2);
+        let pixels = ui.pixeles(&app);
+        // La 2, del 6 % hacia la pastilla encendida (`claro`); la vieja, de la pastilla hacia nada.
+        let (n, v) = (fondo_de(&pixels, nueva), fondo_de(&pixels, vieja));
+        assert!(entre(n, encima, claro()), "{n:?}");
+        assert!(entre(v, tinta(), ALZADO), "{v:?}");
+        // En `MEDIO` llegan, y ninguna pide más cuadros.
+        assert_eq!(ui.cuadro(&mut app, t1 + MEDIO), RedrawRequest::Wait);
+        let pixels = ui.pixeles(&app);
+        let (n, v) = (fondo_de(&pixels, nueva), fondo_de(&pixels, vieja));
+        assert!(is(n, claro()), "{n:?}");
+        assert!(is(v, ALZADO), "{v:?}");
+    }
+
+    #[test]
+    fn a_section_is_a_hand_and_lights_on_hover() {
+        use crate::look::{MEDIO, sobre, tinta};
+        use crate::tocable::FONDO_ENCIMA;
+
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let _ = abierta(&mut app);
+        let caja = pestana(&app, 1);
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        let (fuera, sobre_ella) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(caja.center()),
+        );
+        assert_eq!(mano(&v, sobre_ella), mouse::Interaction::Pointer);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        assert!(is(fondo_de(&v.pixeles(fuera), caja), ALZADO));
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: caja.center(),
+            },
+            sobre_ella,
+        );
+        v.cuadro(t0, sobre_ella);
+        v.cuadro(t0 + MEDIO, sobre_ella);
+        let p = fondo_de(&v.pixeles(sobre_ella), caja);
+        assert!(is(p, sobre(tinta(), FONDO_ENCIMA, ALZADO)), "{p:?}");
     }
 
     #[test]
@@ -1351,12 +1502,190 @@ pub(crate) mod tests {
             Message::Key(tecla(Key::Character("x".into()), Modifiers::empty())),
         ));
         let _ = app.update(en(id, Message::Key(flecha(Named::ArrowDown))));
+        for mods in [Modifiers::empty(), Modifiers::SHIFT] {
+            let _ = app.update(en(id, Message::Key(tecla(Key::Named(Named::Tab), mods))));
+        }
         let nuevos: Vec<_> = app.sent.borrow()[antes..]
             .iter()
             .filter(|(p, _)| *p == pane)
             .cloned()
             .collect();
         assert!(nuevos.is_empty(), "{nuevos:?}");
+    }
+
+    /// Las operaciones que pide la app con Tab (⇧Tab con `atras`) en su ventana de ajustes `id`, para correrlas sobre
+    /// una `Viva` con `corre`. Antes de armar la `Viva`, que toma prestada la app.
+    fn tab_de(app: &mut App, id: window::Id, atras: bool) -> Vec<Box<dyn Operation>> {
+        let mods = if atras {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let tab = tecla(Key::Named(Named::Tab), mods);
+        acciones(app.update(en(id, Message::Key(tab))))
+            .into_iter()
+            .filter_map(|hace| match hace {
+                Hace::Widget(op) => Some(op),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Corre `ops` sobre lo que dibuja `v`, como iced: también lo que encadenan.
+    fn corre(v: &mut Viva<'_>, ops: Vec<Box<dyn Operation>>) {
+        assert!(!ops.is_empty(), "Tab pide recorrer");
+        for mut op in ops {
+            v.opera(op.as_mut());
+        }
+    }
+
+    /// Cada enfocable de lo que dibuja `v`, en el orden de Tab: dónde está y si tiene el foco.
+    fn enfocables(v: &mut Viva<'_>) -> Vec<(Rectangle, bool)> {
+        struct Todos(Vec<(Rectangle, bool)>);
+        impl Operation<Vec<(Rectangle, bool)>> for Todos {
+            fn focusable(&mut self, _: Option<&Id>, r: Rectangle, state: &mut dyn Focusable) {
+                self.0.push((r, state.is_focused()));
+            }
+
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn Operation<Vec<(Rectangle, bool)>>),
+            ) {
+                operate(self);
+            }
+
+            fn finish(&self) -> Outcome<Vec<(Rectangle, bool)>> {
+                Outcome::Some(self.0.clone())
+            }
+        }
+        v.opera(&mut Todos(Vec::new())).unwrap_or_default()
+    }
+
+    /// Cuáles de `todos` tienen el foco.
+    fn con_foco(todos: &[(Rectangle, bool)]) -> Vec<usize> {
+        (0..todos.len()).filter(|&i| todos[i].1).collect()
+    }
+
+    #[test]
+    fn tab_walks_the_settings() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let (uno, dos) = (tab_de(&mut app, id, false), tab_de(&mut app, id, false));
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        corre(&mut v, uno);
+        corre(&mut v, dos);
+        assert_eq!(v.opera(&mut count()).and_then(|c| c.focused), Some(1));
+        // Empieza por la columna, de arriba abajo: la primera es la pestaña de la primera sección.
+        let todos = enfocables(&mut v);
+        assert_eq!(con_foco(&todos), [1]);
+        assert!(todos[0].0.contains(pestana(&app, 0).center()), "{todos:?}");
+        assert!(todos[1].0.contains(pestana(&app, 1).center()), "{todos:?}");
+    }
+
+    #[test]
+    fn tab_in_settings_stays_in_settings() {
+        // La otra ventana, a cada lado: iced corre cada operación en todas las ventanas a la vez.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let (atras, adelante) = (tab_de(&mut app, id, true), tab_de(&mut app, id, false));
+        let fuera = || {
+            Element::new(
+                Tocable::new(text("x"), tocable::secundario())
+                    .width(40.0)
+                    .height(30.0)
+                    .on_press(Some(Message::AjustesElegir(0))),
+            )
+        };
+        let arbol = row![fuera(), vista_de(&app), fuera()];
+        let mut v = Viva::de(arbol.into(), Size::new(TAMANO.width + 80.0, TAMANO.height));
+        let n = enfocables(&mut v).len();
+        // La primera de fuera ya tiene el foco, de un Tab en la otra ventana: lo conserva.
+        v.opera(&mut tocable::rodea::<()>(false));
+        assert_eq!(con_foco(&enfocables(&mut v)), [0]);
+        // Sin foco en ajustes, ⇧Tab va a la última de ajustes y Tab, dando la vuelta, a la primera; las de fuera, nunca.
+        corre(&mut v, atras);
+        assert_eq!(con_foco(&enfocables(&mut v)), [0, n - 2]);
+        corre(&mut v, adelante);
+        assert_eq!(con_foco(&enfocables(&mut v)), [0, 1]);
+    }
+
+    #[test]
+    fn tab_in_settings_asks_to_walk_its_window() {
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let pulsa = |app: &mut App, ui: &mut Ui, mods| {
+            let task = app.update(en(id, Message::Key(tecla(Key::Named(Named::Tab), mods))));
+            ui.hace(app, task);
+            match ui.run(app, &mut count()) {
+                Outcome::Some(c) => c.focused,
+                _ => None,
+            }
+        };
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::empty()), Some(0));
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::empty()), Some(1));
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::SHIFT), Some(0));
+        // ⌃Tab no recorre: es la pestaña siguiente de la principal, y en ajustes no hace nada.
+        assert_eq!(pulsa(&mut app, &mut ui, Modifiers::CTRL), Some(0));
+    }
+
+    #[test]
+    fn arrows_put_the_tab_focus_away() {
+        // ↓ cambia de sección y el anillo de Tab se quedaría en un botón que ya es otro (F11): lo suelta.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let pulsa = |app: &mut App, ui: &mut Ui, key| {
+            let task = app.update(en(id, Message::Key(tecla(key, Modifiers::empty()))));
+            ui.hace(app, task);
+            match ui.run(app, &mut count()) {
+                Outcome::Some(c) => c.focused,
+                _ => None,
+            }
+        };
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::Tab)), Some(0));
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::Tab)), Some(1));
+        let antes = app.ajustes.elegida;
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::ArrowDown)), None);
+        assert_ne!(app.ajustes.elegida, antes);
+        // Quitar el anillo no deja nada pidiendo cuadros: pasado el cruce de la pestaña elegida, en reposo.
+        let t = app.now;
+        ui.cuadro(&mut app, t);
+        let despues = t + std::time::Duration::from_secs(1);
+        ui.cuadro(&mut app, despues);
+        assert_eq!(
+            ui.cuadro(&mut app, despues),
+            iced::window::RedrawRequest::Wait
+        );
+    }
+
+    #[test]
+    fn going_to_a_section_puts_the_tab_focus_away() {
+        // Cmd+/ o «Ajustes → Lados» del vistazo de la cuenta cambian de sección como las flechas: el anillo de Tab se
+        // quedaría en un botón que ya es otro (F11), y lo suelta. Con Atajos, que no lee nada al mostrarse.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let enfocado = |app: &App, ui: &mut Ui| match ui.run(app, &mut count()) {
+            Outcome::Some(c) => c.focused,
+            _ => None,
+        };
+        for _ in 0..2 {
+            let tab = tecla(Key::Named(Named::Tab), Modifiers::empty());
+            let task = app.update(en(id, Message::Key(tab)));
+            ui.hace(&app, task);
+        }
+        assert_eq!(enfocado(&app, &mut ui), Some(1));
+        let antes = app.ajustes.elegida;
+        let task = app.abrir_ajustes_en(atajos::ID);
+        assert_ne!(app.ajustes.elegida, antes);
+        ui.hace(&app, task);
+        assert_eq!(enfocado(&app, &mut ui), None);
     }
 
     #[test]

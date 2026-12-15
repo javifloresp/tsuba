@@ -106,7 +106,7 @@ const EQUIS_FUERA: f32 = 6.0;
 const TITULO_LETRA: f32 = 24.0;
 const TITULO_H: f32 = 25.2;
 /// El rango (`.rango`): 2 de padding dentro de su borde de 1; botones de 24 con 12 a los lados; la pastilla del elegido
-/// con fondo de tinta al 7 % y raya de 2 abajo (`.registro .rango .pastilla`).
+/// con fondo de tinta al 7 % y raya de óxido de 2 abajo (`.registro .rango .pastilla`).
 const RANGO_PAD: f32 = 2.0;
 const BOTON_H: f32 = 24.0;
 const BOTON_X: f32 = 12.0;
@@ -576,9 +576,11 @@ pub(crate) fn pastilla_de(chips: &[Chip], advance: f32) -> Option<(f32, f32)> {
     Some((anchos[..i].iter().sum(), anchos[i]))
 }
 
-/// El rango (`.rango`): los chips como un control de un borde, la letra `apagado` (`suave` al pasar) y la del elegido
-/// en tinta, con su pastilla detrás, donde diga `m` mientras se desliza: la letra de cada chip se enciende en lo que la
-/// pastilla lo cubre. Cada uno manda su `Chip.button` y se encoge al presionarlo (`tocable::selector`). Con lo que mide.
+/// El rango (`.rango`): los chips como un control con borde al 36 % (`look::borde`), la letra `apagado` (`suave` al
+/// pasar) y la del elegido en tinta, con su pastilla detrás (tinta al 7 % y raya de óxido), donde diga `m` mientras se
+/// desliza: la letra de cada chip se enciende en lo que la pastilla lo cubre. Cada uno manda su `Chip.button`, se
+/// enciende con el fondo al 6 % y se encoge al presionarlo (`tocable::selector`); el elegido no se enciende, que su
+/// letra ya la enciende la pastilla. Con lo que mide.
 fn rango<'a>(
     name: &'a str,
     id: &'a str,
@@ -605,12 +607,18 @@ fn rango<'a>(
         x += bw;
         let reposo = mezcla(look::apagado(), look::tinta(), cubre);
         let encima = mezcla(look::suave(), look::tinta(), cubre);
+        let estilo = tocable::selector(reposo, encima);
         // El rango cae arriba del grabado, donde su máscara lo funde: sin halo.
         let chip = Tocable::new(
             container(sin_color(t, LETRA))
                 .center_x(bw)
                 .center_y(BOTON_H),
-            tocable::selector(reposo, encima),
+            if c.pressed {
+                // El elegido no se enciende ni se oscurece al presionarlo, como el boceto: solo se encoge.
+                estilo.sin_caja()
+            } else {
+                estilo
+            },
         )
         .width(bw)
         .height(BOTON_H)
@@ -628,11 +636,11 @@ fn rango<'a>(
         };
         let pastilla = column![
             raya(pw, BOTON_H - PASTILLA_RAYA, fade(fondo, alpha)),
-            raya(pw, PASTILLA_RAYA, fade(look::tinta(), alpha)),
+            raya(pw, PASTILLA_RAYA, fade(look::oxido(), alpha)),
         ];
         capa = capa.push(pin(pastilla).position(Point::new(x, 0.0)));
     }
-    let borde = fade(look::linea_suave(), alpha);
+    let borde = fade(look::borde(), alpha);
     let control = container(capa.push(botones))
         .padding(RANGO_PAD + 1.0)
         .style(move |_| {
@@ -1561,8 +1569,8 @@ mod tests {
 
     use super::*;
     use crate::header::tests::{headless, is, px};
-    use crate::look::{self, LENTO, MEDIO};
-    use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
+    use crate::look::{self, LENTO, MEDIO, RAPIDO};
+    use crate::panel_proyecto::tests::{donde, entintado, hay, textos, textos_bajo_el_encabezado};
     use crate::registro_dias::{self, columna_x};
     use crate::sheet_spec::lista;
     use crate::sheet_spec::tests::{bright, click_in, opened, to_uno};
@@ -1806,6 +1814,18 @@ mod tests {
         px(pixels, ALTA.width, x, base - arriba)
     }
 
+    /// La raya de óxido del rango (D7), bajo el chip elegido «Mes», con 1 px de margen alrededor.
+    fn raya_del_rango(app: &crate::app::App) -> (f32, f32, f32, f32) {
+        let mes = donde(&textos(app), "Mes");
+        let y = chips_arriba(mes) + BOTON_H - PASTILLA_RAYA;
+        (
+            mes.x - BOTON_X - 1.0,
+            y - 1.0,
+            mes.width + 2.0 * BOTON_X + 2.0,
+            PASTILLA_RAYA + 2.0,
+        )
+    }
+
     #[test]
     fn the_peak_is_rust_and_nothing_else_is() {
         let l = registro();
@@ -1817,14 +1837,16 @@ mod tests {
             let p = en_columna(&pixels, at, i, n, 2.0);
             assert_eq!(oxido(p), i == PICO, "columna {i}: {p:?}");
         }
-        // Fuera de los días no hay óxido; en ellos, solo cerca del pico (su columna y su marca).
+        // Fuera de los días no hay óxido, salvo la raya del rango; en ellos, solo cerca del pico (su columna y su
+        // marca).
         let (dias, _) = dias_en(at);
         let hoja_entera = (at.x, at.y, at.w, at.h);
         let banda = (at.x, dias, at.w, DIAS);
         let pico_x = at.x + 1.0 + columna_x(PICO, n, at.w - 2.0);
         let cerca = (pico_x - 200.0, dias, 400.0, DIAS);
-        assert!(oxidos(&pixels, cerca) > 0);
-        assert_eq!(oxidos(&pixels, hoja_entera), oxidos(&pixels, banda));
+        let raya = oxidos(&pixels, raya_del_rango(&app));
+        assert!(oxidos(&pixels, cerca) > 0 && raya > 0);
+        assert_eq!(oxidos(&pixels, hoja_entera), oxidos(&pixels, banda) + raya);
         assert_eq!(oxidos(&pixels, banda), oxidos(&pixels, cerca));
         // Con un proyecto elegido, su parte en cada columna y su renglón van en óxido; lo demás no.
         let (app, at) = abierta(hoja(Ledger {
@@ -1934,7 +1956,7 @@ mod tests {
         let t = lista(&s, at);
         let fijo = cabeza_h(&s.rows[..t.cabeza]);
         assert_eq!(t.arriba - fijo, arriba(&l), "lo de arriba cabe entero");
-        let textos = textos(&app);
+        let textos = textos_bajo_el_encabezado(&app);
         // Cada grupo, entero debajo del anterior.
         let grupos: [&[&str]; 6] = [
             &["費 · CONSUMO", "⌘⇧U", "×"],
@@ -2108,7 +2130,11 @@ mod tests {
         };
         let (app, at) = abierta(hoja(vacio));
         let pixels = dibujada(&app, mouse::Cursor::Unavailable);
-        assert_eq!(oxidos(&pixels, (at.x, at.y, at.w, at.h)), 0);
+        // Sin óxido, salvo la raya del rango.
+        assert_eq!(
+            oxidos(&pixels, (at.x, at.y, at.w, at.h)),
+            oxidos(&pixels, raya_del_rango(&app))
+        );
         // Lo que no es un número tampoco rompe nada.
         let raro = Ledger {
             columns: vec![Column {
@@ -2146,7 +2172,7 @@ mod tests {
             [clicked("proyecto:kandy"), clicked("rango:semana")]
         );
         // «×» cierra la capa, como Esc.
-        let equis = medio(donde(&textos(&app), "×"));
+        let equis = medio(donde(&textos_bajo_el_encabezado(&app), "×"));
         click_in(&mut app, equis, ALTA);
         assert_eq!(app.layers.top(), None);
         assert!(
@@ -2717,6 +2743,107 @@ mod tests {
         assert!(!moving(&app));
     }
 
+    /// Dónde empieza a lo alto la fila de chips del rango: su letra `chip` va centrada en su botón.
+    fn chips_arriba(chip: Rectangle) -> f32 {
+        chip.center_y() - BOTON_H / 2.0
+    }
+
+    #[test]
+    fn the_range_bar_is_rust_and_its_frame_is_36() {
+        // (D7) La raya de la pastilla, en óxido; el marco, en `look::borde()` (36 %), no en `linea_suave`.
+        let (app, _) = abierta(hoja(registro()));
+        let t = textos(&app);
+        let (hoy, mes) = (donde(&t, "Hoy"), donde(&t, "Mes"));
+        let pixels = dibujada(&app, mouse::Cursor::Unavailable);
+        let en = |x: f32, y: f32| px(&pixels, ALTA.width, x, y);
+        let arriba = chips_arriba(mes);
+        // El renglón de px que cae entero en la raya de 2 px, al pie del chip elegido.
+        let raya = en(mes.center_x(), (arriba + BOTON_H - PASTILLA_RAYA).ceil());
+        assert!(oxido(raya), "{raya:?}");
+        // El borde de arriba del marco, sobre «Hoy» (sin pastilla), por fuera de su relleno. Si cae en una y con
+        // fracción, se reparte en dos px, y lo que suman sobre el fondo es el borde entero. El fondo, en el relleno.
+        let x = hoy.center_x();
+        let y = (arriba - RANGO_PAD - 1.0).floor();
+        let fondo = en(x, (arriba - 1.0).floor());
+        let (a, b) = (en(x, y), en(x, y + 1.0));
+        let [r, g, bl] = fondo;
+        let borde = look::borde();
+        let [er, eg, eb, _] = look::sobre(borde, borde.a, Color::from_rgb8(r, g, bl)).into_rgba8();
+        for (c, e) in [er, eg, eb].into_iter().enumerate() {
+            let raya = i32::from(a[c]) + i32::from(b[c]) - 2 * i32::from(fondo[c]);
+            let entera = i32::from(e) - i32::from(fondo[c]);
+            assert!(raya.abs_diff(entera) <= 3, "{a:?} {b:?} {fondo:?} {e}");
+        }
+    }
+
+    #[test]
+    fn a_range_chip_lights_its_background_on_hover() {
+        let (app, _) = abierta(hoja(registro()));
+        let t = textos(&app);
+        let (hoy, mes) = (donde(&t, "Hoy"), donde(&t, "Mes"));
+        let fuera = mouse::Cursor::Unavailable;
+        let t0 = Instant::now();
+        // «Hoy», sin elegir: un px de su fondo, en su margen a la izquierda de la letra.
+        let fondo = Point::new(hoy.x - BOTON_X / 2.0, hoy.center_y());
+        let en = |p: &[u8]| px(p, ALTA.width, fondo.x, fondo.y);
+        let sobre_hoy = mouse::Cursor::Available(hoy.center());
+        let mut v = Viva::de(app.view(), ALTA);
+        v.cuadro(t0, fuera);
+        let quieta = en(&v.pixeles(fuera));
+        assert_eq!(mano(&v, sobre_hoy), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: hoy.center(),
+            },
+            sobre_hoy,
+        );
+        v.cuadro(t0 + ms(10), sobre_hoy);
+        v.cuadro(t0 + ms(10) + MEDIO / 2, sobre_hoy);
+        let medio = en(&v.pixeles(sobre_hoy));
+        v.cuadro(t0 + ms(10) + MEDIO, sobre_hoy);
+        let lit = en(&v.pixeles(sobre_hoy));
+        // A `MEDIO`, el fondo de tinta al 6 %; a la mitad, entre los dos.
+        let [r, g, b] = quieta;
+        let seis = look::sobre(
+            look::tinta(),
+            tocable::FONDO_ENCIMA,
+            Color::from_rgb8(r, g, b),
+        );
+        assert!(is(lit, seis), "{lit:?} contra {seis:?}");
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        assert!(
+            suma(quieta) < suma(medio) && suma(medio) < suma(lit),
+            "{quieta:?} {medio:?} {lit:?}"
+        );
+        // «Mes», el elegido, no se enciende: con el puntero encima, igual que sin él.
+        let sobre_mes = mouse::Cursor::Available(mes.center());
+        let mut v = Viva::de(app.view(), ALTA);
+        v.cuadro(t0, fuera);
+        let quieta = v.pixeles(fuera);
+        assert_eq!(mano(&v, sobre_mes), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: mes.center(),
+            },
+            sobre_mes,
+        );
+        v.cuadro(t0 + ms(10), sobre_mes);
+        v.cuadro(t0 + ms(10) + MEDIO, sobre_mes);
+        assert!(quieta == v.pixeles(sobre_mes), "el elegido se encendió");
+        // Y presionado no se oscurece, como el boceto: su margen, sobre la pastilla, sigue igual (solo se encoge).
+        let margen = Point::new(mes.x - BOTON_X / 2.0, mes.center_y());
+        let en = |p: &[u8]| px(p, ALTA.width, margen.x, margen.y);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre_mes);
+        v.cuadro(t0 + ms(20) + MEDIO, sobre_mes);
+        v.cuadro(t0 + ms(20) + MEDIO + RAPIDO, sobre_mes);
+        let presionado = en(&v.pixeles(sobre_mes));
+        assert_eq!(
+            presionado,
+            en(&quieta),
+            "el elegido se oscureció al presionarlo"
+        );
+    }
+
     #[test]
     fn the_chip_letter_lights_as_the_pill_covers_it() {
         assert_eq!(cubierto((0.0, 50.0), (0.0, 50.0)), 1.0);
@@ -3194,7 +3321,7 @@ mod tests {
     #[test]
     fn a_button_lights_on_hover_and_tints_when_pressed() {
         let (app, _) = abierta(hoja(registro()));
-        let equis = donde(&textos(&app), "×");
+        let equis = donde(&textos_bajo_el_encabezado(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
         // La caja del «×»: 24 × 24 alrededor de su letra.
         let caja = Rectangle::new(
@@ -3244,7 +3371,7 @@ mod tests {
         app.reducir = true;
         llega(&mut app, hoja(registro()));
         despues(&mut app, ASENTADA);
-        let equis = donde(&textos(&app), "×");
+        let equis = donde(&textos_bajo_el_encabezado(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
         let encima = mouse::Cursor::Available(centro);
         let mut v = Viva::de(app.view(), ALTA);

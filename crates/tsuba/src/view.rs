@@ -12,17 +12,20 @@ use crate::bindings::Os;
 use crate::cajon::carpeta;
 use crate::chrome::{BAR, FOOT};
 use crate::dividers::Dividers;
-use crate::frame::Plate;
+use crate::frame::{self, Plate};
 use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::idioma::t;
 use crate::keys::mods;
+use crate::layers::Layer;
 use crate::layout::{Dir, Rect};
 use crate::look;
 use crate::paths::Direccion;
+use crate::proyecto::ProyectoId;
 use crate::rail;
 use crate::status::{self, NoticeKind, Pie};
 use crate::tabs::{Tab, folder_name, tab_label};
+use crate::vistazo::Mira;
 
 /// El título de la ventana principal.
 pub const TITULO: &str = "Tsuba";
@@ -91,6 +94,19 @@ impl App {
             .iter()
             .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
+        // El haz de la activa va en la placa si la placa dibuja su ficha; si no, en una pastilla como las demás.
+        let pagina = self.pagina_en_la_placa();
+        let haz = self.tabs.get(self.active).and_then(|tab| self.haz_de(tab));
+        let en_la_placa =
+            haz.is_some() && frame::camino_de_la_ficha(self.window, slide, pagina).is_some();
+        let haz = haz.filter(|_| en_la_placa);
+        let brillos: Vec<_> = fila
+            .iter()
+            .map(|&t| {
+                let en_la_placa = t == self.active && en_la_placa;
+                (!en_la_placa).then(|| self.haz_de(&self.tabs[t])).flatten()
+            })
+            .collect();
         let controls = self.controles(&geometry);
         // En la Mac, el monitor que arrastra la ventana decide con lo que se dibuja (`input::watch_presses`).
         #[cfg(target_os = "macos")]
@@ -107,7 +123,8 @@ impl App {
         let plate = Plate {
             opacity: self.opacidad(),
             tab: slide,
-            pagina: self.pagina_en_la_placa(),
+            pagina,
+            haz,
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -132,6 +149,7 @@ impl App {
                 self.avisos.esperan().0,
                 self.avisos_activos() && self.avisos.hay_escondidos(),
                 self.lang,
+                self.reducir,
             ))
             .padding(Padding::ZERO.top(BAR).bottom(FOOT))
             .height(Fill),
@@ -144,15 +162,14 @@ impl App {
                 panes: &panes,
                 badges: &badges,
                 agentes: &agentes,
-                // Sin pestañas en la fila, ninguna ficha es la activa.
-                active: self.en_fila(self.active).unwrap_or(usize::MAX),
-                // Las que pasan bajo la levantada no enseñan su ×.
-                hover: self.hover.filter(|_| levantada.is_none()),
+                brillos: &brillos,
                 levantada,
                 renaming,
                 chrome: &self.chrome,
                 slide,
+                marco: self.marco.at(self.now),
                 advance: self.ui_advance,
+                reducir: self.reducir,
             }))
             .position(Point::new(header.x, header.y)),
             self.boton_del_explorador(),
@@ -245,13 +262,31 @@ impl App {
 
     /// Lo que se ve en la barra de abajo: lo del panel con foco.
     pub(crate) fn pie(&self) -> Pie<'_> {
+        let fields = self.footer_fields();
         Pie {
             carpeta: self
                 .tabs
                 .get(self.active)
                 .and_then(|tab| folder_name(carpeta(self, tab)?, self.home.as_deref())),
             rama: self.branch.name(),
-            fields: self.footer_fields(),
+            rama_abre: self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.proyecto != ProyectoId::Sueltas),
+            fields,
+            miras: (0..fields.len())
+                .map(|i| {
+                    let (plugin, v) = self.vistazo_del_campo(i)?;
+                    Some(Mira::Plugin {
+                        plugin: plugin.to_owned(),
+                        id: v.id.clone(),
+                    })
+                })
+                .collect(),
+            abierta: match self.layers.top() {
+                Some(Layer::Vistazo(m)) => Some(m),
+                _ => None,
+            },
             plan: self.plan_en_la_barra(),
             taisho: self
                 .taisho_en_la_barra()
@@ -270,6 +305,7 @@ impl App {
                 }),
             lang: self.lang,
             advance: self.ui_advance,
+            reducir: self.reducir,
         }
     }
 
@@ -411,6 +447,7 @@ mod tests {
             opacity,
             tab,
             pagina: None,
+            haz: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

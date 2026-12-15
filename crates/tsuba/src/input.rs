@@ -27,6 +27,7 @@ use crate::metrics::Metrics;
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::palette::palette_key;
 use crate::tabs::RENAME;
+use crate::tocable;
 
 /// Líneas por cada paso de una rueda con muescas.
 const WHEEL_LINES: f32 = 3.0;
@@ -45,6 +46,14 @@ impl App {
                 ..
             } => {
                 self.modifiers = *modifiers;
+                // Tab y ⇧Tab recorren lo que se toca en la capa de arriba que tiene `foco_id`; sin ella, Tab va a la
+                // shell. Antes que la regla del campo: si un campo lo trajera, Tab sale de él.
+                if let Some(atras) = tab(key, *modifiers)
+                    && let Some(id) = self.layers.top().and_then(Layer::foco_id)
+                {
+                    self.bindings.let_go();
+                    return tocable::recorre(id, atras);
+                }
                 // Alt+Enter que se quedó un campo solo divide desde la paleta (Ruling R12); en el de renombrar fue
                 // guardar, y nada más, como en el plan 2.
                 if from_field && !modifiers.logo() && self.layers.top() != Some(&Layer::Palette) {
@@ -91,10 +100,22 @@ impl App {
                     .bindings
                     .resolve(key, modified_key, *modifiers, *repeat)
                 {
-                    Resolved::PassThrough if kept || from_field => {}
+                    // Con el foco en un renglón del cajón, lo que se escribe vuelve a su campo (`cajon_escribe`).
+                    Resolved::PassThrough if kept || from_field => {
+                        if let Some(task) = self.cajon_escribe(ev) {
+                            return task;
+                        }
+                    }
                     // Con el foco en la página, también al escribir su dirección, ⌘W la cierra a ella.
                     Resolved::Action(Action::ClosePane) if self.pagina_encendida() => {
                         return self.action(Action::ClosePane);
+                    }
+                    // Con el foco en un renglón del cajón, ⌘V pega en su campo, como una letra (`cajon_pegado`). Con el
+                    // foco en el campo, ya pegó él (`from_field`).
+                    Resolved::Action(Action::Paste)
+                        if !from_field && self.layers.top() == Some(&Layer::Cajon) =>
+                    {
+                        return iced::clipboard::read().map(Message::CajonPegado);
                     }
                     Resolved::Action(action) if (kept || from_field) && action.on_pane() => {}
                     // En un campo, ⌘⇧ y una flecha eligen el texto.
@@ -105,6 +126,7 @@ impl App {
                             self.pressed.insert(*physical_key, id);
                             self.send_to(Some(id), Cmd::Key(input));
                             self.cursor_on = true;
+                            return self.suelta_el_foco_de_la_capa();
                         }
                     }
                     Resolved::Swallow => {}
@@ -265,7 +287,7 @@ impl App {
                 return self.fijar_proyecto(activo);
             }
             Action::Ajustes => return self.abrir_ajustes(),
-            Action::Atajos => return self.abrir_atajos(),
+            Action::Atajos => return self.abrir_ajustes_en(crate::ajustes::atajos::ID),
         }
         self.sync();
         Task::none()
@@ -292,6 +314,7 @@ impl App {
             free_cmd_q();
             crate::menu::poner(self.lang);
             lower_lights();
+            vigilar_si_se_ve();
             self.desenfocar();
             watch_presses(&self.hits);
         }
@@ -309,6 +332,8 @@ impl App {
             }
             window::Event::Focused => {
                 self.window_focused = true;
+                // Con el foco, se ve: en Linux es lo único que avisa que volvió de minimizada.
+                self.se_ve = true;
                 self.cursor_on = true;
                 self.send_to(self.focused, Cmd::Focus(true));
             }
@@ -431,6 +456,7 @@ impl App {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 self.press_outside(status);
+                self.partida_clic();
                 self.tomar_la_pagina();
                 self.arrastre = self.ficha_pulsada(status);
                 // La tarjeta de un plan tapa el divisor que le queda debajo.
@@ -559,6 +585,13 @@ fn field_shortcut(ev: &keyboard::Event) -> bool {
         return false;
     };
     modifiers.logo() || (modifiers.alt() && matches!(key, Key::Named(Named::Enter)))
+}
+
+/// Si `key` es Tab sin ⌘, ⌃ ni ⌥: `Some(atras)`, hacia atrás con ⇧. Recorre lo que se toca donde las teclas no van a la
+/// shell (`tocable::recorre`). Con ⌃ es la pestaña siguiente o la anterior (`bindings.rs`).
+pub(crate) fn tab(key: &Key, m: keyboard::Modifiers) -> Option<bool> {
+    (matches!(key, Key::Named(Named::Tab)) && !m.logo() && !m.control() && !m.alt())
+        .then(|| m.shift())
 }
 
 impl App {
@@ -773,6 +806,83 @@ pub fn menu_quits() -> impl iced::futures::Stream<Item = Message> {
             }
         }
     })
+}
+
+/// Por dónde llega a la app si la ventana principal se ve: lo pone `si_se_ve` al arrancar.
+#[cfg(target_os = "macos")]
+static SE_VE: Mutex<Option<iced::futures::channel::mpsc::UnboundedSender<bool>>> = Mutex::new(None);
+
+/// Si la ventana principal se ve, cada vez que cambia: como `Message::SeVe`. Lo avisa `vigilar_si_se_ve`.
+#[cfg(target_os = "macos")]
+pub fn si_se_ve() -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::{SinkExt, StreamExt};
+
+    iced::stream::channel(1, async |mut out| {
+        let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+        *SE_VE.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        while let Some(se_ve) = rx.next().await {
+            if out.send(Message::SeVe(se_ve)).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// En la Mac, avisa por `SE_VE` cada vez que la ventana principal pasa a verse o deja de verse: tapada del todo por
+/// otras, minimizada o en otro escritorio. AppKit lo dice con `NSWindowDidChangeOcclusionStateNotification`.
+///
+/// Solo corre en el hilo principal; repetirlo no hace nada.
+#[cfg(target_os = "macos")]
+fn vigilar_si_se_ve() {
+    use std::ptr::NonNull;
+    use std::sync::Once;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{
+        NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
+    };
+    use objc2_foundation::{MainThreadMarker, NSNotification, NSNotificationCenter};
+
+    static ONCE: Once = Once::new();
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    ONCE.call_once(|| {
+        let handler = RcBlock::new(|note: NonNull<NSNotification>| {
+            // SAFETY: el objeto del aviso es la ventana que cambia (NSWindow.h), y AppKit lo avisa en el hilo
+            // principal; sin cola, el bloque corre ahí mismo.
+            let Some(window) = (unsafe { note.as_ref().object() }) else {
+                return;
+            };
+            // SAFETY: lo mismo: el objeto es una `NSWindow`.
+            let window = unsafe { objc2::rc::Retained::cast::<NSWindow>(window) };
+            if window.title().to_string() != crate::view::TITULO {
+                return;
+            }
+            let se_ve = window
+                .occlusionState()
+                .contains(NSWindowOcclusionState::Visible);
+            if let Some(tx) = SE_VE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            {
+                let _ = tx.unbounded_send(se_ve);
+            }
+        });
+        // SAFETY: el nombre es una constante de AppKit, y el bloque vive lo que el observador.
+        unsafe {
+            // Vive lo que la app: no se quita nunca.
+            std::mem::forget(
+                NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(NSWindowDidChangeOcclusionStateNotification),
+                    None,
+                    None,
+                    &handler,
+                ),
+            );
+        }
+    });
 }
 
 /// Las fichas van en lo que para macOS es la barra de título. Ahí, sobre una vista que no es opaca, el arrastre mueve la
@@ -1333,6 +1443,20 @@ mod tests {
 
     /// A media altura de las fichas.
     const BAR_MIDDLE: f32 = crate::chrome::AXIS;
+
+    #[test]
+    fn tab_reads_only_bare_tab() {
+        let t = Key::Named(Named::Tab);
+        assert_eq!(tab(&t, Modifiers::empty()), Some(false));
+        assert_eq!(tab(&t, Modifiers::SHIFT), Some(true));
+        // ⌃Tab es `NextTab` y ⌃⇧Tab `PrevTab`; con ⌘ o ⌥ tampoco recorre.
+        for m in [Modifiers::CTRL, Modifiers::LOGO, Modifiers::ALT] {
+            assert_eq!(tab(&t, m), None, "{m:?}");
+            assert_eq!(tab(&t, m | Modifiers::SHIFT), None, "{m:?}");
+        }
+        assert_eq!(tab(&Key::Named(Named::Enter), Modifiers::empty()), None);
+        assert_eq!(tab(&Key::Character("t".into()), Modifiers::empty()), None);
+    }
 
     #[test]
     fn with_cmd_only_removing_counts() {

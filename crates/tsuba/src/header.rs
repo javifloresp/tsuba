@@ -20,15 +20,21 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::agente_dibujo::{Agente, marca};
 use crate::app::Message;
+use crate::brillo::{Anillos, Haz};
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
 use crate::layout::Rect;
-use crate::look::{self, ICON_W, UI_FONT, UI_SIZE, fade};
+use crate::look::{self, UI_FONT, UI_SIZE, fade};
 use crate::motion::Grow;
 use crate::tabs::RENAME;
+use crate::tocable::{self, FONDO_ENCIMA, Tocable};
 
+/// El radio del marco de la ficha que apuntas (`HeaderState::marco`).
+pub const MARCO_RADIO: f32 = 6.0;
 /// Alto de una ficha; la fila va centrada en `AXIS`. La forma de la activa es más alta (`frame::Plate`).
 pub const PILL_H: f32 = 26.0;
+/// Lo que el aro del haz de una ficha va por fuera de ella (`brillo::pastilla`): su trazo de 1 px, a medio px.
+const ARO_AFUERA: f32 = 1.0;
 /// Dónde empieza la fila, desde arriba del encabezado: las fichas, la marca y el `+` van a esa altura.
 pub const PILL_Y: f32 = AXIS - PILL_H / 2.0;
 /// Lado de cada ranura: la del estado a la izquierda y la de la × a la derecha.
@@ -414,9 +420,8 @@ pub struct HeaderState<'a> {
     pub badges: &'a [Option<RunState>],
     /// El agente de cada pestaña, en su orden, si corre alguno (`App::agente_de`).
     pub agentes: &'a [Option<Agente>],
-    pub active: usize,
-    /// La ficha que tiene el mouse encima: muestra su ×.
-    pub hover: Option<usize>,
+    /// El haz de cada ficha de la fila, en su orden, si va en una pastilla (`brillo::Anillos`).
+    pub brillos: &'a [Option<Haz>],
     /// La ficha que se lleva con el mouse: va encima de las demás, que pasan por debajo.
     pub levantada: Option<usize>,
     /// La pestaña que se renombra y lo escrito hasta ahora.
@@ -424,15 +429,22 @@ pub struct HeaderState<'a> {
     pub chrome: &'a Chrome,
     /// El x y el ancho de la forma de la activa, que va hacia ella (`motion::Slide`). `None` si está oculta.
     pub slide: Option<(f32, f32)>,
+    /// El x, el ancho y el alfa del marco de la ficha que apuntas (`motion::Marco`). `None` si no se ve.
+    pub marco: Option<(f32, f32, f32)>,
     /// El avance de la fuente de la interfaz (`font::ui_advance`).
     pub advance: f32,
+    /// «Reducir movimiento»: la × de cada ficha y el «+» llegan a su estado en el primer cuadro.
+    pub reducir: bool,
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, y encima la línea de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado
-/// nada a `state`: la fila se calcula en cada vista y no vive tanto como ella.
+/// `state.layout`, y encima los aros del haz de las que trabajan (`brillo::Anillos`, cada uno en su lienzo) y la línea
+/// de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado nada
+/// a `state`: la fila se calcula en cada vista y no vive tanto como ella.
 ///
-/// Una ficha va en tinta mientras la forma de la activa (`frame::Plate`) cubre su centro, también al deslizarse.
+/// Una ficha va en tinta mientras la forma de la activa (`frame::Plate`) cubre su centro, también al deslizarse. Las
+/// demás suben un escalón con lo que el marco cubre de ellas (`encendida`): su letra de `apagado` a `suave` y su ×
+/// de `tenue` a `apagado`.
 pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     let chrome = state.chrome;
     let header = chrome.header;
@@ -449,7 +461,28 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             .is_some_and(|(sx, sw)| sx <= center && center < sx + sw)
     };
 
-    let mut fichas: Vec<Element<'a, Message>> = Vec::new();
+    // El marco, bajo todas las fichas. Su lugar es fijo, vacío si no se ve: si entrara y saliera, las fichas se
+    // correrían en el árbol de widgets y el campo del renombrado perdería su estado.
+    let (marco_x, marco_w, marco_alfa) = state.marco.unwrap_or((header.x, 0.0, 0.0));
+    let mut fichas: Vec<Element<'a, Message>> = vec![
+        pin(container(space())
+            .width(marco_w)
+            .height(PILL_H)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fade(
+                    look::tinta(),
+                    FONDO_ENCIMA * marco_alfa,
+                ))),
+                border: Border {
+                    radius: MARCO_RADIO.into(),
+                    width: 0.0,
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }))
+        .position(at(marco_x))
+        .into(),
+    ];
     for (i, ((label, &width), &x)) in geometry
         .texts
         .iter()
@@ -458,8 +491,7 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .enumerate()
     {
         let renaming = state.renaming.filter(|(r, _)| *r == i).map(|(_, v)| v);
-        let shows_x = i == state.active || state.hover == Some(i);
-        let close = state.panes.get(i).copied().filter(|_| shows_x);
+        let close = state.panes.get(i).copied();
         let badge = state.badges.get(i).copied().flatten();
         let new = geometry.marks.get(i).copied().unwrap_or(false);
         let es_la_levantada = state.levantada == Some(i);
@@ -468,16 +500,36 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             None => al_frente(x, width),
         };
         let agente = state.agentes.get(i).copied().flatten();
+        let e = encendida(state.marco, x, width);
+        let (letra, tono_marca) = tonos(frente, e);
         let body = ficha_body(
-            marca(agente, MARK, tonos(frente).1),
+            marca(agente, MARK, tono_marca),
             label,
             width,
-            frente,
+            (letra, tono_marca),
             new,
             renaming,
             state.advance,
         );
-        let ficha = ficha(i, body, width, close, badge, frente, es_la_levantada);
+        let cruz = if frente {
+            look::tinta()
+        } else {
+            look::mezcla(look::tenue(), look::apagado(), e)
+        };
+        let cross = Tocable::new(
+            container(
+                text("×")
+                    .font(UI_FONT)
+                    .size(FICHA_SIZE)
+                    .line_height(LineHeight::Absolute(FICHA_SIZE.into()))
+                    .wrapping(Wrapping::None),
+            )
+            .center(SLOT),
+            tocable::cruz(cruz),
+        )
+        .on_press(close.map(Message::CloseTab))
+        .reducir(state.reducir);
+        let ficha = ficha(i, body, width, Element::new(cross), badge, es_la_levantada);
         // Lo que la levantada tapa de esta no se dibuja: sus textos se leerían encimados.
         let (x0, x1) = match arriba {
             Some((lx, lw)) if !es_la_levantada => a_la_vista((x, x + width), (lx, lx + lw)),
@@ -489,19 +541,12 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             .clip(true);
         fichas.push(pin(cortada).position(at(x0)).into());
     }
-    fichas.push(
-        pin(
-            mouse_area(canvas_widget(Icon::Plus).width(ADD).height(PILL_H))
-                .on_press(Message::NewTab)
-                .interaction(mouse::Interaction::Pointer),
-        )
-        .position(at(geometry.add_x))
-        .into(),
-    );
+    fichas.push(pin(mas(state.reducir)).position(at(geometry.add_x)).into());
     // Las que se van, al final: las de las pestañas no cambian de lugar en el árbol de widgets y el campo del
     // renombrado conserva su estado.
     for (label, x, width) in &geometry.gone {
-        let ficha = gone_ficha(label, *width, al_frente(*x, *width), state.advance);
+        let tono = tonos(al_frente(*x, *width), encendida(state.marco, *x, *width));
+        let ficha = gone_ficha(label, *width, tono, state.advance);
         fichas.push(pin(ficha).position(at(*x)).into());
     }
 
@@ -510,6 +555,43 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .align_y(Center))
     .position(at(brand_x));
 
+    // Cada aro en su lienzo, del tamaño de lo que se ve de su ficha más el px que el aro va por fuera: lo que la
+    // levantada tapa de una ficha tampoco lleva aro. El lienzo lo recorta igual en wgpu y en tiny-skia.
+    let anillos: Vec<Element<'a, Message>> = geometry
+        .xs
+        .iter()
+        .zip(&geometry.widths)
+        .zip(state.brillos)
+        .enumerate()
+        .filter_map(|(i, ((&x, &width), haz))| {
+            let haz = (*haz)?;
+            let (x0, x1) = match arriba {
+                Some((lx, lw)) if state.levantada != Some(i) => {
+                    a_la_vista((x, x + width), (lx, lx + lw))
+                }
+                _ => (x, x + width),
+            };
+            if x1 <= x0 {
+                return None;
+            }
+            // Por el lado que tapa la levantada, el aro se corta en su orilla.
+            let izquierda = if x0 == x { x0 - ARO_AFUERA } else { x0 };
+            let derecha = if x1 == x + width { x1 + ARO_AFUERA } else { x1 };
+            let r = Rectangle {
+                x: x - izquierda,
+                y: ARO_AFUERA,
+                width,
+                height: PILL_H,
+            };
+            Some(
+                pin(canvas_widget(Anillos(vec![(r, haz)]))
+                    .width(derecha - izquierda)
+                    .height(PILL_H + 2.0 * ARO_AFUERA))
+                .position(Point::new(izquierda - header.x, PILL_Y - ARO_AFUERA))
+                .into(),
+            )
+        })
+        .collect();
     let lines = Lines {
         brand_end: brand_x + brand_w - header.x,
     };
@@ -518,6 +600,7 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
     stack![
         items,
         stack(fichas).width(Fill).height(Fill),
+        stack(anillos).width(Fill).height(Fill),
         canvas_widget(lines).width(Fill).height(Fill),
     ]
     .width(header.w)
@@ -618,28 +701,60 @@ pub fn faded_dot<'a>(state: Option<RunState>, alpha: f32) -> Element<'a, Message
         .into()
 }
 
-/// Los tonos de una ficha: el de su texto y el de su marca.
-fn tonos(al_frente: bool) -> (Color, Color) {
+/// Los tonos de una ficha: el de su texto y el de su marca. En la activa (`al_frente`), tinta y `look::apagado`; en las
+/// demás, el texto va de `look::apagado` a `look::suave` con lo que el marco la `enciende` (`encendida`), y la marca en
+/// `look::tenue`.
+fn tonos(al_frente: bool, enciende: f32) -> (Color, Color) {
     if al_frente {
         (look::tinta(), look::apagado())
     } else {
-        (look::apagado(), look::tenue())
+        (
+            look::mezcla(look::apagado(), look::suave(), enciende),
+            look::tenue(),
+        )
     }
 }
 
+/// Lo que el marco `(x, w, alfa)` cubre de la ficha `(x, w)`, por su alfa: de 0 a 1.
+pub fn encendida(marco: Option<(f32, f32, f32)>, x: f32, w: f32) -> f32 {
+    let Some((mx, mw, alfa)) = marco else {
+        return 0.0;
+    };
+    if w <= 0.0 {
+        return 0.0;
+    }
+    let cubre = ((mx + mw).min(x + w) - mx.max(x)).max(0.0);
+    (cubre / w).min(1.0) * alfa
+}
+
+/// La x de la ranura de la × de una ficha en `x` de ancho `w`: la última, antes del margen. Mide `SLOT`.
+pub(crate) fn ranura_de_la_cruz(x: f32, w: f32) -> f32 {
+    x + w - FICHA_PAD - SLOT
+}
+
+/// Si `p`, en px lógicos de la ventana, cae en la ranura de la × de la ficha `r` de `layout`: el cuadro de `SLOT` al
+/// centro de su alto, donde la × recibe el clic.
+pub fn sobre_la_cruz(layout: &Layout, r: usize, p: Point, chrome: &Chrome) -> bool {
+    let (Some(&x), Some(&w)) = (layout.xs.get(r), layout.widths.get(r)) else {
+        return false;
+    };
+    let x0 = ranura_de_la_cruz(x, w);
+    let y0 = chrome.header.y + PILL_Y + (PILL_H - SLOT) / 2.0;
+    (x0..x0 + SLOT).contains(&p.x) && (y0..y0 + SLOT).contains(&p.y)
+}
+
 /// Lo de en medio de una ficha de ancho `width`: el campo del renombrado, o la `marca` y el texto, con la
-/// marca «NUEVO» detrás si lleva `new`. En la activa (`al_frente`) el texto va en tinta y la marca en `look::apagado`; en las
-/// demás, en `look::apagado` y `look::tenue`. `advance` es el de la fuente de la interfaz.
+/// marca «NUEVO» detrás si lleva `new`. El texto y el campo van en los `tonos` de la ficha. `advance` es el de la fuente
+/// de la interfaz.
 fn ficha_body<'a>(
     marca: Element<'a, Message>,
     label: &str,
     width: f32,
-    al_frente: bool,
+    (ink, faint): (Color, Color),
     new: bool,
     renaming: Option<&str>,
     advance: f32,
 ) -> Element<'a, Message> {
-    let (ink, faint) = tonos(al_frente);
     match renaming {
         Some(value) => text_input("nombre", value)
             .id(RENAME)
@@ -677,31 +792,17 @@ fn ficha_body<'a>(
     }
 }
 
-/// Una ficha: la ranura del estado con el punto de `badge`, lo de en medio (`ficha_body`) y la ×, que se ve si lleva
-/// `close`, el panel cuya pestaña cierra; en la activa (`al_frente`), en tinta. Mientras nace mide menos que su
-/// contenido: lo que no cabe se corta a la derecha.
+/// Una ficha: la ranura del estado con el punto de `badge`, lo de en medio (`ficha_body`) y la × (`cross`), que se
+/// queda con el clic que le cae: cierra al soltarla y no elige la ficha. Mientras nace mide menos que su contenido: lo
+/// que no cabe se corta a la derecha.
 fn ficha<'a>(
     i: usize,
     body: Element<'a, Message>,
     width: f32,
-    close: Option<PaneId>,
+    cross: Element<'a, Message>,
     badge: Option<RunState>,
-    al_frente: bool,
     levantada: bool,
 ) -> Element<'a, Message> {
-    // La × solo se pulsa cuando se ve; si no, el clic es de la ficha y la elige.
-    let mut cross = mouse_area(
-        canvas_widget(Icon::Cross {
-            visible: close.is_some(),
-            al_frente,
-        })
-        .width(SLOT)
-        .height(SLOT),
-    )
-    .interaction(mouse::Interaction::Pointer);
-    if let Some(pane) = close {
-        cross = cross.on_press(Message::CloseTab(pane));
-    }
     mouse_area(
         container(
             row![container(state_dot(badge)).center(SLOT), body, cross]
@@ -741,9 +842,14 @@ fn new_mark<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// Una ficha que se va: su texto como los de una inactiva (o de la activa si su forma la cubre), sin × y
-/// sin `mouse_area`, porque ya no es de ninguna pestaña.
-fn gone_ficha<'a>(label: &str, width: f32, al_frente: bool, advance: f32) -> Element<'a, Message> {
+/// Una ficha que se va, en los `tonos` que le tocan como a cualquiera (los de la activa si su forma la cubre; si no, con
+/// lo que el marco la enciende), sin × y sin `mouse_area`, porque ya no es de ninguna pestaña.
+fn gone_ficha<'a>(
+    label: &str,
+    width: f32,
+    tonos: (Color, Color),
+    advance: f32,
+) -> Element<'a, Message> {
     container(
         row![
             space().width(SLOT).height(SLOT),
@@ -751,7 +857,7 @@ fn gone_ficha<'a>(label: &str, width: f32, al_frente: bool, advance: f32) -> Ele
                 space().width(MARK).into(),
                 label,
                 width,
-                al_frente,
+                tonos,
                 false,
                 None,
                 advance
@@ -875,56 +981,23 @@ fn trazo(b: &mut canvas::path::Builder, d: &str, en: impl Fn(f32, f32) -> Point)
     }
 }
 
-/// El `+` y la ×: tenues, en tinta con el mouse encima; la × de la ficha activa, siempre en tinta.
-enum Icon {
-    Plus,
-    /// Solo se dibuja, y solo se pulsa, en la ficha activa y en la que tiene el mouse encima.
-    Cross {
-        visible: bool,
-        al_frente: bool,
-    },
-}
-
-impl canvas::Program<Message> for Icon {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let color = match self {
-            Icon::Cross {
-                al_frente: true, ..
-            } => look::tinta(),
-            _ if cursor.is_over(bounds) => look::tinta(),
-            _ => look::tenue(),
-        };
-        let stroke = Stroke::default().with_width(ICON_W).with_color(color);
-        let c = frame.center();
-        // Los trazos del boceto: el `+` en un cuadro de 11 px y la × en uno de 8, con 1 px de aire.
-        let path = match self {
-            Icon::Plus => Path::new(|p| {
-                p.move_to(Point::new(c.x, c.y - 4.5));
-                p.line_to(Point::new(c.x, c.y + 4.5));
-                p.move_to(Point::new(c.x - 4.5, c.y));
-                p.line_to(Point::new(c.x + 4.5, c.y));
-            }),
-            Icon::Cross { visible: false, .. } => return Vec::new(),
-            Icon::Cross { visible: true, .. } => Path::new(|p| {
-                p.move_to(Point::new(c.x - 3.0, c.y - 3.0));
-                p.line_to(Point::new(c.x + 3.0, c.y + 3.0));
-                p.move_to(Point::new(c.x + 3.0, c.y - 3.0));
-                p.line_to(Point::new(c.x - 3.0, c.y + 3.0));
-            }),
-        };
-        frame.stroke(&path, stroke);
-        vec![frame.into_geometry()]
-    }
+/// El «+», que abre una pestaña: un texto en la letra de la × de las fichas, que se mueve como ella (`tocable::cruz`, D5):
+/// sin caja, en `tenue` en reposo, en tinta encima, con tiempo, y en `suave` y encogido al presionarlo.
+fn mas<'a>(reducir: bool) -> Element<'a, Message> {
+    let mas = container(
+        text("+")
+            .font(UI_FONT)
+            .size(FICHA_SIZE)
+            .line_height(LineHeight::Absolute(FICHA_SIZE.into()))
+            .wrapping(Wrapping::None),
+    )
+    .center_x(ADD)
+    .center_y(PILL_H);
+    Element::new(
+        Tocable::new(mas, tocable::cruz(look::tenue()))
+            .on_press(Some(Message::NewTab))
+            .reducir(reducir),
+    )
 }
 
 #[cfg(test)]
@@ -937,7 +1010,7 @@ pub(crate) mod tests {
     use crate::bindings::Os;
     use crate::chrome::BAR;
     use crate::look::tests::poner;
-    use crate::look::{AMBER, GREEN, INK, MUTED, NEGRO, RUST};
+    use crate::look::{AMBER, DIM, GREEN, INK, MUTED, NEGRO, RUST, SOFT_INK};
     use crate::tema::tests::tema;
 
     const EPS: f32 = 1e-4;
@@ -1097,6 +1170,70 @@ pub(crate) mod tests {
             assert_eq!(rects.last().unwrap().x, layout.add_x);
             assert_eq!(rects.last().unwrap().w, ADD);
         }
+    }
+
+    #[test]
+    fn the_plus_lights_with_time() {
+        use std::time::Instant;
+
+        use crate::look::MEDIO;
+        use crate::tema::Tema;
+        use crate::tocable::tests::{Viva, mano};
+
+        crate::palette::tests::space_mono();
+        let _hueso = poner(Tema::hueso());
+        let size = Size::new(ADD, PILL_H);
+        let centro = Point::new(ADD / 2.0, PILL_H / 2.0);
+        let mut v = Viva::de(mas(false), size);
+        let t0 = Instant::now();
+        let [reposo, medio, lit] = v.llega(centro, t0);
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(centro)),
+            mouse::Interaction::Pointer
+        );
+        // La letra es lo más claro: en `tenue` en reposo, como la × de las fichas, y en tinta al llegar; a medio `MEDIO`,
+        // entre las dos.
+        let letra = |p: &[u8]| {
+            p.chunks(4)
+                .map(|c| [c[0], c[1], c[2]])
+                .max_by_key(|c| c.iter().map(|&x| u32::from(x)).sum::<u32>())
+                .expect("hay px")
+        };
+        let luz = |c: [u8; 3]| c.iter().map(|&x| u32::from(x)).sum::<u32>();
+        let (q, m, l) = (letra(&reposo), letra(&medio), letra(&lit));
+        assert!(luz(q) < luz(m) && luz(m) < luz(l), "{q:?} {m:?} {l:?}");
+        // El trazo del «+» no cubre entero ningún px: queda en algo más del 90 % de su color.
+        let cerca = |p: [u8; 3], c: Color| {
+            let [r, g, b, _] = c.into_rgba8();
+            let k = luz(p) as f32 / luz([r, g, b]) as f32;
+            (0.9..=1.0).contains(&k)
+        };
+        assert!(cerca(q, look::tenue()), "{q:?}");
+        assert!(cerca(l, look::tinta()), "{l:?}");
+        // Sin caja, como la ×: a su orilla izquierda, lejos de la letra y de las esquinas, sigue negro encima y
+        // presionado (aun encogido, ese px cae dentro).
+        let orilla = |p: &[u8]| px(p, size.width, 2.0, PILL_H / 2.0);
+        assert!(is(orilla(&lit), Color::BLACK), "{:?}", orilla(&lit));
+        // Asentado, no pide cuadros; un clic abre una pestaña al soltar.
+        assert_eq!(
+            v.cuadro(t0 + MEDIO, mouse::Cursor::Available(centro)).0,
+            iced::window::RedrawRequest::Wait
+        );
+        let apretado = v.aprieta(centro, t0 + MEDIO * 2);
+        assert!(
+            is(orilla(&apretado), Color::BLACK),
+            "{:?}",
+            orilla(&apretado)
+        );
+        v.raton(
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            mouse::Cursor::Available(centro),
+        );
+        assert!(
+            v.mensajes.iter().any(|m| matches!(m, Message::NewTab)),
+            "{:?}",
+            v.mensajes
+        );
     }
 
     /// Donde termina lo que puede ocupar la fila: el borde derecho del encabezado menos su margen.
@@ -1522,12 +1659,13 @@ pub(crate) mod tests {
                     panes: &panes,
                     badges: &[],
                     agentes: &[],
-                    active: 0,
-                    hover: None,
+                    brillos: &[],
+                    reducir: false,
                     levantada: None,
                     renaming: None,
                     chrome: &chrome,
                     slide: Some((row.xs[0], row.widths[0])),
+                    marco: None,
                     advance,
                 }),
                 iced::Size::new(chrome.header.w, chrome.header.h),
@@ -1585,6 +1723,14 @@ pub(crate) mod tests {
     /// Tres fichas en la Mac con `badges`, la 0 activa y la pastilla quieta en ella, dibujadas con Space Mono: la
     /// fila, los px del encabezado y su ancho.
     fn pill_row(badges: &[Option<RunState>]) -> (Layout, Vec<u8>, f32) {
+        pill_row_con(badges, None)
+    }
+
+    /// Lo mismo, con el marco en la ficha `marco.0` con alfa `marco.1`.
+    fn pill_row_con(
+        badges: &[Option<RunState>],
+        marco: Option<(usize, f32)>,
+    ) -> (Layout, Vec<u8>, f32) {
         crate::palette::tests::space_mono();
         let chrome = chrome(Os::Mac);
         let advance = crate::font::ui_advance();
@@ -1596,17 +1742,153 @@ pub(crate) mod tests {
                 panes: &[0, 1, 2],
                 badges,
                 agentes: &[],
-                active: 0,
-                hover: None,
+                brillos: &[],
+                reducir: false,
                 levantada: None,
                 renaming: None,
                 chrome: &chrome,
                 slide: Some((row.xs[0], row.widths[0])),
+                marco: marco.map(|(i, alfa)| (row.xs[i], row.widths[i], alfa)),
                 advance,
             }),
             Size::new(chrome.header.w, chrome.header.h),
         );
         (row, pixels, chrome.header.w)
+    }
+
+    #[test]
+    fn the_lifted_ficha_covers_the_rings_under_it() {
+        crate::palette::tests::space_mono();
+        let chrome = chrome(Os::Mac);
+        let advance = crate::font::ui_advance();
+        let labels = ["htop", "nvim", "cargo"].map(str::to_owned);
+        let mut row = layout(&labels, &[], None, &chrome, advance, &Growth::default());
+        // La 1, levantada, tapa la mitad izquierda de la 2, que trabaja. Con «reducir» su aro va entero.
+        row.xs[1] = row.xs[2] - row.widths[1] / 2.0;
+        let (lx, lw) = (row.xs[1], row.widths[1]);
+        let (x2, w2) = (row.xs[2], row.widths[2]);
+        assert!(lx + lw < x2 + w2, "la 2 se ve en parte");
+        let quieto = Haz {
+            giro: None,
+            alfa: 1.0,
+        };
+        let dibuja = |brillos: &[Option<Haz>]| {
+            render(
+                header(HeaderState {
+                    layout: &row,
+                    panes: &[0, 1, 2],
+                    badges: &[],
+                    agentes: &[],
+                    brillos,
+                    reducir: true,
+                    levantada: Some(1),
+                    renaming: None,
+                    chrome: &chrome,
+                    slide: Some((lx, lw)),
+                    marco: None,
+                    advance,
+                }),
+                Size::new(chrome.header.w, chrome.header.h),
+            )
+        };
+        let sin = dibuja(&[]);
+        let con = dibuja(&[None, None, Some(quieto)]);
+        let (w, hx) = (chrome.header.w, chrome.header.x);
+        let en = |pixels: &[u8], x: f32, y: f32| px(pixels, w, x - hx, y);
+        // Sobre la levantada no pasa el aro de la 2: ni por su orilla de arriba ni por la de abajo.
+        for col in (lx.ceil() as usize)..((lx + lw).floor() as usize) {
+            for fila in [PILL_Y - 1.0, PILL_Y + PILL_H] {
+                let c = col as f32;
+                assert_eq!(en(&con, c, fila), en(&sin, c, fila), "({col}, {fila})");
+            }
+        }
+        // Lo que se ve de la 2 sí lo lleva: arriba, a tres cuartos de su ancho.
+        let (x, y) = ((x2 + w2 * 0.75).floor(), PILL_Y - 1.0);
+        let p = en(&con, x, y);
+        let fondo = en(&sin, x, y);
+        let fondo = Color::from_rgb8(fondo[0], fondo[1], fondo[2]);
+        assert!(
+            is(p, look::sobre(INK, crate::brillo::QUIETO, fondo)),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_closing_ficha_keeps_the_tone_the_frame_gives_it() {
+        crate::palette::tests::space_mono();
+        let chrome = chrome(Os::Mac);
+        let advance = crate::font::ui_advance();
+        let (text, width) = ficha_width("nvim", advance);
+        let rest = ["htop".to_owned(), "cargo".to_owned()];
+        let growth = Growth {
+            leaving: vec![Gone {
+                slot: 1,
+                text: &text,
+                width,
+                share: 1.0,
+            }],
+            ..Growth::default()
+        };
+        let row = layout(&rest, &[], None, &chrome, advance, &growth);
+        let (_, x, w) = row.gone[0].clone();
+        let dibuja = |marco| {
+            render(
+                header(HeaderState {
+                    layout: &row,
+                    panes: &[0, 2],
+                    badges: &[],
+                    agentes: &[],
+                    brillos: &[],
+                    reducir: false,
+                    levantada: None,
+                    renaming: None,
+                    chrome: &chrome,
+                    slide: Some((row.xs[0], row.widths[0])),
+                    marco,
+                    advance,
+                }),
+                Size::new(chrome.header.w, chrome.header.h),
+            )
+        };
+        // Su texto: tras la ranura vacía y la de la marca, hasta el margen.
+        let antes = FICHA_PAD + SLOT + SLOT_GAP + LEAD;
+        let texto = (x + antes, PILL_Y, w - antes - FICHA_PAD, PILL_H);
+        // Sin marco, en `apagado`, como una inactiva.
+        let (_, bright) = extremes(&dibuja(None), chrome.header.w, texto);
+        assert!(stroke_of(bright, MUTED, NEGRO), "sin marco: {bright:?}");
+        // Cerrada con su × mientras se apuntaba, el marco sigue encima y se funde: su texto no salta, va en `suave`.
+        let fondo = look::sobre(INK, FONDO_ENCIMA, NEGRO);
+        let (_, bright) = extremes(&dibuja(Some((x, w, 1.0))), chrome.header.w, texto);
+        assert!(stroke_of(bright, SOFT_INK, fondo), "con marco: {bright:?}");
+    }
+
+    #[test]
+    fn the_frame_is_drawn_under_the_ficha_at_six_percent() {
+        let fondo = |alfa: f32| look::sobre(INK, FONDO_ENCIMA * alfa, NEGRO);
+        // Un px dentro de la ficha 1, fuera de su texto y de su marca: a 2 px de su orilla izquierda, a media altura.
+        let dentro = |row: &Layout| (row.xs[1] + 2.0, PILL_Y + PILL_H / 2.0);
+        for (marco, tono) in [
+            (Some((1, 1.0)), fondo(1.0)),
+            (Some((1, 0.5)), fondo(0.5)),
+            (None, NEGRO),
+        ] {
+            let (row, pixels, w) = pill_row_con(&[], marco);
+            let (x, y) = dentro(&row);
+            let p = px(&pixels, w, x, y);
+            assert!(is(p, tono), "{marco:?}: {p:?}");
+        }
+        // Sin borde: fuera de la ficha 1 no hay marco.
+        let (row, pixels, w) = pill_row_con(&[], Some((1, 1.0)));
+        let (_, y) = dentro(&row);
+        assert!(is(px(&pixels, w, row.xs[1] - 1.0, y), NEGRO));
+        assert!(is(
+            px(&pixels, w, row.xs[1] + row.widths[1] + 1.0, y),
+            NEGRO
+        ));
+        // El texto de la ficha 1 se sigue leyendo, sobre el tono del marco, y sube un escalón: de `apagado` a `suave`.
+        let [_, _, text, _] = parts(&row, 1);
+        let (_, bright) = extremes(&pixels, w, text);
+        assert!(stroke_of(bright, SOFT_INK, fondo(1.0)), "{bright:?}");
     }
 
     /// Las partes de la ficha `i`, cada una `(x, y, w, h)` a lo alto de la pastilla: la ranura del estado, la marca,
@@ -1623,7 +1905,7 @@ pub(crate) mod tests {
             tall(x + FICHA_PAD, SLOT),
             tall(mark_x, mark_w),
             tall(text_x, text_w),
-            tall(x + w - FICHA_PAD - SLOT, SLOT),
+            tall(ranura_de_la_cruz(x, w), SLOT),
         ]
     }
 
@@ -1685,10 +1967,10 @@ pub(crate) mod tests {
         let (row, pixels, w) = pill_row(&[]);
         for i in 1..3 {
             let (x, fw) = (row.xs[i], row.widths[i]);
-            let [_, mark, text, _] = parts(&row, i);
-            // Ni borde ni fondo: fuera del texto y de su marca no hay nada, a todo lo alto del encabezado.
+            let [_, mark, text, cross] = parts(&row, i);
+            // Ni borde ni fondo: fuera del texto, de su marca y de su × no hay nada, a todo lo alto del encabezado.
             let before = mark.0 - x;
-            let after = x + fw - (text.0 + text.2);
+            let after = cross.0 - (text.0 + text.2);
             assert!(
                 !inked(&pixels, w, (x, 0.0, before, BAR)),
                 "{i}: algo a la izquierda"
@@ -1696,6 +1978,11 @@ pub(crate) mod tests {
             assert!(
                 !inked(&pixels, w, (text.0 + text.2, 0.0, after, BAR)),
                 "{i}: algo a la derecha"
+            );
+            let tras = x + fw - (cross.0 + cross.2);
+            assert!(
+                !inked(&pixels, w, (cross.0 + cross.2, 0.0, tras, BAR)),
+                "{i}: algo tras la ×"
             );
             assert!(!inked(&pixels, w, (x, PILL_Y, fw, 1.0)), "{i}: algo arriba");
             assert!(
@@ -1745,12 +2032,13 @@ pub(crate) mod tests {
                 Some(Agente::Gemini),
                 Some(Agente::OpenCode),
             ],
-            active: 0,
-            hover: None,
+            brillos: &[],
+            reducir: false,
             levantada: None,
             renaming: None,
             chrome: &chrome,
             slide: Some((row.xs[0], row.widths[0])),
+            marco: None,
             advance,
         });
         let mut tree = iced::advanced::widget::Tree::new(vista.as_widget());
@@ -1780,17 +2068,62 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_close_x_shows_only_on_the_active() {
+    fn the_frame_lights_what_it_covers() {
+        assert_eq!(encendida(None, 100.0, 80.0), 0.0);
+        assert_eq!(encendida(Some((100.0, 80.0, 1.0)), 100.0, 80.0), 1.0);
+        assert_eq!(encendida(Some((140.0, 80.0, 1.0)), 100.0, 80.0), 0.5);
+        assert_eq!(encendida(Some((100.0, 80.0, 0.5)), 100.0, 80.0), 0.5);
+        assert_eq!(encendida(Some((300.0, 80.0, 1.0)), 100.0, 80.0), 0.0);
+        assert_eq!(encendida(Some((100.0, 80.0, 1.0)), 100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_close_x_shows_at_forty_percent_on_the_inactive() {
+        // Sin marco: la × de la activa en tinta y la de las demás en `tenue` (el `--faint` del boceto).
         let (row, pixels, w) = pill_row(&[]);
-        // En la activa, la × en tinta.
         let [.., cross] = parts(&row, 0);
         let (_, bright) = extremes(&pixels, w, cross);
-        assert!(light(bright) > light([0x95; 3]), "{bright:?}");
-        // En las demás, sin el mouse encima, nada.
+        assert!(stroke_of(bright, INK, NEGRO), "activa: {bright:?}");
         for i in 1..3 {
             let [.., cross] = parts(&row, i);
-            assert!(!inked(&pixels, w, cross), "{i}: hay ×");
+            let (_, bright) = extremes(&pixels, w, cross);
+            assert!(stroke_of(bright, DIM, NEGRO), "{i}: {bright:?}");
         }
+        // Con el marco entero en la 1, su × sube a `apagado` y su texto a `suave`; la 2 no cambia.
+        let fondo = look::sobre(INK, FONDO_ENCIMA, NEGRO);
+        let (row, pixels, w) = pill_row_con(&[], Some((1, 1.0)));
+        let [_, _, text, cross] = parts(&row, 1);
+        let (_, bright) = extremes(&pixels, w, cross);
+        assert!(stroke_of(bright, MUTED, fondo), "× de la 1: {bright:?}");
+        let (_, bright) = extremes(&pixels, w, text);
+        assert!(stroke_of(bright, SOFT_INK, fondo), "texto: {bright:?}");
+        let [_, _, text, cross] = parts(&row, 2);
+        let (_, bright) = extremes(&pixels, w, cross);
+        assert!(stroke_of(bright, DIM, NEGRO), "× de la 2: {bright:?}");
+        let (_, bright) = extremes(&pixels, w, text);
+        assert!(stroke_of(bright, MUTED, NEGRO), "texto de la 2: {bright:?}");
+    }
+
+    /// Solo el cuadro que acepta el clic: `sobre_la_cruz` y `parts` toman la ranura de `ranura_de_la_cruz`, así que
+    /// esto no prueba que la × se dibuje ahí. Eso lo prueban `the_close_x_shows_at_forty_percent_on_the_inactive`, que
+    /// halla los px de la × en esa ranura, y `tab_life::the_x_of_an_inactive_ficha_closes_it`, que la toca en la vista.
+    #[test]
+    fn the_x_takes_the_click_only_in_its_slot_of_its_ficha() {
+        let chrome = chrome(Os::Mac);
+        let labels = ["htop".to_owned(), "nvim".to_owned()];
+        let row = layout(&labels, &[], None, &chrome, 7.0, &Growth::default());
+        let [.., cross] = parts(&row, 1);
+        let y = chrome.header.y + PILL_Y + PILL_H / 2.0;
+        let centro = Point::new(cross.0 + SLOT / 2.0, y);
+        assert!(sobre_la_cruz(&row, 1, centro, &chrome));
+        assert!(!sobre_la_cruz(&row, 0, centro, &chrome), "es de la 1");
+        let (antes, arriba) = (Point::new(cross.0 - 1.0, y), Point::new(centro.x, y - SLOT));
+        assert!(
+            !sobre_la_cruz(&row, 1, antes, &chrome),
+            "antes de la ranura"
+        );
+        assert!(!sobre_la_cruz(&row, 1, arriba, &chrome), "sobre la ranura");
+        assert!(!sobre_la_cruz(&row, 2, centro, &chrome), "no hay ficha 2");
     }
 
     #[test]

@@ -9,21 +9,34 @@
 //!
 //! Los colores van con `ease` y lo que se mueve (el encogido y la flecha) con `sale`, cada curva sobre el tiempo de su
 //! tramo, como una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir
-//! el puntero y al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
+//! el puntero y al soltar, y en `RAPIDO` al presionar. Lo elegido cruza de su `Estilo` al de elegido
+//! (`Tocable::elegida`) también en `MEDIO`, con `ease`. Con «reducir movimiento», todo llega en el primer cuadro.
+//!
+//! Lo que responde se puede enfocar con Tab (`rodea`), como `:focus-visible`: lleva un anillo de tinta a `FOCO_HUECO`
+//! por fuera, que no se encoge, no reserva lugar y aparece y se va de golpe. Enter y espacio lo aprietan como un clic
+//! (solo Enter con `Tocable::sin_espacio`), y un clic en cualquier lugar le quita el foco. Lo que enfoca Tab se
+//! desplaza a la vista (`muestra`), y las flechas, que mueven lo elegido, le quitan el foco (`quita_foco`).
 
 use std::time::{Duration, Instant};
 
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::focusable::Count;
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
+use iced::advanced::widget::operation::{self, Focusable, Outcome};
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
 use iced::{
-    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
-    Transformation, Vector, mouse, touch, window,
+    Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme,
+    Transformation, Vector, keyboard, mouse, touch, window,
 };
 
 use crate::app::Message;
 use crate::look::{self, MEDIO, RAPIDO, ease, fade, mezcla, sale};
 use crate::motion::Tramo;
 
+/// El hueco entre la pieza y su anillo del foco (`outline-offset: 2px`).
+pub(crate) const FOCO_HUECO: f32 = 2.0;
+/// El ancho del anillo del foco (`outline: 1px solid var(--tinta)`).
+pub(crate) const FOCO_ANCHO: f32 = 1.0;
 /// El fondo encima: tinta al 6 % (`--fondo-encima`).
 pub(crate) const FONDO_ENCIMA: f32 = 0.06;
 /// El fondo presionado: tinta al 16 % (`--fondo-presion`).
@@ -46,6 +59,8 @@ pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
 pub(crate) const FLECHA_PX: f32 = 2.0;
 /// Lo que separa el texto de su flecha (`.btn { gap: 6px }`).
 pub(crate) const FLECHA_HUECO: f32 = 6.0;
+/// El subrayado de un enlace en reposo: tinta al 40 % (`.enlace { text-decoration-color }`).
+pub(crate) const SUBRAYA: f32 = 0.4;
 
 /// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
 /// centro y lo que se corre su flecha a la derecha, en px.
@@ -95,6 +110,26 @@ impl Estilo {
         self.encima.fondo = fade(self.encima.fondo, 0.0);
         self
     }
+
+    /// El mismo, sin fondo ni encima ni presionado: su letra, su mano y su encogido, y nada más.
+    pub(crate) fn sin_caja(self) -> Estilo {
+        let mut s = self.sin_realce();
+        s.presionado.fondo = fade(s.presionado.fondo, 0.0);
+        s
+    }
+
+    /// El mismo, con la flecha corrida `FLECHA_PX` encima y presionado (`.renglon:hover .flecha`).
+    pub(crate) fn con_flecha(mut self) -> Estilo {
+        self.encima.flecha = FLECHA_PX;
+        self.presionado.flecha = FLECHA_PX;
+        self
+    }
+
+    /// El mismo, encogido a `e` al presionarlo (`ENCOGE`, `ENCOGE_ICONO` o `ENCOGE_RENGLON`).
+    pub(crate) fn encoge(mut self, e: f32) -> Estilo {
+        self.presionado.escala = e;
+        self
+    }
 }
 
 /// El «–» y la «×» (pieza 9, `.ctl`): un cuadro con borde al 36 % que marca el blanco antes de apuntar. Encima, la letra
@@ -123,6 +158,63 @@ pub(crate) fn ctl() -> Estilo {
             tinta: look::suave(),
             escala: ENCOGE_ICONO,
             flecha: 0.0,
+        },
+    }
+}
+
+/// Lo que no se ve: un fondo, un borde o una letra transparentes.
+pub(crate) fn nada() -> Color {
+    fade(look::tinta(), 0.0)
+}
+
+/// La × de una ficha (pieza 5, `.ficha .x`): sin caja. La letra en `reposo`, en tinta con el puntero encima; presionada,
+/// en `suave` y encogida a `ENCOGE_ICONO`.
+pub(crate) fn cruz(reposo: Color) -> Estilo {
+    let quieta = Aspecto {
+        fondo: nada(),
+        borde: nada(),
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            tinta: look::tinta(),
+            ..quieta
+        },
+        presionado: Aspecto {
+            tinta: look::suave(),
+            escala: ENCOGE_ICONO,
+            ..quieta
+        },
+    }
+}
+
+/// Un ícono sin caja (el engrane, la campana, una cara, «+N»): la letra en `tenue`. Encima, el fondo de tinta
+/// al 6 % y la letra en tinta; presionado, el fondo al 16 %, la letra en `suave` y se encoge a `ENCOGE_ICONO`. Lo
+/// dibujado en canvas conserva su color.
+pub(crate) fn icono() -> Estilo {
+    let tinta = look::tinta();
+    let quieto = Aspecto {
+        fondo: nada(),
+        borde: nada(),
+        tinta: look::tenue(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta,
+            ..quieto
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            tinta: look::suave(),
+            escala: ENCOGE_ICONO,
+            ..quieto
         },
     }
 }
@@ -241,52 +333,31 @@ pub(crate) fn ir() -> Estilo {
     };
     let encima = Aspecto {
         tinta: look::tinta(),
-        flecha: FLECHA_PX,
         ..reposo
     };
     Estilo {
         reposo,
         encima,
-        presionado: Aspecto {
-            escala: ENCOGE,
-            ..encima
-        },
+        presionado: encima,
     }
+    .con_flecha()
+    .encoge(ENCOGE)
 }
 
-/// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
-/// encima y presionado, en `encima`; presionado se encoge a `ENCOGE`.
+/// Un chip del rango del consumo (`.rango button`): una `opcion` sin borde, la pastilla la dibuja el rango. Su letra en
+/// `reposo` y, encima, en `encima`, con el fondo de tinta al 6 %; presionado, el fondo al 16 %, la letra vuelve a
+/// `reposo` y se encoge a `ENCOGE`.
 pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
-    let nada = fade(look::tinta(), 0.0);
-    let quieto = Aspecto {
-        fondo: nada,
-        borde: nada,
-        tinta: reposo,
-        escala: 1.0,
-        flecha: 0.0,
-    };
-    Estilo {
-        reposo: quieto,
-        encima: Aspecto {
-            tinta: encima,
-            ..quieto
-        },
-        presionado: Aspecto {
-            tinta: encima,
-            escala: ENCOGE,
-            ..quieto
-        },
-    }
+    opcion(fade(look::tinta(), 0.0), reposo, encima)
 }
 
 /// Un proyecto del consumo (`.registro .proy`): sin caja ni letra propia (lo que lleva trae su color, y sus marcas las
 /// enciende `Tocable::marcas`); presionado, solo se encoge a `ENCOGE_RENGLON`.
 pub(crate) fn proyecto() -> Estilo {
-    let nada = fade(look::tinta(), 0.0);
     let quieto = Aspecto {
-        fondo: nada,
-        borde: nada,
-        tinta: nada,
+        fondo: nada(),
+        borde: nada(),
+        tinta: nada(),
         escala: 1.0,
         flecha: 0.0,
     };
@@ -327,6 +398,106 @@ pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
     }
 }
 
+/// Lo que no está elegido en un selector (`.rango button`): su reposo de hoy, con `borde` (de alfa 0 si no lleva), la
+/// letra en `reposo` y sin fondo. Encima, el fondo de tinta al 6 %, el borde al 70 % si lo tiene y la letra en
+/// `encima`; presionado, el fondo al 16 %, el borde en tinta si lo tiene, la letra vuelve a `reposo` y se encoge a
+/// `ENCOGE`.
+pub(crate) fn opcion(borde: Color, reposo: Color, encima: Color) -> Estilo {
+    let tinta = look::tinta();
+    let con_borde = |c: Color| if borde.a > 0.0 { c } else { borde };
+    let quieta = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde,
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            borde: con_borde(fade(tinta, BORDE_ENCIMA)),
+            tinta: encima,
+            ..quieta
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            borde: con_borde(tinta),
+            ..quieta
+        },
+    }
+    .encoge(ENCOGE)
+}
+
+/// Lo elegido que no se enciende: su `fondo`, su `borde` y su `tinta` de hoy, en reposo y encima; presionado, solo se
+/// encoge a `ENCOGE`.
+pub(crate) fn quieto(fondo: Color, borde: Color, tinta: Color) -> Estilo {
+    let quieta = Aspecto {
+        fondo,
+        borde,
+        tinta,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: quieta,
+        presionado: quieta,
+    }
+    .encoge(ENCOGE)
+}
+
+/// Una pestaña sin elegir del riel de Ajustes (`.op`): sin caja, con la letra en `suave`. Encima, el fondo de tinta al
+/// 6 % y la letra en tinta; presionada, el fondo al 16 %, la letra vuelve a `suave` y se encoge a `ENCOGE`.
+pub(crate) fn op() -> Estilo {
+    let tinta = look::tinta();
+    let quieta = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: fade(tinta, 0.0),
+        tinta: look::suave(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta,
+            ..quieta
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            ..quieta
+        },
+    }
+    .encoge(ENCOGE)
+}
+
+/// Lo elegido en pastilla hueso (`.op[aria-selected]`): lleno de tinta, sin borde y con la letra en `negro`. Encima, lo
+/// lleno pasa a `look::claro()`; presionada, igual que encima, y se encoge a `ENCOGE`.
+pub(crate) fn pastilla() -> Estilo {
+    let lleno = |c: Color| Aspecto {
+        fondo: c,
+        borde: fade(look::tinta(), 0.0),
+        tinta: look::negro(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    let encima = lleno(look::claro());
+    Estilo {
+        reposo: lleno(look::tinta()),
+        encima,
+        presionado: encima,
+    }
+    .encoge(ENCOGE)
+}
+
+/// El enlace en texto (pieza 10, `.enlace`): sin caja, letra en tinta; presionado, letra `suave` y se encoge a
+/// `ENCOGE`. Su subrayado de 1 px va en `Tocable::marcas`: tinta al `SUBRAYA` en reposo y tinta entera encima.
+pub(crate) fn enlace() -> Estilo {
+    cruz(look::tinta()).encoge(ENCOGE)
+}
+
 /// El borde que pide su cuadro, ya con `alfa` y apagado: de 1 px en `color`, o de ninguno si `color` no se ve. En wgpu
 /// el px del borde lleva su color en vez del relleno (`solid.wgsl`): uno transparente dejaría un aro sin fondo.
 fn borde_de(color: Color, radio: f32) -> Border {
@@ -335,6 +506,40 @@ fn borde_de(color: Color, radio: f32) -> Border {
         width: if color.a > 0.0 { 1.0 } else { 0.0 },
         radius: radio.into(),
     }
+}
+
+/// El anillo del foco alrededor de `b`: 1 px de tinta con `alfa`, a `FOCO_HUECO` por fuera, sin encogerse con la pieza.
+/// Sin `radio`, cuadrado (un `outline` sobre una caja sin `border-radius`); con él, el radio de su orilla de afuera
+/// sigue al de la pieza. Va en su propia capa, encima de lo que se dibuje después (un vecino relleno), y recortado a
+/// `viewport` (con 1 px de holgura, para que el redondeo a px enteros no se coma la línea): donde un desplazable
+/// recorta, se corta en su orilla.
+fn anillo(renderer: &mut Renderer, b: Rectangle, radio: f32, alfa: f32, viewport: &Rectangle) {
+    if alfa <= 0.0 {
+        return;
+    }
+    let r = b.expand(FOCO_HUECO + FOCO_ANCHO);
+    let Some(visible) = r.expand(1.0).intersection(viewport) else {
+        return;
+    };
+    renderer.with_layer(visible, |renderer| {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: r,
+                border: Border {
+                    color: fade(look::tinta(), alfa),
+                    width: FOCO_ANCHO,
+                    radius: if radio > 0.0 {
+                        radio + FOCO_HUECO + FOCO_ANCHO
+                    } else {
+                        0.0
+                    }
+                    .into(),
+                },
+                ..renderer::Quad::default()
+            },
+            nada(),
+        );
+    });
 }
 
 /// Algo que se toca, con su `Estilo`. Sin `on_press` está apagado: en reposo al 40 %, sin mano y sin quedarse con los
@@ -348,8 +553,13 @@ pub(crate) struct Tocable<'a> {
     content: Element<'a, Message>,
     flecha: Option<Element<'a, Message>>,
     estilo: Estilo,
+    /// Su estilo cuando está elegido, y si lo está.
+    elegida: Estilo,
+    elegido: bool,
     on_press: Option<Message>,
     inerte: bool,
+    /// Si inerte suelta el foco en vez de fundirse con él (`Tocable::suelta_el_foco`).
+    suelta_el_foco: bool,
     width: Length,
     height: Length,
     radio: f32,
@@ -357,11 +567,40 @@ pub(crate) struct Tocable<'a> {
     reducir: bool,
     marcas: Vec<Rectangle>,
     marca: [Color; 2],
+    /// Lleva el anillo aunque iced no le dé el foco (`Tocable::anillo`).
+    anillo: bool,
+    /// Con el foco, el espacio no lo aprieta (`Tocable::sin_espacio`).
+    sin_espacio: bool,
+}
+
+/// La tecla que aprieta lo enfocado, como un clic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tecla {
+    Enter,
+    Espacio,
+}
+
+impl Tecla {
+    /// Enter, o espacio (con nombre o como el carácter, como `partida_tecla`).
+    fn de(key: &keyboard::Key) -> Option<Tecla> {
+        match key {
+            keyboard::Key::Named(keyboard::key::Named::Enter) => Some(Tecla::Enter),
+            keyboard::Key::Named(keyboard::key::Named::Space) => Some(Tecla::Espacio),
+            keyboard::Key::Character(c) if c.as_str() == " " => Some(Tecla::Espacio),
+            _ => None,
+        }
+    }
 }
 
 /// Lo que recuerda un `Tocable` entre cuadros.
 pub(crate) struct Pulso {
     apretado: bool,
+    /// Si tiene el foco del teclado (lo pone Tab, con `rodea`).
+    foco: bool,
+    /// La tecla que lo aprieta, con el foco: presionado aunque el puntero no esté encima, hasta soltarla.
+    tecla: Option<Tecla>,
+    /// Si estaba inerte en su último evento: al volver a responder (su hoja se reabre) pierde el foco.
+    inerte: bool,
     /// Lo encendido y lo presionado de los colores, de 0 a 1 con `ease`.
     encima: Tramo,
     presionado: Tramo,
@@ -369,19 +608,26 @@ pub(crate) struct Pulso {
     encoge: Tramo,
     /// Lo encendido de la flecha: el mismo camino que `encima`, con `sale`.
     corre: Tramo,
+    /// Lo elegido, de 0 a 1 con `ease`: de `estilo` hacia `elegida`.
+    elegido: Tramo,
     /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
     quiere: (f32, f32),
     now: Option<Instant>,
 }
 
 impl Pulso {
-    fn reposo() -> Pulso {
+    /// En reposo y, si nace `elegido`, ya en su estilo de elegido, sin cruzar.
+    fn de(elegido: bool) -> Pulso {
         Pulso {
             apretado: false,
+            foco: false,
+            tecla: None,
+            inerte: false,
             encima: Tramo::new(0.0).con(ease),
             presionado: Tramo::new(0.0).con(ease),
             encoge: Tramo::new(0.0).con(sale),
             corre: Tramo::new(0.0).con(sale),
+            elegido: Tramo::new(uno_si(elegido)).con(ease),
             quiere: (0.0, 0.0),
             now: None,
         }
@@ -402,13 +648,23 @@ impl Pulso {
         self.corre.at(now)
     }
 
+    /// Pierde el foco y suelta su tecla; si lo tenía, pide un cuadro para quitar el anillo.
+    fn desenfoca(&mut self, shell: &mut Shell<'_, Message>) {
+        if self.foco {
+            shell.request_redraw();
+        }
+        self.unfocus();
+    }
+
     /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
-    /// sigue encima, manda `on_press`. Y a dónde van sus tramos.
+    /// sigue encima, manda `on_press`. Con el foco, Enter o espacio (solo Enter, `sin_espacio`) sin modificadores
+    /// aprietan y su soltar manda, esté donde esté el puntero. Y a dónde van sus tramos.
     fn atiende(
         &mut self,
         event: &Event,
         sobre: bool,
         on_press: &Option<Message>,
+        sin_espacio: bool,
         shell: &mut Shell<'_, Message>,
     ) {
         match event {
@@ -430,11 +686,32 @@ impl Pulso {
                 shell.capture_event();
             }
             Event::Touch(touch::Event::FingerLost { .. }) => self.apretado = false,
+            // Una tecla que ya venía abajo (se repite) no empieza a apretar: el foco llegó con ella apretada.
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) if self.foco && modifiers.is_empty() && (!repeat || self.tecla.is_some()) => {
+                if let Some(t) = Tecla::de(key).filter(|t| !sin_espacio || *t == Tecla::Enter) {
+                    self.tecla.get_or_insert(t);
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key, .. })
+                if self.tecla.is_some() && self.tecla == Tecla::de(key) =>
+            {
+                self.tecla = None;
+                if let Some(m) = on_press.clone() {
+                    shell.publish(m);
+                }
+                shell.capture_event();
+            }
             _ => {}
         }
         self.quiere = (
-            f32::from(u8::from(sobre)),
-            f32::from(u8::from(sobre && self.apretado)),
+            uno_si(sobre),
+            uno_si(sobre && self.apretado || self.tecla.is_some()),
         );
     }
 
@@ -443,7 +720,285 @@ impl Pulso {
             || self.presionado.moving(now)
             || self.encoge.moving(now)
             || self.corre.moving(now)
+            || self.elegido.moving(now)
     }
+}
+
+impl Focusable for Pulso {
+    fn is_focused(&self) -> bool {
+        self.foco
+    }
+
+    fn focus(&mut self) {
+        self.foco = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.foco = false;
+        self.tecla = None;
+    }
+}
+
+/// Pasa el foco al siguiente enfocable (al anterior con `atras`), dando la vuelta; sin foco, al primero (al último con
+/// `atras`). Como `focus_next` de iced, en dos pasadas: la primera cuenta como `count()` y encadena la que enfoca, que
+/// desenfoca a todos los demás. No con `operation::then`, que pide un `fn` y no deja llevar `atras`. Al final encadena
+/// `muestra`, que desplaza lo enfocado a la vista: en la misma operación y no en otra `Task` (`Task::chain`), porque
+/// iced corre en el `update` solo las acciones que ya están listas y pide el cuadro después; la de una segunda tarea le
+/// llega más tarde, por fuera (`UserEvent`), y nadie pide el cuadro que mostraría el desplazamiento (iced_winit 0.14.1,
+/// `lib.rs:748`, `:1236-1255` y `:1318-1332`).
+pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
+    struct Cuenta {
+        atras: bool,
+        count: Count,
+    }
+
+    impl<T: Send + 'static> Operation<T> for Cuenta {
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if state.is_focused() {
+                self.count.focused = Some(self.count.total);
+            }
+            self.count.total += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            let Count { focused, total } = self.count;
+            let destino = match (focused, self.atras) {
+                _ if total == 0 => return Outcome::None,
+                (None, false) => 0,
+                (None, true) => total - 1,
+                (Some(i), false) => (i + 1) % total,
+                (Some(i), true) => (i + total - 1) % total,
+            };
+            Outcome::Chain(Box::new(Enfoca { destino, i: 0 }))
+        }
+    }
+
+    struct Enfoca {
+        destino: usize,
+        i: usize,
+    }
+
+    impl<T: Send + 'static> Operation<T> for Enfoca {
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            // Al que ya lo tiene no se lo vuelve a dar: a un campo le movería el cursor al final.
+            if self.i == self.destino {
+                if !state.is_focused() {
+                    state.focus();
+                }
+            } else {
+                state.unfocus();
+            }
+            self.i += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            Outcome::Chain(Box::new(muestra()))
+        }
+    }
+
+    Cuenta {
+        atras,
+        count: Count::default(),
+    }
+}
+
+/// Tab (⇧Tab con `atras`) dentro del contenedor `id`: `rodea` solo sobre lo que hay ahí. iced corre la operación en
+/// todas las ventanas a la vez, y lo de fuera de `id` ni se enfoca ni pierde el foco.
+pub(crate) fn recorre(id: Id, atras: bool) -> Task<Message> {
+    iced::advanced::widget::operate(operation::scope(id, rodea(atras)))
+}
+
+/// Lo que se funde al pie de un `scrollable` (`dossier::desvanece`): lo anuncia con `Operation::custom` justo antes de
+/// él, y `muestra` no deja lo enfocado debajo.
+pub(crate) struct FundeAbajo(pub(crate) f32);
+
+/// Lo enfocado, si cae fuera de lo que se ve del `scrollable` que lo contiene, se desplaza lo justo para verse entero
+/// con su anillo (`FOCO_HUECO + FOCO_ANCHO` de margen), hacia abajo o hacia arriba (D4); si al pie se funde
+/// (`FundeAbajo`), por encima de lo fundido, salvo al final de la lista, donde ya no se funde. En dos pasadas (F10): un
+/// `scrollable` presta su estado solo mientras se anuncia, antes de su contenido. La primera lleva la pila de los que
+/// envuelven a cada enfocable y halla cuál y a dónde; la segunda le pide `scroll_to` a ese, por su número de orden.
+///
+/// Solo mueve el `scrollable` más cercano: con uno dentro de otro, el de fuera se quedaría donde está. Hoy en Tsuba no
+/// hay enfocables en desplazables anidados.
+pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
+    /// Un `scrollable` recorrido: su número de orden, dónde está, lo que mide su contenido y cuánto va desplazado. Sin
+    /// `anchor_bottom` (Tsuba no lo usa), su desplazamiento es lo que pide `scroll_to`.
+    #[derive(Clone, Copy)]
+    struct Marco {
+        n: usize,
+        bounds: Rectangle,
+        contenido: Rectangle,
+        va: Vector,
+        /// Lo que se funde al pie (`FundeAbajo`).
+        funde: f32,
+    }
+
+    impl Marco {
+        /// A dónde desplazarlo para ver `r` entero, y encima de lo que se funde al pie; `None` si ya se ve o si no
+        /// puede. Al final de la lista no se funde nada, y el recorte de `eje` no deja pasar de ahí.
+        fn para_ver(&self, r: Rectangle) -> Option<AbsoluteOffset<Option<f32>>> {
+            let (b, c) = (self.bounds, self.contenido);
+            let alto = r.height + self.funde;
+            let x = eje(r.x, r.width, b.x, b.width, c.width, self.va.x);
+            let y = eje(r.y, alto, b.y, b.height, c.height, self.va.y);
+            (x.is_some() || y.is_some()).then_some(AbsoluteOffset { x, y })
+        }
+    }
+
+    struct Busca {
+        vistos: usize,
+        /// El que acaba de anunciarse: el `traverse` que sigue es el de su contenido.
+        anunciado: Option<Marco>,
+        /// Lo que se funde al pie del `scrollable` que se anuncia después.
+        funde: f32,
+        pila: Vec<Marco>,
+        destino: Option<(usize, AbsoluteOffset<Option<f32>>)>,
+    }
+
+    impl<T: Send + 'static> Operation<T> for Busca {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            contenido: Rectangle,
+            va: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.anunciado = Some(Marco {
+                n: self.vistos,
+                bounds,
+                contenido,
+                va,
+                funde: std::mem::take(&mut self.funde),
+            });
+            self.vistos += 1;
+        }
+
+        fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn std::any::Any) {
+            if let Some(FundeAbajo(alto)) = state.downcast_ref() {
+                self.funde = *alto;
+            }
+        }
+
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            if let Some(m) = self.pila.last()
+                && state.is_focused()
+            {
+                let r = bounds.expand(FOCO_HUECO + FOCO_ANCHO);
+                self.destino = m.para_ver(r).map(|a| (m.n, a));
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            match self.anunciado.take() {
+                Some(m) => {
+                    self.pila.push(m);
+                    operate(self);
+                    self.pila.pop();
+                }
+                None => operate(self),
+            }
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            match self.destino {
+                Some((n, a)) => Outcome::Chain(Box::new(Desplaza { n, a, vistos: 0 })),
+                None => Outcome::None,
+            }
+        }
+    }
+
+    struct Desplaza {
+        n: usize,
+        a: AbsoluteOffset<Option<f32>>,
+        vistos: usize,
+    }
+
+    impl<T> Operation<T> for Desplaza {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: Rectangle,
+            _: Rectangle,
+            _: Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if self.vistos == self.n {
+                state.scroll_to(self.a);
+            }
+            self.vistos += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+
+    Busca {
+        vistos: 0,
+        anunciado: None,
+        funde: 0.0,
+        pila: Vec::new(),
+        destino: None,
+    }
+}
+
+/// A dónde desplazar, en un eje, un `scrollable` que empieza en `desde`, ve `ve` de un contenido de `mide` y va
+/// desplazado `va`, para ver entero lo que va de `lo` a `lo + largo`; `None` si ya se ve o si no puede moverse. Si no
+/// cabe, se ve su principio. Redondea hacia donde se ve entero: iced redondea el desplazamiento al dibujar.
+fn eje(lo: f32, largo: f32, desde: f32, ve: f32, mide: f32, va: f32) -> Option<f32> {
+    let mut a = va;
+    if lo + largo > desde + a + ve {
+        a = (lo + largo - desde - ve).ceil();
+    }
+    if lo < desde + a {
+        a = (lo - desde).floor();
+    }
+    let a = a.clamp(0.0, (mide - ve).max(0.0));
+    (a != va).then_some(a)
+}
+
+/// Le quita el foco a todo enfocable, menos a `campo`, que lo recupera; sin volver a dárselo si ya lo tiene, que a un
+/// campo le movería el cursor al final.
+fn deja<T: Send + 'static>(campo: Option<Id>) -> impl Operation<T> {
+    struct Deja(Option<Id>);
+
+    impl<T> Operation<T> for Deja {
+        fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if id.is_some() && id == self.0.as_ref() {
+                if !state.is_focused() {
+                    state.focus();
+                }
+            } else {
+                state.unfocus();
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+
+    Deja(campo)
+}
+
+/// Las flechas mueven lo elegido y no el foco (D2): con ellas, lo que hay en el contenedor `id` suelta el foco de Tab,
+/// que se quedaría en un lugar que ya es otro (F11). Si se nombra `campo`, el foco vuelve a él (`deja`).
+pub(crate) fn quita_foco(id: Id, campo: Option<Id>) -> Task<Message> {
+    iced::advanced::widget::operate(operation::scope(id, deja(campo)))
+}
+
+/// 1 si `si`, y si no 0: a dónde va un tramo.
+fn uno_si(si: bool) -> f32 {
+    f32::from(u8::from(si))
 }
 
 impl<'a> Tocable<'a> {
@@ -452,8 +1007,11 @@ impl<'a> Tocable<'a> {
             content: content.into(),
             flecha: None,
             estilo,
+            elegida: estilo,
+            elegido: false,
             on_press: None,
             inerte: false,
+            suelta_el_foco: false,
             width: Length::Shrink,
             height: Length::Shrink,
             radio: 0.0,
@@ -461,6 +1019,8 @@ impl<'a> Tocable<'a> {
             reducir: false,
             marcas: Vec::new(),
             marca: [fade(look::tinta(), 0.0); 2],
+            anillo: false,
+            sin_espacio: false,
         }
     }
 
@@ -468,6 +1028,14 @@ impl<'a> Tocable<'a> {
     /// dice `Aspecto::flecha`, sin mover el layout. Solo se dibuja: no recibe eventos.
     pub(crate) fn flecha(mut self, f: impl Into<Element<'a, Message>>) -> Self {
         self.flecha = Some(f.into());
+        self
+    }
+
+    /// Su estilo cuando está elegido (`si`). Cruza entre `estilo` y este en `MEDIO` con `ease`, o de golpe con
+    /// `reducir`; el que nace elegido nace en él, sin cruzar. No lo apaga ni cambia dónde recibe el clic.
+    pub(crate) fn elegida(mut self, estilo: Estilo, si: bool) -> Self {
+        self.elegida = estilo;
+        self.elegido = si;
         self
     }
 
@@ -480,6 +1048,13 @@ impl<'a> Tocable<'a> {
     /// No responde: su hoja se va o aún no recibe. Lo que traía (encendido, presionado) vuelve a reposo a su tiempo.
     pub(crate) fn inerte(mut self, si: bool) -> Self {
         self.inerte = si;
+        self
+    }
+
+    /// Inerte, pierde el foco del teclado en su primer evento, en vez de conservarlo (con su anillo) mientras su hoja se
+    /// funde: para la que se va mientras otra con el mismo `foco_id` llega (el vistazo).
+    pub(crate) fn suelta_el_foco(mut self, si: bool) -> Self {
+        self.suelta_el_foco = si;
         self
     }
 
@@ -519,6 +1094,20 @@ impl<'a> Tocable<'a> {
         self
     }
 
+    /// Lleva el anillo aunque iced no le dé el foco: la pestaña de la capa partida, cuyo foco guarda la app
+    /// (`Partida::foco`) y mueve `partida_tecla`.
+    pub(crate) fn anillo(mut self, si: bool) -> Self {
+        self.anillo = si;
+        self
+    }
+
+    /// Con el foco, solo Enter lo aprieta: el espacio sigue a quien venga después. Para el renglón del vistazo, que
+    /// deja las teclas a la terminal: el espacio de `ls -la` es de la shell (I1).
+    pub(crate) fn sin_espacio(mut self, si: bool) -> Self {
+        self.sin_espacio = si;
+        self
+    }
+
     /// Si responde: con `on_press` y sin `inerte`.
     fn responde(&self) -> bool {
         self.on_press.is_some() && !self.inerte
@@ -535,7 +1124,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Pulso::reposo())
+        tree::State::new(Pulso::de(self.elegido))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -599,6 +1188,10 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         operation: &mut dyn Operation,
     ) {
         operation.container(None, layout.bounds());
+        // Apagado o inerte, Tab no lo alcanza.
+        if self.responde() {
+            operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<Pulso>());
+        }
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -620,6 +1213,21 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let pulso = tree.state.downcast_mut::<Pulso>();
+        // Un clic (o un dedo) en cualquier lugar quita el foco del teclado, sin quedarse con el evento: antes de ver si
+        // es suyo. Apagado lo pierde al instante; inerte lo conserva para fundirse con su hoja, y lo pierde al volver a
+        // responder (su hoja se reabre sobre el mismo árbol).
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+        ) || self.on_press.is_none()
+            || pulso.inerte && !self.inerte
+            || self.inerte && self.suelta_el_foco
+        {
+            pulso.desenfoca(shell);
+        }
+        pulso.inerte = self.inerte;
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -635,6 +1243,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             // No responde ni se queda con nada, pero lo que traía vuelve a reposo a su tiempo, sin saltar: el «×» que
             // cerró su hoja se suelta mientras ella se funde.
             pulso.apretado = false;
+            pulso.tecla = None;
             pulso.quiere = (0.0, 0.0);
         } else if shell.is_event_captured() {
             return;
@@ -643,6 +1252,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 event,
                 cursor.is_over(layout.bounds()),
                 &self.on_press,
+                self.sin_espacio,
                 shell,
             );
         }
@@ -653,6 +1263,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
             pulso.encima.ir(encima, dura(MEDIO), at);
             pulso.corre.ir(encima, dura(MEDIO), at);
+            pulso.elegido.ir(uno_si(self.elegido), dura(MEDIO), at);
             let baja = presionado > pulso.presionado.destino();
             let dura = dura(if baja { RAPIDO } else { MEDIO });
             pulso.presionado.ir(presionado, dura, at);
@@ -660,7 +1271,9 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             if pulso.moving(at) {
                 shell.request_redraw();
             }
-        } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino()) {
+        } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino())
+            || uno_si(self.elegido) != pulso.elegido.destino()
+        {
             shell.request_redraw();
         }
     }
@@ -676,21 +1289,30 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_ref::<Pulso>();
-        let (encima, presionado, encogido, corrido) = match pulso.now {
+        let (encima, presionado, encogido, corrido, elegido) = match pulso.now {
             Some(now) => {
                 let (e, p) = pulso.en(now);
-                (e, p, pulso.encogido(now), pulso.corrido(now))
+                (
+                    e,
+                    p,
+                    pulso.encogido(now),
+                    pulso.corrido(now),
+                    pulso.elegido.at(now),
+                )
             }
             None => (
                 pulso.encima.destino(),
                 pulso.presionado.destino(),
                 pulso.encoge.destino(),
                 pulso.corre.destino(),
+                pulso.elegido.destino(),
             ),
         };
-        let color = self.estilo.en(encima, presionado);
-        let escala = self.estilo.en(encima, encogido).escala;
-        let corre = self.estilo.en(corrido, encogido).flecha;
+        // De su estilo hacia el de elegido, en todo: los colores, la escala y la flecha.
+        let en = |e: f32, p: f32| self.estilo.en(e, p).hacia(&self.elegida.en(e, p), elegido);
+        let color = en(encima, presionado);
+        let escala = en(encima, encogido).escala;
+        let corre = en(corrido, encogido).flecha;
         let alfa = if self.on_press.is_some() {
             self.alfa
         } else {
@@ -763,6 +1385,9 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 pinta,
             );
         }
+        if self.anillo || pulso.foco && self.on_press.is_some() {
+            anillo(renderer, b, self.radio, alfa, viewport);
+        }
     }
 
     fn mouse_interaction(
@@ -778,6 +1403,144 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+/// El anillo del foco de `Tocable` alrededor de lo que envuelve, cuando `si`: para lo que tiene el foco de la app sin ser
+/// un `Tocable` (la pestaña activa de la capa partida, que no tiene clic). Se mide, se dibuja y recibe como lo que
+/// envuelve, y no se enfoca.
+pub(crate) struct Anillo<'a> {
+    content: Element<'a, Message>,
+    si: bool,
+    radio: f32,
+    alfa: f32,
+}
+
+impl<'a> Anillo<'a> {
+    pub(crate) fn new(content: impl Into<Element<'a, Message>>, si: bool) -> Anillo<'a> {
+        Anillo {
+            content: content.into(),
+            si,
+            radio: 0.0,
+            alfa: 1.0,
+        }
+    }
+
+    /// El radio de las esquinas de lo que envuelve, como `Tocable::radio`.
+    pub(crate) fn radio(mut self, r: f32) -> Self {
+        self.radio = r;
+        self
+    }
+
+    /// El fundido de su hoja, como `Tocable::alfa`.
+    pub(crate) fn alfa(mut self, a: f32) -> Self {
+        self.alfa = a;
+        self
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for Anillo<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        if self.si {
+            anillo(renderer, layout.bounds(), self.radio, self.alfa, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 }
 

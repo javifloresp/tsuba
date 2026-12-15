@@ -18,18 +18,18 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    Id, Text, button, canvas, column, container, opaque, pin, row, scrollable, space, text,
+    Id, Text, button, column, container, opaque, pin, row, scrollable, space, text,
 };
 use iced::{
-    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Renderer,
-    Size, Task, Theme, mouse,
+    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Size, Task,
 };
 use tsuba_plugin::{Anchor, ButtonId, Chip, LayerId, Row, Sheet, Tick, ToPlugin, Tone};
 
 use crate::agente_vista;
 use crate::app::{App, Message};
 use crate::dossier::{
-    LABEL, LINEA_MIN, ROW_GAP, ROW_H, VALOR, con_halo, con_halo_fuerte, desvanece, fila,
+    LABEL, LINEA_MIN, ROW_GAP, ROW_H, VALOR, con_halo, con_halo_fuerte, con_halo_heredado,
+    desvanece, fila,
 };
 use crate::layers::{Layer, barra};
 use crate::layout::Rect;
@@ -949,7 +949,7 @@ fn header<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: &Placed) -> Element<'
     let room = (p.at.w - 2.0 - 2.0 * PAD_X - label_w - chips_w - 4.0 * GAP).max(0.0);
     let title = cut(&s.title, (room / a12.max(1.0)) as usize);
     let title_w = title.chars().count() as f32 * a12;
-    let ticks = timeline(name, id, &s.ticks, room - title_w - TICKS_LEFT, p.alpha);
+    let ticks = timeline(name, id, &s.ticks, room - title_w - TICKS_LEFT, p);
     let chips = row(chips.into_iter().map(|c| chip(name, id, c, p))).spacing(CHIP_GAP);
     let head = row![
         line(label.into(), SMALL, LINE, fade(look::tenue(), p.alpha)).width(label_w),
@@ -969,14 +969,15 @@ fn header<'a>(name: &'a str, id: &'a str, s: &'a Sheet, p: &Placed) -> Element<'
 }
 
 /// Los ticks que caben en `room` px, los últimos, a `TICKS_LEFT` del título. Un ancho que no es un número vale 1;
-/// ninguno pasa de `TICK_MAX`.
+/// ninguno pasa de `TICK_MAX`. Mientras su capa se va, el de un botón no responde: ni mano ni clic.
 fn timeline<'a>(
     name: &'a str,
     id: &'a str,
     ticks: &'a [Tick],
     room: f32,
-    alpha: f32,
+    p: &Placed,
 ) -> Element<'a, Message> {
+    let alpha = p.alpha;
     let width = |t: &Tick| {
         if t.width.is_finite() {
             t.width.clamp(1.0, TICK_MAX)
@@ -1011,7 +1012,9 @@ fn timeline<'a>(
                 ..container::Style::default()
             });
         match &t.button {
-            Some(b) => bare(mark).on_press_with(on(name, id, b)).into(),
+            Some(b) => bare(mark)
+                .on_press_maybe(p.open.then(on(name, id, b)))
+                .into(),
             None => mark.into(),
         }
     });
@@ -1025,35 +1028,32 @@ fn timeline<'a>(
         .into()
 }
 
-/// Un chip: con borde `look::linea_suave` y letra tenue; el oprimido, con fondo `look::tinta` y letra del color de la
-/// placa.
+/// Un chip: con borde `look::linea_suave` y letra tenue, que se enciende como una `opcion` (letra `suave`); el
+/// oprimido, con fondo `look::tinta` y letra del color de la placa, que no se enciende y al que se cruza en `MEDIO`
+/// (`Tocable::elegida`). Su letra va sin color: toma la del estado. Mientras su capa se va, no responde.
 fn chip<'a>(name: &'a str, id: &'a str, c: &'a Chip, p: &Placed) -> Element<'a, Message> {
-    let (fill, ink, edge) = if c.pressed {
-        (
-            Some(look::tinta()),
-            look::placa(look::OPACIDAD),
-            look::tinta(),
+    let label = text(cut(&c.text, MAX_CHIP))
+        .font(UI_FONT)
+        .size(SMALL)
+        .line_height(LineHeight::Absolute(SMALL.into()))
+        .wrapping(Wrapping::None);
+    let tinta = look::tinta();
+    Element::new(
+        Tocable::new(
+            container(label).padding([4.0, 9.0]),
+            tocable::opcion(look::linea_suave(), look::tenue(), look::suave()),
         )
-    } else {
-        (None, look::tenue(), look::linea_suave())
-    };
-    let alpha = p.alpha;
-    let label = line(cut(&c.text, MAX_CHIP), SMALL, SMALL, fade(ink, alpha));
-    button(label)
-        .padding([4.0, 9.0])
+        .elegida(
+            tocable::quieto(tinta, tinta, look::placa(look::OPACIDAD)),
+            c.pressed,
+        )
         .width(chip_w(&c.text, p.advance))
         .height(CHIP_H)
-        .on_press_with(on(name, id, &c.button))
-        .style(move |_, _| button::Style {
-            background: fill.map(|f| Background::Color(fade(f, alpha))),
-            border: Border {
-                color: fade(edge, alpha),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+        .alfa(p.alpha)
+        .on_press(Some(on(name, id, &c.button)()))
+        .inerte(!p.open)
+        .reducir(p.reducir),
+    )
 }
 
 /// Un renglón en su alto (`row_h`), a todo lo ancho, recortado. `ready` dice si responden los botones de un permiso.
@@ -1189,7 +1189,10 @@ pub(crate) fn row_view<'a>(
                 ..container::Style::default()
             });
             match b {
-                Some(b) => bare(band).width(Fill).on_press_with(on(name, id, b)).into(),
+                Some(b) => bare(band)
+                    .width(Fill)
+                    .on_press_maybe(p.open.then(on(name, id, b)))
+                    .into(),
                 None => band.into(),
             }
         }
@@ -1437,7 +1440,10 @@ pub(crate) fn row_view<'a>(
             .spacing(GAP);
             let band = band(content.into(), sides(NOTE_PAD_Y, l.pad));
             match b {
-                Some(b) => bare(band).width(Fill).on_press_with(on(name, id, b)).into(),
+                Some(b) => bare(band)
+                    .width(Fill)
+                    .on_press_maybe(p.open.then(on(name, id, b)))
+                    .into(),
                 None => band.into(),
             }
         }
@@ -1445,9 +1451,10 @@ pub(crate) fn row_view<'a>(
 }
 
 /// El renglón `i` de una sección del panel del proyecto (`panel_vista.rs`) de `w` de ancho: como en una capa, con
-/// las columnas de sus filas de tabla alineadas entre los renglones de la sección. Sus botones mandan `PluginClick` con
-/// el id de la sección, pero no hay capa de plugin arriba: no responden (`plugin_click`), y lo de un permiso se
-/// contesta en la terminal.
+/// las columnas de sus filas de tabla alineadas entre los renglones de la sección. Solo llegan aquí un turno, un
+/// permiso y un diff: los pasos, los `Item` y lo demás los dibuja el panel con su propio `Tocable`
+/// (`panel_vista::seccion_de_plugin`). Va como una capa que no está abierta: sus botones no responden ni llevan mano,
+/// y lo de un permiso se contesta en la terminal.
 pub(crate) fn section_row<'a>(
     app: &App,
     plugin: &'a str,
@@ -1493,8 +1500,8 @@ pub(crate) fn section_row<'a>(
     row_view(plugin, id, &rows[i], &p, &l, &widths, Ready::Terminal)
 }
 
-/// Un archivo de un paso, ya cortado: en `look::tinta` con su halo y subrayado punteado en `look::linea_fuerte`. Su
-/// clic es suyo, no del paso.
+/// Un archivo de un paso, ya cortado (pieza 10, `.enlace`): en tinta con su halo, y un subrayado fino y continuo que se
+/// llena con el puntero encima (`tocable::enlace`). Su clic es suyo, no del paso; mientras su capa se va, no responde.
 fn link<'a>(
     name: &'a str,
     id: &'a str,
@@ -1503,16 +1510,24 @@ fn link<'a>(
     p: &Placed,
 ) -> Element<'a, Message> {
     let w = shown.chars().count() as f32 * adv(p.advance, VALOR);
-    let (ink, dots) = (
-        fade(look::tinta(), p.alpha),
-        fade(look::linea_fuerte(), p.alpha),
-    );
+    let tinta = look::tinta();
     let halo = fade(look::alzado(), p.alpha);
-    let underlined = column![
-        con_halo(shown, UI_FONT, VALOR, LINE - 1.0, ink, halo),
-        canvas(Dots(dots)).width(w).height(1.0)
-    ];
-    bare(underlined).on_press_with(on(name, id, b)).into()
+    let letra = con_halo_heredado(shown, UI_FONT, VALOR, LINE - 1.0, halo, 1);
+    let subrayado = Rectangle::new(Point::new(0.0, LINE - 1.0), Size::new(w, 1.0));
+    Element::new(
+        Tocable::new(letra, tocable::enlace())
+            .width(w)
+            .height(LINE)
+            .marcas(
+                vec![subrayado],
+                fade(tinta, tocable::SUBRAYA * p.alpha),
+                fade(tinta, p.alpha),
+            )
+            .alfa(p.alpha)
+            .on_press(Some(on(name, id, b)()))
+            .inerte(!p.open)
+            .reducir(p.reducir),
+    )
 }
 
 /// El ancho de un botón de un permiso con `t`: su letra a 11 px, su relleno y su borde.
@@ -1550,30 +1565,6 @@ fn ask_button<'a>(
             .inerte(!p.open)
             .reducir(p.reducir),
     )
-}
-
-/// Un subrayado punteado: un px sí y uno no.
-struct Dots(Color);
-
-impl canvas::Program<Message> for Dots {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let mut x = 0.0;
-        while x < bounds.width {
-            frame.fill_rectangle(Point::new(x, 0.0), Size::new(1.0, 1.0), self.0);
-            x += 2.0;
-        }
-        vec![frame.into_geometry()]
-    }
 }
 
 impl App {
@@ -1836,7 +1827,7 @@ pub(crate) mod tests {
     use iced::advanced::{Shell, clipboard};
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::keyboard::{self, Key, Modifiers};
-    use iced::{Point, Rectangle, Size, event, mouse};
+    use iced::{Point, Rectangle, Renderer, Size, Theme, event, mouse};
     use std::time::Duration;
     use tsuba_plugin::{Chip, FromPlugin, Ledger, Rest, Share, Tick, ToPlugin, Tone};
     use tsuba_term::{Mods, MouseAction, MouseButton, MouseInput};
@@ -3111,6 +3102,229 @@ pub(crate) mod tests {
         assert_eq!(closed(&app), 4);
     }
 
+    /// Dónde se prueba el archivo de un paso: él en la esquina, sobre negro.
+    const ENLACE: Size = Size::new(120.0, 30.0);
+    /// Un px de su subrayado, en su último renglón de px, y uno de su letra, para apuntar.
+    const SUBRAYADO: Point = Point::new(3.0, LINE - 1.0);
+    const LETRA_ENLACE: Point = Point::new(10.0, LINE / 2.0);
+
+    /// El archivo «mmmm» (sin trazos que bajen al subrayado) de un paso, en una capa abierta (`open`) o que se va, con
+    /// su fundido.
+    fn enlace<'a>(open: bool, alpha: f32) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = Placed {
+            alpha,
+            ..colocada(ENLACE, open)
+        };
+        Viva::de(link("agente", "agente", "mmmm".into(), "f-1", &p), ENLACE)
+    }
+
+    #[test]
+    fn a_link_underline_fills_on_hover() {
+        let mut v = enlace(true, 1.0);
+        let (fuera, encima) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(LETRA_ENLACE),
+        );
+        let subrayado = |v: &mut Viva<'_>, c| {
+            let pixeles = v.pixeles(c);
+            px(&pixeles, ENLACE.width, SUBRAYADO.x, SUBRAYADO.y)
+        };
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        // En reposo, fino: tinta al 40 % sobre lo de atrás.
+        let reposo = subrayado(&mut v, fuera);
+        let fino = look::sobre(look::tinta(), tocable::SUBRAYA, Color::BLACK);
+        assert!(is(reposo, fino), "{reposo:?} contra {fino:?}");
+        // Continuo: el px de al lado también.
+        let pixeles = v.pixeles(fuera);
+        let junto = px(&pixeles, ENLACE.width, SUBRAYADO.x + 1.0, SUBRAYADO.y);
+        assert!(is(junto, fino), "{junto:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: LETRA_ENLACE,
+            },
+            encima,
+        );
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = subrayado(&mut v, encima);
+        assert!(
+            !is(medio, fino) && !is(medio, look::tinta()),
+            "se llena con tiempo: {medio:?}"
+        );
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lleno = subrayado(&mut v, encima);
+        assert!(is(lleno, look::tinta()), "{lleno:?}");
+        // Su clic es suyo.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "agente" && i == "agente" && b == "f-1"),
+            "{:?}",
+            v.mensajes
+        );
+    }
+
+    #[test]
+    fn while_its_layer_leaves_a_link_does_not_answer() {
+        let encima = mouse::Cursor::Available(LETRA_ENLACE);
+        let t0 = std::time::Instant::now();
+        let mut v = enlace(false, 1.0);
+        v.cuadro(t0, encima);
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: LETRA_ENLACE,
+            },
+            encima,
+        );
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        // Se funde con su hoja: a la mitad, nada queda más entero que su letra a la mitad (sobre su halo, que se
+        // junta de sus copias), y su subrayado va a la mitad del suyo.
+        let mut v = enlace(false, 0.5);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let hoja = look::sobre(look::tinta(), 0.5, look::alzado()).into_rgba8();
+        let pixeles = v.pixeles(encima);
+        let mas = pixeles
+            .chunks(4)
+            .filter(|p| p.iter().zip(hoja).any(|(&a, b)| a > b.saturating_add(3)))
+            .count();
+        assert_eq!(mas, 0, "{mas} px más opacos que la hoja");
+        let subrayado = px(&pixeles, ENLACE.width, SUBRAYADO.x, SUBRAYADO.y);
+        let medio = look::sobre(look::tinta(), tocable::SUBRAYA * 0.5, Color::BLACK);
+        assert!(is(subrayado, medio), "{subrayado:?} contra {medio:?}");
+    }
+
+    /// Dónde se prueba un chip de una capa: él en la esquina, sobre negro.
+    const CHIPS: Size = Size::new(120.0, 30.0);
+
+    /// El chip `c` de una capa abierta.
+    fn chip_vivo<'a>(c: &'a Chip) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = Placed {
+            at: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: CHIPS.width,
+                h: CHIPS.height,
+            },
+            alpha: 1.0,
+            rise: 0.0,
+            advance: ui_advance(),
+            font: iced::Font::MONOSPACE,
+            grid_advance: 7.0,
+            offset: 0.0,
+            stick: false,
+            open: true,
+            top_only: false,
+            momento: None,
+            visto: None,
+            reducir: false,
+        };
+        Viva::de(chip("agente", "agente", c, &p), CHIPS)
+    }
+
+    #[test]
+    fn a_layer_chip_answers_with_time() {
+        let (fuera, t0) = (mouse::Cursor::Unavailable, std::time::Instant::now());
+        let centro = Point::new(20.0, CHIP_H / 2.0);
+        let encima = mouse::Cursor::Available(centro);
+        // Su orilla izquierda y un px de su fondo, en su margen antes de la letra.
+        let (orilla, adentro) = (Point::new(0.0, CHIP_H / 2.0), Point::new(4.0, CHIP_H / 2.0));
+        let en = |p: &[u8], q: Point| px(p, CHIPS.width, q.x, q.y);
+        let tinta = look::tinta();
+        // Sin oprimir: borde `linea_suave` y sin fondo.
+        let pasos = Chip {
+            text: "Pasos".into(),
+            pressed: false,
+            button: "c-pasos".into(),
+        };
+        let mut v = chip_vivo(&pasos);
+        v.cuadro(t0, fuera);
+        let reposo = v.pixeles(fuera);
+        let suave = look::linea_suave();
+        let orilla_reposo = look::sobre(suave, suave.a, Color::BLACK);
+        assert!(
+            is(en(&reposo, orilla), orilla_reposo),
+            "{:?}",
+            en(&reposo, orilla)
+        );
+        assert!(is(en(&reposo, adentro), Color::BLACK));
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        // Encima, en `MEDIO`: el fondo al 6 % y el borde al 70 % (tiny-skia pinta el borde sobre el relleno).
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO / 2, encima);
+        let medio = v.pixeles(encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let lit = v.pixeles(encima);
+        let seis = look::sobre(tinta, tocable::FONDO_ENCIMA, Color::BLACK);
+        assert!(is(en(&lit, adentro), seis), "{:?}", en(&lit, adentro));
+        let setenta = look::sobre(tinta, tocable::BORDE_ENCIMA, seis);
+        assert!(is(en(&lit, orilla), setenta), "{:?}", en(&lit, orilla));
+        // A la mitad, el borde va entre los dos.
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        let (q, m, l) = (
+            suma(en(&reposo, orilla)),
+            suma(en(&medio, orilla)),
+            suma(en(&lit, orilla)),
+        );
+        assert!(q < m && m < l, "con tiempo: {q} {m} {l}");
+        // Soltarlo encima manda su botón.
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::PluginClick(n, i, b)]
+                if n == "agente" && i == "agente" && b == "c-pasos"),
+            "{:?}",
+            v.mensajes
+        );
+        // Oprimido: conserva el fondo de tinta y la letra del color de la placa, y encima no cambia.
+        let todo = Chip {
+            text: "Todo".into(),
+            pressed: true,
+            button: "c-todo".into(),
+        };
+        let mut v = chip_vivo(&todo);
+        v.cuadro(t0, fuera);
+        let reposo = v.pixeles(fuera);
+        assert!(
+            is(en(&reposo, adentro), tinta),
+            "{:?}",
+            en(&reposo, adentro)
+        );
+        let letra = Rectangle::new(
+            Point::new(9.0, 4.0),
+            Size::new(chip_w("Todo", ui_advance()) - 20.0, SMALL),
+        );
+        let mut oscuro = [255; 3];
+        for y in letra.y as usize..(letra.y + letra.height) as usize {
+            for x in letra.x as usize..(letra.x + letra.width) as usize {
+                let p = px(&reposo, CHIPS.width, x as f32, y as f32);
+                if suma(p) < suma(oscuro) {
+                    oscuro = p;
+                }
+            }
+        }
+        // Su px más oscuro, salvo el suavizado de una letra de 11 px.
+        let placa = look::sobre(look::alzado(), look::OPACIDAD, tinta).into_rgba8();
+        assert!(
+            oscuro.iter().zip(placa).all(|(&a, b)| a.abs_diff(b) <= 6),
+            "{oscuro:?} contra {placa:?}"
+        );
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(mouse::Event::CursorMoved { position: centro }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        assert!(reposo == v.pixeles(encima), "el oprimido se encendió");
+    }
+
     /// Un permiso de Bash que aprueba `lines`, con «Sí · Siempre · No».
     fn card(lines: &[&str]) -> Row {
         Row::Ask {
@@ -3562,20 +3776,14 @@ pub(crate) mod tests {
     /// Un px de su fondo: dentro de su margen, a la izquierda de la letra.
     const FONDO_PERMISO: Point = Point::new(4.0, BUTTON_H / 2.0);
 
-    /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
-    fn permiso<'a>(enabled: bool) -> Viva<'a> {
-        permiso_en(enabled, true)
-    }
-
-    /// El mismo, en una capa abierta (`open`) o que se va.
-    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
-        crate::palette::tests::space_mono();
-        let p = Placed {
+    /// Una capa de `size` en la esquina, sin fundido, abierta (`open`) o que se va: donde se prueba una pieza suelta.
+    fn colocada(size: Size, open: bool) -> Placed {
+        Placed {
             at: Rect {
                 x: 0.0,
                 y: 0.0,
-                w: PERMISO.width,
-                h: PERMISO.height,
+                w: size.width,
+                h: size.height,
             },
             alpha: 1.0,
             rise: 0.0,
@@ -3589,7 +3797,18 @@ pub(crate) mod tests {
             momento: None,
             visto: None,
             reducir: false,
-        };
+        }
+    }
+
+    /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
+    fn permiso<'a>(enabled: bool) -> Viva<'a> {
+        permiso_en(enabled, true)
+    }
+
+    /// El mismo, en una capa abierta (`open`) o que se va.
+    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
+        crate::palette::tests::space_mono();
+        let p = colocada(PERMISO, open);
         let b = ask_button("agente", "agente", "Sí", "si", true, enabled, &p);
         Viva::de(b, PERMISO)
     }
@@ -3695,5 +3914,73 @@ pub(crate) mod tests {
         v.cuadro(t0 + crate::look::MEDIO, encima);
         let quieto = fondo_permiso(&mut v, encima);
         assert_eq!(quieto, fondo);
+    }
+
+    /// Un tick con botón, en el encabezado de una capa abierta (`open`) o que se va: con mano y su clic, o sin ninguno.
+    #[test]
+    fn a_tick_answers_only_while_its_layer_is_open() {
+        let ticks = [Tick {
+            width: 10.0,
+            tone: Tone::Dim,
+            hollow: false,
+            button: Some("t-1".into()),
+        }];
+        let size = Size::new(60.0, 20.0);
+        let encima = mouse::Cursor::Available(Point::new(TICKS_LEFT + 5.0, TICK_H / 2.0));
+        for open in [true, false] {
+            let p = colocada(size, open);
+            let v = Viva::de(timeline("agente", "agente", &ticks, 40.0, &p), size);
+            responde_si_abierta(v, encima, open);
+        }
+    }
+
+    /// Con su capa abierta (`open`), `v` lleva mano en `encima`, se queda con el clic y manda un mensaje; si se va, nada.
+    fn responde_si_abierta(mut v: Viva<'_>, encima: mouse::Cursor, open: bool) {
+        let (mano_esperada, status) = if open {
+            (mouse::Interaction::Pointer, event::Status::Captured)
+        } else {
+            (mouse::Interaction::default(), event::Status::Ignored)
+        };
+        assert_eq!(mano(&v, encima), mano_esperada, "open {open}");
+        let (_, apretar) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert_eq!(apretar, status, "open {open}");
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert_eq!(v.mensajes.len(), usize::from(open), "{:?}", v.mensajes);
+    }
+
+    /// Un paso y un `Item` con botón, en una capa abierta (`open`) o que se va: su banda, con mano y su clic, o sin
+    /// ninguno.
+    #[test]
+    fn a_row_band_answers_only_while_its_layer_is_open() {
+        crate::palette::tests::space_mono();
+        let paso = Row::Step {
+            mark: "✓".into(),
+            tone: Tone::Green,
+            what: "Editó".into(),
+            file: None,
+            note: "+12 −3".into(),
+            when: "14:01".into(),
+            button: Some("p-1".into()),
+            marked: false,
+        };
+        let item = Row::Item {
+            icon: String::new(),
+            text: "Pedir aprobación".into(),
+            note: "3".into(),
+            tone: Tone::Dim,
+            button: Some("i-1".into()),
+        };
+        let size = Size::new(300.0, 40.0);
+        for r in [paso, item] {
+            let s = sheet(vec![r]);
+            let encima =
+                mouse::Cursor::Available(Point::new(size.width / 2.0, row_h(&s.rows[0]) / 2.0));
+            for open in [true, false] {
+                let p = colocada(size, open);
+                let l = lista(&s, p.at);
+                let fila = row_view("agente", "agente", &s.rows[0], &p, &l, &[], Ready::Yes);
+                responde_si_abierta(Viva::de(fila, size), encima, open);
+            }
+        }
     }
 }

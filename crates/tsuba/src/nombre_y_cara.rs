@@ -17,10 +17,10 @@ use iced::widget::image::FilterMethod;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{
-    column, container, image, mouse_area, operation, pin, rich_text, row, scrollable, space, span,
-    stack, text, text_input,
+    column, container, image, operation, pin, rich_text, row, scrollable, space, span, stack, text,
+    text_input,
 };
-use iced::{Border, Center, Color, Element, Fill, Font, Padding, Task, mouse};
+use iced::{Border, Center, Color, Element, Fill, Font, Padding, Task};
 
 use crate::app::{App, Message};
 use crate::cajon::campo_estilo;
@@ -38,6 +38,7 @@ use crate::proyecto::{ProyectoId, nombre_por_omision};
 use crate::proyectos::{Cara, Lema};
 use crate::rail::{EMPTY, cara_de};
 use crate::salir::{BUTTON_H, act};
+use crate::tocable::{self, ENCOGE, ENCOGE_RENGLON, Tocable, nada};
 
 /// Los kanji que se eligen en «Bushidō», en su orden. 道 también: solo es la cara genérica de «Sueltas».
 pub const BUSHIDO: [char; 8] = ['道', '義', '勇', '仁', '礼', '誠', '忠', '忍'];
@@ -585,7 +586,7 @@ fn pista(lang: &str) -> &'static str {
 
 /// El nombre del lado `id` en la hoja: el suyo o, con `None` o uno que ya no está, el del de por omisión, que vacío es
 /// el del catálogo.
-fn nombre_lado(id: Option<&LadoId>, lados: &Lados, lang: &str) -> String {
+pub(crate) fn nombre_lado(id: Option<&LadoId>, lados: &Lados, lang: &str) -> String {
     match id.and_then(|id| lados.buscar(id)) {
         Some(lado) => lado.nombre.clone(),
         None if lados.omision.nombre.is_empty() => t(lang, "lado-omision").to_owned(),
@@ -658,7 +659,7 @@ pub fn hoja<'a>(
         campo(NOMBRE_LABEL, nombre(e, alpha, open), alpha),
         campo(LEMA_LABEL, lema(e, alpha, open), alpha),
     ]
-    .extend(lado(e, lados, lang, alpha, open))
+    .extend(lado(e, lados, lang, alpha, open, reducir))
     .spacing(GAP_L)
     .padding(Padding {
         top: LEFT_TOP,
@@ -676,10 +677,10 @@ pub fn hoja<'a>(
             .style(move |_| container::Style::default().background(edge))
     };
     let right = column![
-        pestanas(e, alpha),
-        contenido(e, alpha, open),
+        pestanas(e, alpha, open, reducir),
+        contenido(e, alpha, open, reducir),
         space().height(Fill),
-        grabados(e, alpha, open),
+        grabados(e, alpha, open, reducir),
     ]
     .spacing(GAP_R)
     .padding(Padding {
@@ -785,13 +786,17 @@ fn campo<'a>(label: &'static str, input: Element<'a, Message>, alpha: f32) -> El
 }
 
 /// El lado del proyecto, si hay lados creados: su campo (`.field`), con un botón por lado (`.seg`), dos lado a lado y
-/// más en lista, el elegido relleno de tinta, y la pista debajo; luego, si hay, el aviso en su marco de óxido (`.aviso`).
+/// más en lista, y la pista debajo; luego, si hay, el aviso en su marco de óxido (`.aviso`). Cada lado se enciende como
+/// una `opcion` (letra `suave`, tinta encima), y el elegido es la pastilla (`tocable::pastilla`), a la que se cruza en
+/// `MEDIO`; su nombre va sin color y toma la letra del estado. En lista encogen como renglones. Mientras la hoja se va,
+/// no responden.
 fn lado<'a>(
     e: &Edicion,
     lados: &Lados,
     lang: &str,
     alpha: f32,
     open: bool,
+    reducir: bool,
 ) -> Vec<Element<'a, Message>> {
     if lados.otros.is_empty() {
         return Vec::new();
@@ -817,18 +822,12 @@ fn lado<'a>(
             });
         }
         let on = e.lado == id;
-        let (fondo, color) = if on {
-            (Some(fade(look::tinta(), alpha)), look::negro())
-        } else {
-            (None, look::suave())
-        };
         let nombre = format!("{kanji} {}", nombre_lado(id.as_ref(), lados, lang));
         let body = container(
             text(nombre)
                 .font(UI_FONT)
                 .size(LADO_SIZE)
-                .wrapping(Wrapping::None)
-                .color(fade(color, alpha)),
+                .wrapping(Wrapping::None),
         )
         .width(Fill)
         .height(LADO_H)
@@ -839,19 +838,21 @@ fn lado<'a>(
             Horizontal::Left
         })
         .align_y(Center)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            ..container::Style::default()
-        });
-        botones.push(if open {
-            mouse_area(body)
-                .on_press(Message::EdLado(id))
-                .interaction(mouse::Interaction::Pointer)
-                .into()
-        } else {
-            body.into()
-        });
+        .clip(true);
+        let encoge = if dos { ENCOGE } else { ENCOGE_RENGLON };
+        botones.push(Element::new(
+            Tocable::new(
+                body,
+                tocable::opcion(nada(), look::suave(), look::tinta()).encoge(encoge),
+            )
+            .elegida(tocable::pastilla().encoge(encoge), on)
+            .width(Fill)
+            .height(LADO_H)
+            .alfa(alpha)
+            .on_press(Some(Message::EdLado(id)))
+            .inerte(!open)
+            .reducir(reducir),
+        ));
     }
     let control: Element<'a, Message> = if dos {
         row(botones).into()
@@ -1019,27 +1020,23 @@ fn lema<'a>(e: &'a Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// Las tres pestañas sobre su raya; la elegida en tinta y subrayada (`.t[aria-selected]`).
-fn pestanas<'a>(e: &Edicion, alpha: f32) -> Element<'a, Message> {
+/// Las tres pestañas sobre su raya; la elegida en tinta y subrayada (`.t[aria-selected]`). Sin caja: encima, su letra
+/// sube de `apagado` a `suave`, y la elegida no se enciende y se cruza en `MEDIO`; su raya de tinta cambia de golpe.
+/// Mientras la hoja se va, no responden.
+fn pestanas<'a>(e: &Edicion, alpha: f32, open: bool, reducir: bool) -> Element<'a, Message> {
     let advance = crate::font::advance(
         &cosmic_text::FamilyOwned::Name(crate::look::UI_FONT_NAME.into()),
         UI_SIZE,
     );
     let tabs = PESTANAS.into_iter().map(|(p, label)| {
         let on = e.pestana == p;
-        let color = fade(if on { look::tinta() } else { look::apagado() }, alpha);
-        let under = if on {
-            fade(look::tinta(), alpha)
-        } else {
-            Color::TRANSPARENT
-        };
+        let under = fade(look::tinta(), if on { alpha } else { 0.0 });
         let tab = column![
             container(
                 text(label)
                     .font(UI_FONT)
                     .size(UI_SIZE)
                     .wrapping(Wrapping::None)
-                    .color(color)
             )
             .height(TAB_H - 1.0)
             .align_y(Center),
@@ -1048,10 +1045,16 @@ fn pestanas<'a>(e: &Edicion, alpha: f32) -> Element<'a, Message> {
                 .height(1.0)
                 .style(move |_| container::Style::default().background(under)),
         ];
-        mouse_area(tab)
-            .on_press(Message::EdPestana(p))
-            .interaction(mouse::Interaction::Pointer)
-            .into()
+        // Sin caja, ni encima ni presionada: la pestaña es su letra y su raya.
+        let estilo = tocable::opcion(nada(), look::apagado(), look::suave()).sin_caja();
+        Element::new(
+            Tocable::new(tab, estilo)
+                .elegida(tocable::quieto(nada(), nada(), look::tinta()), on)
+                .alfa(alpha)
+                .on_press(Some(Message::EdPestana(p)))
+                .inerte(!open)
+                .reducir(reducir),
+        )
     });
     let edge = fade(look::linea_suave(), alpha);
     stack![
@@ -1069,7 +1072,7 @@ fn pestanas<'a>(e: &Edicion, alpha: f32) -> Element<'a, Message> {
 }
 
 /// Lo de la pestaña elegida.
-fn contenido<'a>(e: &'a Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
+fn contenido<'a>(e: &'a Edicion, alpha: f32, open: bool, reducir: bool) -> Element<'a, Message> {
     match e.pestana {
         PestanaCara::DelRepo => match &e.del_repo {
             None => nota(LEYENDO, look::tenue(), alpha),
@@ -1082,7 +1085,8 @@ fn contenido<'a>(e: &'a Edicion, alpha: f32, open: bool) -> Element<'a, Message>
                     on,
                     Message::EdCara(Cara::Repo),
                     alpha,
-                    open
+                    open,
+                    reducir
                 )]
                 .into()
             }
@@ -1101,6 +1105,7 @@ fn contenido<'a>(e: &'a Edicion, alpha: f32, open: bool) -> Element<'a, Message>
                         Message::EdCara(Cara::Kanji(k)),
                         alpha,
                         open,
+                        reducir,
                     )
                 })
                 .collect();
@@ -1157,8 +1162,10 @@ fn auto_w() -> f32 {
 }
 
 /// Las filas del grabado del panel del proyecto: su rótulo y, debajo, «Automático» y las quince miniaturas en dos filas;
-/// la elegida con el borde marcado (`look::linea_fuerte`) y las demás con el suave.
-fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
+/// la elegida con el borde marcado (`look::linea_fuerte`), que cambia de golpe, y las demás con el suave. Cada una se
+/// enciende como una `opcion` y encoge como un renglón; la elegida no se enciende y se cruza en `MEDIO`. La letra de
+/// «Automático» va sin color: toma la del estado. Mientras la hoja se va, no responden.
+fn grabados<'a>(e: &Edicion, alpha: f32, open: bool, reducir: bool) -> Element<'a, Message> {
     let marco = |on: bool| {
         fade(
             if on {
@@ -1169,32 +1176,22 @@ fn grabados<'a>(e: &Edicion, alpha: f32, open: bool) -> Element<'a, Message> {
             alpha,
         )
     };
-    let elegir =
-        |body: container::Container<'a, Message>, g: Option<Grabado>| -> Element<'a, Message> {
-            if open {
-                mouse_area(body)
-                    .on_press(Message::EdGrabado(g))
-                    .interaction(mouse::Interaction::Pointer)
-                    .into()
-            } else {
-                body.into()
-            }
-        };
-    let auto_on = e.grabado.is_none();
-    let auto_edge = marco(auto_on);
+    let elegir = |body: container::Container<'a, Message>, g: Option<Grabado>| {
+        Element::new(
+            Tocable::new(body, grande_sin_elegir())
+                .elegida(grande_elegida(), e.grabado == g)
+                .alfa(alpha)
+                .on_press(Some(Message::EdGrabado(g)))
+                .inerte(!open)
+                .reducir(reducir),
+        )
+    };
+    let auto_edge = marco(e.grabado.is_none());
     let auto = container(
         text(AUTOMATICO)
             .font(UI_FONT)
             .size(LABEL_SIZE)
-            .wrapping(Wrapping::None)
-            .color(fade(
-                if auto_on {
-                    look::tinta()
-                } else {
-                    look::apagado()
-                },
-                alpha,
-            )),
+            .wrapping(Wrapping::None),
     )
     .padding([0.0, AUTO_PAD])
     .width(auto_w())
@@ -1240,7 +1237,10 @@ fn nota<'a>(s: &'static str, color: Color, alpha: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Una cara que se elige (`.tile`): la cara tramada y su rótulo debajo; la elegida con el marco y el rótulo en tinta.
+/// Una cara que se elige (`.tile`): la cara tramada y su rótulo debajo; la elegida con el marco y el rótulo en tinta,
+/// que cambian de golpe. Se enciende como una `opcion` y encoge como un renglón; la elegida no se enciende y se cruza en
+/// `MEDIO`. El rótulo sin elegir va sin color y toma la letra del estado; el de la elegida, `negro` sobre su pie de
+/// tinta. Mientras la hoja se va, no responde.
 fn tile<'a>(
     cara: &Tramada,
     label: String,
@@ -1248,24 +1248,23 @@ fn tile<'a>(
     elegir: Message,
     alpha: f32,
     open: bool,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let soft = fade(look::linea_suave(), alpha);
-    let (edge, ink, fill) = if on {
-        (
-            fade(look::tinta(), alpha),
-            fade(look::negro(), alpha),
-            Some(fade(look::tinta(), alpha)),
-        )
+    let (edge, fill) = if on {
+        (fade(look::tinta(), alpha), Some(fade(look::tinta(), alpha)))
     } else {
-        (soft, fade(look::apagado(), alpha), None)
+        (soft, None)
     };
-    let pie = container(
-        text(label)
-            .font(UI_FONT)
-            .size(LABEL_SIZE)
-            .wrapping(Wrapping::None)
-            .color(ink),
-    )
+    let rotulo = text(label)
+        .font(UI_FONT)
+        .size(LABEL_SIZE)
+        .wrapping(Wrapping::None);
+    let pie = container(if on {
+        rotulo.color(fade(look::negro(), alpha))
+    } else {
+        rotulo
+    })
     .width(Fill)
     .height(TILE_LABEL_H)
     .align_x(Center)
@@ -1290,14 +1289,25 @@ fn tile<'a>(
     .width(TILE + 2.0)
     .height(TILE_H)
     .style(move |_| container::Style::default().border(borde(edge)));
-    if open {
-        mouse_area(body)
-            .on_press(elegir)
-            .interaction(mouse::Interaction::Pointer)
-            .into()
-    } else {
-        body.into()
-    }
+    Element::new(
+        Tocable::new(body, grande_sin_elegir())
+            .elegida(grande_elegida(), on)
+            .alfa(alpha)
+            .on_press(Some(elegir))
+            .inerte(!open)
+            .reducir(reducir),
+    )
+}
+
+/// Un grabado o una cara sin elegir: sin borde propio (el marco lo dibuja la pieza), la letra en `apagado` y `suave`
+/// encima, y encoge como un renglón: 0.97 sobre 100 px movería el borde 1.5 px.
+fn grande_sin_elegir() -> tocable::Estilo {
+    tocable::opcion(nada(), look::apagado(), look::suave()).encoge(ENCOGE_RENGLON)
+}
+
+/// El grabado o la cara elegida: no se enciende, con la letra en tinta, y encoge como un renglón.
+fn grande_elegida() -> tocable::Estilo {
+    tocable::quieto(nada(), nada(), look::tinta()).encoge(ENCOGE_RENGLON)
 }
 
 /// Un borde recto de 1 px.
@@ -1315,7 +1325,7 @@ mod tests {
 
     use iced::keyboard::key::{Code, Physical};
     use iced::keyboard::{self, Key, Location, Modifiers};
-    use iced::{Point, Size, window};
+    use iced::{Point, Size, mouse, window};
 
     use super::*;
     use crate::bindings::{Action, Bindings, Os};
@@ -2208,6 +2218,217 @@ mod tests {
         let _ = app.update(Message::EdLado(None));
         let _ = app.update(Message::EdGuardar);
         assert_eq!(app.proyectos.lado(&id), None);
+    }
+
+    /// La suma de los canales de un px: cuánta luz tiene.
+    fn luz(p: [u8; 3]) -> u32 {
+        p.iter().map(|&c| u32::from(c)).sum()
+    }
+
+    /// El px más claro de `[x, x + w) × [y, y + h)`.
+    fn lo_mas_claro(pixels: &[u8], ancho: f32, (x, y, w, h): (f32, f32, f32, f32)) -> [u8; 3] {
+        let mut claro = [0; 3];
+        for fila in y as usize..(y + h) as usize {
+            for col in x as usize..(x + w) as usize {
+                let p = px(pixels, ancho, col as f32, fila as f32);
+                if luz(p) > luz(claro) {
+                    claro = p;
+                }
+            }
+        }
+        claro
+    }
+
+    #[test]
+    fn the_name_and_face_choices_answer_with_time() {
+        use std::time::{Duration, Instant};
+
+        use crate::header::tests::is;
+        use crate::look::sobre;
+        use crate::tocable::tests::{Viva, mano};
+        use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
+
+        crate::palette::tests::space_mono();
+        let id = repo_id("tsuba");
+        let mut app = con_personal(&id, 1);
+        let _ = app.update(Message::EditarProyecto(id.clone()));
+        let _ = app.update(Message::EdPestana(PestanaCara::Bushido));
+        let _ = app.update(Message::EdGrabado(Some(TODOS[0])));
+        let e = edicion(&app);
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let (negro, tinta) = (Color::BLACK, look::tinta());
+        let mano_en = |v: &Viva<'_>, p: Point| mano(v, mouse::Cursor::Available(p));
+
+        // El lado, dos lado a lado: el de por omisión, elegido, a la izquierda, y «Personal» a la derecha. Un px de cada
+        // uno, en su margen, lejos de la letra.
+        let size = Size::new(300.0, 120.0);
+        let arriba = LABEL_H + FIELD_GAP + 1.0;
+        let mitad = (size.width - 2.0 - 1.0) / 2.0;
+        let personal = Point::new(1.0 + mitad + 1.0 + 4.0, arriba + 4.0);
+        let omision = Point::new(5.0, arriba + 4.0);
+        let lados = || Element::from(column(super::lado(e, &app.lados, "es", 1.0, true, false)));
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let mut v = Viva::de(lados(), size);
+        let [reposo, medio, lit] = v.llega(personal, t0);
+        assert_eq!(mano_en(&v, personal), mouse::Interaction::Pointer);
+        // Sin elegir: encima, el fondo de tinta al 6 % en `MEDIO`, y a la mitad entre los dos.
+        assert!(is(en(&reposo, personal), negro));
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        assert!(is(en(&lit, personal), seis), "{:?}", en(&lit, personal));
+        assert!(luz(en(&reposo, personal)) < luz(en(&medio, personal)));
+        assert!(luz(en(&medio, personal)) < luz(en(&lit, personal)));
+        // El elegido es la pastilla: lleno de tinta, y encima, de claro.
+        let mut v = Viva::de(lados(), size);
+        let [reposo, _, lit] = v.llega(omision, t0);
+        assert!(
+            is(en(&reposo, omision), tinta),
+            "{:?}",
+            en(&reposo, omision)
+        );
+        assert!(
+            is(en(&lit, omision), look::claro()),
+            "{:?}",
+            en(&lit, omision)
+        );
+        assert_eq!(mano_en(&v, omision), mouse::Interaction::Pointer);
+
+        // Las pestañas: «DEL REPO», sin elegir, y tras ella «BUSHIDŌ», la elegida.
+        let size = Size::new(600.0, TAB_H);
+        let adv = app.ui_advance;
+        let del_w = 8.0 * adv;
+        let (bushido_x, bushido_w) = (del_w + TAB_GAP, 7.0 * adv);
+        let del = Point::new(del_w / 2.0, (TAB_H - 1.0) / 2.0);
+        let en = |p: &[u8], x: f32, y: f32| px(p, size.width, x, y);
+        let mut v = Viva::de(pestanas(e, 1.0, true, false), size);
+        let [reposo, medio, lit] = v.llega(del, t0);
+        assert_eq!(mano_en(&v, del), mouse::Interaction::Pointer);
+        // Encima, su letra sube de `apagado` a `suave` en `MEDIO`, sin caja.
+        let letra = |p: &[u8]| lo_mas_claro(p, size.width, (0.0, 0.0, del_w, TAB_H - 1.0));
+        let (q, m, l) = (letra(&reposo), letra(&medio), letra(&lit));
+        assert!(luz(q) < luz(m) && luz(m) < luz(l), "{q:?} {m:?} {l:?}");
+        let suave = look::suave().into_rgba8();
+        assert!(
+            l.iter().zip(suave).all(|(&a, b)| a.abs_diff(b) <= 8),
+            "{l:?} contra {suave:?}"
+        );
+        assert!(is(en(&lit, 1.0, 1.0), negro), "sin caja");
+        let p = v.aprieta(del, t0 + ms(500));
+        assert!(is(en(&p, 1.0, 1.0), negro), "sin caja al presionar");
+        // La elegida conserva su raya de tinta; bajo la otra queda la línea suave de todas.
+        let raya = TAB_H - 1.0;
+        let linea = sobre(look::linea_suave(), look::linea_suave().a, negro);
+        for p in [&reposo, &lit] {
+            assert!(is(en(p, bushido_x + bushido_w / 2.0, raya), tinta));
+            assert!(is(en(p, del_w / 2.0, raya), linea));
+        }
+
+        // El grabado: «Automático», sin elegir, y la primera miniatura, la elegida.
+        let fila = SOBRA + LABEL_H + FIELD_GAP;
+        let size = Size::new(800.0, fila + 2.0 * (THUMB + 2.0 + THUMB_GAP));
+        let en = |p: &[u8], x: f32, y: f32| px(p, size.width, x, y);
+        let auto = Point::new(4.0, fila + 4.0);
+        let mut v = Viva::de(grabados(e, 1.0, true, false), size);
+        let [_, _, lit] = v.llega(auto, t0);
+        assert_eq!(mano_en(&v, auto), mouse::Interaction::Pointer);
+        assert!(
+            is(en(&lit, auto.x, auto.y), seis),
+            "{:?}",
+            en(&lit, auto.x, auto.y)
+        );
+        // Presionado, al 16 % en `RAPIDO`.
+        let p = v.aprieta(auto, t0 + ms(500));
+        let dieciseis = sobre(tinta, FONDO_PRESION, negro);
+        assert!(
+            is(en(&p, auto.x, auto.y), dieciseis),
+            "{:?}",
+            en(&p, auto.x, auto.y)
+        );
+        // La elegida conserva su marco `linea_fuerte`, también encima.
+        let x0 = auto_w() + THUMB_GAP;
+        let y = fila + (THUMB + 2.0) / 2.0;
+        let mini = Point::new(x0 + (THUMB + 2.0) / 2.0, y);
+        let mut v = Viva::de(grabados(e, 1.0, true, false), size);
+        let [reposo, _, lit] = v.llega(mini, t0);
+        let fuerte = sobre(look::linea_fuerte(), look::linea_fuerte().a, negro);
+        assert!(is(en(&reposo, x0, y), fuerte), "{:?}", en(&reposo, x0, y));
+        assert!(is(en(&lit, x0, y), fuerte), "{:?}", en(&lit, x0, y));
+        // Presionada, encoge como un renglón (`ENCOGE_RENGLON`): su orilla se corre ¼ de px, y queda más en su px que en
+        // el de adentro. Con `ENCOGE`, ¾ de px, sería al revés; sin encoger, el de adentro quedaría negro.
+        let p = v.aprieta(mini, t0 + ms(500));
+        let (orilla, adentro) = (en(&p, x0, y), en(&p, x0 + 1.0, y));
+        assert!(
+            luz(orilla) < luz(en(&reposo, x0, y)) && luz(orilla) > luz(adentro) && luz(adentro) > 0,
+            "{orilla:?} {adentro:?}"
+        );
+
+        // Las caras: «Dō» sin elegir y «Gi», la elegida, a su derecha.
+        let (dos, gi) = (generica('道'), generica('義'));
+        let caras = row![
+            tile(
+                &dos,
+                "Dō".into(),
+                false,
+                Message::EdCara(Cara::Kanji('道')),
+                1.0,
+                true,
+                false
+            ),
+            tile(
+                &gi,
+                "Gi".into(),
+                true,
+                Message::EdCara(Cara::Kanji('義')),
+                1.0,
+                true,
+                false
+            ),
+        ]
+        .spacing(TILE_GAP);
+        let size = Size::new(2.0 * (TILE + 2.0) + TILE_GAP, TILE_H);
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let pie = TILE + 2.0 + TILE_LABEL_H / 2.0;
+        let sin_elegir = Point::new(4.0, pie);
+        let mut v = Viva::de(caras.into(), size);
+        let [_, _, lit] = v.llega(sin_elegir, t0);
+        assert_eq!(mano_en(&v, sin_elegir), mouse::Interaction::Pointer);
+        assert!(is(en(&lit, sin_elegir), seis), "{:?}", en(&lit, sin_elegir));
+        let p = v.aprieta(sin_elegir, t0 + ms(500));
+        assert!(
+            is(en(&p, sin_elegir), dieciseis),
+            "{:?}",
+            en(&p, sin_elegir)
+        );
+        // La elegida conserva su marco y su pie de tinta, también encima.
+        let x0 = TILE + 2.0 + TILE_GAP;
+        let (marco, lleno) = (Point::new(x0, TILE / 2.0), Point::new(x0 + 4.0, pie));
+        let caras = row![
+            tile(
+                &dos,
+                "Dō".into(),
+                false,
+                Message::EdCara(Cara::Kanji('道')),
+                1.0,
+                true,
+                false
+            ),
+            tile(
+                &gi,
+                "Gi".into(),
+                true,
+                Message::EdCara(Cara::Kanji('義')),
+                1.0,
+                true,
+                false
+            ),
+        ]
+        .spacing(TILE_GAP);
+        let mut v = Viva::de(caras.into(), size);
+        let [reposo, _, lit] = v.llega(lleno, t0);
+        for p in [&reposo, &lit] {
+            assert!(is(en(p, marco), tinta), "{:?}", en(p, marco));
+            assert!(is(en(p, lleno), tinta), "{:?}", en(p, lleno));
+        }
     }
 
     #[test]

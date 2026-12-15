@@ -7,8 +7,7 @@ use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Uri, Vi
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{
-    Column, button, column, container, rich_text, row, scrollable as corre, space, stack, text,
-    themer,
+    Column, column, container, rich_text, row, scrollable as corre, space, stack, text, themer,
 };
 use iced::{
     Background, Border, Center, Color, Element, Fill, Font, Padding, Right, Theme, border, theme,
@@ -24,6 +23,7 @@ use crate::idioma::t;
 use crate::layers::barra;
 use crate::look::{self, DISPLAY_FONT, LEMA_FONT, TEXT_BOLD, TEXT_FONT, UI_FONT, fade};
 use crate::plugins::web_url;
+use crate::tocable::{self, ENCOGE, Tocable};
 
 /// El texto: su letra y su renglón, en veces la letra (`.md`, 14.5px/1.65).
 const LETRA: f32 = 14.5;
@@ -394,11 +394,21 @@ pub fn leer(texto: &str) -> Vec<Item> {
 }
 
 /// `items` en `ancho` px, con el código en `font` (la letra de la rejilla) y todo fundido con `alpha`. Va sobre
-/// `look::alzado` (la vista previa) o `look::capa` (la de GitHub).
-pub fn ver<'a>(items: &'a [Item], ancho: f32, font: Font, alpha: f32) -> Element<'a, Message> {
+/// `look::alzado` (la vista previa) o `look::capa` (la de GitHub). Con `reducir`, «Copiar» cambia de golpe. Solo en una
+/// hoja abierta (`open`) responden «Copiar» y los enlaces: la que se va no se queda con los clics.
+pub fn ver<'a>(
+    items: &'a [Item],
+    ancho: f32,
+    font: Font,
+    alpha: f32,
+    reducir: bool,
+    open: bool,
+) -> Element<'a, Message> {
     let look = Look {
         font,
         alpha,
+        reducir,
+        open,
         hueco: CODIGO_X / font::ancho("\u{a0}", font, 1.0),
         ancho,
         celda: false,
@@ -429,6 +439,8 @@ struct Look {
     font: Font,
     hueco: f32,
     alpha: f32,
+    reducir: bool,
+    open: bool,
     ancho: f32,
     celda: bool,
     cita: bool,
@@ -564,9 +576,10 @@ impl Look {
                 }
             };
             if t.link.is_some() && cabe {
-                // La raya de óxido, de 1 px, va como el fondo del tramo: la de iced toma el color de la letra.
+                // La raya fina, de 1 px y en tinta al `SUBRAYA` (D6), va como el fondo del tramo, a la altura del
+                // subrayado que iced dibuja bajo el puntero en el color de la letra: ese la tapa y la llena de golpe.
                 t = t
-                    .background(fade(look::oxido(), self.alpha))
+                    .background(fade(look::tinta(), tocable::SUBRAYA * self.alpha))
                     .padding(Padding {
                         top: -raya,
                         bottom: raya + 1.0 - renglon,
@@ -602,8 +615,13 @@ impl Look {
             .line_height(LineHeight::Absolute(renglon.into()))
             .font(l.normal)
             .color(l.color)
-            .wrapping(Wrapping::WordOrGlyph)
-            .on_link_click(Message::Enlace);
+            .wrapping(Wrapping::WordOrGlyph);
+        // En la hoja que se va, un enlace no se abre ni pone la mano.
+        let parrafo = if self.open {
+            parrafo.on_link_click(Message::Enlace)
+        } else {
+            parrafo
+        };
         if enlaza {
             con_destino(parrafo)
         } else {
@@ -763,15 +781,19 @@ impl<'a> Viewer<'a, Message> for Look {
             .line_height(1.3)
             .wrapping(Wrapping::None)
             .color(self.apagado());
-        let copiar = button(icon("copy", COPIAR, self.apagado()))
-            .padding(COPIAR_PAD)
-            .on_press_with(move || Message::Copiar(codigo.to_owned()))
-            .style(move |_, estado| button::Style {
-                background: matches!(estado, button::Status::Hovered | button::Status::Pressed)
-                    .then(|| Background::Color(fade(look::realce(), alpha))),
-                border: border::rounded(CODIGO_RADIO),
-                ..button::Style::default()
-            });
+        // Un renglón (`.renglon`): el fondo de tinta al 6 % encima y al 16 % presionado, con tiempo. El ícono trae su
+        // color y se queda en el del lenguaje.
+        let copiar = Element::new(
+            Tocable::new(
+                container(icon("copy", COPIAR, self.apagado())).padding(COPIAR_PAD),
+                tocable::renglon(look::apagado(), look::tinta()).encoge(ENCOGE),
+            )
+            .radio(CODIGO_RADIO)
+            .alfa(alpha)
+            .reducir(self.reducir)
+            .on_press(Some(Message::Copiar(codigo.to_owned())))
+            .inerte(!self.open),
+        );
         let arriba = container(row![lenguaje, copiar].spacing(ETIQUETA_GAP).align_y(Center))
             .padding(Padding::default().left(ETIQUETA_X))
             .style(move |_| container::Style::default().background(fade(fondo, alpha)));
@@ -886,6 +908,8 @@ mod tests {
     };
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
+    use crate::tocable::tests::{Viva, mano};
+    use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION, SUBRAYA};
 
     const REPO: Option<(&str, &str)> = Some(("estudio-ana", "kiosko-api"));
     /// El ancho de adentro de la vista previa.
@@ -937,6 +961,8 @@ mod tests {
             font: UI_FONT,
             hueco: 8.0,
             alpha: 1.0,
+            reducir: false,
+            open: true,
             ancho: DENTRO,
             celda: false,
             cita: false,
@@ -962,7 +988,7 @@ mod tests {
     fn pinta_en(texto: &str, ancho: f32, alto: f32) -> Vec<u8> {
         fuentes();
         let items = leer(&preparar(texto, REPO));
-        let hoja = container(ver(&items, ancho, UI_FONT, 1.0))
+        let hoja = container(ver(&items, ancho, UI_FONT, 1.0, false, true))
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style::default().background(look::alzado()));
@@ -977,6 +1003,14 @@ mod tests {
                 let [r, g, b] = px(p, DENTRO, x + dx, y + dy);
                 Color::from_rgb8(r, g, b)
             })
+            .collect()
+    }
+
+    /// Las filas de px, de las primeras 60 de una imagen de `DENTRO` px de ancho, con más de 30 px de `c`: las de una
+    /// raya.
+    fn filas(p: &[u8], c: Color) -> Vec<u32> {
+        (0..60)
+            .filter(|&y| cuantos(&colores(p, (0.0, y as f32, DENTRO, 1.0)), c) > 30)
             .collect()
     }
 
@@ -1016,7 +1050,7 @@ mod tests {
     fn tras(texto: &str, p: Point, eventos: &[mouse::Event]) -> (Vec<Message>, Vec<u8>) {
         fuentes();
         let items = leer(&preparar(texto, REPO));
-        let mut vista: Element<'_, Message> = corre(ver(&items, DENTRO, UI_FONT, 1.0))
+        let mut vista: Element<'_, Message> = corre(ver(&items, DENTRO, UI_FONT, 1.0, false, true))
             .width(Fill)
             .height(Fill)
             .on_scroll(|v| Message::PreviewScrolled(0, v.absolute_offset().y))
@@ -1090,7 +1124,7 @@ mod tests {
     fn an_issue_number_is_a_link() {
         let liga = |n: u32| format!("[#{n}](https://github.com/estudio-ana/kiosko-api/issues/{n})");
         for (texto, n) in [
-            ("#1542", 1542),
+            ("#2142", 2142),
             ("(#7)", 7),
             ("_#8_", 8),
             ("ve #9, y", 9),
@@ -1127,11 +1161,11 @@ mod tests {
                 .iter()
                 .any(|t| t.text == "#12" && t.link.is_some())
         );
-        let tramo = &tramos("ve #1542")[1];
-        assert_eq!(tramo.text, "#1542");
+        let tramo = &tramos("ve #2142")[1];
+        assert_eq!(tramo.text, "#2142");
         assert_eq!(
             tramo.link.as_deref(),
-            Some("https://github.com/estudio-ana/kiosko-api/issues/1542")
+            Some("https://github.com/estudio-ana/kiosko-api/issues/2142")
         );
     }
 
@@ -1248,8 +1282,8 @@ mod tests {
 
     #[test]
     fn a_cut_body_says_there_is_more() {
-        let (repo, numero) = (Some("estudio-ana/kiosko-api"), Some("#1548"));
-        let url = "https://github.com/estudio-ana/kiosko-api/issues/1548";
+        let (repo, numero) = (Some("estudio-ana/kiosko-api"), Some("#2148"));
+        let url = "https://github.com/estudio-ana/kiosko-api/issues/2148";
         let enorme = "ñandú ".repeat(20_000);
         let hondo = format!("hola\n\n{}x\n\nadiós", "> ".repeat(40));
         // Cortado dentro de una cerca y de un comentario, que se comerían lo que siga.
@@ -1520,6 +1554,73 @@ mod tests {
     }
 
     #[test]
+    fn copy_answers_with_time() {
+        fuentes();
+        let items = leer("```json\n{}\n```");
+        let size = Size::new(DENTRO, 80.0);
+        let mut v = Viva::de(ver(&items, DENTRO, UI_FONT, 1.0, false, true), size);
+        // «Copiar», y un px de su fondo, en su margen de arriba.
+        let copiar = Point::new(DENTRO - 8.0 - 11.0, 7.0 + 11.0);
+        let fondo = |v: &mut Viva<'_>, c| {
+            let pixeles = v.pixeles(c);
+            px(&pixeles, DENTRO, copiar.x, 7.0 + 1.0)
+        };
+        let (fuera, encima) = (mouse::Cursor::Unavailable, mouse::Cursor::Available(copiar));
+        let t0 = Instant::now();
+        v.cuadro(t0, fuera);
+        let reposo = fondo(&mut v, fuera);
+        assert!(is(reposo, look::negro()), "{reposo:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::Pointer);
+        v.raton(mouse::Event::CursorMoved { position: copiar }, encima);
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + look::MEDIO / 4, encima);
+        let seis = sobre(look::tinta(), FONDO_ENCIMA, look::negro());
+        let medio = fondo(&mut v, encima);
+        assert!(
+            !is(medio, seis) && !is(medio, look::negro()),
+            "se enciende con tiempo: {medio:?}"
+        );
+        v.cuadro(t0 + look::MEDIO, encima);
+        let lleno = fondo(&mut v, encima);
+        assert!(is(lleno, seis), "{lleno:?} contra {seis:?}");
+    }
+
+    #[test]
+    fn while_its_sheet_leaves_copy_and_links_do_not_answer() {
+        fuentes();
+        let size = Size::new(DENTRO, 80.0);
+        let t0 = Instant::now();
+        // Lo que manda un clic en `p` sobre `texto`, en una hoja abierta (`open`) o que se va, y la mano encima.
+        let clic = |texto: &str, p: Point, open: bool| {
+            let items = leer(&preparar(texto, REPO));
+            let mut v = Viva::de(ver(&items, DENTRO, UI_FONT, 1.0, false, open), size);
+            let encima = mouse::Cursor::Available(p);
+            v.cuadro(t0, encima);
+            v.raton(mouse::Event::CursorMoved { position: p }, encima);
+            let mano = mano(&v, encima);
+            for ev in CLIC {
+                v.raton(ev, encima);
+            }
+            (std::mem::take(&mut v.mensajes), mano)
+        };
+        let copiar = Point::new(DENTRO - 8.0 - 11.0, 7.0 + 11.0);
+        let enlace = Point::new(15.0, 12.0);
+        for (que, texto, p) in [
+            ("Copiar", "```json\n{}\n```", copiar),
+            ("enlace", "[enlace](https://x.dev)", enlace),
+        ] {
+            // Abierta, responde.
+            let (mensajes, mano) = clic(texto, p, true);
+            assert_eq!(mensajes.len(), 1, "{que}: {mensajes:?}");
+            assert_eq!(mano, mouse::Interaction::Pointer, "{que}");
+            // La que se va, no: ni manda nada ni pone la mano.
+            let (mensajes, mano) = clic(texto, p, false);
+            assert!(mensajes.is_empty(), "{que}: {mensajes:?}");
+            assert_eq!(mano, mouse::Interaction::default(), "{que}");
+        }
+    }
+
+    #[test]
     fn the_wheel_over_code_scrolls_the_sheet() {
         // Un renglón larguísimo se desplaza a lo ancho, y la rueda hacia abajo sigue moviendo la hoja.
         let texto = format!(
@@ -1776,15 +1877,38 @@ mod tests {
             let mezcla = |c: Color| sobre(c, c.a, hoja);
             let todo = (0.0, 0.0, DENTRO, 60.0);
             let hay = |texto: &str, c| cuantos(&colores(&pinta(texto, 60.0), todo), c);
-            assert!(
-                hay("[enlace](https://x.dev)", look::oxido()) > 30,
-                "{nombre}"
-            );
-            assert_eq!(hay("[enlace](x.md)", look::oxido()), 0, "{nombre}");
+            // El web lleva su raya; el que no se abre, ninguna.
+            let fino = sobre(look::tinta(), SUBRAYA, hoja);
+            let rayas = |texto: &str| filas(&pinta(texto, 60.0), fino).len();
+            assert_eq!(rayas("[enlace](https://x.dev)"), 1, "{nombre}");
+            assert_eq!(rayas("[enlace](x.md)"), 0, "{nombre}");
             let raya = hay("---", mezcla(look::linea_suave()));
             assert!(raya as f32 > DENTRO - 4.0, "{nombre}: {raya}");
             assert!(hay("> x", mezcla(look::realce())) > 10_000, "{nombre}");
         });
+    }
+
+    #[test]
+    fn a_markdown_link_is_underlined_in_bone() {
+        // (D6) La raya de un enlace web es hueso al 40 %, y no óxido: el óxido queda para lo elegido.
+        let texto = "[enlace](https://x.dev)";
+        en_dos_temas(|nombre| {
+            let todo = colores(&pinta(texto, 60.0), (0.0, 0.0, DENTRO, 60.0));
+            let fino = sobre(look::tinta(), SUBRAYA, look::alzado());
+            assert!(cuantos(&todo, fino) > 30, "{nombre}");
+            assert_eq!(cuantos(&todo, look::oxido()), 0, "{nombre}");
+        });
+        // Encima, el subrayado de iced cae en la misma fila y la llena: una sola raya, en tinta.
+        let hueso = los_14().into_iter().find(|(n, _)| *n == "hueso");
+        let _hueso = poner(hueso.expect("hueso").1);
+        let fino = sobre(look::tinta(), SUBRAYA, Color::BLACK);
+        let quieto = tras(texto, Point::new(500.0, 150.0), &[]).1;
+        let encima = tras(texto, Point::new(15.0, 12.0), &[]).1;
+        let raya = filas(&quieto, fino);
+        assert_eq!(raya.len(), 1, "{raya:?}");
+        assert_eq!(filas(&encima, fino), Vec::<u32>::new());
+        let llena = filas(&encima, look::tinta());
+        assert!(llena.contains(&raya[0]), "{llena:?} contra {raya:?}");
     }
 
     #[test]
@@ -1835,7 +1959,16 @@ mod tests {
                 ("código en la cita", tinta, encima(cita)),
                 ("código", tinta, look::negro()),
                 ("lenguaje", apagado, look::negro()),
-                ("«Copiar» con el puntero", apagado, encima(look::negro())),
+                (
+                    "«Copiar» con el puntero",
+                    apagado,
+                    sobre(tinta, FONDO_ENCIMA, look::negro()),
+                ),
+                (
+                    "«Copiar» presionado",
+                    apagado,
+                    sobre(tinta, FONDO_PRESION, look::negro()),
+                ),
                 ("ruta y viñeta", apagado, hoja),
                 ("viñeta en la cita", apagado, cita),
                 ("palomita", look::negro(), look::verde()),
@@ -1902,7 +2035,10 @@ mod tests {
             pinta(texto, 80.0);
             let items = leer(&preparar(texto, REPO));
             for ancho in [120.0, 0.0] {
-                render(ver(&items, ancho, UI_FONT, 0.5), Size::new(120.0, 80.0));
+                render(
+                    ver(&items, ancho, UI_FONT, 0.5, false, true),
+                    Size::new(120.0, 80.0),
+                );
             }
         }
         // Miles de citas o de listas, una dentro de otra, no acaban con la pila.

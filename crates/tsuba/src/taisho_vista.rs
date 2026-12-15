@@ -9,9 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Column, button, canvas, column, container, row, scrollable, space, stack, text,
-};
+use iced::widget::{Column, canvas, column, container, row, scrollable, space, stack, text};
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{
     BlockedKind, Choice, PlanAgent, PlanTask, Relief, RunState, Stage, Stuck, TaishoCard,
@@ -36,7 +34,7 @@ use crate::plan_vista::{
     Vista, anillo, cabeza, hace_en, partido, placa, punto, que_espera, raya_con_nodo, sub, titulo,
 };
 use crate::status::{desde, field_text};
-use crate::tocable::{self, Tocable};
+use crate::tocable::{self, ENCOGE_RENGLON, Tocable};
 
 // Las medidas del boceto que no son las de la tarjeta del plan.
 
@@ -847,26 +845,18 @@ fn fila<'a>(
     };
     let dentro = column![container(nombre).height(alto)]
         .extend(detalles.iter().map(|d| detalle(d, advance)));
-    // El que abre un bloque responde como un renglón (`.fila:hover`); el que lleva a su agente, como siempre, sin
-    // realce.
-    if abre {
-        let renglon = Tocable::new(
-            container(dentro).padding([0.0, MARGEN]),
-            tocable::renglon(look::tinta(), look::tinta()),
-        )
-        .width(Fill)
-        .height(alto_de_plan(detalles))
-        .on_press(clic)
-        .reducir(app.reducir);
-        Element::new(renglon)
-    } else {
-        button(dentro)
-            .padding([0.0, MARGEN])
+    // El que abre un bloque y el que lleva a su agente responden como un renglón (`.fila:hover`); el que no hace nada
+    // queda quieto, sin realce ni mano (H5).
+    let dentro = container(dentro).padding([0.0, MARGEN]);
+    if clic.is_some() {
+        let renglon = Tocable::new(dentro, tocable::renglon(look::tinta(), look::tinta()))
             .width(Fill)
             .height(alto_de_plan(detalles))
-            .on_press_maybe(clic)
-            .style(|_, _| button::Style::default())
-            .into()
+            .on_press(clic)
+            .reducir(app.reducir);
+        Element::new(renglon)
+    } else {
+        dentro.width(Fill).height(alto_de_plan(detalles)).into()
     }
 }
 
@@ -937,7 +927,7 @@ fn lista<'a>(
     let fila = |opcion: &str, nombre: &str, libre: Option<f32>| {
         let elegir = Message::RelevoElegir(card.id.clone(), opcion.to_owned());
         let libre = libre.map(|libre| (libre, elegir));
-        candidato(nombre, libre, opcion == elegido, advance, lang)
+        candidato(nombre, libre, opcion == elegido, advance, lang, reducir)
     };
     let mut c = column![
         raya(Fill, 1.0, look::linea_suave()),
@@ -976,13 +966,16 @@ fn lista<'a>(
 }
 
 /// Un agente de la lista, como el renglón de un plan: el contexto que tiene libre y lo que manda un clic en él. Sin
-/// eso está ocupado: apagado y sin punto, y un clic no hace nada. El elegido, sobre el negro de la terminal.
+/// eso está ocupado: apagado y sin punto, y un clic no hace nada, así que queda quieto (H5). El que se puede elegir
+/// responde como una opción (`tocable::opcion`), y el elegido cruza en `MEDIO` al negro de la terminal, que ya no se
+/// enciende (`tocable::quieto`).
 fn candidato<'a>(
     nombre: &str,
     libre: Option<(f32, Message)>,
     elegido: bool,
     advance: f32,
     lang: &str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let (tinta, color, marca) = match &libre {
         None => (look::apagado(), look::apagado(), space().into()),
@@ -1002,16 +995,33 @@ fn candidato<'a>(
         }
     };
     let textos = [(nombre, tinta), (&*valor, color)];
-    let fila = button(renglon(marca, textos, None, fondo, advance))
-        .padding([0.0, MARGEN - RELEVO_X])
-        .width(Fill)
-        .height(FILA_H)
-        .on_press_maybe(clic)
-        .style(move |_, _| button::Style {
-            background: elegido.then_some(Background::Color(fondo)),
-            border: iced::border::rounded(RADIO),
-            ..button::Style::default()
-        });
+    let dentro =
+        container(renglon(marca, textos, None, fondo, advance)).padding([0.0, MARGEN - RELEVO_X]);
+    let fila: Element<'a, Message> = match clic {
+        Some(clic) => {
+            let nada = tocable::nada();
+            let elegida =
+                tocable::quieto(look::terminal(1.0), nada, look::tinta()).encoge(ENCOGE_RENGLON);
+            let estilo = tocable::opcion(nada, tinta, tinta).encoge(ENCOGE_RENGLON);
+            let fila = Tocable::new(dentro, estilo)
+                .elegida(elegida, elegido)
+                .width(Fill)
+                .height(FILA_H)
+                .radio(RADIO)
+                .on_press(Some(clic))
+                .reducir(reducir);
+            Element::new(fila)
+        }
+        None => dentro
+            .width(Fill)
+            .height(FILA_H)
+            .style(move |_| container::Style {
+                background: elegido.then_some(Background::Color(fondo)),
+                border: iced::border::rounded(RADIO),
+                ..container::Style::default()
+            })
+            .into(),
+    };
     container(fila).padding([0.0, RELEVO_X]).into()
 }
 
@@ -1052,7 +1062,7 @@ pub(crate) mod tests {
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
     use crate::tocable::tests::{Viva, mano as tocable_mano};
-    use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
+    use crate::tocable::{ENCOGE, FONDO_ENCIMA, FONDO_PRESION};
 
     /// El reloj de `mesa`.
     const AHORA: u64 = 1_797_001_200;
@@ -1852,6 +1862,24 @@ pub(crate) mod tests {
         card.plans[2].agent = Some(app.pane_ref(102));
         card.plans[0].agent = Some(app.pane_ref(101));
         llega(&mut app, 100, Some(card));
+        // Responde como el que tiene agentes: encima, en `MEDIO`, la tinta al 6 %, y la mano.
+        {
+            let p = donde(&dice(&app), "Impresora").center();
+            let (hueco, c) = (hueco_de(p), mouse::Cursor::Available(p));
+            let fuera = mouse::Cursor::Unavailable;
+            let mut v = Viva::de(app.view(), ALTA);
+            let en = |v: &mut Viva<'_>, c| px(&v.pixeles(c), ALTA.width, hueco.x, hueco.y);
+            let t0 = std::time::Instant::now();
+            v.cuadro(t0, fuera);
+            let antes = color_de(en(&mut v, fuera));
+            v.raton(mouse::Event::CursorMoved { position: p }, c);
+            v.cuadro(t0, c);
+            v.cuadro(t0 + MEDIO, c);
+            let lit = en(&mut v, c);
+            let encima = look::sobre(look::tinta(), FONDO_ENCIMA, antes);
+            assert!(is(lit, encima), "{lit:?}");
+            assert_eq!(tocable_mano(&v, c), mouse::Interaction::Pointer);
+        }
         clic(&mut app, "Impresora");
         assert_eq!(app.active, 2);
         // Uno con agentes los abre, aunque tenga su panel.
@@ -2608,6 +2636,89 @@ pub(crate) mod tests {
         assert_eq!(elegido(&app), "claude · docs");
         clic(&mut app, "Agente nuevo");
         assert_eq!(elegido(&app), "Agente nuevo");
+    }
+
+    #[test]
+    fn a_candidate_lights_and_the_chosen_one_stays() {
+        let app = con(el_relevo());
+        let t = dice(&app);
+        let (docs, nuevo) = (donde(&t, "claude · docs"), donde(&t, "Agente nuevo"));
+        // A 3 px de la orilla de cada renglón, antes de su marca (como `elegido`), y el centro del punto del elegido.
+        let x = VENTANA.width - W - 22.0 + 1.0 + 6.0 + 3.0;
+        let (hueco, del_elegido) = (
+            Point::new(x, docs.center_y()),
+            Point::new(x, nuevo.center_y()),
+        );
+        let punto = Point::new(nuevo.x - 15.0, nuevo.center_y());
+        let fuera = mouse::Cursor::Unavailable;
+        let ms = std::time::Duration::from_millis;
+        let mut v = Viva::de(app.view(), VENTANA);
+        let en = |v: &mut Viva<'_>, c: mouse::Cursor, p: Point| {
+            px(&v.pixeles(c), VENTANA.width, p.x, p.y)
+        };
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        let antes = en(&mut v, fuera, hueco);
+        let su_punto = en(&mut v, fuera, punto);
+        assert!(cerca(en(&mut v, fuera, del_elegido), NEGRO));
+        assert!(is(su_punto, INK), "{su_punto:?}");
+        // Encima de uno sin elegir: en `MEDIO`, la tinta al 6 % sobre lo que había, y la mano.
+        let c = mouse::Cursor::Available(docs.center());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: docs.center(),
+            },
+            c,
+        );
+        v.cuadro(t0, c);
+        v.cuadro(t0 + MEDIO, c);
+        let lit = en(&mut v, c, hueco);
+        let encima = look::sobre(look::tinta(), FONDO_ENCIMA, color_de(antes));
+        assert!(is(lit, encima), "{lit:?}");
+        assert_eq!(tocable_mano(&v, c), mouse::Interaction::Pointer);
+        // Encima del elegido: se queda en el negro de la terminal, con su punto, y también pone la mano.
+        let c = mouse::Cursor::Available(nuevo.center());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: nuevo.center(),
+            },
+            c,
+        );
+        let t1 = t0 + ms(500);
+        v.cuadro(t1, c);
+        v.cuadro(t1 + MEDIO, c);
+        let quieto = en(&mut v, c, del_elegido);
+        assert!(cerca(quieto, NEGRO), "{quieto:?}");
+        assert_eq!(en(&mut v, c, punto), su_punto);
+        assert_eq!(en(&mut v, c, hueco), antes);
+        assert_eq!(tocable_mano(&v, c), mouse::Interaction::Pointer);
+        // Presionados, los dos encogen como un renglón (`ENCOGE_RENGLON`): son de ancho completo, y con `ENCOGE` su
+        // orilla se correría más allá de los 3 px donde se mira. La fila es el tablero sin su borde de 1 px ni
+        // `RELEVO_X`.
+        let fila_w = W - 2.0 - 2.0 * RELEVO_X;
+        assert!(fila_w * (1.0 - ENCOGE) / 2.0 > 4.0);
+        assert!(fila_w * (1.0 - ENCOGE_RENGLON) / 2.0 < 2.0);
+        let t2 = t0 + ms(1000);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t2, c);
+        v.cuadro(t2 + RAPIDO, c);
+        let hundido = en(&mut v, c, del_elegido);
+        assert!(cerca(hundido, NEGRO), "{hundido:?}");
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c);
+        let c = mouse::Cursor::Available(docs.center());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: docs.center(),
+            },
+            c,
+        );
+        let t3 = t2 + ms(500);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t3, c);
+        v.cuadro(t3 + RAPIDO, c);
+        let hundido = en(&mut v, c, hueco);
+        let presion = look::sobre(look::tinta(), FONDO_PRESION, color_de(antes));
+        assert!(is(hundido, presion), "{hundido:?} contra {presion:?}");
     }
 
     #[test]

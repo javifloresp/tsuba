@@ -1,12 +1,13 @@
 //! La pila de capas: qué capa está abierta, cuál se va, cuánto se ve cada una, y el teclado y los clics mientras hay
 //! capa. Una capa entra fundiéndose en `LENTO` con `ease` y sube `LAYER_RISE` px a su lugar con `sale`, como `.agent` del
-//! boceto; sale igual, al revés. Con «reducir movimiento» solo se funde. Lo que dibuja cada capa es de su módulo; aquí solo la hoja donde va (`sheet`).
+//! boceto; sale igual, al revés. El vistazo se funde en `MEDIO` y sube `VISTAZO_SUBE` px (`.sube` del pie). Con
+//! «reducir movimiento» solo se funde. Lo que dibuja cada capa es de su módulo; aquí solo la hoja donde va (`sheet`).
 
 use std::time::Instant;
 
 use iced::animation::Easing;
-use iced::widget::{container, opaque, pin, scrollable, stack};
-use iced::{Animation, Background, Border, Color, Element, Point, Shadow, event};
+use iced::widget::{Id, container, opaque, pin, scrollable, stack};
+use iced::{Animation, Background, Border, Color, Element, Point, Shadow, Task, event};
 use tsuba_plugin::LayerId;
 use tsuba_sesion::OtraVersion;
 use tsuba_term::{MouseAction, MouseInput};
@@ -15,11 +16,12 @@ use crate::app::{App, Message};
 use crate::frame::contains;
 use crate::grid::PaneId;
 use crate::layout::Rect;
-use crate::look::{self, LAYER_RISE, LENTO, ease, fade, sale};
+use crate::look::{self, LAYER_RISE, LENTO, MEDIO, ease, fade, sale};
 use crate::nombre_y_cara::hoja;
 use crate::panel_proyecto::panel;
 use crate::proyecto::ProyectoId;
 use crate::salir::{hoja_otra, hoja_salir, velo};
+use crate::vistazo::{self, Mira, VISTAZO_SUBE};
 
 /// El id de una vista previa: cada una abierta lleva uno nuevo.
 pub type PreviewId = u64;
@@ -42,6 +44,9 @@ pub enum Layer {
     /// El panel fijo de un proyecto (`panel_proyecto.rs`): lo que se leyó está en `App::paneles`. Solo Esc y su botón lo
     /// cierran; las teclas van al panel con foco, como con la vista previa.
     Proyecto(ProyectoId),
+    /// Lo que se abre encima de una pieza del pie (`vistazo.rs`). Las letras siguen a la terminal y le quitan el foco a
+    /// su renglón; Esc y Tab, a él, y Enter, al renglón enfocado.
+    Vistazo(Mira),
     /// Una hoja sola en un rect de la ventana, para probar la pila sin el contenido de una capa.
     #[cfg(test)]
     Sheet(Rect),
@@ -49,12 +54,34 @@ pub enum Layer {
 
 impl Layer {
     /// Si la capa se queda con las teclas: con la paleta, el cajón, la hoja «Nombre y cara» o una de las hojas de las
-    /// sesiones abiertas ninguna llega al PTY; con la vista previa, todas menos Esc.
+    /// sesiones abiertas ninguna llega al PTY; con la vista previa, todas menos Esc; con el vistazo, todas menos Esc y
+    /// Tab.
     pub fn keeps_keys(&self) -> bool {
         matches!(
             self,
             Layer::Palette | Layer::Cajon | Layer::NombreYCara | Layer::Salir | Layer::Otra(_)
         )
+    }
+
+    /// El id del contenedor de la capa, para Tab (`tocable::recorre`): las que se quedan con las teclas, menos la paleta,
+    /// que ya recorre su lista con ↑ y ↓ (D5), y el vistazo, que deja las letras a la terminal pero recorre sus
+    /// renglones con Tab (P7); con las demás, Tab va a la shell. Cada una con el suyo, para que la que
+    /// se va y la que llega no compartan `scope`, salvo dos vistazos al cambiar de uno a otro: el que se va es inerte y
+    /// no es enfocable, y su renglón enfocado suelta el foco al cerrarse (`Tocable::suelta_el_foco`).
+    pub fn foco_id(&self) -> Option<Id> {
+        let id = match self {
+            Layer::Cajon => "capa-cajon",
+            Layer::NombreYCara => "capa-nyc",
+            Layer::Salir => "capa-salir",
+            Layer::Otra(_) => "capa-otra",
+            Layer::Vistazo(_) => "capa-vistazo",
+            Layer::Palette | Layer::Preview(_) | Layer::Plugin(..) | Layer::Proyecto(_) => {
+                return None;
+            }
+            #[cfg(test)]
+            Layer::Sheet(_) => return None,
+        };
+        Some(Id::new(id))
     }
 }
 
@@ -75,7 +102,7 @@ impl Layers {
         self.close(now);
         let fade = match self.leaving.iter().position(|(l, _)| *l == layer) {
             Some(i) => self.leaving.remove(i).1.go(1.0, now),
-            None => fade_in(now),
+            None => fade_in(&layer, now),
         };
         self.top = Some((layer, fade));
     }
@@ -101,8 +128,8 @@ impl Layers {
             .map_or(0.0, |(_, e)| e.alfa(now))
     }
 
-    /// Cuánto le falta subir a `layer` en `now`: `LAYER_RISE` sin verse, cero ya abierta. Con `reducir` («reducir
-    /// movimiento», R-34) no sube: solo se funde, como las hojas (`hojas::en`).
+    /// Cuánto le falta subir a `layer` en `now`: `LAYER_RISE` sin verse (`VISTAZO_SUBE` el vistazo), cero ya abierta.
+    /// Con `reducir` («reducir movimiento», R-34) no sube: solo se funde, como las hojas (`hojas::en`).
     pub fn rise(&self, layer: &Layer, now: Instant, reducir: bool) -> f32 {
         if reducir {
             return 0.0;
@@ -113,7 +140,11 @@ impl Layers {
             .chain(&self.leaving)
             .find(|(l, _)| l == layer)
             .map_or(0.0, |(_, e)| e.arriba(now));
-        LAYER_RISE * (1.0 - arriba)
+        let sube = match layer {
+            Layer::Vistazo(_) => VISTAZO_SUBE,
+            _ => LAYER_RISE,
+        };
+        sube * (1.0 - arriba)
     }
 
     /// Las capas que se ven en `now`, de abajo arriba: las que se van y, encima, la abierta.
@@ -169,16 +200,21 @@ impl Entrada {
     }
 }
 
-/// Una capa que entra: sin verse y abajo, hacia entera y en su lugar.
-fn fade_in(now: Instant) -> Entrada {
-    let desde_cero = |curva: fn(f32) -> f32| {
+/// Una capa que entra: sin verse y abajo, hacia entera y en su lugar. El vistazo se funde en `MEDIO` y sube en `LENTO`
+/// (`.sube` del boceto `pie-tocable.html`); las demás, las dos cosas en `LENTO`.
+fn fade_in(layer: &Layer, now: Instant) -> Entrada {
+    let desde_cero = |tiempo, curva: fn(f32) -> f32| {
         Animation::new(0.0)
-            .duration(LENTO)
+            .duration(tiempo)
             .easing(Easing::Custom(curva))
     };
+    let funde = match layer {
+        Layer::Vistazo(_) => MEDIO,
+        _ => LENTO,
+    };
     Entrada {
-        alfa: desde_cero(ease),
-        sube: desde_cero(sale),
+        alfa: desde_cero(funde, ease),
+        sube: desde_cero(LENTO, sale),
     }
     .go(1.0, now)
 }
@@ -209,6 +245,16 @@ impl App {
     /// tapa la terminal entera.
     pub(crate) fn capa_con_teclas(&self) -> bool {
         self.layers.top().is_some_and(Layer::keeps_keys) || self.partida_arriba().is_some()
+    }
+
+    /// Algo llegó a la terminal (una tecla, lo pegado, el ⌃V de una imagen): es de la shell. Con un vistazo arriba, su
+    /// renglón enfocado con Tab suelta el foco, y el espacio o el Enter que siguen no lo aprietan (I1, N1, N1b). Como
+    /// las flechas en Ajustes (F11). Las capas que se quedan con las teclas no mandan nada a la terminal.
+    pub(crate) fn suelta_el_foco_de_la_capa(&self) -> Task<Message> {
+        match self.layers.top().and_then(Layer::foco_id) {
+            Some(capa) => crate::tocable::quita_foco(capa, None),
+            None => Task::none(),
+        }
     }
 
     /// Con una capa abierta, un clic en un panel la cierra y no le llega (Ruling R1). Tampoco le llegan el arrastre ni
@@ -282,13 +328,24 @@ impl App {
                 .collect(),
             Layer::NombreYCara => vec![self.nyc_rect()],
             Layer::Proyecto(id) => vec![self.panel_rect(id)],
+            Layer::Vistazo(m) => self.vistazo_rect(m).into_iter().collect(),
             #[cfg(test)]
             Layer::Sheet(at) => vec![*at],
         }
     }
 
-    /// Una capa en el instante del último cuadro, con su fundido.
+    /// Una capa en el instante del último cuadro, con su fundido. La que tiene `foco_id` va en un contenedor con ese
+    /// id: Tab recorre solo lo de adentro.
     pub fn layer_view(&self, layer: &Layer) -> Element<'_, Message> {
+        let vista = self.layer_content(layer);
+        match layer.foco_id() {
+            Some(id) => container(vista).id(id).into(),
+            None => vista,
+        }
+    }
+
+    /// Lo que dibuja `layer`, sin el contenedor de `layer_view`.
+    fn layer_content(&self, layer: &Layer) -> Element<'_, Message> {
         match layer {
             Layer::Palette => self.palette_view(),
             Layer::Preview(id) => self.preview_view(*id),
@@ -325,6 +382,18 @@ impl App {
                 None => iced::widget::space().into(),
             },
             Layer::Proyecto(id) => panel(self, id, self.layers.alpha(layer, self.now)),
+            // Sin su pieza en el pie (`vistazo_rect`) o sin lo que muestra, no se pinta.
+            Layer::Vistazo(m) => match (self.contenido(m), self.vistazo_rect(m)) {
+                (Some(c), Some(at)) => vistazo::vista(
+                    c,
+                    at,
+                    self.layers.alpha(layer, self.now),
+                    self.layers.rise(layer, self.now, self.reducir),
+                    self.layers.top() == Some(layer),
+                    self.reducir,
+                ),
+                _ => iced::widget::space().into(),
+            },
             #[cfg(test)]
             Layer::Sheet(at) => sheet(
                 iced::widget::space(),
@@ -621,6 +690,52 @@ mod tests {
         assert!(app.escape().is_none());
         let _ = app.update(Message::Key(esc()));
         assert_eq!(keys(&app, pane), 2);
+    }
+
+    #[test]
+    fn layers_that_walk_with_tab_have_a_focus_id() {
+        let otra = Layer::Otra(OtraVersion {
+            version: 1,
+            pid: 2,
+            terminales: 3,
+        });
+        // Las que se quedan con las teclas, y el vistazo, que deja las letras a la shell pero recorre sus renglones.
+        let vistazo = Layer::Vistazo(crate::vistazo::Mira::Carpeta);
+        let con: Vec<_> = [
+            Layer::Cajon,
+            Layer::NombreYCara,
+            Layer::Salir,
+            otra,
+            vistazo,
+        ]
+        .iter()
+        .map(|l| l.foco_id().expect("recorre con Tab"))
+        .collect();
+        // Cada una con el suyo: la que se va y la que llega no comparten `scope`.
+        for (i, a) in con.iter().enumerate() {
+            assert!(con[i + 1..].iter().all(|b| a != b), "{con:?}");
+        }
+        // La paleta recorre su lista con ↑ y ↓; las demás dejan pasar las teclas a la shell (D5).
+        for sin in [
+            Layer::Palette,
+            Layer::Preview(1),
+            Layer::Plugin("github".into(), "prs".into()),
+            Layer::Proyecto(ProyectoId::Sueltas),
+        ] {
+            assert_eq!(sin.foco_id(), None, "{sin:?}");
+        }
+    }
+
+    #[test]
+    fn tab_without_a_layer_still_reaches_the_shell() {
+        let mut app = with_tabs(&["a"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let tab = || press(Key::Named(Named::Tab), Code::Tab, Some("\t"));
+        let _ = app.update(Message::Key(tab()));
+        assert_eq!(keys(&app, pane), 1, "sin capa, Tab va a la shell");
+        app.layers.open(Layer::Cajon, app.now);
+        let _ = app.update(Message::Key(tab()));
+        assert_eq!(keys(&app, pane), 1, "con el cajón, no");
     }
 
     /// La pulsación del atajo de `c` («v», «a»…): Cmd+c en la Mac y Ctrl+Shift+c en Linux.

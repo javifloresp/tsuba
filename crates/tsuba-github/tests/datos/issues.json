@@ -2,8 +2,8 @@
   {"number": 304, "title": "Reembolsos parciales", "created_at": "2026-12-08T09:00:00Z",
    "labels": [{"name": "pagos"}, {"name": "prioridad alta"}],
    "body": "Hoy solo se puede reembolsar un pedido completo. Sucursal necesita devolver un recibo de un pedido de cuatro sin cancelar los otros tres."},
-  {"number": 290, "title": "El QR en Android 12", "created_at": "2026-11-27T09:00:00Z", "labels": [], "body": "",
+  {"number": 290, "title": "El corte del ticket de 80 mm", "created_at": "2026-11-27T09:00:00Z", "labels": [], "body": "",
    "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/290"}},
-  {"number": 287, "title": "El QR no carga en Android 12", "created_at": "2026-11-27T08:00:00Z",
+  {"number": 287, "title": "La impresora no corta el ticket de 80 mm", "created_at": "2026-11-27T08:00:00Z",
    "labels": [{"name": "bug"}, {"name": "sucursal"}], "body": null}
 ]

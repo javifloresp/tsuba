@@ -294,6 +294,8 @@ fn tecla<'a>(tecla: String, al: f32, avance: f32) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use iced::advanced::widget::Tree;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::widget::operation::focusable::count;
     use iced::keyboard;
     use iced::keyboard::key::{Code, Named, Physical};
     use iced::widget::scrollable::RelativeOffset;
@@ -551,6 +553,23 @@ mod tests {
             let va = b.resolve(&tecla, &tecla, cmd(os), false);
             assert!(!matches!(va, crate::bindings::Resolved::Action(_)));
         }
+    }
+
+    #[test]
+    fn tab_leaves_the_filter() {
+        // El campo no se queda con Tab: llega como tecla, y el foco pasa a lo que sigue.
+        let (mut app, id) = en_atajos(Os::Mac, "es");
+        let mut ui = Ui::de(&app, id);
+        ui.hace(&app, operation::focus(FILTRO_ID));
+        assert!(ui.focused(&app, FILTRO_ID));
+        let task = app.update(en(id, Message::Key(flecha(Named::Tab))));
+        ui.hace(&app, task);
+        assert!(!ui.focused(&app, FILTRO_ID));
+        let cuenta = ui.run(&app, &mut count());
+        assert!(
+            matches!(cuenta, Outcome::Some(c) if c.focused.is_some()),
+            "otro tiene el foco"
+        );
     }
 
     #[test]

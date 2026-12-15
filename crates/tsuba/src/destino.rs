@@ -299,7 +299,7 @@ mod tests {
     fn tras(texto: &str, eventos: &[(mouse::Event, Point)]) -> (Vec<Option<String>>, Vec<Message>) {
         crate::palette::tests::space_mono();
         let items = md::leer(texto);
-        let mut vista = md::ver(&items, 600.0, UI_FONT, 1.0);
+        let mut vista = md::ver(&items, 600.0, UI_FONT, 1.0, false, true);
         let renderer = headless();
         let mut tree = Tree::new(vista.as_widget());
         let node =

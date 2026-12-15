@@ -131,6 +131,8 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
   un agente nuevo, o el `id` de uno de `choices`.
 - **El id de capa `"avisos"` también** (`AVISOS`). Es el de los avisos flotantes (`avisos`), que dibuja la app: un botón
   de un aviso llega como `clicked` con `layer: "avisos"` y el `id` de ese botón.
+- **El id de capa `"vistazo"` también.** Es el de los vistazos del pie (`vistazos`), que dibuja la app: un renglón de un
+  vistazo del plugin llega como `clicked` con `layer: "vistazo"` y el `button` de ese renglón.
 
 ## De la app al plugin
 
@@ -213,7 +215,8 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 
 **`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
 dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), se eligió a alguien en el tablero del
-taisho (`layer: "taisho"`), o se pulsó un botón de un aviso (`layer: "avisos"`).
+taisho (`layer: "taisho"`), se pulsó un botón de un aviso (`layer: "avisos"`) o un renglón de un vistazo del plugin
+(`layer: "vistazo"`).
 
 ```json
 {"t":"clicked","layer":"agente","button":"si"}
@@ -257,6 +260,14 @@ solo al confirmarlo con Enter, nunca letra por letra, y solo al plugin de esa ca
 
 ```json
 {"t":"typed","layer":"settings:github","field":"token","text":"ghp_ejemplo"}
+```
+
+**`vistazo`.** Se abrió el vistazo `id` del plugin, el que abre una pieza del pie de `pane` (ver `vistazos`). Llega
+solo a ese plugin, cada vez que se abre. `dirs` son las carpetas del proyecto de la pestaña, como en `project_opened`
+(la raíz y sus worktrees vivos), o ninguna. Es el momento de leer lo que cuesta leer y mandar sus `vistazos` frescos.
+
+```json
+{"t":"vistazo","pane":"4127-3","id":"gasto","dirs":["/Users/ana/Sites/kiosko-api","/Users/ana/Sites/kiosko-api-caja"]}
 ```
 
 **`bye`.** La app se cierra. El plugin debe salir.
@@ -308,7 +319,8 @@ es de la app, cuenta como 5. Estos son los de los plugins que trae Tsuba:
 | 2 | el límite de la semana, o el único del plan |
 | 1 | el costo |
 
-Un `meter` o un `ring` lleva también `tip`, lo que se ve al pasar el puntero: cuándo se reinicia un límite.
+Un `meter` o un `ring` lleva también `tip`, lo que se ve al pasar el puntero: cuándo se reinicia un límite. Salvo si el
+campo abre un vistazo (`vistazos`): ahí lo dice el vistazo, y el `tip` no se ve.
 
 Se pueden omitir `bar`, `pill`, `icon`, `tip`, `keep`, `agent`, `since` y `kind`, así que un plugin de antes se lee igual.
 Sin `keep` es 0: el campo es el primero en irse.
@@ -524,7 +536,7 @@ secciones se borran.
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"hoy","slot":"bottom","title":"Uso","summary":{"text":"Hoy","note":"$4.10 · 600.0 k tokens","tone":"dim"},"rows":[{"t":"cells","cells":[["Uso","dim"],["Hoy","dim"],["Semana","dim"]]},{"t":"cells","cells":[["Costo","dim"],["$4.10","ink"],["$61.20","dim"]]}]}
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub"}
 {"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"pruebas","slot":"middle","title":"Pruebas","rows":[{"t":"metric","value":"1 328","label":"pasan","tone":"green"},{"t":"note","text":"La última corrida fue hace 12 min.","tone":"dim"}]}
-{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub","rows":[{"t":"item","icon":"git-pull-request","text":"#1551 El lineup muestra los retratos","note":"CI falla","tone":"rust","button":"ver:ana/tsuba:f:prs:1551"},{"t":"item","icon":"record","text":"#1548 El scanner muestra la fila","note":"tuyo","tone":"dim","button":"ver:ana/tsuba:f:asignados:1548"}],"action":["Ver todos","ver:todos"]}
+{"t":"project_section","root":"/Users/ana/Sites/tsuba","id":"github","slot":"middle","title":"GitHub","rows":[{"t":"item","icon":"git-pull-request","text":"#2151 El catálogo lleva las portadas","note":"CI falla","tone":"rust","button":"ver:ana/tsuba:f:prs:2151"},{"t":"item","icon":"record","text":"#2148 El mostrador muestra la fecha de regreso real","note":"tuyo","tone":"dim","button":"ver:ana/tsuba:f:asignados:2148"}],"action":["Ver todos","ver:todos"]}
 ```
 
 **`relaunch`.** Cómo se relanza el programa del panel, como `claude --resume <id>` para retomar su conversación; `null`
@@ -688,6 +700,26 @@ pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `vence
 {"t":"avisos","avisos":[]}
 ```
 
+**`vistazos`.** Lo que abren las piezas del pie de ese panel: tocar una abre encima su vistazo. Otra `vistazos` del
+mismo plugin para el mismo panel reemplaza a la anterior entera, y una lista vacía quita las suyas; las de otro plugin
+se quedan. Pueden llegar antes que su `status`. Cada vistazo lleva:
+- `id`: el que vuelve en `vistazo` al abrirlo. De dos con el mismo `id`, cuenta el primero;
+- `campos`: qué campos lo abren, por su índice en los `fields` del último `status` del mismo plugin para el mismo panel
+  (el orden en que los mandó, no el del pie). Uno que no existe se ignora;
+- `rotulo`, `titulo` y `sub`;
+- `medidor`: de 0 a 1, o `null`;
+- `cifras`: cada una con `nombre` y `valor`;
+- `renglones`: cada uno con `texto`, `der` (lo que va a su derecha) y `button` (o `null`). Con botón, tocarlo llega
+  como `clicked` con `layer: "vistazo"`;
+- `pista`, y `avance`: con él, la app pone debajo el plan o el tablero de la pestaña.
+
+Se pueden omitir `campos`, `sub`, `medidor`, `cifras`, `renglones`, `pista`, `avance`, `der` y `button`.
+
+```json
+{"t":"vistazos","pane":"4127-3","vistazos":[{"id":"ctx","campos":[0],"rotulo":"Contexto","titulo":"47 % usado","sub":"kiosko-api · claude","medidor":0.47,"cifras":[{"nombre":"libre","valor":"106 k"}],"renglones":[{"texto":"Abrir el panel del agente","der":"⌘J","button":"agent-panel"}],"pista":"","avance":true},{"id":"modelo","campos":[1],"rotulo":"Modelo","titulo":"Opus 5.5","pista":"Una sesión de Claude Code en la terminal."}]}
+{"t":"vistazos","pane":"4127-3","vistazos":[]}
+```
+
 ## Valores
 
 | Tipo | Valores |
@@ -832,7 +864,8 @@ FIN
 - **Si el elegido no lo toma:** a los 10 minutos el tablero vuelve a ofrecer. Por esa misma oferta el plugin no elige otra
   vez: solo la persona, o un `--relevo` nuevo.
 - **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
-  Si una sesión lleva varios mandos, sale el que cambió después.
+  Si una sesión lleva varios mandos, sale el que ofrece el relevo, para que la oferta se vea; si no, el que cambió después
+  de los que llevan planes; uno sin planes sale solo si no hay otro.
 - **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
   el comando lo dice en la salida; se arregla con `tsuba-agentes instalar`.
 - **Tomar lo que no se ofrece:** `--tomar` sale con 1. `--tomar --sin-relevo` va solo si la persona lo pide porque quien

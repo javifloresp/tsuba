@@ -332,6 +332,7 @@ fn the_active_tab_is_drawn_over_either_panel_and_over_the_gap() {
                 ancho,
                 hueco: false,
             }),
+            haz: None,
             chrome: Chrome::new(Size::ZERO, Os::Mac),
             controls: Vec::new(),
             os: Os::Mac,
@@ -729,6 +730,7 @@ fn the_plate_paints_nothing_over_the_page() {
             opacity: 1.0,
             tab: Some((200.0, 120.0)),
             pagina: Some(Lado { ancho, hueco }),
+            haz: None,
             chrome: Chrome::new(Size::ZERO, Os::Mac),
             controls: Vec::new(),
             os: Os::Mac,
@@ -813,6 +815,92 @@ fn the_header_button_does_what_the_shortcut_does() {
     let _ = pulsada.update(Message::SelectTab(1));
     let _ = pulsada.update(Message::Pagina(Aviso::Alternar));
     assert!(pulsada.con_pagina() && pulsada.escribe_la_direccion());
+    // El botón, con la mano: entrar lo dice (`Encima`) por fuera de lo que se toca, y el clic alterna al soltar.
+    let app = con_una();
+    let r = app.boton_del_explorador_rect().unwrap();
+    let centro = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut v = crate::tocable::tests::Viva::de(app.boton_del_explorador(), VENTANA);
+    let _ = v.aprieta(centro, app.now);
+    let sobre = iced::mouse::Cursor::Available(centro);
+    v.raton(
+        iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
+        sobre,
+    );
+    assert_eq!(
+        crate::tocable::tests::mano(&v, sobre),
+        iced::mouse::Interaction::Pointer
+    );
+    let dice = |que: &dyn Fn(&Aviso) -> bool| {
+        v.mensajes
+            .iter()
+            .any(|m| matches!(m, Message::Pagina(a) if que(a)))
+    };
+    assert!(
+        dice(&|a| matches!(a, Aviso::Encima(true))),
+        "{:?}",
+        v.mensajes
+    );
+    assert!(dice(&|a| matches!(a, Aviso::Alternar)), "{:?}", v.mensajes);
+}
+
+#[test]
+fn the_page_bar_buttons_answer_with_time() {
+    use std::time::Instant;
+
+    use crate::header::tests::is;
+    use crate::look::sobre;
+    use crate::tema::Tema;
+    use crate::tocable::tests::{Viva, mano};
+    use crate::tocable::{APAGADO, FONDO_ENCIMA};
+
+    let _hueso = crate::look::tests::poner(Tema::hueso());
+    let (tinta, negro) = (look::tinta(), Color::BLACK);
+    let size = Size::new(BOTON, BOTON);
+    let centro = Point::new(BOTON / 2.0, BOTON / 2.0);
+    // Un px del fondo, a la izquierda del ícono y lejos de las esquinas redondas.
+    let fondo = (2.0, BOTON / 2.0);
+    let en = |p: &[u8], (x, y): (f32, f32)| px(p, size.width, x, y);
+    // Lo más claro del ícono, sumando sus canales.
+    let icono = |p: &[u8]| {
+        p.chunks(4)
+            .map(|c| c[..3].iter().map(|&x| u32::from(x)).sum::<u32>())
+            .max()
+            .unwrap_or(0)
+    };
+    let t0 = Instant::now();
+    for (nombre, aviso) in [
+        ("arrow-left", Aviso::Atras),
+        ("arrow-right", Aviso::Adelante),
+        ("arrow-clockwise", Aviso::Recargar),
+        ("x", Aviso::Cerrar),
+    ] {
+        // Encima, la tinta al 6 % con tiempo, y la mano.
+        let mut v = Viva::de(boton(nombre, true, tinta, aviso.clone(), false), size);
+        let [reposo, medio, lit] = v.llega(centro, t0);
+        assert_eq!(
+            mano(&v, iced::mouse::Cursor::Available(centro)),
+            iced::mouse::Interaction::Pointer
+        );
+        assert!(is(en(&reposo, fondo), negro), "{nombre}");
+        assert!(
+            !is(en(&medio, fondo), negro),
+            "{nombre}: {:?}",
+            en(&medio, fondo)
+        );
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        assert!(is(en(&lit, fondo), seis), "{nombre}: {:?}", en(&lit, fondo));
+        let entero = icono(&reposo);
+        // Sin `vale`: sin mano ni fondo, y el ícono al 40 %, como lo apagado de `Tocable`.
+        let mut v = Viva::de(boton(nombre, false, tinta, aviso, false), size);
+        let [reposo, _, lit] = v.llega(centro, t0);
+        assert_ne!(
+            mano(&v, iced::mouse::Cursor::Available(centro)),
+            iced::mouse::Interaction::Pointer
+        );
+        assert!(is(en(&lit, fondo), negro), "{nombre}");
+        let k = icono(&reposo) as f32 / entero as f32;
+        assert!((k - APAGADO).abs() < 0.05, "{nombre}: {k}");
+    }
 }
 
 #[test]

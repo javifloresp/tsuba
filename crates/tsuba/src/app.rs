@@ -5,6 +5,7 @@
 //! (`Activate`, `Deactivate`, `Resize` y el foco) lo decide `sync` comparando lo que se ve con lo que ya se mandó.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -31,6 +32,7 @@ use crate::ajustes::{Ajustes, Carta, Secreto};
 use crate::avisos::Pila;
 use crate::backend::{Backend, Connected, Terminals};
 use crate::bindings::{Action, Bindings, Os};
+use crate::brillo::{CUADRO, Ritmo};
 use crate::cajon::Cajon;
 use crate::capa_partida::Partida;
 use crate::caras::{Tramada, Tramador};
@@ -51,7 +53,7 @@ use crate::look;
 #[cfg(target_os = "macos")]
 use crate::menu::DelMenu;
 use crate::metrics::Metrics;
-use crate::motion::Slide;
+use crate::motion::{Marco, Slide};
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::palette::Palette;
@@ -69,6 +71,7 @@ use crate::tab_life::Arrastre;
 use crate::tabs::{Tab, Title};
 use crate::tema::{Tema, opacidad_efectiva};
 use crate::temas;
+use crate::vistazo::{Ir, Mira};
 
 /// Medio periodo del parpadeo del cursor.
 const BLINK: Duration = Duration::from_millis(600);
@@ -106,6 +109,9 @@ pub enum Message {
     Ventana(window::Id, Box<Message>),
     /// Se cerró la ventana `id`.
     VentanaCerrada(window::Id),
+    /// Si la ventana principal se ve: en la Mac lo avisa AppKit (`input::si_se_ve`); en Linux, la respuesta de
+    /// `window::is_minimized` al perder el foco.
+    SeVe(bool),
     /// La ventana de la pila de avisos ya flota, con el puntero en esa pantalla; `None` si no se pudo
     /// (`avisos/ventana.rs`).
     AvisosLista(window::Id, Option<Rect>),
@@ -307,6 +313,8 @@ pub enum Message {
     CajonRama(String),
     /// Lo pegado en el campo «Rama»: no pasa por el filtro de ⌘.
     CajonRamaPegada(String),
+    /// Lo copiado, tras un ⌘V con el foco en un renglón del cajón: va al final de su campo (`App::cajon_pegado`).
+    CajonPegado(Option<String>),
     /// Enter en el campo «Rama»: crea el worktree de esa rama en ese proyecto, fuera del hilo de la interfaz.
     NuevoWorktree(ProyectoId, String),
     /// Volvió lo que lee el cajón al abrirse, fuera del hilo de la interfaz (`cajon::leer`), con el número de su
@@ -362,6 +370,14 @@ pub enum Message {
     /// Un clic en un botón de una capa de plugin: el plugin, el id de la capa y el del botón. Va al plugin como
     /// `ToPlugin::Clicked` (`sheet_spec`).
     PluginClick(String, LayerId, ButtonId),
+    /// Abre el vistazo de esa pieza del pie; si ya estaba abierto, lo cierra; si había otro, lo cambia
+    /// (`App::mirar`).
+    Mirar(Mira),
+    /// Un renglón con botón del vistazo de un plugin: el plugin y el botón. Va al plugin como `ToPlugin::Clicked` con
+    /// `layer: "vistazo"`, y el vistazo se cierra.
+    VistazoClic(String, ButtonId),
+    /// Un renglón del vistazo que lleva a otro lugar de la app (`App::vistazo_ir`).
+    VistazoIr(Ir),
     /// Un clic en el evento del pie: el botón que trae su campo. Va al plugin que mandó esos campos como
     /// `ToPlugin::Clicked` con `layer: "footer"` (`App::footer_click`).
     FooterClick(ButtonId),
@@ -585,6 +601,9 @@ pub struct App {
     /// Las franjas de `window`: se recalculan cuando cambia.
     pub chrome: Chrome,
     pub window_focused: bool,
+    /// Si la ventana principal se ve: ni tapada del todo ni minimizada. Sin ella el brillo no pide cuadros
+    /// (`App::ritmo`). `true` al arrancar; al volver, el haz sigue en fase porque gira con el reloj.
+    pub(crate) se_ve: bool,
     /// La carpeta de la persona: en las pestañas se ve como «~».
     pub home: Option<PathBuf>,
     pub tabs: Vec<Tab>,
@@ -645,6 +664,8 @@ pub struct App {
     pub slide: Option<Slide>,
     /// La pestaña activa la última vez que se acomodó la pastilla (`settle`).
     pub(crate) slid_to: usize,
+    /// El marco de la ficha que tiene el mouse encima (`settle`).
+    pub marco: Marco,
     /// Las fichas de las pestañas que se cerraron, mientras se encogen; en orden de `slot`.
     pub leaving: Vec<Leaving>,
     /// Las capas sobre la terminal: la abierta y las que se van.
@@ -785,6 +806,9 @@ pub struct App {
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
+    /// Cómo se abre una carpeta con el sistema (`plugins::abrir_con_el_sistema`). En las pruebas no lanza nada; la que lo
+    /// mira pone el suyo.
+    pub(crate) abre_carpeta: fn(OsString),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
     pub(crate) asomado: Option<ProyectoId>,
     /// Lo que se leyó de cada proyecto que se asomó o se fijó, y si hay una lectura en vuelo.
@@ -819,6 +843,10 @@ pub struct App {
     /// Lo que se le mandó a cada panel, para las pruebas: ahí los paneles no tienen PTY.
     #[cfg(test)]
     pub(crate) sent: std::cell::RefCell<Vec<(PaneId, Cmd)>>,
+    /// Dónde están las piezas del pie que abren un vistazo, antes que las de `status::sitios`: las pruebas anclan aquí
+    /// el vistazo de una pieza que el pie todavía no dibuja.
+    #[cfg(test)]
+    pub(crate) sitios_de_prueba: Vec<(Mira, Rect)>,
     #[cfg(feature = "medir")]
     pub(crate) bench: Option<crate::medir::Bench>,
 }
@@ -896,6 +924,7 @@ impl App {
             window_id: Some(principal),
             chrome: Chrome::new(Size::ZERO, os),
             window_focused: true,
+            se_ve: true,
             home: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from),
@@ -934,6 +963,7 @@ impl App {
             now: Instant::now(),
             slide: None,
             slid_to: 0,
+            marco: Marco::new(),
             leaving: Vec::new(),
             layers: Layers::default(),
             palette: Palette::default(),
@@ -1016,6 +1046,11 @@ impl App {
             agentes_mov: crate::agentes_vista::AgentesMov::default(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
+            abre_carpeta: if cfg!(test) {
+                |_| {}
+            } else {
+                crate::plugins::abrir_con_el_sistema
+            },
             asomado: None,
             paneles: HashMap::new(),
             paneles_pedido: 0,
@@ -1038,6 +1073,8 @@ impl App {
             tema_fallido: None,
             #[cfg(test)]
             sent: Default::default(),
+            #[cfg(test)]
+            sitios_de_prueba: Vec::new(),
             #[cfg(feature = "medir")]
             bench: crate::medir::Bench::from_env(),
         };
@@ -1113,15 +1150,24 @@ impl App {
             | Message::PluginOff(name, _) => Some(name.clone()),
             _ => None,
         };
+        // Los campos de un plugin llegan antes que los vistazos que los acompañan (`vistazo_sin_lugar`).
+        let campos_de = match &message {
+            Message::Plugin(name, FromPlugin::Status { .. }) => Some(name.clone()),
+            _ => None,
+        };
         let task = self.handle(message);
         let panel = self.leer_panel_nuevo(before.as_ref());
         self.layer_left(before, by.as_deref());
         self.settle();
+        self.brillos();
         self.save_layout();
         self.save_proyectos();
         self.tick_aviso();
         let scroll = self.tick_layers();
         let pagina = self.acomodar_pagina();
+        // El pie pudo cambiar (campos, aviso, pastilla, rama, lado, página, ventana): un vistazo cuya pieza se fue, o que
+        // ya no tiene qué mostrar, no se queda arriba sin pintarse.
+        self.vistazo_sin_lugar(campos_de.as_deref());
         let read = self.track_branch();
         let caras = self.pedir_caras();
         let avisos = self.mover_avisos();
@@ -1156,6 +1202,15 @@ impl App {
             Message::Key(ev) => return self.key(&ev, false),
             Message::FieldKey(ev) => return self.key(&ev, true),
             Message::Window(window::Event::FileDropped(path)) => return self.archivo_soltado(path),
+            // En Linux nadie avisa si la ventana se minimiza: al perder el foco se pregunta. Wayland no lo sabe
+            // (`None`): se toma como que se ve.
+            #[cfg(not(target_os = "macos"))]
+            Message::Window(window::Event::Unfocused) => {
+                self.window_event(window::Event::Unfocused);
+                return self.window_id.map_or_else(Task::none, |id| {
+                    window::is_minimized(id).map(|m| Message::SeVe(m != Some(true)))
+                });
+            }
             Message::Window(ev) => self.window_event(ev),
             Message::Ventana(id, m) if self.window_id == Some(id) => return self.handle(*m),
             Message::Ventana(id, m) if self.ajustes.ventana == Some(id) => {
@@ -1251,13 +1306,18 @@ impl App {
             // espera (Ruling R6).
             Message::Pasted(_) if self.capa_con_teclas() => {}
             Message::Pasted(Some(text)) => {
+                // Lo pegado con ⌘V o «Pegar» del menú, texto o las rutas de archivos copiados, va a la shell, como una
+                // tecla (N1).
                 self.send_to(self.focused, Cmd::Paste { text, force: false });
+                return self.suelta_el_foco_de_la_capa();
             }
             // Sin texto, lo copiado puede ser una imagen, y una terminal no lleva imágenes: los agentes la leen ellos del
             // portapapeles con Ctrl+V. A los demás programas no les llega nada.
             Message::Pasted(None) => {
                 if self.focused.is_some_and(|id| self.agente_en(id).is_some()) {
                     self.send_to(self.focused, Cmd::Key(ctrl_v()));
+                    // Como una tecla (N1b).
+                    return self.suelta_el_foco_de_la_capa();
                 }
             }
             Message::BlinkTick => self.cursor_on = !self.cursor_on,
@@ -1360,6 +1420,7 @@ impl App {
             Message::CajonRama(rama)
                 if !self.typed(self.cajon.rama.as_ref().map_or("", |(_, r)| r), &rama) => {}
             Message::CajonRama(rama) | Message::CajonRamaPegada(rama) => self.cajon_rama(rama),
+            Message::CajonPegado(pegado) => return self.cajon_pegado(pegado),
             Message::NuevoWorktree(id, rama) => return self.nuevo_worktree(id, rama),
             Message::WorktreesListos(pedido, leidos) => self.worktrees_listos(pedido, leidos),
             Message::WorktreeFallido(err) => self.inform(
@@ -1392,6 +1453,9 @@ impl App {
                 return self.plugin_click(name, layer, button);
             }
             Message::FooterClick(button) => _ = self.footer_click(&button),
+            Message::Mirar(m) => return self.mirar(m),
+            Message::VistazoClic(plugin, button) => self.vistazo_clic(&plugin, button),
+            Message::VistazoIr(ir) => return self.vistazo_ir(ir),
             Message::SheetScrolled(name, layer, y) => self.sheet_scrolled(name, layer, y),
             Message::PartidaMenu(name, layer, menu) => self.partida_menu(name, layer, menu),
             // El instante ya lo guardó `update`: la vista cuenta con él.
@@ -1449,6 +1513,7 @@ impl App {
                 }
                 self.aviso_vence(now);
             }
+            Message::SeVe(se_ve) => self.se_ve = se_ve,
             // El instante ya lo guardó `update`; con `medir`, el cuadro también va al banco, con su propio instante.
             #[cfg(feature = "medir")]
             Message::Frame(at) => {
@@ -1480,6 +1545,8 @@ impl App {
             event::listen_with(por_ventana),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::input::menu_quits),
+            #[cfg(target_os = "macos")]
+            Subscription::run(crate::input::si_se_ve),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::avisos::kandy::pedidos).map(Message::Kandy),
         ];
@@ -1518,13 +1585,18 @@ impl App {
             subs.push(time::every(Duration::from_secs(1)).map(|_| Message::Hace));
         }
         // Cuadros solo mientras algo se mueve: cada `Frame` es un mensaje, y tras cada mensaje iced vuelve a pedir un
-        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Mientras se mide, sin parar: sin esto el intervalo entre
-        // cuadros no mide nada.
-        let frames = self.moving();
+        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Si solo brilla alguna ficha, a `CUADRO`: el haz no necesita
+        // uno por refresco. Mientras se mide, sin parar y solo los de la pantalla: sin esto el intervalo entre cuadros
+        // no mide nada, y con los del brillo mezclados lo mediría mal.
+        let ritmo = self.ritmo();
         #[cfg(feature = "medir")]
-        let frames = frames || self.bench.is_some();
-        if frames {
+        let midiendo = self.bench.is_some();
+        #[cfg(not(feature = "medir"))]
+        let midiendo = false;
+        if ritmo == Ritmo::Todo || midiendo {
             subs.push(window::frames().map(Message::Frame));
+        } else if ritmo == Ritmo::Brillo {
+            subs.push(time::every(CUADRO).map(Message::Frame));
         }
         Subscription::batch(subs)
     }
@@ -1695,6 +1767,10 @@ impl App {
             }
             self.focused = focus;
             self.cursor_on = true;
+            // Lo que muestra un vistazo es del panel con foco: con otro, ya no es suyo.
+            if matches!(self.layers.top(), Some(Layer::Vistazo(_))) {
+                self.layers.close(self.now);
+            }
         }
     }
 

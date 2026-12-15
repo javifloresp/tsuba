@@ -30,7 +30,7 @@ use crate::look::{
 };
 use crate::md;
 use crate::sheet_spec::{cut, tone};
-use crate::tocable::{self, Estilo, Tocable};
+use crate::tocable::{self, ENCOGE_RENGLON, Estilo, Tocable, nada};
 
 use super::{LUGARES, Partida, menu_de};
 
@@ -55,8 +55,6 @@ const SEG_X: f32 = 12.0;
 const SEG_GAP: f32 = 8.0;
 const SEG_LETRA: f32 = 12.0;
 const ICONO: f32 = 14.0;
-/// El anillo del foco del teclado, por dentro de la pestaña (el `outline` del boceto, que va por fuera).
-const FOCO: f32 = 2.0;
 
 /// El margen de las dos mitades, a los lados (spec 5.1: 24 px).
 const MARGEN: f32 = 24.0;
@@ -157,6 +155,8 @@ const MENU_Y: f32 = 6.0;
 const MENU_FILA: [f32; 2] = [7.0, 18.0];
 const MENU_MARCA: f32 = 14.0;
 const MARCA: &str = "✓";
+/// El fondo de la opción marcada: tinta al 5 %.
+const MENU_MARCADA: f32 = 0.05;
 
 /// El grabado de la mitad derecha (`.side .busto`): su alto, cuánto pasa del borde derecho, a cuánto del de abajo y su
 /// opacidad. Se desvanece arriba hasta el 30 %, abajo desde el 72 % y a la izquierda hasta el 35 % (su `mask`).
@@ -577,8 +577,11 @@ fn pestanas_ancho(tabs: &[Tab], c: &Ctx<'_>) -> f32 {
     tabs.iter().map(|t| pestana_ancho(t, c)).sum::<f32>() + (tabs.len() - 1) as f32 + 2.0
 }
 
-/// El grupo de pestañas (`.seg`): segmentos con borde de 1 px y la activa rellena de hueso con letra negra. Un clic en
-/// otra la pide al plugin; la del foco del teclado lleva su anillo.
+/// El grupo de pestañas (`.seg`): segmentos con borde de 1 px y la activa rellena de hueso con letra negra, sin clic ni
+/// mano. Las otras se encienden como una `opcion` (letra `apagado`, `suave` encima), con las esquinas de `RADIO - 1` en
+/// las cuatro, y un clic la pide al plugin; su texto va sin color y toma la letra del estado (el ícono, un `canvas`, va
+/// en la de reposo). La del foco del teclado (`Partida::foco`) lleva el anillo común por fuera, que cambia de golpe:
+/// `Tocable::anillo`, y en la activa, que no es `Tocable`, `tocable::Anillo`. Mientras la capa se va, no responden.
 fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a, Message> {
     if tabs.is_empty() {
         return space().into();
@@ -598,62 +601,53 @@ fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a
             },
             a,
         );
+        let letra = |s: String| {
+            let l = letra_de(s, UI_FONT, SEG_LETRA, SEG_LETRA);
+            if t.active { l.color(tinta) } else { l }
+        };
         let dentro = row![
             icon(&t.icon, ICONO, tinta),
-            linea_de(t.text.clone(), UI_FONT, SEG_LETRA, SEG_LETRA, tinta),
-            linea_de(t.count.to_string(), UI_FONT, SEG_LETRA, SEG_LETRA, tinta),
+            letra(t.text.clone()),
+            letra(t.count.to_string()),
         ]
         .spacing(SEG_GAP)
         .align_y(Center);
         let r = RADIO - 1.0;
-        let radio = match (i == 0, i + 1 == n) {
-            (true, true) => border::radius(r),
-            (true, false) => border::left(r),
-            (false, true) => border::right(r),
-            (false, false) => border::radius(0),
-        };
-        let anillo = (foco == Some(i)).then(|| {
-            fade(
-                if t.active {
-                    look::negro()
-                } else {
-                    look::tinta()
-                },
-                a,
-            )
-        });
-        let dentro = container(dentro)
-            .padding([0.0, SEG_X - FOCO])
-            .height(Fill)
-            .align_y(Center)
-            .style(move |_| container::Style {
-                border: Border {
-                    color: anillo.unwrap_or(Color::TRANSPARENT),
-                    width: if anillo.is_some() { 1.0 } else { 0.0 },
-                    radius: 4.0.into(),
-                },
-                ..container::Style::default()
-            });
-        let relleno = t.active.then(|| fade(look::tinta(), a));
+        let con_foco = foco == Some(i);
         let seg = container(dentro)
-            .padding(FOCO)
+            .padding([0.0, SEG_X])
             .width(pestana_ancho(t, c))
             .height(Fill)
-            .style(move |_| container::Style {
-                background: relleno.map(Into::into),
+            .align_y(Center);
+        fila = fila.push(if t.active {
+            let radio = match (i == 0, i + 1 == n) {
+                (true, true) => border::radius(r),
+                (true, false) => border::left(r),
+                (false, true) => border::right(r),
+                (false, false) => border::radius(0),
+            };
+            let relleno = fade(look::tinta(), a);
+            let seg = seg.style(move |_| container::Style {
+                background: Some(relleno.into()),
                 border: Border {
                     radius: radio,
                     ..Border::default()
                 },
                 ..container::Style::default()
             });
-        fila = fila.push(if t.active || !c.abierta {
-            Element::from(seg)
+            Element::new(tocable::Anillo::new(seg, con_foco).radio(r).alfa(a))
         } else {
-            mouse_area(seg)
-                .on_press(c.clic(&t.button))
-                .interaction(mouse::Interaction::Pointer)
-                .into()
+            Element::new(
+                Tocable::new(seg, tocable::opcion(nada(), look::apagado(), look::suave()))
+                    .radio(r)
+                    .width(pestana_ancho(t, c))
+                    .height(Fill)
+                    .alfa(a)
+                    .on_press(Some(c.clic(&t.button)))
+                    .inerte(!c.abierta)
+                    .reducir(c.reducir)
+                    .anillo(con_foco),
+            )
         });
     }
     let borde = fade(look::borde(), a);
@@ -709,18 +703,30 @@ fn lista_hoja<'a>(
     hoja.into()
 }
 
-/// Los filtros (`.filters`): chips con borde; el oprimido, relleno de hueso.
+/// Los filtros (`.filters`): chips con borde `look::linea_suave` y letra `apagado`, que se encienden como una `opcion`
+/// (letra `suave`); el oprimido, relleno de hueso con letra negra, que no se enciende y al que se cruza en `MEDIO`. Su
+/// letra va sin color: toma la del estado. Mientras la capa se va, no responden.
 fn filtros<'a>(chips: &'a [Chip], a: f32, c: &Ctx<'a>) -> Element<'a, Message> {
+    let tinta = look::tinta();
     let fila = Row::with_children(chips.iter().map(|ch| {
-        let el = chip(&ch.text, ch.pressed, None, a, c);
-        if c.abierta {
-            mouse_area(el)
-                .on_press(c.clic(&ch.button))
-                .interaction(mouse::Interaction::Pointer)
-                .into()
-        } else {
-            el
-        }
+        let letra = container(letra_de(ch.text.clone(), UI_FONT, CHIP_LETRA, CHIP_LETRA))
+            .padding([0.0, CHIP_X])
+            .height(CHIP_H)
+            .align_y(Center);
+        Element::new(
+            Tocable::new(
+                letra,
+                tocable::opcion(look::linea_suave(), look::apagado(), look::suave()),
+            )
+            .elegida(tocable::quieto(tinta, tinta, look::negro()), ch.pressed)
+            .radio(RADIO)
+            .width(chip_ancho(&ch.text, c))
+            .height(CHIP_H)
+            .alfa(a)
+            .on_press(Some(c.clic(&ch.button)))
+            .inerte(!c.abierta)
+            .reducir(c.reducir),
+        )
     }))
     .spacing(CHIP_GAP);
     container(fila)
@@ -737,19 +743,11 @@ fn chip_ancho(t: &str, c: &Ctx<'_>) -> f32 {
     2.0 * CHIP_X + 2.0 + c.ancho(t, CHIP_LETRA)
 }
 
-/// Un chip (`.chip`): borde `look::linea_suave` y letra apagada; `lleno`, relleno de hueso con letra negra; con `tono`,
-/// una marca de la lista en su color (`Tone::Rust` también en el borde), o en negro sobre la fila elegida.
-fn chip<'a>(
-    t: &str,
-    lleno: bool,
-    tono: Option<(&Tone, bool)>,
-    a: f32,
-    c: &Ctx<'_>,
-) -> Element<'a, Message> {
-    let (fondo, letra, borde) = match tono {
-        _ if lleno => (Some(look::tinta()), look::negro(), look::tinta()),
+/// Un chip que no se toca (`.chip`): borde `look::linea_suave` y letra apagada; con `tono`, una marca de la lista en su
+/// color (`Tone::Rust` también en el borde), o en negro sobre la fila elegida.
+fn chip<'a>(t: &str, tono: Option<(&Tone, bool)>, a: f32, c: &Ctx<'_>) -> Element<'a, Message> {
+    let (letra, borde) = match tono {
         Some((_, true)) => (
-            None,
             look::negro(),
             Color {
                 a: 0.3,
@@ -757,18 +755,17 @@ fn chip<'a>(
             },
         ),
         Some((Tone::Rust, false)) => (
-            None,
             look::peligro(),
             Color {
                 a: 0.5,
                 ..look::peligro()
             },
         ),
-        Some((Tone::Dim, false)) => (None, look::apagado(), look::linea_suave()),
-        Some((t, false)) => (None, tone(t), look::linea_suave()),
-        None => (None, look::apagado(), look::linea_suave()),
+        Some((Tone::Dim, false)) => (look::apagado(), look::linea_suave()),
+        Some((t, false)) => (tone(t), look::linea_suave()),
+        None => (look::apagado(), look::linea_suave()),
     };
-    let (fondo, borde) = (fondo.map(|f| fade(f, a)), fade(borde, a));
+    let borde = fade(borde, a);
     container(linea_de(
         t.to_owned(),
         UI_FONT,
@@ -780,11 +777,7 @@ fn chip<'a>(
     .height(CHIP_H)
     .width(chip_ancho(t, c))
     .align_y(Center)
-    .style(move |_| container::Style {
-        background: fondo.map(Into::into),
-        border: caja(borde),
-        ..container::Style::default()
-    })
+    .style(move |_| container::Style::default().border(caja(borde)))
     .into()
 }
 
@@ -795,13 +788,14 @@ fn items<'a>(items: &'a [Item], a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a,
         .into()
 }
 
-/// Un renglón (`.item`): el número y el título, la meta debajo y la marca a la derecha. El elegido es la pastilla de
-/// hueso, con «// » antes del número.
+/// Un renglón (`.item`): el número y el título, la meta debajo y la marca a la derecha. Se enciende como una `opcion` y
+/// encoge como un renglón. El elegido es la pastilla de hueso (`tocable::pastilla`), con «// » antes del número, a la
+/// que se cruza en `MEDIO`. El título va sin color y toma la letra del estado; lo demás trae el suyo y cambia de golpe.
+/// Mientras la capa se va, no responde.
 fn item<'a>(it: &'a Item, a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a, Message> {
     let sel = it.selected;
-    let (numero_c, titulo_c, meta_c) = if sel {
+    let (numero_c, meta_c) = if sel {
         (
-            look::negro(),
             look::negro(),
             Color {
                 a: 0.65,
@@ -809,12 +803,12 @@ fn item<'a>(it: &'a Item, a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a, Messa
             },
         )
     } else {
-        (look::tenue(), look::tinta(), look::tenue())
+        (look::tenue(), look::tenue())
     };
     let marca = it
         .badge
         .as_ref()
-        .map(|(t, tono)| (chip_ancho(t, c), chip(t, false, Some((tono, sel)), a, c)));
+        .map(|(t, tono)| (chip_ancho(t, c), chip(t, Some((tono, sel)), a, c)));
     let room = (dentro - 2.0 * ITEM_X - marca.as_ref().map_or(0.0, |(w, _)| w + ITEM_GAP)).max(0.0);
     let antes = if sel { ELEGIDA } else { "" };
     let numero_w = c.ancho(antes, ITEM_NUMERO) + c.ancho(&it.number, ITEM_NUMERO) + ITEM_NUMERO_GAP;
@@ -844,13 +838,7 @@ fn item<'a>(it: &'a Item, a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a, Messa
             fade(numero_c, a),
         ))
         .push(space().width(ITEM_NUMERO_GAP))
-        .push(linea_de(
-            titulo,
-            UI_FONT,
-            ITEM_TITULO[0],
-            ITEM_TITULO[1],
-            fade(titulo_c, a),
-        ));
+        .push(letra_de(titulo, UI_FONT, ITEM_TITULO[0], ITEM_TITULO[1]));
     let meta = c.cabe(&it.meta, ITEM_META[0], room);
     let izq = column![
         primera,
@@ -862,27 +850,25 @@ fn item<'a>(it: &'a Item, a: f32, c: &Ctx<'a>, dentro: f32) -> Element<'a, Messa
     if let Some((_, marca)) = marca {
         fila = fila.push(marca);
     }
-    let fondo = sel.then(|| fade(look::tinta(), a));
     let el = container(fila)
         .padding([ITEM_Y, ITEM_X])
         .width(Fill)
+        .height(ITEM_H);
+    let tinta = look::tinta();
+    Element::new(
+        Tocable::new(
+            el,
+            tocable::opcion(nada(), tinta, tinta).encoge(ENCOGE_RENGLON),
+        )
+        .elegida(tocable::pastilla().encoge(ENCOGE_RENGLON), sel)
+        .radio(RADIO)
+        .width(Fill)
         .height(ITEM_H)
-        .style(move |_| container::Style {
-            background: fondo.map(Into::into),
-            border: Border {
-                radius: RADIO.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        });
-    if c.abierta {
-        mouse_area(el)
-            .on_press(c.clic(&it.button))
-            .interaction(mouse::Interaction::Pointer)
-            .into()
-    } else {
-        el.into()
-    }
+        .alfa(a)
+        .on_press(Some(c.clic(&it.button)))
+        .inerte(!c.abierta)
+        .reducir(c.reducir),
+    )
 }
 
 /// Los renglones del esqueleto: «#———» y rayas en lugar del título y de la meta, a `a` y con su `latido`.
@@ -1005,7 +991,7 @@ fn contenido<'a>(
                 ));
             }
             for ch in &top.chips {
-                meta = meta.push(chip(ch, false, None, a, c));
+                meta = meta.push(chip(ch, None, a, c));
             }
             let (numero, titulo) = titulo_detalle(&top.number, &top.title, dentro);
             let h4 = row![
@@ -1321,7 +1307,7 @@ fn bloque<'a>(
             .into()
         }
         Block::Md { .. } if leido.is_empty() => space().into(),
-        Block::Md { .. } => container(md::ver(leido, w, c.term, a))
+        Block::Md { .. } => container(md::ver(leido, w, c.term, a, c.reducir, c.abierta))
             .padding(Padding::default().top(MD_Y[0]).bottom(MD_Y[1]))
             .width(w)
             .into(),
@@ -1489,7 +1475,9 @@ fn menu_h(items: &[MenuItem]) -> f32 {
 
 /// El menú de un botón, de `w` px, sobre la fila de los botones: un renglón por opción, con su marca si la lleva, en
 /// `look::peligro` la peligrosa, tras una línea. Un clic en una opción va al plugin y el menú se queda abierto: la capa
-/// que llega lo pone al día (el error de una fusión fallida se lee ahí).
+/// que llega lo pone al día (el error de una fusión fallida se lee ahí). Cada opción se enciende como una `opcion`
+/// (letra `suave`, tinta encima; la peligrosa, siempre en `peligro`) y encoge como un renglón; la marcada, con fondo de
+/// tinta al 5 % y letra en tinta, no se enciende y se cruza en `MEDIO`. Su letra va sin color: toma la del estado.
 fn menu<'a>(items: &'a [MenuItem], c: &Ctx<'a>, w: f32) -> Element<'a, Message> {
     let a = c.alpha;
     let con_marca = items.iter().any(|i| i.checked.is_some());
@@ -1501,53 +1489,41 @@ fn menu<'a>(items: &'a [MenuItem], c: &Ctx<'a>, w: f32) -> Element<'a, Message> 
             linea = true;
         }
         let elegida = i.checked == Some(true);
-        let letra = fade(
-            if i.danger {
-                look::peligro()
-            } else if elegida {
-                look::tinta()
-            } else {
-                look::suave()
-            },
-            a,
-        );
+        let (reposo, encendida) = if i.danger {
+            (look::peligro(), look::peligro())
+        } else {
+            (look::suave(), look::tinta())
+        };
         let mut fila = Row::new().align_y(Center).spacing(SEC_GAP);
         let mut room = w - 2.0 - 2.0 * MENU_FILA[1];
         if con_marca {
             let marca = if elegida { MARCA } else { "" };
-            fila = fila.push(
-                linea_de(marca.to_owned(), UI_FONT, FILA[0], FILA[1], letra).width(MENU_MARCA),
-            );
+            fila =
+                fila.push(letra_de(marca.to_owned(), UI_FONT, FILA[0], FILA[1]).width(MENU_MARCA));
             room -= MENU_MARCA + SEC_GAP;
         }
-        fila = fila.push(linea_de(
+        fila = fila.push(letra_de(
             c.cabe(&i.text, FILA[0], room),
             UI_FONT,
             FILA[0],
             FILA[1],
-            letra,
         ));
-        let fondo = elegida.then(|| {
-            fade(
-                Color {
-                    a: 0.05,
-                    ..look::tinta()
-                },
-                a,
-            )
-        });
         let fila = container(fila)
             .padding([MENU_FILA[0], MENU_FILA[1]])
+            .width(Fill);
+        let marcada = tocable::quieto(fade(look::tinta(), MENU_MARCADA), nada(), encendida);
+        lista = lista.push(Element::new(
+            Tocable::new(
+                fila,
+                tocable::opcion(nada(), reposo, encendida).encoge(ENCOGE_RENGLON),
+            )
+            .elegida(marcada.encoge(ENCOGE_RENGLON), elegida)
             .width(Fill)
-            .style(move |_| container::Style {
-                background: fondo.map(Into::into),
-                ..container::Style::default()
-            });
-        lista = lista.push(
-            mouse_area(fila)
-                .on_press(c.clic(&i.button))
-                .interaction(mouse::Interaction::Pointer),
-        );
+            .alfa(a)
+            .on_press(Some(c.clic(&i.button)))
+            .inerte(!c.abierta)
+            .reducir(c.reducir),
+        ));
     }
     let (fondo, borde, sombra) = (
         fade(look::alzado(), a),
@@ -1585,12 +1561,16 @@ fn linea_de<'a>(
     alto: f32,
     color: Color,
 ) -> iced::widget::Text<'a> {
+    letra_de(s, font, size, alto).color(color)
+}
+
+/// El mismo, sin color: toma la letra del `Tocable` que lo lleva.
+fn letra_de<'a>(s: String, font: Font, size: f32, alto: f32) -> iced::widget::Text<'a> {
     text(s)
         .font(font)
         .size(size)
         .line_height(LineHeight::Absolute(alto.into()))
         .wrapping(Wrapping::None)
-        .color(color)
 }
 
 /// Un rectángulo liso de `color`.
@@ -2326,5 +2306,251 @@ mod tests {
         );
         assert!(p.moviendo(&s, t0 + ms(550), false));
         assert!(!p.moviendo(&s, t0 + ms(550), true));
+    }
+
+    #[test]
+    fn the_split_tabs_wear_the_common_ring() {
+        use crate::tocable::FOCO_HUECO;
+        use crate::tocable::tests::{Viva, mano};
+
+        crate::palette::tests::space_mono();
+        let c = ctx(caja(440.0));
+        // PR, activa (rellena de tinta), e Issues tras ella; el grupo, con lugar alrededor para el anillo de fuera.
+        let tabs = split(false).tabs;
+        let m = 6.0;
+        let size = Size::new(pestanas_ancho(&tabs, &c) + 2.0 * m, SEG_H + 2.0 * m);
+        let pinta = |foco: Option<usize>| {
+            let grupo = container(pestanas(&tabs, foco, &c)).padding(m);
+            Viva::de(grupo.into(), size).pixeles(mouse::Cursor::Unavailable)
+        };
+        let en = |p: &[u8], x: f32, y: f32| px(p, size.width, x, y);
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        // Cada pestaña empieza tras el borde del grupo: su orilla de arriba, en `m + 1`. El anillo, 1 px a
+        // `FOCO_HUECO` por fuera de ella; el de antes iba por dentro, a 2 px.
+        let arriba = m + 1.0;
+        let (anillo, hueco, dentro) =
+            (arriba - FOCO_HUECO - 1.0, arriba - FOCO_HUECO, arriba + 2.0);
+        let w0 = pestana_ancho(&tabs[0], &c);
+        let pr = m + 1.0 + w0 / 2.0;
+        let issues = m + 1.0 + w0 + 1.0 + pestana_ancho(&tabs[1], &c) / 2.0;
+
+        // Con el foco en Issues: tinta por fuera, el hueco en negro, y por dentro nada (ni el anillo de antes).
+        let p = pinta(Some(1));
+        assert!(
+            is(en(&p, issues, anillo), tinta),
+            "{:?}",
+            en(&p, issues, anillo)
+        );
+        assert!(
+            is(en(&p, issues, hueco), negro),
+            "{:?}",
+            en(&p, issues, hueco)
+        );
+        assert!(
+            is(en(&p, issues, dentro), negro),
+            "{:?}",
+            en(&p, issues, dentro)
+        );
+        // PR, sin el foco, sin anillo.
+        assert!(is(en(&p, pr, anillo), negro), "{:?}", en(&p, pr, anillo));
+
+        // Con el foco en la activa: también por fuera y en tinta, también a su izquierda; por dentro, solo su relleno
+        // (antes, un anillo negro).
+        let p = pinta(Some(0));
+        assert!(is(en(&p, pr, anillo), tinta), "{:?}", en(&p, pr, anillo));
+        assert!(is(en(&p, pr, hueco), negro), "{:?}", en(&p, pr, hueco));
+        assert!(is(en(&p, pr, dentro), tinta), "{:?}", en(&p, pr, dentro));
+        let medio = m + SEG_H / 2.0;
+        assert!(
+            is(en(&p, anillo, medio), tinta),
+            "{:?}",
+            en(&p, anillo, medio)
+        );
+        assert!(
+            is(en(&p, issues, anillo), negro),
+            "{:?}",
+            en(&p, issues, anillo)
+        );
+
+        // Sin foco, ningún anillo.
+        let p = pinta(None);
+        assert!(is(en(&p, pr, anillo), negro) && is(en(&p, issues, anillo), negro));
+
+        // El anillo no cambia la mano: la lleva la que responde al clic, con el anillo o sin él; la activa, que no tiene
+        // clic, no, aunque lo lleve; y mientras la capa se va, ninguna.
+        let mano_en = |c: &Ctx<'_>, foco: Option<usize>, x: f32| {
+            let grupo = container(pestanas(&tabs, foco, c)).padding(m);
+            mano(
+                &Viva::de(grupo.into(), size),
+                mouse::Cursor::Available(Point::new(x, medio)),
+            )
+        };
+        for foco in [None, Some(0), Some(1)] {
+            assert_eq!(mano_en(&c, foco, issues), mouse::Interaction::Pointer);
+            assert_ne!(mano_en(&c, foco, pr), mouse::Interaction::Pointer);
+        }
+        let yendose = Ctx {
+            abierta: false,
+            ..ctx(caja(440.0))
+        };
+        assert_ne!(
+            mano_en(&yendose, Some(1), issues),
+            mouse::Interaction::Pointer
+        );
+    }
+
+    #[test]
+    fn the_split_layer_choices_answer_with_time() {
+        use crate::look::sobre;
+        use crate::tocable::FONDO_ENCIMA;
+        use crate::tocable::tests::{Viva, mano};
+
+        crate::palette::tests::space_mono();
+        let c = ctx(caja(440.0));
+        let t0 = Instant::now();
+        let (negro, tinta) = (Color::BLACK, look::tinta());
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        let luz = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        let mano_en = |v: &Viva<'_>, p: Point| mano(v, mouse::Cursor::Available(p));
+        // El px más oscuro de `[x, x + w) × [y, y + h)`: la letra negra sobre lo lleno.
+        let oscuro = |pixels: &[u8], ancho: f32, (x, y, w, h): (f32, f32, f32, f32)| {
+            let mut o = [255; 3];
+            for fila in y as usize..(y + h) as usize {
+                for col in x as usize..(x + w) as usize {
+                    let p = px(pixels, ancho, col as f32, fila as f32);
+                    if luz(p) < luz(o) {
+                        o = p;
+                    }
+                }
+            }
+            o
+        };
+        let negra = |p: [u8; 3]| {
+            let n = look::negro().into_rgba8();
+            p.iter().zip(n).all(|(&a, b)| a.abs_diff(b) <= 6)
+        };
+
+        // Los filtros: «Esperan tu revisión», el oprimido, y «Tuyos» tras él. Un px de cada uno, en su margen.
+        let chips = filtros_pr();
+        let size = Size::new(600.0, FILTROS_ARRIBA + CHIP_H + FILTROS_ABAJO);
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let medio_y = FILTROS_ARRIBA + CHIP_H / 2.0;
+        let tuyos = Point::new(chip_ancho(&chips[0].text, &c) + CHIP_GAP + 4.0, medio_y);
+        let mut v = Viva::de(filtros(&chips, 1.0, &c), size);
+        let [reposo, medio, lit] = v.llega(tuyos, t0);
+        assert_eq!(mano_en(&v, tuyos), mouse::Interaction::Pointer);
+        assert!(is(en(&reposo, tuyos), negro));
+        assert!(is(en(&lit, tuyos), seis), "{:?}", en(&lit, tuyos));
+        assert!(luz(en(&reposo, tuyos)) < luz(en(&medio, tuyos)));
+        assert!(luz(en(&medio, tuyos)) < luz(en(&lit, tuyos)));
+        // El oprimido conserva su fondo de tinta y su letra negra, y encima no cambia.
+        let esperan = Point::new(4.0, medio_y);
+        let mut v = Viva::de(filtros(&chips, 1.0, &c), size);
+        let [reposo, _, lit] = v.llega(esperan, t0);
+        assert_eq!(mano_en(&v, esperan), mouse::Interaction::Pointer);
+        let letra = (
+            CHIP_X + 1.0,
+            FILTROS_ARRIBA + 4.0,
+            c.ancho(&chips[0].text, CHIP_LETRA),
+            CHIP_H - 8.0,
+        );
+        for p in [&reposo, &lit] {
+            assert!(is(en(p, esperan), tinta), "{:?}", en(p, esperan));
+            let o = oscuro(p, size.width, letra);
+            assert!(negra(o), "{o:?}");
+        }
+
+        // Los renglones: uno sin elegir y, debajo, el elegido.
+        let mut elegido = item(2, "El pie sin red");
+        elegido.selected = true;
+        let lista = [item(1, "La hoja se funde"), elegido];
+        let dentro = 400.0;
+        let size = Size::new(dentro, 2.0 * ITEM_H + ITEMS_GAP);
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let uno = Point::new(4.0, ITEM_H / 2.0);
+        let mut v = Viva::de(items(&lista, 1.0, &c, dentro), size);
+        let [reposo, medio, lit] = v.llega(uno, t0);
+        assert_eq!(mano_en(&v, uno), mouse::Interaction::Pointer);
+        assert!(is(en(&reposo, uno), negro));
+        assert!(is(en(&lit, uno), seis), "{:?}", en(&lit, uno));
+        assert!(luz(en(&reposo, uno)) < luz(en(&medio, uno)));
+        // El elegido es la pastilla: fondo de tinta y letra negra; encima, el fondo pasa a claro.
+        let dos = Point::new(4.0, ITEM_H + ITEMS_GAP + ITEM_H / 2.0);
+        let mut v = Viva::de(items(&lista, 1.0, &c, dentro), size);
+        let [reposo, _, lit] = v.llega(dos, t0);
+        assert!(is(en(&reposo, dos), tinta), "{:?}", en(&reposo, dos));
+        let titulo = (
+            ITEM_X + c.ancho(ELEGIDA, ITEM_NUMERO) + c.ancho("#2", ITEM_NUMERO) + ITEM_NUMERO_GAP,
+            ITEM_H + ITEMS_GAP + ITEM_Y,
+            c.ancho("El pie sin red", ITEM_TITULO[0]),
+            ITEM_TITULO[1],
+        );
+        let o = oscuro(&reposo, size.width, titulo);
+        assert!(negra(o), "{o:?}");
+        assert!(is(en(&lit, dos), look::claro()), "{:?}", en(&lit, dos));
+
+        // El menú: la opción marcada, otra sin marcar y la peligrosa, tras su línea.
+        let opcion = |text: &str, checked: Option<bool>, danger: bool| MenuItem {
+            text: text.into(),
+            button: text.to_lowercase(),
+            checked,
+            danger,
+        };
+        let opciones = [
+            opcion("Squash y fusionar", Some(true), false),
+            opcion("Rebase y fusionar", Some(false), false),
+            opcion("Fusionar ahora en main", None, true),
+        ];
+        let w = 330.0;
+        let size = Size::new(w, menu_h(&opciones));
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let fila_h = 2.0 * MENU_FILA[0] + FILA[1];
+        let (marcada, otra) = (
+            Point::new(4.0, MENU_Y + fila_h / 2.0),
+            Point::new(4.0, MENU_Y + fila_h + fila_h / 2.0),
+        );
+        let mut v = Viva::de(menu(&opciones, &c, w), size);
+        let [reposo, medio, lit] = v.llega(otra, t0);
+        assert_eq!(mano_en(&v, otra), mouse::Interaction::Pointer);
+        let [r, g, b] = en(&reposo, otra);
+        let placa = Color::from_rgb8(r, g, b);
+        assert!(
+            is(en(&lit, otra), sobre(tinta, FONDO_ENCIMA, placa)),
+            "{:?}",
+            en(&lit, otra)
+        );
+        assert!(luz(en(&reposo, otra)) < luz(en(&medio, otra)));
+        // La marcada conserva su fondo de tinta al 5 %, y encima no cambia.
+        let mut v = Viva::de(menu(&opciones, &c, w), size);
+        let [reposo, _, lit] = v.llega(marcada, t0);
+        assert_eq!(mano_en(&v, marcada), mouse::Interaction::Pointer);
+        for p in [&reposo, &lit] {
+            assert!(
+                is(en(p, marcada), sobre(tinta, 0.05, placa)),
+                "{:?}",
+                en(p, marcada)
+            );
+        }
+
+        // Las pestañas, con el foco del teclado en la activa: PR, activa, e Issues tras ella.
+        let tabs = split(false).tabs;
+        let size = Size::new(pestanas_ancho(&tabs, &c), SEG_H);
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+        let issues = Point::new(1.0 + pestana_ancho(&tabs[0], &c) + 1.0 + 3.0, SEG_H / 2.0);
+        let mut v = Viva::de(pestanas(&tabs, Some(0), &c), size);
+        let [reposo, _, lit] = v.llega(issues, t0);
+        assert_eq!(mano_en(&v, issues), mouse::Interaction::Pointer);
+        assert!(is(en(&reposo, issues), negro));
+        assert!(is(en(&lit, issues), seis), "{:?}", en(&lit, issues));
+        // La activa sigue sin clic y sin mano, y su anillo de foco no cambia encima.
+        let pr = Point::new(pestana_ancho(&tabs[0], &c) / 2.0, SEG_H / 2.0);
+        let mut v = Viva::de(pestanas(&tabs, Some(0), &c), size);
+        let [reposo, _, lit] = v.llega(pr, t0);
+        assert_ne!(mano_en(&v, pr), mouse::Interaction::Pointer);
+        assert!(reposo == lit, "la activa se encendió");
+        let sobre_pr = mouse::Cursor::Available(pr);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre_pr);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), sobre_pr);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 }

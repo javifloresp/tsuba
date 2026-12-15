@@ -32,7 +32,7 @@ pub const FIJO_VALE: Duration = Duration::from_secs(45);
 /// El id de la sección del panel del proyecto.
 pub const SECCION: &str = "github";
 
-/// Cómo empieza el botón de un renglón de la sección: `ver:<repo>:<filtro>:<número>`, como `ver:o/r:f:prs:1551`
+/// Cómo empieza el botón de un renglón de la sección: `ver:<repo>:<filtro>:<número>`, como `ver:o/r:f:prs:2151`
 /// (`Datos::ver`). Y el de «Ver todos», que no es de ningún repo.
 pub const VER: &str = "ver:";
 const VER_TODOS: &str = "ver:todos";
@@ -1193,37 +1193,37 @@ mod tests {
             &mut f,
             todos.clone(),
             json!([
-                pr(1560, "ana", "mio"),
-                pr(1549, "luis", "reembolsos"),
+                pr(2160, "ana", "mio"),
+                pr(2149, "luis", "reembolsos"),
                 // Tuyo y con la CI que falla: sale una vez, por la CI.
-                pr(1551, "ana", "lineup"),
-                pr(1540, "luis", "sin-worktree"),
-                pr(1530, "ana", "otro-mio"),
+                pr(2151, "ana", "portadas"),
+                pr(2140, "luis", "sin-worktree"),
+                pr(2130, "ana", "otro-mio"),
             ]),
         );
         leida(
             &mut f,
             revision.clone(),
-            json!({"total_count": 1, "items": [{"number": 1549, "title": "PR 1549"}]}),
+            json!({"total_count": 1, "items": [{"number": 2149, "title": "PR 2149"}]}),
         );
         leida(
             &mut f,
             Filtro::Asignados.ruta(&repo(), "ana"),
             json!([
-                {"number": 1548, "title": "El scanner"},
+                {"number": 2148, "title": "El mostrador"},
                 // `GET /issues` trae también los PR.
-                {"number": 1540, "title": "PR 1540", "pull_request": {}},
+                {"number": 2140, "title": "PR 2140", "pull_request": {}},
             ]),
         );
         let falla = json!([run("lint", "completed", Some("failure"))]);
-        checks_de_ci(&mut f, "c1551", falla.clone());
+        checks_de_ci(&mut f, "c2151", falla.clone());
         // La CI de un PR sin rama aquí no cuenta, aunque la capa la haya leído.
-        checks_de_ci(&mut f, "c1540", falla.clone());
+        checks_de_ci(&mut f, "c2140", falla.clone());
         // Ni la de una rama de aquí sin PR.
         checks_de_ci(&mut f, "m1", falla);
-        let ramas = [&rama("main", "m1"), &rama("lineup", "local")];
-        let ci = |nota: &str| item("f:prs:1551", "#1551 PR 1551", nota, Tone::Rust);
-        let espera = |nota: &str| item("f:revision:1549", "#1549 PR 1549", nota, Tone::Ink);
+        let ramas = [&rama("main", "m1"), &rama("portadas", "local")];
+        let ci = |nota: &str| item("f:prs:2151", "#2151 PR 2151", nota, Tone::Rust);
+        let espera = |nota: &str| item("f:revision:2149", "#2149 PR 2149", nota, Tone::Ink);
         let mio = |n: u32| {
             item(
                 &format!("f:prs:{n}"),
@@ -1235,7 +1235,7 @@ mod tests {
         assert_eq!(
             renglones(&f, &ramas, "es"),
             (
-                vec![ci("CI falla"), espera("espera tu revisión"), mio(1560)],
+                vec![ci("CI falla"), espera("espera tu revisión"), mio(2160)],
                 Some(("Ver todos".into(), "ver:todos".into()))
             )
         );
@@ -1246,14 +1246,14 @@ mod tests {
         leida(&mut f, revision, json!({"total_count": 0, "items": []}));
         assert_eq!(
             renglones(&f, &[], "es").0,
-            [mio(1560), mio(1551), mio(1530)]
+            [mio(2160), mio(2151), mio(2130)]
         );
-        leida(&mut f, todos, json!([pr(1560, "ana", "mio")]));
+        leida(&mut f, todos, json!([pr(2160, "ana", "mio")]));
         assert_eq!(
             renglones(&f, &[], "es").0,
             [
-                mio(1560),
-                item("f:asignados:1548", "#1548 El scanner", "tuyo", Tone::Dim)
+                mio(2160),
+                item("f:asignados:2148", "#2148 El mostrador", "tuyo", Tone::Dim)
             ]
         );
     }
@@ -1319,7 +1319,7 @@ mod tests {
         leida(
             &mut f,
             Filtro::TodosPr.ruta(&repo(), "ana"),
-            json!([abierto(7, "lineup", "c7", "o/r")]),
+            json!([abierto(7, "portadas", "c7", "o/r")]),
         );
         leida(
             &mut f,
@@ -1328,15 +1328,15 @@ mod tests {
         );
         let asignados = Filtro::Asignados.ruta(&repo(), "ana");
         leida(&mut f, asignados.clone(), json!([]));
-        let (main, lineup) = (rama("main", "m1"), rama("lineup", "local"));
+        let (main, portadas) = (rama("main", "m1"), rama("portadas", "local"));
         let leyendo = [nota("Leyendo GitHub…", Tone::Dim)];
         let nada = [nota("Nada espera por ti · 1 PR abierto", Tone::Dim)];
         // La CI de una rama sin PR no pone ningún renglón: no se espera.
         f.pedidas.insert(ruta_checks("o/r", "m1"), Instant::now());
-        assert_eq!(renglones(&f, &[&main, &lineup], "es").0, nada);
+        assert_eq!(renglones(&f, &[&main, &portadas], "es").0, nada);
         // La del PR sí, mientras no contesta.
         f.pedidas.insert(ruta_checks("o/r", "c7"), Instant::now());
-        assert_eq!(renglones(&f, &[&main, &lineup], "es").0, leyendo);
+        assert_eq!(renglones(&f, &[&main, &portadas], "es").0, leyendo);
         // Con un renglón que mostrar, sale ya.
         leida(
             &mut f,
@@ -1344,7 +1344,7 @@ mod tests {
             json!([{"number": 9, "title": "Uno"}]),
         );
         assert_eq!(
-            renglones(&f, &[&main, &lineup], "es").0,
+            renglones(&f, &[&main, &portadas], "es").0,
             [item("f:asignados:9", "#9 Uno", "tuyo", Tone::Dim)]
         );
         leida(&mut f, asignados, json!([]));
@@ -1353,7 +1353,7 @@ mod tests {
             "c7",
             json!([run("tests", "completed", Some("success"))]),
         );
-        assert_eq!(renglones(&f, &[&main, &lineup], "es").0, nada);
+        assert_eq!(renglones(&f, &[&main, &portadas], "es").0, nada);
     }
 
     /// El proyecto `o/r`, con la rama `feat/vendedores` del PR #321 en un worktree.
@@ -1456,7 +1456,7 @@ mod tests {
         leida(
             &mut f,
             ruta(Filtro::TodosPr),
-            json!([abierto(7, "lineup", "c7", "o/r")]),
+            json!([abierto(7, "portadas", "c7", "o/r")]),
         );
         leida(
             &mut f,
@@ -1473,10 +1473,10 @@ mod tests {
         );
         limite(&mut f, ruta(Filtro::Asignados), ya);
         // La CI de un PR que nunca llegó se vuelve a esperar.
-        let (lineup, checks) = (rama("lineup", "local"), ruta_checks("o/r", "c7"));
+        let (portadas, checks) = (rama("portadas", "local"), ruta_checks("o/r", "c7"));
         f.pedidas.insert(checks.clone(), Instant::now());
         limite(&mut f, checks, ya);
-        assert_eq!(renglones(&f, &[&lineup], "es").0, leyendo);
+        assert_eq!(renglones(&f, &[&portadas], "es").0, leyendo);
     }
 
     #[test]
@@ -1598,26 +1598,26 @@ mod tests {
         for asomado in asomados.clone() {
             d.proyecto = asomado.map(|r| ("/tmp/r".into(), Some(r), Vec::new()));
             d.elegidos = (None, None);
-            assert_eq!(d.ver("ver:o/r:f:prs:1551"), Some(Pestana::Prs));
+            assert_eq!(d.ver("ver:o/r:f:prs:2151"), Some(Pestana::Prs));
             assert_eq!(d.filtros, (Filtro::TodosPr, Filtro::Asignados));
-            assert_eq!(d.elegidos, (Some(1551), None));
-            assert_eq!(d.ver("ver:o/r:f:asignados:1548"), Some(Pestana::Issues));
-            assert_eq!(d.elegidos, (Some(1551), Some(1548)));
+            assert_eq!(d.elegidos, (Some(2151), None));
+            assert_eq!(d.ver("ver:o/r:f:asignados:2148"), Some(Pestana::Issues));
+            assert_eq!(d.elegidos, (Some(2151), Some(2148)));
         }
         // Con el foco en otro, ese número sería de otro PR: solo su pestaña.
         d.poner_repo(Some(otro()));
         for asomado in asomados {
             d.proyecto = asomado.map(|r| ("/tmp/r".into(), Some(r), Vec::new()));
             d.elegidos = (Some(1), Some(2));
-            assert_eq!(d.ver("ver:o/r:f:revision:1551"), Some(Pestana::Prs));
+            assert_eq!(d.ver("ver:o/r:f:revision:2151"), Some(Pestana::Prs));
             assert_eq!(d.filtros.0, Filtro::TodosPr);
-            assert_eq!(d.ver("ver:o/r:f:asignados:1548"), Some(Pestana::Issues));
+            assert_eq!(d.ver("ver:o/r:f:asignados:2148"), Some(Pestana::Issues));
             assert_eq!(d.elegidos, (Some(1), Some(2)));
         }
         // Sin repo en el foco, tampoco.
         d.poner_repo(None);
         d.elegidos = (None, None);
-        assert_eq!(d.ver("ver:o/r:f:prs:1551"), Some(Pestana::Prs));
+        assert_eq!(d.ver("ver:o/r:f:prs:2151"), Some(Pestana::Prs));
         assert_eq!(d.elegidos, (None, None));
         // Uno que no es de un renglón, nada.
         for b in [
@@ -1635,13 +1635,13 @@ mod tests {
     fn a_choice_does_not_move_to_another_repo() {
         let (mut d, _rx) = datos("http://127.0.0.1:9");
         d.poner_repo(Some(repo()));
-        d.ver("ver:o/r:f:prs:1551");
+        d.ver("ver:o/r:f:prs:2151");
         // Otro checkout del mismo repo la conserva.
         let mut wt = repo();
-        wt.root = "/w/r-lineup".into();
+        wt.root = "/w/r-portadas".into();
         d.poner_repo(Some(wt));
-        assert_eq!(d.elegidos.0, Some(1551));
-        // El foco pasó a otro repo, que también puede tener un #1551.
+        assert_eq!(d.elegidos.0, Some(2151));
+        // El foco pasó a otro repo, que también puede tener un #2151.
         let mut otro = repo();
         otro.name = "otro".into();
         d.poner_repo(Some(otro));
@@ -1665,7 +1665,7 @@ mod tests {
         for (fijo, asomado) in [("r", "otro"), ("otro", "r")] {
             let (base, pedidos) = servidor_rutas(|ruta| {
                 let cuerpo = if ruta.starts_with("/search/") {
-                    r#"{"items":[{"number":1551,"title":"El mismo"}]}"#
+                    r#"{"items":[{"number":2151,"title":"El mismo"}]}"#
                 } else {
                     "[]"
                 };
@@ -1707,7 +1707,7 @@ mod tests {
                 }
                 _ => None,
             });
-            assert_eq!(boton, Some(format!("ver:o/{fijo}:f:revision:1551")));
+            assert_eq!(boton, Some(format!("ver:o/{fijo}:f:revision:2151")));
         }
     }
 

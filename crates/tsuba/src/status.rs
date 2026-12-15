@@ -9,11 +9,10 @@ use std::cmp::Reverse;
 use std::mem::MaybeUninit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iced::widget::button::Status;
 use iced::widget::canvas::{self, Path, Stroke, path::Arc};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position;
-use iced::widget::{button, canvas as canvas_widget, container, row, space, stack, text};
+use iced::widget::{Row, canvas as canvas_widget, container, row, space, stack, text};
 use iced::{
     Background, Border, Center, Color, Element, Fill, Padding, Radians, Rectangle, Renderer, Theme,
     mouse,
@@ -27,12 +26,15 @@ use crate::chrome::{Chrome, PANEL_GAP, RAIL};
 use crate::header::{MIN_CELLS, cells, cortar, state_color, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
+use crate::layout::Rect;
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::plan_vista::{self, NODO, Vista, anillo, hechas, listo, punto};
 use crate::rail::{Glyph, boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
 use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
+use crate::tocable::{self, ENCOGE, ENCOGE_RENGLON, Estilo, Tocable};
+use crate::vistazo::Mira;
 
 /// Lo que se ve si la hora local no se puede saber.
 const NO_CLOCK: &str = "--:--";
@@ -86,6 +88,11 @@ const KEEP_CARPETA: u16 = 5;
 const KEEP_RAMA: u16 = u16::MAX;
 /// Lo que el redondeo puede hacer que falte.
 const ROUNDING: f32 = 0.01;
+/// Lo que una pieza que abre algo se sale de lo que dibuja, a cada lado, dentro de su `Tocable`: su fondo encendido.
+/// Se come del hueco que la separa de las demás, y el texto no se mueve.
+pub(crate) const PIEZA_PAD: f32 = 6.0;
+/// El fondo de una pastilla que abre algo, encima (`.pieza.pastilla:hover`): la tinta al 14 %.
+const PILL_ENCIMA: f32 = 0.14;
 
 /// De qué es el aviso del pie: el que espera confirmación va en óxido; el de la configuración o una división que no
 /// cabe, en tenue.
@@ -185,8 +192,14 @@ pub struct Pie<'a> {
     /// El nombre de la carpeta.
     pub carpeta: Option<String>,
     pub rama: Option<&'a str>,
+    /// Si la rama abre su vistazo: solo en un proyecto, que tiene worktrees (`vistazo.rs`).
+    pub rama_abre: bool,
     /// Los campos de los plugins. Si uno es el evento de un agente, todos son de su plugin (`plugins::Campos`).
     pub fields: &'a [Field],
+    /// Lo que abre cada uno de `fields`, si abre algo; uno de más o de menos no abre nada.
+    pub miras: Vec<Option<Mira>>,
+    /// El vistazo abierto: su pieza se queda encendida.
+    pub abierta: Option<&'a Mira>,
     /// El plan del agente, si va en su pastilla (`plan_vista.rs`).
     pub plan: Option<&'a PlanCard>,
     /// El tablero del taisho, si va en su pastilla, y su última línea (`taisho_vista.rs`).
@@ -203,6 +216,8 @@ pub struct Pie<'a> {
     pub lang: &'static str,
     /// El avance de la fuente de la interfaz.
     pub advance: f32,
+    /// «Reducir movimiento»: lo que se toca llega a su estado en el primer cuadro.
+    pub reducir: bool,
 }
 
 impl<'a> Pie<'a> {
@@ -291,7 +306,7 @@ impl<'a> Evento<'a> {
         Some(Evento { dice, ..self })
     }
 
-    fn vista(self, advance: f32) -> Element<'a, Message> {
+    fn vista(self, advance: f32, reducir: bool) -> Element<'a, Message> {
         let w = self.fijo(advance) + width(&self.dice, advance);
         let (tinta, apagado) = if self.pide {
             (look::ambar(), look::ambar())
@@ -309,26 +324,33 @@ impl<'a> Evento<'a> {
         if !self.cuando.is_empty() {
             dentro = dentro.push(label(self.cuando, apagado, advance));
         }
-        let pide = self.pide;
-        let clic = self.button.map(|b| Message::FooterClick(b.to_owned()));
-        button(dentro.height(Fill))
+        let dentro = container(dentro.height(Fill))
             .padding([0.0, EVENT_PAD])
             .width(w)
-            .height(EVENT_H)
-            .on_press_maybe(clic)
-            .style(move |_, status| {
-                let fondo = match status {
-                    _ if pide => Some(look::fondo_ambar()),
-                    Status::Hovered | Status::Pressed => Some(look::realce()),
-                    _ => None,
-                };
-                button::Style {
+            .height(EVENT_H);
+        // Sin botón, un clic no hace nada: va sin `Tocable`, con su fondo de hoy (H5).
+        let Some(b) = self.button else {
+            let fondo = self.pide.then(look::fondo_ambar);
+            return dentro
+                .style(move |_| container::Style {
                     background: fondo.map(Background::Color),
                     border: iced::border::rounded(EVENT_RADIUS),
-                    ..button::Style::default()
-                }
-            })
-            .into()
+                    ..container::Style::default()
+                })
+                .into();
+        };
+        // Encima, la tinta al 6 % de un renglón; el que pide permiso conserva su fondo ámbar, también encima.
+        let estilo = if self.pide {
+            tocable::quieto(look::fondo_ambar(), tocable::nada(), tinta).encoge(ENCOGE_RENGLON)
+        } else {
+            tocable::renglon(tinta, tinta)
+        };
+        Element::new(
+            Tocable::new(dentro, estilo)
+                .radio(EVENT_RADIUS)
+                .on_press(Some(Message::FooterClick(b.to_owned())))
+                .reducir(reducir),
+        )
     }
 }
 
@@ -336,8 +358,10 @@ impl<'a> Evento<'a> {
 #[derive(Clone, Debug, PartialEq)]
 enum Pieza<'a> {
     Carpeta(String),
-    Rama(String),
-    Campo(&'a Field),
+    /// La rama, y si abre su vistazo (`Pie::rama_abre`).
+    Rama(String, bool),
+    /// Un campo que no es un evento, con lo que abre, si abre algo.
+    Campo(&'a Field, Option<Mira>),
     Aviso(String, NoticeKind),
     Evento(Evento<'a>),
     Pastilla(Pastilla),
@@ -347,11 +371,39 @@ enum Pieza<'a> {
 }
 
 impl<'a> Pieza<'a> {
+    /// Lo que abre al tocarla: la carpeta y el lado, siempre; la rama, en un proyecto; un campo, si su plugin lo dice.
+    fn mira(&self) -> Option<Mira> {
+        match self {
+            Pieza::Carpeta(_) => Some(Mira::Carpeta),
+            Pieza::Rama(_, abre) => abre.then_some(Mira::Rama),
+            Pieza::Campo(_, mira) => mira.clone(),
+            Pieza::Lado(..) => Some(Mira::Lado),
+            Pieza::Aviso(..) | Pieza::Evento(_) | Pieza::Pastilla(_) | Pieza::Reloj(_) => None,
+        }
+    }
+
+    /// Si va en una pastilla: el modelo y el lado. La que abre algo es ella misma el botón, sin margen de más.
+    fn en_pastilla(&self) -> bool {
+        matches!(
+            self,
+            Pieza::Lado(..) | Pieza::Campo(Field::Text { pill: true, .. }, _)
+        )
+    }
+
+    /// Lo que su `Tocable` se sale a cada lado de lo que dibuja: `PIEZA_PAD` si abre algo y no es una pastilla.
+    fn sobra(&self) -> f32 {
+        if self.mira().is_some() && !self.en_pastilla() {
+            PIEZA_PAD
+        } else {
+            0.0
+        }
+    }
+
     fn ancho(&self, advance: f32) -> f32 {
         let width = |s: &str| width(s, advance);
-        match self {
-            Pieza::Carpeta(s) | Pieza::Rama(s) => ICON + GAP + width(s),
-            Pieza::Campo(field) => ancho_de(field, advance),
+        let dibuja = match self {
+            Pieza::Carpeta(s) | Pieza::Rama(s, _) => ICON + GAP + width(s),
+            Pieza::Campo(field, _) => ancho_de(field, advance),
             Pieza::Aviso(s, _) => width(s),
             Pieza::Evento(e) => e.fijo(advance) + width(&e.dice),
             Pieza::Pastilla(p) => {
@@ -360,26 +412,42 @@ impl<'a> Pieza<'a> {
             }
             Pieza::Lado(kanji, s) => 2.0 * PILL_PAD + con_kanji(*kanji) + width(s),
             Pieza::Reloj(s) => width(s),
-        }
+        };
+        dibuja + 2.0 * self.sobra()
     }
 
-    fn vista(self, advance: f32) -> Element<'a, Message> {
+    /// Lo que ocupa de la barra con el `ITEM_GAP` que lleva detrás: lo que su `Tocable` se sale se come del hueco.
+    fn ocupa(&self, advance: f32) -> f32 {
+        self.ancho(advance) - 2.0 * self.sobra() + ITEM_GAP
+    }
+
+    /// Lo que mide de alto lo que se toca: una pastilla, `PILL_H`; lo demás, `EVENT_H`.
+    fn alto(&self) -> f32 {
+        if self.en_pastilla() { PILL_H } else { EVENT_H }
+    }
+
+    /// `abierta` es el vistazo abierto: la pieza que lo abre se queda encendida.
+    fn vista(self, advance: f32, abierta: Option<&Mira>, reducir: bool) -> Element<'a, Message> {
         let w = self.ancho(advance);
-        match self {
-            Pieza::Carpeta(s) => con_icono(
-                "folder",
+        let mira = self.mira();
+        let pastilla = self.en_pastilla();
+        // En la que abre algo, lo que hoy va en `apagado` toma la letra del `Tocable`, que sube a tinta encima. Lo demás
+        // conserva su color.
+        let (dentro, reposo) = match self {
+            Pieza::Carpeta(s) => (
+                con_icono("folder", look::apagado(), suelta(s, advance)),
                 look::apagado(),
-                label(s, look::apagado(), advance),
             ),
-            Pieza::Rama(s) => con_icono(
-                "git-branch",
-                look::apagado(),
-                label(s, look::tinta(), advance),
-            ),
-            Pieza::Campo(field) => campo(field, advance),
-            Pieza::Aviso(s, kind) => label(s, kind.color(), advance),
-            Pieza::Evento(e) => e.vista(advance),
-            Pieza::Pastilla(p) => p.vista(w),
+            // La que no abre nada, en tinta como siempre, sin `Tocable`.
+            Pieza::Rama(s, abre) => {
+                let s = if abre {
+                    suelta(s, advance)
+                } else {
+                    label(s, look::tinta(), advance)
+                };
+                (con_icono("git-branch", look::apagado(), s), look::tinta())
+            }
+            Pieza::Campo(field, _) => (campo(field, advance, mira.is_some()), look::apagado()),
             Pieza::Lado(kanji, s) => {
                 let kanji = kanji.map(|k| {
                     text(k.to_string())
@@ -387,18 +455,58 @@ impl<'a> Pieza<'a> {
                         .size(PLAN_KANJI)
                         .line_height(1.0)
                         .width(PLAN_KANJI)
-                        .color(look::tinta())
                 });
                 let dentro = row![]
                     .push(kanji)
-                    .push(label(s, look::tinta(), advance))
+                    .push(suelta(s, advance))
                     .spacing(PLAN_GAP)
                     .align_y(Center);
-                pastilla(dentro.into())
+                (dentro.into(), look::tinta())
             }
-            Pieza::Reloj(s) => label(s, look::apagado(), advance),
-        }
+            Pieza::Aviso(s, kind) => return label(s, kind.color(), advance),
+            Pieza::Evento(e) => return e.vista(advance, reducir),
+            Pieza::Pastilla(p) => return p.vista(w, reducir),
+            Pieza::Reloj(s) => return label(s, look::apagado(), advance),
+        };
+        let Some(mira) = mira else {
+            return dentro;
+        };
+        let abierta = abierta == Some(&mira);
+        let (dentro, estilo, radio) = if pastilla {
+            let dentro = container(dentro)
+                .padding([0.0, PILL_PAD])
+                .height(PILL_H)
+                .align_y(Center);
+            (dentro, de_pastilla(reposo), PILL_RADIUS)
+        } else {
+            let dentro = container(dentro)
+                .padding([0.0, PIEZA_PAD])
+                .height(EVENT_H)
+                .align_y(Center);
+            let estilo = tocable::renglon(reposo, look::tinta()).encoge(ENCOGE);
+            (dentro, estilo, EVENT_RADIUS)
+        };
+        let encendida = Estilo {
+            reposo: estilo.encima,
+            ..estilo
+        };
+        Element::new(
+            Tocable::new(dentro, estilo)
+                .radio(radio)
+                .on_press(Some(Message::Mirar(mira)))
+                .elegida(encendida, abierta)
+                .reducir(reducir),
+        )
     }
+}
+
+/// Una pastilla que abre algo (el modelo, el lado), con la letra en `letra`: su fondo de hoy en reposo
+/// (`look::realce`), al `PILL_ENCIMA` encima y al 16 % al apretar, y se encoge a `ENCOGE`.
+fn de_pastilla(letra: Color) -> Estilo {
+    let mut estilo = tocable::opcion(tocable::nada(), letra, letra);
+    estilo.reposo.fondo = look::realce();
+    estilo.encima.fondo = fade(look::tinta(), PILL_ENCIMA);
+    estilo
 }
 
 /// La fracción de un campo, de 0 a 1: lo que no es finito cuenta como 0 y lo demás se lleva al borde.
@@ -464,7 +572,7 @@ fn ancho_de(field: &Field, advance: f32) -> f32 {
 }
 
 /// Reparte `room`, la barra sin sus márgenes, y da lo que va a la izquierda y lo que va a la derecha. Cada pieza de la
-/// izquierda, y el aviso, llevan `ITEM_GAP` detrás.
+/// izquierda, y el aviso, llevan `ITEM_GAP` detrás (`Pieza::ocupa`).
 ///
 /// Primero el agente, que nunca se corta (solo si él solo no cabe), o el reloj. Luego el aviso, cortado a lo que
 /// quede; luego la ficha del lado, pegada al agente o al reloj, con su nombre cortado si hace falta y su kanji siempre
@@ -494,7 +602,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
         && let Some(s) = en(s, libre - ITEM_GAP, a)
     {
         derecha.push(Pieza::Aviso(s, kind));
-        libre -= derecha[0].ancho(a) + ITEM_GAP;
+        libre -= derecha[0].ocupa(a);
     }
     let lado = pie.lado.and_then(|(kanji, nombre)| {
         let nombre = field_text(nombre);
@@ -507,7 +615,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
         Some(Pieza::Lado(kanji, nombre))
     });
     if let Some(l) = &lado {
-        libre -= l.ancho(a) + ITEM_GAP;
+        libre -= l.ocupa(a);
     }
     // Nunca las dos: con un tablero en la pestaña no hay plan (`plan_a_la_vista`).
     let tablero = pie
@@ -517,9 +625,9 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     let pastilla = tablero
         .or_else(|| pie.plan.map(|card| Pastilla::del_plan(card, pie.lang)))
         .map(Pieza::Pastilla)
-        .filter(|p| p.ancho(a) + ITEM_GAP <= libre);
+        .filter(|p| p.ocupa(a) <= libre);
     if let Some(p) = &pastilla {
-        libre -= p.ancho(a) + ITEM_GAP;
+        libre -= p.ocupa(a);
     }
     if !con_agente {
         for field in fields {
@@ -530,7 +638,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
                 break;
             };
             let e = Pieza::Evento(e);
-            libre -= e.ancho(a) + ITEM_GAP;
+            libre -= e.ocupa(a);
             derecha.push(e);
         }
     }
@@ -541,16 +649,17 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     let nombre = |s: &str, room: f32| en(&field_text(s), (room - ICON - GAP).min(NOMBRE_MAX), a);
     let carpeta = pie.carpeta.as_deref().and_then(|s| nombre(s, f32::MAX));
     let rama = pie.rama.and_then(|s| nombre(s, libre - ITEM_GAP));
-    let campos = fields.iter().filter_map(|f| match f {
+    let campos = fields.iter().enumerate().filter_map(|(i, f)| match f {
         Field::Meter { keep, .. } | Field::Text { keep, .. } | Field::Ring { keep, .. } => {
-            Some((Pieza::Campo(f), (*keep).into()))
+            let mira = pie.miras.get(i).cloned().flatten();
+            Some((Pieza::Campo(f, mira), (*keep).into()))
         }
         Field::Event { .. } => None,
     });
     let piezas: Vec<(Pieza<'a>, u16)> = carpeta
         .map(|s| (Pieza::Carpeta(s), KEEP_CARPETA))
         .into_iter()
-        .chain(rama.map(|s| (Pieza::Rama(s), KEEP_RAMA)))
+        .chain(rama.map(|s| (Pieza::Rama(s, pie.rama_abre), KEEP_RAMA)))
         .chain(campos)
         .collect();
     let mut orden: Vec<usize> = (0..piezas.len()).collect();
@@ -558,7 +667,7 @@ fn reparto<'a>(pie: &Pie<'a>, agente: Option<Evento<'a>>, room: f32) -> [Vec<Pie
     let caben = orden
         .iter()
         .take_while(|&&i| {
-            libre -= piezas[i].0.ancho(a) + ITEM_GAP;
+            libre -= piezas[i].0.ocupa(a);
             libre >= -ROUNDING
         })
         .count();
@@ -590,22 +699,24 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
         Glyph::Gear,
         t(pie.lang, "ajustes"),
         Message::AbrirAjustes,
+        pie.reducir,
     ))
     .width(RAIL)
     .height(Fill)
     .align_x(Center)
     .align_y(Center);
 
-    let agente = pie.agente();
-    let fuera = if agente.is_some() { EVENT_OUT } else { 0.0 };
-    let room = (footer.w - RAIL - PANEL_GAP - 2.0 * PAD + fuera).max(0.0);
-    let [izquierda, derecha] = reparto(&pie, agente, room).map(|piezas| {
-        row(piezas.into_iter().map(|p| p.vista(pie.advance)))
-            .spacing(ITEM_GAP)
-            .align_y(Center)
-    });
+    let (fuera, [izquierda, derecha]) = barra(chrome, &pie);
+    // Lo que se sale el `Tocable` de la primera y de la última se come del margen: el texto no se mueve.
+    let antes = izquierda.first().map_or(0.0, Pieza::sobra);
+    let despues = derecha.last().map_or(0.0, Pieza::sobra);
+    let [izquierda, derecha] = [izquierda, derecha].map(|piezas| fila(piezas, &pie));
     let bar = row![izquierda, space::horizontal(), derecha]
-        .padding(Padding::ZERO.left(PAD).right(PANEL_GAP + PAD - fuera))
+        .padding(
+            Padding::ZERO
+                .left(PAD - antes)
+                .right(PANEL_GAP + PAD - fuera - despues),
+        )
         .width(Fill)
         .height(Fill)
         .align_y(Center);
@@ -626,15 +737,84 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
     .into()
 }
 
+/// Lo que el agente se sale del margen derecho de la barra, y lo que va a cada lado: la cuenta de `footer`, que
+/// `sitios` repite.
+fn barra<'a>(chrome: &Chrome, pie: &Pie<'a>) -> (f32, [Vec<Pieza<'a>>; 2]) {
+    let agente = pie.agente();
+    let fuera = if agente.is_some() { EVENT_OUT } else { 0.0 };
+    let room = (chrome.footer.w - RAIL - PANEL_GAP - 2.0 * PAD + fuera).max(0.0);
+    (fuera, reparto(pie, agente, room))
+}
+
+/// Las piezas en fila, con `ITEM_GAP` entre lo que dibuja una y lo que dibuja la siguiente: lo que se sale un
+/// `Tocable` (`Pieza::sobra`) se come del hueco.
+fn fila<'a>(piezas: Vec<Pieza<'a>>, pie: &Pie<'a>) -> Element<'a, Message> {
+    let mut fila = Row::new().align_y(Center);
+    let mut antes = None;
+    for p in piezas {
+        let sobra = p.sobra();
+        if let Some(antes) = antes {
+            fila = fila.push(space().width(ITEM_GAP - antes - sobra));
+        }
+        antes = Some(sobra);
+        fila = fila.push(p.vista(pie.advance, pie.abierta, pie.reducir));
+    }
+    fila.into()
+}
+
+/// Dónde va cada pieza que abre un vistazo, en px lógicos de la ventana, con la misma cuenta que `footer`: ahí ancla
+/// su vistazo (`App::vistazo_rect`). Es el rect de su `Tocable`. Una que no cupo no tiene sitio.
+pub(crate) fn sitios(chrome: &Chrome, pie: &Pie<'_>) -> Vec<(Mira, Rect)> {
+    if !fits(chrome) {
+        return Vec::new();
+    }
+    let (a, footer) = (pie.advance, chrome.footer);
+    let (fuera, [izquierda, derecha]) = barra(chrome, pie);
+    let medio = footer.y + (footer.h - PANEL_GAP) / 2.0;
+    let sitio = |p: &Pieza<'_>, x: f32| {
+        let h = p.alto();
+        let w = p.ancho(a);
+        p.mira().map(|m| {
+            let y = medio - h / 2.0;
+            (m, Rect { x, y, w, h })
+        })
+    };
+    // Las de la izquierda, desde el margen.
+    let mut sitios = Vec::new();
+    let mut x = footer.x + RAIL + PAD;
+    for p in &izquierda {
+        sitios.extend(sitio(p, x - p.sobra()));
+        x += p.ocupa(a);
+    }
+    // Las de la derecha, de la última hacia atrás, desde su margen.
+    let mut fin = footer.x + footer.w - (PANEL_GAP + PAD - fuera);
+    let mut derechas = Vec::new();
+    for p in derecha.iter().rev() {
+        let x = fin + p.sobra() - p.ancho(a);
+        derechas.extend(sitio(p, x));
+        fin = x + p.sobra() - ITEM_GAP;
+    }
+    sitios.extend(derechas.into_iter().rev());
+    sitios
+}
+
 /// Un texto de la barra en una línea, en lo que mide por celdas.
 fn label<'a>(s: impl Into<Cow<'a, str>>, color: Color, advance: f32) -> Element<'a, Message> {
-    let s = s.into();
+    linea(s.into(), Some(color), advance)
+}
+
+/// Un texto de la barra sin color propio: lleva la letra del `Tocable` que lo contiene.
+fn suelta<'a>(s: impl Into<Cow<'a, str>>, advance: f32) -> Element<'a, Message> {
+    linea(s.into(), None, advance)
+}
+
+fn linea(s: Cow<'_, str>, color: Option<Color>, advance: f32) -> Element<'_, Message> {
     let w = width(&s, advance);
-    let line = text(s)
-        .font(UI_FONT)
-        .size(UI_SIZE)
-        .wrapping(Wrapping::None)
-        .color(color);
+    let line = text(s).font(UI_FONT).size(UI_SIZE).wrapping(Wrapping::None);
+    let line = match color {
+        Some(c) => line.color(c),
+        None => line,
+    };
     container(line).width(w).clip(true).into()
 }
 
@@ -650,8 +830,18 @@ fn con_icono<'a>(name: &str, color: Color, content: Element<'a, Message>) -> Ele
 /// - `Meter`: la etiqueta, la barrita, si lleva, y el valor;
 /// - `Text`: el texto en su tono; con un ícono, el tono es el del ícono. El de una pastilla va en la suya;
 /// - `Ring`: el anillo de su fracción entre sus dos textos.
-fn campo<'a>(field: &'a Field, advance: f32) -> Element<'a, Message> {
+///
+/// El que abre algo (`toca`) va en un `Tocable`, que es su pastilla, si lleva, y da la letra de lo que hoy va en
+/// `apagado`. No lleva `tip`: lo dice su vistazo.
+fn campo<'a>(field: &'a Field, advance: f32, toca: bool) -> Element<'a, Message> {
     let texto = |s: &'a str, color| label(field_text(s), color, advance);
+    let apagado = |s: Cow<'a, str>| {
+        if toca {
+            suelta(s, advance)
+        } else {
+            label(s, look::apagado(), advance)
+        }
+    };
     let junto = |content: iced::widget::Row<'a, Message>| content.spacing(GAP).align_y(Center);
     let (content, tip): (Element<'a, Message>, &str) = match field {
         Field::Meter {
@@ -663,7 +853,7 @@ fn campo<'a>(field: &'a Field, advance: f32) -> Element<'a, Message> {
             ..
         } => {
             let color = color_de(*r);
-            let mut content = row![label(etiqueta(k), look::apagado(), advance)];
+            let mut content = row![apagado(etiqueta(k).into())];
             if *bar {
                 content = content.push(barrita(ratio(*r), color));
             }
@@ -677,10 +867,14 @@ fn campo<'a>(field: &'a Field, advance: f32) -> Element<'a, Message> {
             ..
         } => {
             let content = match icon {
-                Some(name) => con_icono(name, tone(t), texto(text, look::apagado())),
+                Some(name) => con_icono(name, tone(t), apagado(field_text(text))),
                 None => texto(text, tone(t)),
             };
-            let content = if *pill { pastilla(content) } else { content };
+            let content = if *pill && !toca {
+                pastilla(content)
+            } else {
+                content
+            };
             (content, "")
         }
         Field::Ring {
@@ -695,7 +889,7 @@ fn campo<'a>(field: &'a Field, advance: f32) -> Element<'a, Message> {
                 .width(ICON)
                 .height(ICON);
             let content = junto(row![
-                texto(before, look::apagado()),
+                apagado(field_text(before)),
                 anillo,
                 texto(after, color)
             ]);
@@ -703,7 +897,7 @@ fn campo<'a>(field: &'a Field, advance: f32) -> Element<'a, Message> {
         }
         Field::Event { .. } => (space().into(), ""),
     };
-    if tip.is_empty() {
+    if tip.is_empty() || toca {
         content
     } else {
         hint(content, field_text(tip), Position::Top)
@@ -820,7 +1014,7 @@ impl Pastilla {
     }
 
     /// De `w` px: un clic trae completo lo que esconde.
-    fn vista<'a>(self, w: f32) -> Element<'a, Message> {
+    fn vista<'a>(self, w: f32, reducir: bool) -> Element<'a, Message> {
         let (tono, letra, borde) = if self.ambar {
             let ambar = look::ambar();
             (ambar, ambar, fade(ambar, PLAN_BORDE))
@@ -849,20 +1043,20 @@ impl Pastilla {
         .spacing(PLAN_GAP)
         .align_y(Center)
         .height(Fill);
-        let boton = button(dentro)
-            .padding([0.0, PILL_PAD])
+        // Su borde de hoy en reposo y la tinta al 70 % encima; su letra trae su color. La de ámbar conserva su ámbar:
+        // encima y presionada, su borde sube a su tono entero.
+        let mut estilo = tocable::opcion(borde, letra, letra);
+        if self.ambar {
+            estilo.encima.borde = look::ambar();
+            estilo.presionado.borde = look::ambar();
+        }
+        let boton = Tocable::new(container(dentro).padding([0.0, PILL_PAD]), estilo)
             .width(w)
             .height(PLAN_H)
-            .on_press(Message::VistaDePlan(self.id, Vista::Completa))
-            .style(move |_, status| {
-                let encima = matches!(status, Status::Hovered | Status::Pressed);
-                button::Style {
-                    background: encima.then(|| Background::Color(look::realce())),
-                    border: iced::border::rounded(PILL_RADIUS).width(1.0).color(borde),
-                    ..button::Style::default()
-                }
-            });
-        hint(boton, self.asoma, Position::Top)
+            .radio(PILL_RADIUS)
+            .on_press(Some(Message::VistaDePlan(self.id, Vista::Completa)))
+            .reducir(reducir);
+        hint(Element::new(boton), self.asoma, Position::Top)
     }
 }
 
@@ -1080,7 +1274,10 @@ mod tests {
         Pie {
             carpeta: Some("tsuba".into()),
             rama: Some("main"),
+            rama_abre: true,
             fields,
+            miras: Vec::new(),
+            abierta: None,
             plan: None,
             taisho: None,
             notice: None,
@@ -1090,6 +1287,7 @@ mod tests {
             lado: None,
             lang: "es",
             advance: ui_advance(),
+            reducir: false,
         }
     }
 
@@ -2193,7 +2391,111 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_event_and_pill_answer_with_time() {
+        use std::time::Instant;
+
+        use crate::look::MEDIO;
+        use crate::tema::Tema;
+        use crate::tocable::tests::{Viva, mano};
+        use crate::tocable::{BORDE_ENCIMA, FONDO_ENCIMA};
+
+        space_mono();
+        let _hueso = poner(Tema::hueso());
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        let t0 = Instant::now();
+        let (a, size) = (ui_advance(), Size::new(600.0, 80.0));
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+
+        // El evento de un agente: encima, la tinta al 6 % y no el realce al 8 %.
+        let fondo = Point::new(4.0, EVENT_H / 2.0);
+        let campos = [trabaja()];
+        let evento = Evento::de(&campos[0], &pie(&campos)).expect("un evento");
+        let mut v = Viva::de(evento.vista(a, false), size);
+        let [reposo, medio, lit] = v.llega(fondo, t0);
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(fondo)),
+            mouse::Interaction::Pointer
+        );
+        assert!(is(en(&reposo, fondo), negro), "{:?}", en(&reposo, fondo));
+        assert!(!is(en(&medio, fondo), negro), "{:?}", en(&medio, fondo));
+        assert!(is(en(&lit, fondo), seis), "{:?}", en(&lit, fondo));
+        assert!(!is(
+            en(&lit, fondo),
+            sobre(look::realce(), look::realce().a, negro)
+        ));
+        // El que pide permiso conserva su fondo ámbar, también encima.
+        let pide = [pide()];
+        let ambar = sobre(look::fondo_ambar(), look::fondo_ambar().a, negro);
+        let evento = Evento::de(&pide[0], &pie(&pide)).expect("un evento");
+        let mut v = Viva::de(evento.vista(a, false), size);
+        let [reposo, _, lit] = v.llega(fondo, t0);
+        assert!(is(en(&reposo, fondo), ambar), "{:?}", en(&reposo, fondo));
+        assert!(is(en(&lit, fondo), ambar), "{:?}", en(&lit, fondo));
+
+        // La pastilla: su borde de hoy en reposo. Encima, la normal lo sube a la tinta al 70 % y la de ámbar a su ámbar
+        // entero. Su globo va arriba, donde sobra lugar.
+        let arriba = 50.0;
+        let borde = Point::new(100.0, arriba);
+        let plan = plan_7();
+        for ambar in [false, true] {
+            let pastilla = Pastilla {
+                ambar,
+                ..Pastilla::del_plan(&plan, "es")
+            };
+            let hoy = if ambar {
+                fade(look::ambar(), PLAN_BORDE)
+            } else {
+                look::linea_fuerte()
+            };
+            let vista = iced::widget::column![space().height(arriba), pastilla.vista(200.0, false)];
+            let mut v = Viva::de(vista.into(), size);
+            let [reposo, _, lit] = v.llega(Point::new(100.0, arriba + PLAN_H / 2.0), t0);
+            assert!(
+                is(en(&reposo, borde), sobre(hoy, hoy.a, negro)),
+                "{ambar}: {:?}",
+                en(&reposo, borde)
+            );
+            // La de ámbar conserva su ámbar encima: su borde sube a su tono entero.
+            let encima = if ambar {
+                look::ambar()
+            } else {
+                sobre(tinta, BORDE_ENCIMA, seis)
+            };
+            assert!(
+                is(en(&lit, borde), encima),
+                "{ambar}: {:?} {encima:?}",
+                en(&lit, borde)
+            );
+            // Presionada, la de ámbar sigue en su ámbar y la otra en tinta. Al encoger, su borde cae ~0.3 px adentro
+            // del px que se mira y su luz se mezcla: se compara su tono, cada canal sobre el mayor.
+            let apretada = v.aprieta(Point::new(100.0, arriba + PLAN_H / 2.0), t0 + MEDIO * 2);
+            let tono = |[r, g, b]: [u8; 3]| {
+                let c = [r, g, b].map(f32::from);
+                let tope = c.iter().copied().fold(1.0, f32::max);
+                c.map(|x| x / tope)
+            };
+            let [r, g, b, _] = if ambar { look::ambar() } else { tinta }.into_rgba8();
+            let (hay, quiere) = (tono(en(&apretada, borde)), tono([r, g, b]));
+            assert!(
+                hay.iter().zip(quiere).all(|(a, b)| (a - b).abs() < 0.04),
+                "{ambar}: {hay:?} {quiere:?}"
+            );
+            // El tono no basta: el ámbar al 60 % de reposo tiene el mismo que el entero. Presionada, más luz.
+            let luz = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+            assert!(
+                luz(en(&apretada, borde)) > luz(en(&reposo, borde)),
+                "{ambar}: {:?} {:?}",
+                en(&apretada, borde),
+                en(&reposo, borde)
+            );
+        }
+    }
+
+    #[test]
     fn the_bar_reads_in_every_theme() {
+        use crate::tocable::FONDO_ENCIMA;
+
         for (nombre, tema) in los_14() {
             let _hueso = poner(tema);
             let terminal = if tema.claro {
@@ -2214,7 +2516,17 @@ mod tests {
                 (
                     "el agente bajo el puntero",
                     look::apagado(),
-                    encima(look::realce()),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
+                ),
+                (
+                    "la pastilla bajo el puntero",
+                    look::tinta(),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
+                ),
+                (
+                    "la pastilla en ámbar bajo el puntero",
+                    look::ambar(),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
                 ),
                 ("pide permiso", look::ambar(), encima(look::fondo_ambar())),
             ];
@@ -2229,57 +2541,15 @@ mod tests {
     fn a_limit_says_when_it_resets() {
         space_mono();
         let fields = claude(trabaja());
-        let r = donde(&en_barra(1200.0, pie(&fields)), "57 %");
-        // Con sitio arriba para el `tooltip`, que va en otra capa.
-        let alto = 100.0;
-        let puntero = mouse::Cursor::Available(r.center() + Vector::new(0.0, alto));
-        let (element, size) = solo_el_pie(1200.0, pie(&fields));
-        let size = Size::new(size.width, size.height + alto);
-        let mut element: Element<'_, Message> =
-            iced::widget::column![space().height(alto), element].into();
-        let renderer = headless();
-        let mut tree = Tree::new(element.as_widget());
-        let node =
-            element
-                .as_widget_mut()
-                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
-        let mut asoma = |cursor| {
-            let mut messages = Vec::new();
-            element.as_widget_mut().update(
-                &mut tree,
-                &iced::Event::Mouse(mouse::Event::CursorMoved {
-                    position: Point::ORIGIN,
-                }),
-                Layout::new(&node),
-                cursor,
-                &renderer,
-                &mut clipboard::Null,
-                &mut Shell::new(&mut messages),
-                &Rectangle::with_size(size),
-            );
-            let capa = element.as_widget_mut().overlay(
-                &mut tree,
-                Layout::new(&node),
-                &renderer,
-                &Rectangle::with_size(size),
-                Vector::ZERO,
-            );
-            capa.map(|mut capa| {
-                let node = capa.as_overlay_mut().layout(&renderer, size);
-                node.children()[0].bounds()
-            })
-        };
-        assert!(asoma(mouse::Cursor::Unavailable).is_none());
-        let tip = asoma(puntero).expect("el tooltip");
+        assert!(globo(|| pie(&fields), None).is_none());
+        let tip = globo(|| pie(&fields), Some("57 %")).expect("el tooltip");
         // Mide lo que su texto, y va encima de la barra.
         assert!(
             tip.width >= width("se reinicia el lunes", ui_advance()),
             "{tip:?}"
         );
         // El contexto no trae: nada.
-        let ctx = donde(&en_barra(1200.0, pie(&fields)), "47 %");
-        let puntero = mouse::Cursor::Available(ctx.center() + Vector::new(0.0, alto));
-        assert!(asoma(puntero).is_none());
+        assert!(globo(|| pie(&fields), Some("47 %")).is_none());
     }
 
     #[test]
@@ -2500,5 +2770,619 @@ mod tests {
         let (w, h) = (ancho / 4, todo.len() / ancho);
         let color = ::image::ExtendedColorType::Rgba8;
         ::image::save_buffer(out, &todo, w as u32, h as u32, color).unwrap();
+    }
+
+    // --- El pie tocable ---
+
+    /// El vistazo `id` de `agentes`.
+    fn de_agentes(id: &str) -> Mira {
+        Mira::Plugin {
+            plugin: "agentes".into(),
+            id: id.into(),
+        }
+    }
+
+    /// Lo que abre cada campo de `claude`: ctx, el modelo, los límites (5 h y 7 d) y el gasto; el evento, nada.
+    fn miras_de_claude() -> Vec<Option<Mira>> {
+        ["ctx", "modelo", "limites", "limites", "gasto"]
+            .map(|id| Some(de_agentes(id)))
+            .into_iter()
+            .chain([None])
+            .collect()
+    }
+
+    /// «Listo 08:14»: el agente terminó.
+    fn listo() -> Field {
+        Field::Event {
+            state: Some(RunState::Done),
+            text: "Listo".into(),
+            time: "08:14".into(),
+            button: "agent-panel".into(),
+            agent: "claude".into(),
+            since: None,
+            kind: BlockedKind::None,
+        }
+    }
+
+    /// El pie del boceto con todo lo que abre: la carpeta, la rama, los campos de `claude` con sus miras y el lado
+    /// «私 Personal».
+    fn tocable(fields: &[Field]) -> Pie<'_> {
+        Pie {
+            miras: miras_de_claude(),
+            ..en_personal(fields)
+        }
+    }
+
+    fn sobre_el(textos: &[(String, Rectangle)], t: &str) -> mouse::Cursor {
+        mouse::Cursor::Available(donde(textos, t).center())
+    }
+
+    #[test]
+    fn every_piece_that_opens_shows_the_hand() {
+        use crate::tocable::tests::{Viva, mano};
+
+        space_mono();
+        let fields = claude(listo());
+        let textos = en_barra(1400.0, tocable(&fields));
+        let (element, size) = solo_el_pie(1400.0, tocable(&fields));
+        let v = Viva::de(element, size);
+        for pieza in [
+            "tsuba", "main", "ctx", "47 %", "Opus 5.5", "5 h", "77 %", "7 d", "57 %", "$17.54",
+            "私", "Personal", "Listo", "08:14",
+        ] {
+            assert_eq!(
+                mano(&v, sobre_el(&textos, pieza)),
+                mouse::Interaction::Pointer,
+                "{pieza}"
+            );
+        }
+        // Entre su ícono y su texto, también: la pieza entera.
+        let r = donde(&textos, "tsuba");
+        let entre = mouse::Cursor::Available(Point::new(r.x - GAP / 2.0, r.center_y()));
+        assert_eq!(mano(&v, entre), mouse::Interaction::Pointer);
+
+        // Sin agente: el reloj, un aviso y un campo de otro plugin, que no abre nada, no la dan. Lo de la barra que no
+        // responde no dice nada del puntero (`None`): va la flecha de siempre.
+        let fields = [ci()];
+        let con_aviso = || Pie {
+            notice: Some(("No se pudo crear", NoticeKind::Info)),
+            ..pie(&fields)
+        };
+        let textos = en_barra(1400.0, con_aviso());
+        let (element, size) = solo_el_pie(1400.0, con_aviso());
+        let v = Viva::de(element, size);
+        for quieto in ["21:40", "No se pudo crear", "CI pasa"] {
+            assert_eq!(
+                mano(&v, sobre_el(&textos, quieto)),
+                mouse::Interaction::None,
+                "{quieto}"
+            );
+        }
+        assert_eq!(
+            mano(&v, sobre_el(&textos, "main")),
+            mouse::Interaction::Pointer
+        );
+        // La rama fuera de un proyecto no abre nada: ni mano ni sitio, y en su tinta de siempre.
+        let sin_proyecto = || Pie {
+            rama_abre: false,
+            ..pie(&fields)
+        };
+        let textos = en_barra(1400.0, sin_proyecto());
+        let (element, size) = solo_el_pie(1400.0, sin_proyecto());
+        let v = Viva::de(element, size);
+        assert_eq!(
+            mano(&v, sobre_el(&textos, "main")),
+            mouse::Interaction::None
+        );
+        let chrome = Chrome::new(ventana(1400.0), Os::Linux);
+        let miras: Vec<Mira> = sitios(&chrome, &sin_proyecto())
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        assert!(miras.contains(&Mira::Carpeta) && !miras.contains(&Mira::Rama));
+    }
+
+    #[test]
+    fn pieces_answer_like_the_sketch() {
+        use std::time::Instant;
+
+        use crate::look::MEDIO;
+        use crate::tema::Tema;
+        use crate::tocable::tests::Viva;
+        use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
+
+        space_mono();
+        let _hueso = poner(Tema::hueso());
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        let fields = claude(listo());
+        let w = ventana(1400.0).width;
+        let textos = en_barra(1400.0, tocable(&fields));
+        let en = |p: &[u8], q: Point| px(p, w, q.x, q.y);
+        // La carpeta: su fondo, en su margen antes del ícono, y su orilla.
+        let carpeta = donde(&textos, "tsuba");
+        let icono = carpeta.x - GAP - ICON;
+        let fondo = Point::new(icono - PIEZA_PAD / 2.0, carpeta.center_y());
+        let orilla = Point::new(icono - PIEZA_PAD + 0.5, carpeta.center_y());
+        let (element, size) = solo_el_pie(1400.0, tocable(&fields));
+        let mut v = Viva::de(element, size);
+        let t0 = Instant::now();
+        let [reposo, _, encima] = v.llega(carpeta.center(), t0);
+        assert!(is(en(&reposo, fondo), negro), "{:?}", en(&reposo, fondo));
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        assert!(is(en(&encima, fondo), seis), "{:?}", en(&encima, fondo));
+        assert!(is(en(&encima, orilla), seis), "{:?}", en(&encima, orilla));
+        // Su letra sube de apagado a tinta.
+        let letra = mas_claro(&reposo, w, carpeta);
+        assert!(es_de(letra, look::apagado()), "{letra:?}");
+        let letra = mas_claro(&encima, w, carpeta);
+        assert!(es_de(letra, tinta), "{letra:?}");
+        // Apretada, al 16 % y encogida a `ENCOGE`: su orilla ya no se pinta (69 px × 0.015, uno por lado).
+        let apretada = v.aprieta(carpeta.center(), t0 + MEDIO * 2);
+        let dieciseis = sobre(tinta, FONDO_PRESION, negro);
+        assert!(
+            is(en(&apretada, fondo), dieciseis),
+            "{:?}",
+            en(&apretada, fondo)
+        );
+        assert!(
+            is(en(&apretada, orilla), negro),
+            "{:?}",
+            en(&apretada, orilla)
+        );
+
+        // La abierta se queda encendida, sin el puntero encima.
+        let abierta = Mira::Carpeta;
+        let con_abierta = Pie {
+            abierta: Some(&abierta),
+            ..tocable(&fields)
+        };
+        let p = pinta(1400.0, con_abierta);
+        assert!(is(en(&p, fondo), seis), "{:?}", en(&p, fondo));
+        // Las demás, no.
+        let rama = donde(&textos, "main");
+        let fondo_rama = Point::new(rama.x - GAP - ICON - PIEZA_PAD / 2.0, rama.center_y());
+        assert!(is(en(&p, fondo_rama), negro), "{:?}", en(&p, fondo_rama));
+
+        // El modelo y el lado conservan su pastilla: hasta 9 px de su texto, y no más allá. Encima, al 14 %.
+        let p = pinta(1400.0, tocable(&fields));
+        let realce = sobre(tinta, look::realce().a, negro);
+        for texto in ["Opus 5.5", "私"] {
+            let r = donde(&textos, texto);
+            let a_la_izquierda = |d: f32| Point::new(r.x - d, r.center_y());
+            assert!(is(en(&p, a_la_izquierda(7.0)), realce), "{texto}");
+            assert!(is(en(&p, a_la_izquierda(11.0)), negro), "{texto}");
+            let (element, size) = solo_el_pie(1400.0, tocable(&fields));
+            let mut v = Viva::de(element, size);
+            let [_, _, encima] = v.llega(r.center(), t0);
+            let catorce = sobre(tinta, PILL_ENCIMA, negro);
+            let q = a_la_izquierda(7.0);
+            assert!(is(en(&encima, q), catorce), "{texto}: {:?}", en(&encima, q));
+        }
+    }
+
+    #[test]
+    fn the_text_does_not_move() {
+        // Las x del texto de cada pieza en 715197e, antes de que el pie se tocara (`tocable(&claude(listo()))`, medidas
+        // con `en_barra`): en 1400 cabe todo; en 600 se fueron el modelo, los límites y el gasto.
+        const EN_1400: [(&str, f32); 14] = [
+            ("tsuba", 89.0),
+            ("main", 164.0),
+            ("ctx", 211.0),
+            ("47 %", 293.0),
+            ("Opus 5.5", 349.0),
+            ("5 h", 433.0),
+            ("77 %", 462.0),
+            ("7 d", 509.0),
+            ("57 %", 559.0),
+            ("$17.54", 606.0),
+            ("私", 1185.0),
+            ("Personal", 1205.0),
+            ("Listo", 1353.0),
+            ("08:14", 1398.0),
+        ];
+        const EN_600: [(&str, f32); 8] = [
+            ("tsuba", 89.0),
+            ("main", 164.0),
+            ("ctx", 211.0),
+            ("47 %", 293.0),
+            ("私", 385.0),
+            ("Personal", 405.0),
+            ("Listo", 553.0),
+            ("08:14", 598.0),
+        ];
+        space_mono();
+        let fields = claude(listo());
+        for (barra, antes) in [(1400.0, &EN_1400[..]), (600.0, &EN_600[..])] {
+            let textos = en_barra(barra, tocable(&fields));
+            let ahora: Vec<(&str, f32)> = textos.iter().map(|(s, r)| (s.as_str(), r.x)).collect();
+            assert_eq!(ahora, antes, "{barra}");
+        }
+    }
+
+    #[test]
+    fn sitios_match_what_is_drawn() {
+        use crate::tocable::tests::{Viva, mano};
+
+        space_mono();
+        let fields = claude(listo());
+        let medio = (FOOT - PANEL_GAP) / 2.0;
+        let todas = [
+            Mira::Carpeta,
+            Mira::Rama,
+            de_agentes("ctx"),
+            de_agentes("modelo"),
+            de_agentes("limites"),
+            de_agentes("limites"),
+            de_agentes("gasto"),
+            Mira::Lado,
+        ];
+        let sin_las_de_poco_keep = [Mira::Carpeta, Mira::Rama, de_agentes("ctx"), Mira::Lado];
+        for (barra, miras) in [
+            (1400.0, &todas[..]),
+            (900.0, &todas[..]),
+            (600.0, &sin_las_de_poco_keep[..]),
+        ] {
+            let chrome = Chrome::new(ventana(barra), Os::Linux);
+            let sitios = sitios(&chrome, &tocable(&fields));
+            let de: Vec<&Mira> = sitios.iter().map(|(m, _)| m).collect();
+            assert_eq!(de, miras.iter().collect::<Vec<_>>(), "{barra}");
+            // Lo que da la mano a media barra, de izquierda a derecha, después de la celda de ajustes: cada pieza que
+            // abre algo y, al final, el agente.
+            let (element, size) = solo_el_pie(barra, tocable(&fields));
+            let v = Viva::de(element, size);
+            let mut tramos: Vec<(f32, f32)> = Vec::new();
+            let mut antes = false;
+            for x in RAIL as usize..size.width as usize {
+                let p = mouse::Cursor::Available(Point::new(x as f32 + 0.5, medio));
+                let ahora = mano(&v, p) == mouse::Interaction::Pointer;
+                match (antes, ahora) {
+                    (false, true) => tramos.push((x as f32, x as f32 + 1.0)),
+                    (true, true) => tramos.last_mut().expect("abierto").1 = x as f32 + 1.0,
+                    _ => {}
+                }
+                antes = ahora;
+            }
+            assert_eq!(tramos.len(), sitios.len() + 1, "{barra}: {tramos:?}");
+            for ((m, r), (x0, x1)) in sitios.iter().zip(&tramos) {
+                assert!((r.x - x0).abs() <= 1.0, "{barra}, {m:?}: {r:?} {x0}");
+                assert!((r.x + r.w - x1).abs() <= 1.0, "{barra}, {m:?}: {r:?} {x1}");
+                let centro = r.y - chrome.footer.y + r.h / 2.0;
+                assert!((centro - medio).abs() <= 0.5, "{barra}, {m:?}: {r:?}");
+            }
+            // El texto de una pieza sin pastilla va `PIEZA_PAD` adentro de su sitio.
+            let ctx = sitios
+                .iter()
+                .find(|(m, _)| *m == de_agentes("ctx"))
+                .expect("ctx")
+                .1;
+            let textos = en_barra(barra, tocable(&fields));
+            assert!(
+                (donde(&textos, "ctx").x - PIEZA_PAD - ctx.x).abs() <= 1.0,
+                "{barra}: {ctx:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn done_keeps_its_click() {
+        use crate::tocable::tests::{Viva, mano};
+
+        space_mono();
+        for (evento, dice) in [
+            (listo(), "Listo"),
+            (trabaja(), "Trabajando"),
+            (pide(), "Pide permiso"),
+        ] {
+            let fields = claude(evento);
+            let textos = en_barra(1400.0, tocable(&fields));
+            let (element, size) = solo_el_pie(1400.0, tocable(&fields));
+            let mut v = Viva::de(element, size);
+            let sobre = sobre_el(&textos, dice);
+            assert_eq!(mano(&v, sobre), mouse::Interaction::Pointer, "{dice}");
+            let mouse::Cursor::Available(p) = sobre else {
+                unreachable!()
+            };
+            v.raton(mouse::Event::CursorMoved { position: p }, sobre);
+            v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre);
+            v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), sobre);
+            assert!(
+                matches!(v.mensajes.as_slice(), [Message::FooterClick(b)] if b == "agent-panel"),
+                "{dice}: {:?}",
+                v.mensajes
+            );
+        }
+    }
+
+    /// El globo que sale en la barra de 1200 de `pie` con el puntero sobre `texto`, o sin puntero, si sale.
+    fn globo<'a>(pie: impl Fn() -> Pie<'a>, texto: Option<&str>) -> Option<Rectangle> {
+        // Con sitio arriba para el `tooltip`, que va en otra capa.
+        let alto = 100.0;
+        let puntero = texto.map_or(mouse::Cursor::Unavailable, |t| {
+            let r = donde(&en_barra(1200.0, pie()), t);
+            mouse::Cursor::Available(r.center() + Vector::new(0.0, alto))
+        });
+        let (element, size) = solo_el_pie(1200.0, pie());
+        let size = Size::new(size.width, size.height + alto);
+        let mut element: Element<'_, Message> =
+            iced::widget::column![space().height(alto), element].into();
+        let renderer = headless();
+        let mut tree = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        let mut messages = Vec::new();
+        element.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::ORIGIN,
+            }),
+            Layout::new(&node),
+            puntero,
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut messages),
+            &Rectangle::with_size(size),
+        );
+        let capa = element.as_widget_mut().overlay(
+            &mut tree,
+            Layout::new(&node),
+            &renderer,
+            &Rectangle::with_size(size),
+            Vector::ZERO,
+        );
+        capa.map(|mut capa| {
+            let node = capa.as_overlay_mut().layout(&renderer, size);
+            node.children()[0].bounds()
+        })
+    }
+
+    #[test]
+    fn the_5h_and_7d_pieces_lose_their_tooltip_only_when_they_open() {
+        space_mono();
+        let mut fields = claude(trabaja());
+        if let Field::Meter { tip, .. } = &mut fields[2] {
+            *tip = "se renueva a las 18:00".into();
+        }
+        // Sin mira (los de otro plugin), el globo de hoy.
+        for texto in ["77 %", "57 %"] {
+            assert!(globo(|| pie(&fields), Some(texto)).is_some(), "{texto}");
+        }
+        // Con ella, lo dice su vistazo.
+        let con_mira = || Pie {
+            miras: miras_de_claude(),
+            ..pie(&fields)
+        };
+        for texto in ["77 %", "57 %"] {
+            assert!(globo(con_mira, Some(texto)).is_none(), "{texto}");
+        }
+    }
+
+    /// Los vistazos que manda `agentes` para el panel 100, cada uno con los campos que lo abren.
+    fn vistazos(app: &mut App, de: &[(&str, &[u8])]) {
+        let pane = app.pane_ref(100);
+        let vistazos = de
+            .iter()
+            .map(|(id, campos)| tsuba_plugin::Vistazo {
+                id: (*id).into(),
+                campos: campos.to_vec(),
+                rotulo: "Rótulo".into(),
+                titulo: (*id).into(),
+                sub: String::new(),
+                medidor: None,
+                cifras: Vec::new(),
+                renglones: Vec::new(),
+                pista: String::new(),
+                avance: false,
+            })
+            .collect();
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Vistazos { pane, vistazos },
+        ));
+    }
+
+    #[test]
+    fn the_glance_closes_when_its_piece_goes() {
+        use crate::layers::Layer;
+
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        vistazos(&mut app, &[("ctx", &[0]), ("gasto", &[4])]);
+        let ctx = de_agentes("ctx");
+        let _ = app.update(Message::Mirar(ctx.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx.clone())));
+        // Llega un Status sin el CTX, con su vistazo aún en la lista: su pieza ya no está. Sus vistazos pueden venir
+        // detrás, así que espera al mensaje siguiente, sea cual sea, y ahí se cierra.
+        manda(&mut app, "agentes", vec![trabaja()]);
+        assert!(app.vistazo_de("agentes", "ctx").is_some());
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx.clone())));
+        let _ = app.update(Message::Clock(a_las(HORA + 1)));
+        assert_eq!(app.layers.top(), None);
+
+        // El gasto, el primero que se va al angostar la ventana.
+        manda(&mut app, "agentes", claude(trabaja()));
+        let gasto = de_agentes("gasto");
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        let abierto = Some(Layer::Vistazo(gasto));
+        assert_eq!(app.layers.top().cloned(), abierto);
+        let angosta = |app: &mut App, w: f32| {
+            let size = Size::new(w, 800.0);
+            let _ = app.update(Message::Window(iced::window::Event::Resized(size)));
+        };
+        angosta(&mut app, 1000.0);
+        assert!(hay(&textos(&app), "$17.54"));
+        assert_eq!(app.layers.top().cloned(), abierto);
+        angosta(&mut app, 650.0);
+        assert!(!hay(&textos(&app), "$17.54"));
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_status_does_not_close_the_glance_before_its_glances() {
+        use crate::layers::Layer;
+
+        // Los campos de `claude`: el gasto es el 4.
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        let antes: &[(&str, &[u8])] = &[("ctx", &[0]), ("limites", &[2, 3]), ("gasto", &[4])];
+        vistazos(&mut app, antes);
+        let gasto = de_agentes("gasto");
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        let abierto = Some(Layer::Vistazo(gasto.clone()));
+        assert_eq!(app.layers.top().cloned(), abierto);
+        // Se reinicia la de 5 h: llegan los campos sin ella y, en otro mensaje, los vistazos con sus índices nuevos.
+        // Entre los dos el gasto apunta al campo 4, que ya no existe, pero su pieza sigue en el pie.
+        let mut sin_5h = claude(trabaja());
+        sin_5h.remove(2);
+        manda(&mut app, "agentes", sin_5h);
+        assert_eq!(
+            app.layers.top().cloned(),
+            abierto,
+            "se cerró entre los dos mensajes"
+        );
+        vistazos(
+            &mut app,
+            &[("ctx", &[0]), ("limites", &[2]), ("gasto", &[3])],
+        );
+        assert_eq!(app.layers.top().cloned(), abierto);
+        assert!(app.vistazo_rect(&gasto).is_some());
+    }
+
+    #[test]
+    fn a_loose_tab_with_git_has_a_still_branch_and_opens_its_account() {
+        use crate::lados::LadoId;
+        use crate::layers::Layer;
+        use crate::panel_vista::tests::en_carpeta;
+        use crate::proyecto::ProyectoId;
+        use crate::tabs::Tab;
+        use crate::vistazo::Ir;
+        use crate::vistazo::tests::{kiosko, tres_lados};
+
+        // Una pestaña suelta en un repo que no es proyecto, con rama, en el lado «私 Personal».
+        let mut app = kiosko();
+        app.lados = tres_lados();
+        app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
+        en_carpeta(&mut app, 102, "/Users/ana/notas");
+        app.panes.get_mut(&102).expect("el panel").lado = Some(LadoId("personal".into()));
+        app.activar(2);
+        let _ = app.update(Message::Expire);
+        let _ = app.update(Message::Branch {
+            dir: "/Users/ana/notas".into(),
+            name: Some("main".into()),
+        });
+        let pie = app.pie();
+        assert_eq!((pie.rama, pie.rama_abre), (Some("main"), false));
+        // La rama: sin sitio ni mano, y tocarla no abre nada.
+        let chrome = app.chrome_del_pie();
+        let miras: Vec<Mira> = sitios(&chrome, &app.pie())
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect();
+        assert!(
+            !miras.contains(&Mira::Rama) && miras.contains(&Mira::Lado),
+            "{miras:?}"
+        );
+        {
+            let ventana = app.window;
+            let textos = textos_de(footer(&chrome, app.pie()), ventana);
+            let v = crate::tocable::tests::Viva::de(footer(&chrome, app.pie()), ventana);
+            assert_eq!(
+                crate::tocable::tests::mano(&v, sobre_el(&textos, "main")),
+                mouse::Interaction::None
+            );
+        }
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), None);
+        // La cuenta sí abre: los otros lados van a Ajustes → Lados, y no dice dónde vive.
+        let _ = app.update(Message::Mirar(Mira::Lado));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Lado)));
+        let c = app.contenido(&Mira::Lado).expect("la cuenta");
+        assert_eq!((c.titulo.as_str(), c.sub.as_str()), ("私 Personal", ""));
+        let destinos: Vec<_> = c
+            .filas
+            .iter()
+            .map(|f| match &f.accion {
+                Some(Message::VistazoIr(ir)) => Some(ir.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            destinos,
+            [
+                Some(Ir::AjustesLados),
+                None,
+                Some(Ir::AjustesLados),
+                Some(Ir::AjustesLados),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_branch_glance_closes_when_the_focus_leaves_git() {
+        use crate::layers::Layer;
+        use crate::panel_vista::tests::en_carpeta;
+        use crate::proyecto::ProyectoId;
+        use crate::tabs::Tab;
+
+        // kiosko-api en `main`, con su rama en el pie, y una pestaña suelta en una carpeta sin git.
+        let mut app = crate::vistazo::tests::kiosko();
+        app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
+        en_carpeta(&mut app, 102, "/Users/ana/notas");
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Rama)));
+        assert!(app.vistazo_rect(&Mira::Rama).is_some(), "sobre su pieza");
+        // El foco pasa a la suelta, y git dice que ahí no hay rama: la pieza se va, y el vistazo con ella.
+        app.activar(2);
+        let _ = app.update(Message::Expire);
+        let _ = app.update(Message::Branch {
+            dir: "/Users/ana/notas".into(),
+            name: None,
+        });
+        assert_eq!(app.pie().rama, None);
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_notice_that_takes_the_piece_closes_its_glance() {
+        use std::time::Duration;
+
+        use crate::layers::Layer;
+
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        let _ = app.update(Message::Window(iced::window::Event::Resized(Size::new(
+            1000.0, 800.0,
+        ))));
+        vistazos(&mut app, &[("gasto", &[4])]);
+        let gasto = de_agentes("gasto");
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(gasto)));
+        assert!(hay(&textos(&app), "$17.54"));
+        // Un aviso largo le quita lugar al «$»: con el siguiente mensaje, cualquiera, el vistazo ya no se queda arriba.
+        app.inform(
+            "No se pudo crear el worktree: la carpeta ya existe".into(),
+            Duration::from_secs(60),
+        );
+        let _ = app.update(Message::Clock(a_las(HORA)));
+        assert!(!hay(&textos(&app), "$17.54"));
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn the_limits_glance_sits_on_the_first_of_its_pieces() {
+        use crate::layers::Layer;
+
+        // 5 h y 7 d abren el mismo vistazo: se ancla en el 5 h, el primero, como el boceto.
+        let mut app = con_campos(&[("agentes", &claude(trabaja()))]);
+        vistazos(&mut app, &[("limites", &[2, 3])]);
+        let limites = de_agentes("limites");
+        let _ = app.update(Message::Mirar(limites.clone()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(limites.clone())));
+        let at = app.vistazo_rect(&limites).expect("con su pieza");
+        let vistos = textos(&app);
+        let (cinco, siete) = (donde(&vistos, "5 h"), donde(&vistos, "7 d"));
+        assert!(
+            (at.x - (cinco.x - PIEZA_PAD)).abs() <= 1.0,
+            "{at:?} {cinco:?}"
+        );
+        assert!(at.x < siete.x - PIEZA_PAD - 1.0, "{at:?} {siete:?}");
     }
 }

@@ -156,8 +156,8 @@ pub fn capa() -> Color {
     placa(0.97)
 }
 
-/// La tinta al 8 %: el fondo de una pastilla de la barra y de lo que está bajo el puntero (`--velo` del boceto de la
-/// barra).
+/// La tinta al 8 % (`--velo` del boceto de la barra): el fondo de las pastillas (la de la barra y «aquí») y del código
+/// en línea y las citas del markdown. Lo que está bajo el puntero no lo usa: lleva la tinta al 6 % de `Tocable`.
 pub fn realce() -> Color {
     Color { a: 0.08, ..tinta() }
 }
