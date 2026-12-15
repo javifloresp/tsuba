@@ -39,6 +39,10 @@ pub(crate) const ENCOGE: f32 = 0.97;
 pub(crate) const ENCOGE_ICONO: f32 = 0.94;
 /// Lo que encoge un renglón al presionarlo (`.renglon { --encoger: 0.99 }`).
 pub(crate) const ENCOGE_RENGLON: f32 = 0.99;
+/// Lo que queda de óxido en la letra del peligro presionado, el resto hacia `negro`. El boceto dice 80 %, pero así no
+/// llega al 3:1 sobre su fondo al 20 % en 11 de los 14 temas (2.57 en hueso). Es la mezcla más oscura, de centésima en
+/// centésima, que llega a 3:1 en todos (`the_buttons_read_in_every_theme`): el mínimo es 3.05, en hueso.
+pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
 
 /// Cómo se ve en un estado: su fondo, su borde de 1 px, la letra de lo que lleva sin color propio, su escala sobre el
 /// centro y lo que se corre su flecha a la derecha, en px.
@@ -157,6 +161,35 @@ pub(crate) fn secundario() -> Estilo {
             fondo: fade(tinta, FONDO_PRESION),
             borde: tinta,
             tinta: look::suave(),
+            escala: ENCOGE,
+            flecha: 0.0,
+        },
+    }
+}
+
+/// El botón de peligro (pieza 3, `.btn.peligro`): letra y borde en óxido, y no en el rojo de `look::peligro` («sin rojo,
+/// porque en Tsuba el óxido ya avisa»). El borde va al 55 %; encima, entero y el fondo al 12 %; presionado, el fondo al
+/// 20 %, la letra un poco hacia `negro` (`OXIDO_PRESIONADO`) y se encoge a `ENCOGE`.
+pub(crate) fn peligro() -> Estilo {
+    let oxido = look::oxido();
+    let reposo = Aspecto {
+        fondo: fade(oxido, 0.0),
+        borde: fade(oxido, 0.55),
+        tinta: oxido,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo,
+        encima: Aspecto {
+            fondo: fade(oxido, 0.12),
+            borde: oxido,
+            ..reposo
+        },
+        presionado: Aspecto {
+            fondo: fade(oxido, 0.20),
+            borde: oxido,
+            tinta: look::sobre(oxido, OXIDO_PRESIONADO, look::negro()),
             escala: ENCOGE,
             flecha: 0.0,
         },

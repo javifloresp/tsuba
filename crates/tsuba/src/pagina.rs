@@ -1418,7 +1418,14 @@ impl App {
             space().height(DATO_GAP),
             dos,
             space().height(ACCION_TOP),
-            act(None, accion, true, Message::Pagina(aviso), 1.0),
+            act(
+                None,
+                accion,
+                true,
+                Message::Pagina(aviso),
+                1.0,
+                self.reducir
+            ),
         ]
         .padding(Padding::from([HOJA_TOP, HOJA_X]));
         let Size { width, height } = arte_de_hoja(grabado, at);

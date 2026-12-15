@@ -298,19 +298,23 @@ impl App {
             Layer::Salir => {
                 let at = self.salir_rect();
                 let alpha = self.layers.alpha(layer, self.now);
-                self.veiled(hoja_salir(&self.salir, at, alpha), layer, at)
+                self.veiled(hoja_salir(&self.salir, at, alpha, self.reducir), layer, at)
             }
             Layer::Otra(otra) => {
                 let at = self.otra_rect(otra);
                 let alpha = self.layers.alpha(layer, self.now);
-                self.veiled(hoja_otra(otra, at, alpha), layer, at)
+                self.veiled(hoja_otra(otra, at, alpha, self.reducir), layer, at)
             }
             Layer::NombreYCara => match &self.edicion {
                 Some(e) => {
                     let at = self.nyc_rect();
                     let alpha = self.layers.alpha(layer, self.now);
                     let open = self.layers.top() == Some(layer);
-                    self.veiled(hoja(e, &self.lados, self.lang, at, alpha, open), layer, at)
+                    self.veiled(
+                        hoja(e, &self.lados, self.lang, at, alpha, open, self.reducir),
+                        layer,
+                        at,
+                    )
                 }
                 None => iced::widget::space().into(),
             },

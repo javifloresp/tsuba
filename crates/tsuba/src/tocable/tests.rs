@@ -350,6 +350,55 @@ fn primary_follows_the_mock() {
 }
 
 #[test]
+fn danger_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let oxido = look::oxido();
+    assert_eq!(
+        peligro(),
+        Estilo {
+            reposo: Aspecto {
+                fondo: fade(oxido, 0.0),
+                borde: fade(oxido, 0.55),
+                tinta: oxido,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            encima: Aspecto {
+                fondo: fade(oxido, 0.12),
+                borde: oxido,
+                tinta: oxido,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            presionado: Aspecto {
+                fondo: fade(oxido, 0.20),
+                borde: oxido,
+                tinta: sobre(oxido, OXIDO_PRESIONADO, look::negro()),
+                escala: ENCOGE,
+                flecha: 0.0,
+            },
+        }
+    );
+    // En óxido y no en el rojo de `look::peligro`: «sin rojo, porque en Tsuba el óxido ya avisa». Algún tema los
+    // distingue, así que la prueba también.
+    let mut distinto = false;
+    for (nombre, t) in los_14() {
+        let _hueso = poner(t);
+        assert_eq!(peligro().reposo.tinta, look::oxido(), "{nombre}");
+        distinto |= look::oxido() != look::peligro();
+    }
+    assert!(distinto);
+    // La letra presionada se oscurece lo más que deja el 3:1 en los 14 temas: una centésima más y hueso no llega.
+    let presionado = |k: f32| {
+        let o = look::oxido();
+        let fondo = sobre(fade(o, 0.20), 0.20 * o.a, look::alzado());
+        contraste(sobre(o, k, look::negro()), fondo)
+    };
+    assert!(presionado(OXIDO_PRESIONADO) >= 3.0);
+    assert!(presionado(OXIDO_PRESIONADO - 0.01) < 3.0);
+}
+
+#[test]
 fn the_buttons_read_in_every_theme() {
     for (nombre, t) in los_14() {
         let _hueso = poner(t);
@@ -357,6 +406,7 @@ fn the_buttons_read_in_every_theme() {
             ("ctl", ctl()),
             ("secundario", secundario()),
             ("principal", principal()),
+            ("peligro", peligro()),
         ] {
             for (estado, a) in [
                 ("reposo", e.reposo),

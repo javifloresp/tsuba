@@ -640,7 +640,8 @@ fn en_repo(root: &Path, path: &Path) -> String {
 }
 
 /// Lo de adentro de la hoja en `at` (sin su placa ni su borde, que pone `layers::sheet`), fundido con `alpha`. Abierta
-/// (`open`), sus campos se escriben; la que se va los deja como texto, sin quedarse con el foco mientras se funde.
+/// (`open`), sus campos se escriben; la que se va los deja como texto, sin quedarse con el foco mientras se funde. Con
+/// `reducir`, sus botones cambian de estado sin tiempo.
 pub fn hoja<'a>(
     e: &'a Edicion,
     lados: &Lados,
@@ -648,6 +649,7 @@ pub fn hoja<'a>(
     at: Rect,
     alpha: f32,
     open: bool,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let (w, h) = ((at.w - 2.0).max(0.0), (at.h - 2.0).max(0.0));
     let arriba_h = arriba_h(e, lados, lang);
@@ -697,8 +699,8 @@ pub fn hoja<'a>(
     );
     let botones = row![
         space().width(Fill),
-        act(None, CANCELAR, false, Message::CloseLayer, alpha),
-        act(None, GUARDAR, true, Message::EdGuardar, alpha),
+        act(None, CANCELAR, false, Message::CloseLayer, alpha, reducir),
+        act(None, GUARDAR, true, Message::EdGuardar, alpha, reducir),
     ]
     .spacing(BUTTON_GAP)
     .padding(Padding {
