@@ -13,9 +13,9 @@
 //! (`Tocable::elegida`) también en `MEDIO`, con `ease`. Con «reducir movimiento», todo llega en el primer cuadro.
 //!
 //! Lo que responde se puede enfocar con Tab (`rodea`), como `:focus-visible`: lleva un anillo de tinta a `FOCO_HUECO`
-//! por fuera, que no se encoge, no reserva lugar y aparece y se va de golpe. Enter y espacio lo aprietan como un clic, y
-//! un clic en cualquier lugar le quita el foco. Lo que enfoca Tab se desplaza a la vista (`muestra`), y las flechas,
-//! que mueven lo elegido, le quitan el foco (`quita_foco`).
+//! por fuera, que no se encoge, no reserva lugar y aparece y se va de golpe. Enter y espacio lo aprietan como un clic
+//! (solo Enter con `Tocable::sin_espacio`), y un clic en cualquier lugar le quita el foco. Lo que enfoca Tab se
+//! desplaza a la vista (`muestra`), y las flechas, que mueven lo elegido, le quitan el foco (`quita_foco`).
 
 use std::time::{Duration, Instant};
 
@@ -569,6 +569,8 @@ pub(crate) struct Tocable<'a> {
     marca: [Color; 2],
     /// Lleva el anillo aunque iced no le dé el foco (`Tocable::anillo`).
     anillo: bool,
+    /// Con el foco, el espacio no lo aprieta (`Tocable::sin_espacio`).
+    sin_espacio: bool,
 }
 
 /// La tecla que aprieta lo enfocado, como un clic.
@@ -655,13 +657,14 @@ impl Pulso {
     }
 
     /// Lo que hace un evento a lo que responde: apretar encima lo captura; soltar después de apretar lo captura y, si
-    /// sigue encima, manda `on_press`. Con el foco, Enter o espacio sin modificadores aprietan y su soltar manda,
-    /// esté donde esté el puntero. Y a dónde van sus tramos.
+    /// sigue encima, manda `on_press`. Con el foco, Enter o espacio (solo Enter, `sin_espacio`) sin modificadores
+    /// aprietan y su soltar manda, esté donde esté el puntero. Y a dónde van sus tramos.
     fn atiende(
         &mut self,
         event: &Event,
         sobre: bool,
         on_press: &Option<Message>,
+        sin_espacio: bool,
         shell: &mut Shell<'_, Message>,
     ) {
         match event {
@@ -690,7 +693,7 @@ impl Pulso {
                 repeat,
                 ..
             }) if self.foco && modifiers.is_empty() && (!repeat || self.tecla.is_some()) => {
-                if let Some(t) = Tecla::de(key) {
+                if let Some(t) = Tecla::de(key).filter(|t| !sin_espacio || *t == Tecla::Enter) {
                     self.tecla.get_or_insert(t);
                     shell.capture_event();
                 }
@@ -1017,6 +1020,7 @@ impl<'a> Tocable<'a> {
             marcas: Vec::new(),
             marca: [fade(look::tinta(), 0.0); 2],
             anillo: false,
+            sin_espacio: false,
         }
     }
 
@@ -1094,6 +1098,13 @@ impl<'a> Tocable<'a> {
     /// (`Partida::foco`) y mueve `partida_tecla`.
     pub(crate) fn anillo(mut self, si: bool) -> Self {
         self.anillo = si;
+        self
+    }
+
+    /// Con el foco, solo Enter lo aprieta: el espacio sigue a quien venga después. Para el renglón del vistazo, que
+    /// deja las teclas a la terminal: el espacio de `ls -la` es de la shell (I1).
+    pub(crate) fn sin_espacio(mut self, si: bool) -> Self {
+        self.sin_espacio = si;
         self
     }
 
@@ -1241,6 +1252,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 event,
                 cursor.is_over(layout.bounds()),
                 &self.on_press,
+                self.sin_espacio,
                 shell,
             );
         }

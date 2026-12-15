@@ -1590,6 +1590,36 @@ fn enter_and_space_press_the_focused_one() {
 }
 
 #[test]
+fn one_without_space_is_pressed_only_with_enter() {
+    // El renglón de un vistazo: el espacio sigue a la terminal y no lo aprieta; Enter, sí.
+    for key in [Key::Named(Named::Space), Key::Character(" ".into())] {
+        let mut v = fila(vec![boton(0).sin_espacio(true)]);
+        tab(&mut v, false);
+        let (_, status) = v.manda(
+            tecla(key.clone(), Code::Space, Modifiers::empty(), Some(" ")),
+            SIN_PUNTERO,
+        );
+        assert_eq!(status, Status::Ignored, "{key:?}");
+        assert_eq!(pulso_de(&v, 0).presionado.destino(), 0.0);
+        let (_, status) = v.manda(suelta(key.clone(), Code::Space), SIN_PUNTERO);
+        assert_eq!(status, Status::Ignored, "{key:?}");
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        let (key, code) = enter();
+        let (_, status) = v.manda(
+            tecla(key.clone(), code, Modifiers::empty(), None),
+            SIN_PUNTERO,
+        );
+        assert_eq!(status, Status::Captured);
+        v.manda(suelta(key, code), SIN_PUNTERO);
+        assert!(
+            matches!(v.mensajes.as_slice(), [Message::AjustesElegir(0)]),
+            "{:?}",
+            v.mensajes
+        );
+    }
+}
+
+#[test]
 fn a_click_puts_the_ring_away() {
     let mut v = fila(vec![boton(0), boton(1)]);
     tab(&mut v, false);

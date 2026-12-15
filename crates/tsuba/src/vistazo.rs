@@ -744,6 +744,7 @@ fn fila<'a>(
                 .on_press(Some(accion.clone()))
                 .inerte(!abierta)
                 .suelta_el_foco(true)
+                .sin_espacio(true)
                 .alfa(alfa)
                 .reducir(reducir)
                 .width(Fill),
@@ -1738,14 +1739,23 @@ pub(crate) mod tests {
                 .count()
         };
         assert_eq!(teclas(&app), 0, "Tab no fue a la shell");
-        // Una letra va a la terminal, y el vistazo se queda.
-        ui.send(
+        // Una letra va a la terminal, y el vistazo se queda; el renglón suelta el foco, como con las flechas en Ajustes
+        // (F11): lo que sigue es para la shell.
+        ui.teclea(
             &mut app,
             tecla(Key::Character("a".into()), Code::KeyA, Some("a")),
         );
         assert_eq!(teclas(&app), 1);
         assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
-        // Enter manda lo del renglón enfocado.
+        assert_eq!(enfocado(&mut ui, &app), (None, 2), "la letra lo suelta");
+        // Tab lo vuelve a enfocar, y Enter manda lo del renglón enfocado.
+        let task = app.update(Message::Key(tecla(
+            Key::Named(Named::Tab),
+            Code::Tab,
+            Some("\t"),
+        )));
+        ui.hace(&app, task);
+        assert_eq!(enfocado(&mut ui, &app), (Some(0), 2));
         let enter = Key::Named(Named::Enter);
         ui.send(&mut app, tecla(enter.clone(), Code::Enter, Some("\r")));
         ui.teclea(&mut app, suelta(enter, Code::Enter));
@@ -1767,6 +1777,67 @@ pub(crate) mod tests {
         ui.cuadro(&mut app, t);
         let _ = app.update(Message::Mirar(ctx()));
         assert_eq!(enfocado(&mut ui, &app), (None, 2));
+    }
+
+    #[test]
+    fn a_space_goes_to_the_shell_and_lets_go_of_the_row() {
+        // Con un renglón enfocado con Tab, el espacio de `ls -la` es de la shell: no aprieta el renglón (I1). Solo
+        // Enter lo aprieta, y lo que llega a la terminal le quita el foco.
+        fuentes();
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let pane = app.focused.expect("panel con foco");
+        con_vistazo(
+            &mut app,
+            vec![
+                renglon("Abrir el consumo", "consumo"),
+                renglon("Abrir el tablero", "tablero"),
+            ],
+        );
+        let _ = app.update(Message::Mirar(ctx()));
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        let mut ui = Ui::new(&app);
+        let enfocado = |ui: &mut Ui, app: &App| match ui
+            .run(app, &mut scope(Id::new("capa-vistazo"), count()))
+        {
+            Outcome::Some(Count { focused, total }) => (focused, total),
+            _ => (None, 0),
+        };
+        let teclas = |app: &App| {
+            app.sent
+                .borrow()
+                .iter()
+                .filter(|(id, c)| *id == pane && matches!(c, Cmd::Key(_)))
+                .count()
+        };
+        let clics = |app: &App| {
+            app.plugins
+                .sent
+                .borrow()
+                .iter()
+                .filter(|(_, m)| matches!(m, ToPlugin::Clicked { .. }))
+                .count()
+        };
+        let espacios = [
+            (Key::Named(Named::Space), Code::Space, Some(" ")),
+            (Key::Character(" ".into()), Code::Space, Some(" ")),
+            (Key::Named(Named::ArrowDown), Code::ArrowDown, None),
+        ];
+        for (key, code, texto) in espacios {
+            let task = app.update(Message::Key(tecla(
+                Key::Named(Named::Tab),
+                Code::Tab,
+                Some("\t"),
+            )));
+            ui.hace(&app, task);
+            assert_eq!(enfocado(&mut ui, &app), (Some(0), 2), "{key:?}");
+            let antes = teclas(&app);
+            ui.teclea(&mut app, tecla(key.clone(), code, texto));
+            assert_eq!(teclas(&app), antes + 1, "{key:?} va a la shell");
+            ui.teclea(&mut app, suelta(key.clone(), code));
+            assert_eq!(clics(&app), 0, "{key:?} no aprieta el renglón");
+            assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())), "{key:?}");
+            assert_eq!(enfocado(&mut ui, &app), (None, 2), "{key:?} lo suelta");
+        }
     }
 
     #[test]

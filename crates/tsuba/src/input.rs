@@ -126,6 +126,12 @@ impl App {
                             self.pressed.insert(*physical_key, id);
                             self.send_to(Some(id), Cmd::Key(input));
                             self.cursor_on = true;
+                            // Lo que llega a la terminal es de la shell: con un vistazo arriba, su renglón enfocado
+                            // con Tab suelta el foco, y el espacio o el Enter que siguen no lo aprietan (I1). Como las
+                            // flechas en Ajustes (F11). Las capas que se quedan con las teclas no llegan aquí.
+                            if let Some(capa) = self.layers.top().and_then(Layer::foco_id) {
+                                return tocable::quita_foco(capa, None);
+                            }
                         }
                     }
                     Resolved::Swallow => {}

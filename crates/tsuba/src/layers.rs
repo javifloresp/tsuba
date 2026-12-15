@@ -44,7 +44,8 @@ pub enum Layer {
     /// El panel fijo de un proyecto (`panel_proyecto.rs`): lo que se leyó está en `App::paneles`. Solo Esc y su botón lo
     /// cierran; las teclas van al panel con foco, como con la vista previa.
     Proyecto(ProyectoId),
-    /// Lo que se abre encima de una pieza del pie (`vistazo.rs`). Las letras siguen a la terminal; Esc y Tab, a él.
+    /// Lo que se abre encima de una pieza del pie (`vistazo.rs`). Las letras siguen a la terminal y le quitan el foco a
+    /// su renglón; Esc y Tab, a él, y Enter, al renglón enfocado.
     Vistazo(Mira),
     /// Una hoja sola en un rect de la ventana, para probar la pila sin el contenido de una capa.
     #[cfg(test)]
