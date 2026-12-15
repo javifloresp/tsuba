@@ -326,7 +326,7 @@ fn filtros<'a>(name: &'a str, id: &'a str, chips: &'a [Chip], p: &Placed) -> Ele
         let marco = container(space().width(anchos[i]).height(SEG_H)).style(move |_| {
             container::Style::default().border(Border {
                 color: borde,
-                width: 1.0,
+                width: if borde.a > 0.0 { 1.0 } else { 0.0 },
                 radius: 0.0.into(),
             })
         });

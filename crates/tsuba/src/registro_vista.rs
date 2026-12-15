@@ -614,7 +614,10 @@ fn rango<'a>(
                 .center_x(bw)
                 .center_y(BOTON_H),
             if c.pressed {
-                estilo.sin_realce()
+                // El elegido no se enciende ni se oscurece al presionarlo, como el boceto: solo se encoge.
+                let mut elegido = estilo.sin_realce();
+                elegido.presionado.fondo = fade(look::tinta(), 0.0);
+                elegido
             } else {
                 estilo
             },
@@ -1568,7 +1571,7 @@ mod tests {
 
     use super::*;
     use crate::header::tests::{headless, is, px};
-    use crate::look::{self, LENTO, MEDIO};
+    use crate::look::{self, LENTO, MEDIO, RAPIDO};
     use crate::panel_proyecto::tests::{donde, entintado, hay, textos, textos_bajo_el_encabezado};
     use crate::registro_dias::{self, columna_x};
     use crate::sheet_spec::lista;
@@ -2829,6 +2832,18 @@ mod tests {
         v.cuadro(t0 + ms(10), sobre_mes);
         v.cuadro(t0 + ms(10) + MEDIO, sobre_mes);
         assert!(quieta == v.pixeles(sobre_mes), "el elegido se encendió");
+        // Y presionado no se oscurece, como el boceto: su margen, sobre la pastilla, sigue igual (solo se encoge).
+        let margen = Point::new(mes.x - BOTON_X / 2.0, mes.center_y());
+        let en = |p: &[u8]| px(p, ALTA.width, margen.x, margen.y);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre_mes);
+        v.cuadro(t0 + ms(20) + MEDIO, sobre_mes);
+        v.cuadro(t0 + ms(20) + MEDIO + RAPIDO, sobre_mes);
+        let presionado = en(&v.pixeles(sobre_mes));
+        assert_eq!(
+            presionado,
+            en(&quieta),
+            "el elegido se oscureció al presionarlo"
+        );
     }
 
     #[test]

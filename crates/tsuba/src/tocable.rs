@@ -379,8 +379,8 @@ pub(crate) fn opcion(borde: Color, reposo: Color, encima: Color) -> Estilo {
     .encoge(ENCOGE)
 }
 
-/// Lo elegido que no se enciende (`.rango button[aria-selected]`): su `fondo`, su `borde` y su `tinta` de hoy, en
-/// reposo y encima; presionado, solo se encoge a `ENCOGE`.
+/// Lo elegido que no se enciende (el chip elegido de una capa, el segmento elegido del agente): su `fondo`, su `borde`
+/// y su `tinta` de hoy, en reposo y encima; presionado, solo se encoge a `ENCOGE`.
 pub(crate) fn quieto(fondo: Color, borde: Color, tinta: Color) -> Estilo {
     let quieta = Aspecto {
         fondo,
