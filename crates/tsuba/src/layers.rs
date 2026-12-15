@@ -1,6 +1,7 @@
 //! La pila de capas: qué capa está abierta, cuál se va, cuánto se ve cada una, y el teclado y los clics mientras hay
 //! capa. Una capa entra fundiéndose en `LENTO` con `ease` y sube `LAYER_RISE` px a su lugar con `sale`, como `.agent` del
-//! boceto; sale igual, al revés. Con «reducir movimiento» solo se funde. Lo que dibuja cada capa es de su módulo; aquí solo la hoja donde va (`sheet`).
+//! boceto; sale igual, al revés. El vistazo se funde en `MEDIO` y sube `VISTAZO_SUBE` px (`.sube` del pie). Con
+//! «reducir movimiento» solo se funde. Lo que dibuja cada capa es de su módulo; aquí solo la hoja donde va (`sheet`).
 
 use std::time::Instant;
 
@@ -15,11 +16,12 @@ use crate::app::{App, Message};
 use crate::frame::contains;
 use crate::grid::PaneId;
 use crate::layout::Rect;
-use crate::look::{self, LAYER_RISE, LENTO, ease, fade, sale};
+use crate::look::{self, LAYER_RISE, LENTO, MEDIO, ease, fade, sale};
 use crate::nombre_y_cara::hoja;
 use crate::panel_proyecto::panel;
 use crate::proyecto::ProyectoId;
 use crate::salir::{hoja_otra, hoja_salir, velo};
+use crate::vistazo::{self, Mira, VISTAZO_SUBE};
 
 /// El id de una vista previa: cada una abierta lleva uno nuevo.
 pub type PreviewId = u64;
@@ -42,6 +44,8 @@ pub enum Layer {
     /// El panel fijo de un proyecto (`panel_proyecto.rs`): lo que se leyó está en `App::paneles`. Solo Esc y su botón lo
     /// cierran; las teclas van al panel con foco, como con la vista previa.
     Proyecto(ProyectoId),
+    /// Lo que se abre encima de una pieza del pie (`vistazo.rs`). Las letras siguen a la terminal; Esc y Tab, a él.
+    Vistazo(Mira),
     /// Una hoja sola en un rect de la ventana, para probar la pila sin el contenido de una capa.
     #[cfg(test)]
     Sheet(Rect),
@@ -49,7 +53,8 @@ pub enum Layer {
 
 impl Layer {
     /// Si la capa se queda con las teclas: con la paleta, el cajón, la hoja «Nombre y cara» o una de las hojas de las
-    /// sesiones abiertas ninguna llega al PTY; con la vista previa, todas menos Esc.
+    /// sesiones abiertas ninguna llega al PTY; con la vista previa, todas menos Esc; con el vistazo, todas menos Esc y
+    /// Tab.
     pub fn keeps_keys(&self) -> bool {
         matches!(
             self,
@@ -58,7 +63,8 @@ impl Layer {
     }
 
     /// El id del contenedor de la capa, para Tab (`tocable::recorre`): las que se quedan con las teclas, menos la paleta,
-    /// que ya recorre su lista con ↑ y ↓ (D5); con las demás, Tab va a la shell. Cada una con el suyo, para que la que
+    /// que ya recorre su lista con ↑ y ↓ (D5), y el vistazo, que deja las letras a la terminal pero recorre sus
+    /// renglones con Tab (P7); con las demás, Tab va a la shell. Cada una con el suyo, para que la que
     /// se va y la que llega no compartan `scope`.
     pub fn foco_id(&self) -> Option<Id> {
         let id = match self {
@@ -66,6 +72,7 @@ impl Layer {
             Layer::NombreYCara => "capa-nyc",
             Layer::Salir => "capa-salir",
             Layer::Otra(_) => "capa-otra",
+            Layer::Vistazo(_) => "capa-vistazo",
             Layer::Palette | Layer::Preview(_) | Layer::Plugin(..) | Layer::Proyecto(_) => {
                 return None;
             }
@@ -93,7 +100,7 @@ impl Layers {
         self.close(now);
         let fade = match self.leaving.iter().position(|(l, _)| *l == layer) {
             Some(i) => self.leaving.remove(i).1.go(1.0, now),
-            None => fade_in(now),
+            None => fade_in(&layer, now),
         };
         self.top = Some((layer, fade));
     }
@@ -119,8 +126,8 @@ impl Layers {
             .map_or(0.0, |(_, e)| e.alfa(now))
     }
 
-    /// Cuánto le falta subir a `layer` en `now`: `LAYER_RISE` sin verse, cero ya abierta. Con `reducir` («reducir
-    /// movimiento», R-34) no sube: solo se funde, como las hojas (`hojas::en`).
+    /// Cuánto le falta subir a `layer` en `now`: `LAYER_RISE` sin verse (`VISTAZO_SUBE` el vistazo), cero ya abierta.
+    /// Con `reducir` («reducir movimiento», R-34) no sube: solo se funde, como las hojas (`hojas::en`).
     pub fn rise(&self, layer: &Layer, now: Instant, reducir: bool) -> f32 {
         if reducir {
             return 0.0;
@@ -131,7 +138,11 @@ impl Layers {
             .chain(&self.leaving)
             .find(|(l, _)| l == layer)
             .map_or(0.0, |(_, e)| e.arriba(now));
-        LAYER_RISE * (1.0 - arriba)
+        let sube = match layer {
+            Layer::Vistazo(_) => VISTAZO_SUBE,
+            _ => LAYER_RISE,
+        };
+        sube * (1.0 - arriba)
     }
 
     /// Las capas que se ven en `now`, de abajo arriba: las que se van y, encima, la abierta.
@@ -187,16 +198,21 @@ impl Entrada {
     }
 }
 
-/// Una capa que entra: sin verse y abajo, hacia entera y en su lugar.
-fn fade_in(now: Instant) -> Entrada {
-    let desde_cero = |curva: fn(f32) -> f32| {
+/// Una capa que entra: sin verse y abajo, hacia entera y en su lugar. El vistazo se funde en `MEDIO` y sube en `LENTO`
+/// (`.sube` del boceto `pie-tocable.html`); las demás, las dos cosas en `LENTO`.
+fn fade_in(layer: &Layer, now: Instant) -> Entrada {
+    let desde_cero = |tiempo, curva: fn(f32) -> f32| {
         Animation::new(0.0)
-            .duration(LENTO)
+            .duration(tiempo)
             .easing(Easing::Custom(curva))
     };
+    let funde = match layer {
+        Layer::Vistazo(_) => MEDIO,
+        _ => LENTO,
+    };
     Entrada {
-        alfa: desde_cero(ease),
-        sube: desde_cero(sale),
+        alfa: desde_cero(funde, ease),
+        sube: desde_cero(LENTO, sale),
     }
     .go(1.0, now)
 }
@@ -300,6 +316,7 @@ impl App {
                 .collect(),
             Layer::NombreYCara => vec![self.nyc_rect()],
             Layer::Proyecto(id) => vec![self.panel_rect(id)],
+            Layer::Vistazo(m) => self.vistazo_rect(m).into_iter().collect(),
             #[cfg(test)]
             Layer::Sheet(at) => vec![*at],
         }
@@ -353,6 +370,18 @@ impl App {
                 None => iced::widget::space().into(),
             },
             Layer::Proyecto(id) => panel(self, id, self.layers.alpha(layer, self.now)),
+            // Sin su pieza en el pie (`vistazo_rect`) o sin lo que muestra, no se pinta.
+            Layer::Vistazo(m) => match (self.contenido(m), self.vistazo_rect(m)) {
+                (Some(c), Some(at)) => vistazo::vista(
+                    c,
+                    at,
+                    self.layers.alpha(layer, self.now),
+                    self.layers.rise(layer, self.now, self.reducir),
+                    self.layers.top() == Some(layer),
+                    self.reducir,
+                ),
+                _ => iced::widget::space().into(),
+            },
             #[cfg(test)]
             Layer::Sheet(at) => sheet(
                 iced::widget::space(),

@@ -70,6 +70,7 @@ use crate::tab_life::Arrastre;
 use crate::tabs::{Tab, Title};
 use crate::tema::{Tema, opacidad_efectiva};
 use crate::temas;
+use crate::vistazo::{Ir, Mira};
 
 /// Medio periodo del parpadeo del cursor.
 const BLINK: Duration = Duration::from_millis(600);
@@ -368,6 +369,22 @@ pub enum Message {
     /// Un clic en un botón de una capa de plugin: el plugin, el id de la capa y el del botón. Va al plugin como
     /// `ToPlugin::Clicked` (`sheet_spec`).
     PluginClick(String, LayerId, ButtonId),
+    /// Abre el vistazo de esa pieza del pie; si ya estaba abierto, lo cierra; si había otro, lo cambia
+    /// (`App::mirar`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "lo mandan las piezas del pie (tarea 5)")
+    )]
+    Mirar(Mira),
+    /// Un renglón con botón del vistazo de un plugin: el plugin y el botón. Va al plugin como `ToPlugin::Clicked` con
+    /// `layer: "vistazo"`, y el vistazo se cierra.
+    VistazoClic(String, ButtonId),
+    /// Un renglón del vistazo que lleva a otro lugar de la app (`App::vistazo_ir`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "lo mandan los vistazos de la app (tarea 6)")
+    )]
+    VistazoIr(Ir),
     /// Un clic en el evento del pie: el botón que trae su campo. Va al plugin que mandó esos campos como
     /// `ToPlugin::Clicked` con `layer: "footer"` (`App::footer_click`).
     FooterClick(ButtonId),
@@ -830,6 +847,10 @@ pub struct App {
     /// Lo que se le mandó a cada panel, para las pruebas: ahí los paneles no tienen PTY.
     #[cfg(test)]
     pub(crate) sent: std::cell::RefCell<Vec<(PaneId, Cmd)>>,
+    /// Dónde están las piezas del pie que abren un vistazo, antes que las de `status::sitios`: las pruebas anclan aquí
+    /// el vistazo de una pieza que el pie todavía no dibuja.
+    #[cfg(test)]
+    pub(crate) sitios_de_prueba: Vec<(Mira, Rect)>,
     #[cfg(feature = "medir")]
     pub(crate) bench: Option<crate::medir::Bench>,
 }
@@ -1051,6 +1072,8 @@ impl App {
             tema_fallido: None,
             #[cfg(test)]
             sent: Default::default(),
+            #[cfg(test)]
+            sitios_de_prueba: Vec::new(),
             #[cfg(feature = "medir")]
             bench: crate::medir::Bench::from_env(),
         };
@@ -1416,6 +1439,9 @@ impl App {
                 return self.plugin_click(name, layer, button);
             }
             Message::FooterClick(button) => _ = self.footer_click(&button),
+            Message::Mirar(m) => return self.mirar(m),
+            Message::VistazoClic(plugin, button) => self.vistazo_clic(&plugin, button),
+            Message::VistazoIr(ir) => return self.vistazo_ir(ir),
             Message::SheetScrolled(name, layer, y) => self.sheet_scrolled(name, layer, y),
             Message::PartidaMenu(name, layer, menu) => self.partida_menu(name, layer, menu),
             // El instante ya lo guardó `update`: la vista cuenta con él.

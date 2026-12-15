@@ -137,6 +137,20 @@ pub struct AgenteAqui<'a> {
     pub pide: bool,
 }
 
+/// Las carpetas de un proyecto en `root` que se les dicen a los plugins: la raíz primero y luego los worktrees de
+/// `leido`; sin leer, solo la raíz.
+pub(crate) fn carpetas(root: &Path, leido: Option<&Leido>) -> Vec<PathBuf> {
+    let worktrees = leido.map_or(&[][..], |l| l.worktrees.as_slice());
+    std::iter::once(root.to_path_buf())
+        .chain(
+            worktrees
+                .iter()
+                .map(|(w, _)| w.dir.clone())
+                .filter(|d| d != root),
+        )
+        .collect()
+}
+
 /// Lo leído de `id`, si ya volvió.
 pub(crate) fn leido<'a>(app: &'a App, id: &ProyectoId) -> Option<&'a Leido> {
     app.paneles.get(id)?.leido.as_ref()
@@ -360,11 +374,7 @@ impl App {
             return;
         };
         let root = root.clone();
-        let mut dirs: Vec<PathBuf> = leido.worktrees.iter().map(|(w, _)| w.dir.clone()).collect();
-        if dirs.first() != Some(&root) {
-            dirs.retain(|d| *d != root);
-            dirs.insert(0, root.clone());
-        }
+        let dirs = carpetas(&root, Some(&leido));
         panel.leido = Some(leido);
         panel.leido_en = Some(self.now);
         panel.en_vuelo = false;

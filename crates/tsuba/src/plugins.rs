@@ -1354,10 +1354,6 @@ impl App {
     }
 
     /// El vistazo `id` del plugin `plugin`, si sigue.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "lo usa la capa del vistazo (tarea 4)")
-    )]
     pub fn vistazo_de(&self, plugin: &str, id: &str) -> Option<&Vistazo> {
         self.focused
             .and_then(|pane| self.fields.get(&pane))?

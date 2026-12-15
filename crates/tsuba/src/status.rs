@@ -26,6 +26,7 @@ use crate::chrome::{Chrome, PANEL_GAP, RAIL};
 use crate::header::{MIN_CELLS, cells, cortar, state_color, text_width};
 use crate::icons::icon;
 use crate::idioma::t;
+use crate::layout::Rect;
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::plan_vista::{self, NODO, Vista, anillo, hechas, listo, punto};
 use crate::rail::{Glyph, boton, hint};
@@ -33,6 +34,7 @@ use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
 use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
 use crate::tocable::{self, ENCOGE_RENGLON, Tocable};
+use crate::vistazo::Mira;
 
 /// Lo que se ve si la hora local no se puede saber.
 const NO_CLOCK: &str = "--:--";
@@ -636,6 +638,12 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
     .width(Fill)
     .height(footer.h)
     .into()
+}
+
+/// Dónde va cada pieza que abre un vistazo, en px lógicos de la ventana, con la misma cuenta que `footer`: ahí ancla
+/// su vistazo (`App::vistazo_rect`). Todavía ninguna pieza abre nada: la tarea 5 la llena.
+pub(crate) fn sitios(_chrome: &Chrome, _pie: &Pie<'_>) -> Vec<(Mira, Rect)> {
+    Vec::new()
 }
 
 /// Un texto de la barra en una línea, en lo que mide por celdas.

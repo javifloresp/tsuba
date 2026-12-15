@@ -156,7 +156,8 @@ pub enum ToPlugin {
         text: String,
     },
     /// Se abrió el vistazo `id` del plugin, el de una pieza del pie de `pane`. `dirs` son las carpetas del proyecto de
-    /// la pestaña, como en `ProjectOpened` (la raíz y sus worktrees vivos), o ninguna.
+    /// la pestaña, como en `ProjectOpened` (la raíz y los worktrees que la app ya leyó); fuera de un proyecto, la carpeta
+    /// de la pestaña, si se sabe, o ninguna.
     Vistazo {
         pane: PaneRef,
         id: String,

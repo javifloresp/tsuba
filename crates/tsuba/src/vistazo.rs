@@ -1,0 +1,1286 @@
+//! El vistazo (boceto `pie-tocable.html`, `.sube` y `.renglon`): lo que sube encima de una pieza del pie al tocarla.
+//! Lleva un rótulo, un título, y lo que haya: un sub, un medidor, cifras, las tiras de las tareas, renglones que llevan
+//! a algún lado y una pista. Se arma en cada cuadro desde un `Contenido`, que da la app o un plugin (`Vistazo`), así
+//! que siempre está al día. Es una capa más (`Layer::Vistazo`): entra fundiéndose en `MEDIO` y subiendo
+//! `VISTAZO_SUBE` px en `LENTO`, y se cierra con Esc, con un clic fuera o tocando su pieza otra vez.
+
+use std::path::{Path, PathBuf};
+
+use cosmic_text::FamilyOwned;
+use iced::widget::text::{LineHeight, Wrapping};
+use iced::widget::{Column, Row, column, container, opaque, pin, row, space, text};
+use iced::{Border, Center, Color, Element, Fill, Padding, Point, Shadow, Task, Vector};
+use tsuba_plugin::{ButtonId, ToPlugin, Vistazo};
+
+use crate::agentes_vista::renglones;
+use crate::app::{App, Message};
+use crate::cajon::carpeta;
+use crate::header::{cells, cortar, text_width};
+use crate::layers::Layer;
+use crate::layout::Rect;
+use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_FONT_NAME, UI_SIZE, fade};
+use crate::panel_proyecto::{carpetas, leido};
+use crate::proyecto::ProyectoId;
+use crate::status;
+use crate::tocable::{self, Tocable};
+
+/// El ancho del vistazo.
+pub(crate) const VISTAZO_ANCHO: f32 = 360.0;
+/// Lo que sube al entrar, en px (`.sube { transform: translateY(6px) }`).
+pub(crate) const VISTAZO_SUBE: f32 = 6.0;
+/// El radio de sus esquinas.
+pub(crate) const VISTAZO_RADIO: f32 = 8.0;
+/// Lo que lo separa de la línea del pie.
+pub(crate) const VISTAZO_HUECO: f32 = 8.0;
+/// Lo menos que lo separa de la orilla de la ventana.
+pub(crate) const VISTAZO_MARGEN: f32 = 14.0;
+
+// Las medidas del boceto.
+
+/// Su borde y su margen por dentro (`padding: 16px 18px`).
+const BORDE: f32 = 1.0;
+const PAD_Y: f32 = 16.0;
+const PAD_X: f32 = 18.0;
+/// El rótulo (`.rotulo`, mono 11 en mayúsculas) y lo que lo separa del título.
+const ROTULO: f32 = 11.0;
+const ROTULO_HUECO: f32 = 8.0;
+/// El título (`h3`, la letra del nombre del panel del proyecto a 20, renglón de 1.2) y lo que deja abajo.
+const TITULO: f32 = 20.0;
+const TITULO_H: f32 = 24.0;
+const TITULO_ABAJO: f32 = 4.0;
+/// El sub (`.sub`, mono 12, renglón de 1.4) y lo que deja abajo.
+const SUB: f32 = 12.0;
+const SUB_H: f32 = 17.0;
+const SUB_ABAJO: f32 = 12.0;
+/// El medidor (`.medidor`): su alto, su radio, lo que deja arriba y abajo, y el alfa de su riel.
+const MEDIDOR: f32 = 6.0;
+const MEDIDOR_RADIO: f32 = 3.0;
+const MEDIDOR_ARRIBA: f32 = 6.0;
+const MEDIDOR_ABAJO: f32 = 4.0;
+const MEDIDOR_RIEL: f32 = 0.12;
+/// Las cifras (`.cifras`, mono 12, renglón de 1.4): entre renglones, entre el nombre y el valor, y lo que dejan arriba
+/// (el `margin-top: 8px` de las del modelo).
+const CIFRA: f32 = 12.0;
+const CIFRA_H: f32 = 17.0;
+const CIFRAS_HUECO: f32 = 6.0;
+const CIFRAS_COLUMNA: f32 = 18.0;
+const CIFRAS_ARRIBA: f32 = 8.0;
+/// Las tiras de las tareas (`.tareas`): su alto, su radio, lo que las separa, lo que dejan arriba y abajo, y el alfa
+/// de las que faltan.
+const TAREA: f32 = 6.0;
+const TAREA_RADIO: f32 = 3.0;
+const TAREAS_HUECO: f32 = 4.0;
+const TAREAS_ARRIBA: f32 = 10.0;
+const TAREAS_ABAJO: f32 = 4.0;
+const TAREA_FALTA: f32 = 0.14;
+/// Un renglón (`.renglon`, mono 13, renglón de 1.3): su margen por dentro, lo que separa sus partes y su radio. Se sale
+/// `RENGLON_PAD_X` del margen del vistazo a cada lado (`margin: 0 -10px`), para que su texto quede alineado.
+const RENGLON: f32 = 13.0;
+const RENGLON_H: f32 = 17.0;
+const RENGLON_PAD_Y: f32 = 8.0;
+const RENGLON_PAD_X: f32 = 10.0;
+const RENGLON_HUECO: f32 = 10.0;
+const RENGLON_RADIO: f32 = 6.0;
+/// El punto de «aquí» y el ancho de la marca de un renglón (`.marca`).
+const PUNTO: f32 = 6.0;
+const MARCA_W: f32 = 16.0;
+/// La pista (`.pista`, mono 11, renglón de 1.4): lo que deja arriba, su raya y lo que la separa de la raya.
+const PISTA: f32 = 11.0;
+const PISTA_H: f32 = 15.0;
+const PISTA_ARRIBA: f32 = 12.0;
+const PISTA_RAYA: f32 = 1.0;
+const PISTA_HUECO: f32 = 10.0;
+/// La sombra (`box-shadow: 0 18px 40px rgba(0, 0, 0, .55)`), sin el alfa de la capa.
+const SOMBRA: Shadow = Shadow {
+    color: Color {
+        a: 0.55,
+        ..Color::BLACK
+    },
+    offset: Vector::new(0.0, 18.0),
+    blur_radius: 40.0,
+};
+
+/// Lo que abre un vistazo: una pieza del pie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "las piezas del pie las abren en la tarea 5")
+)]
+pub enum Mira {
+    Carpeta,
+    Rama,
+    Lado,
+    /// El vistazo `id` del plugin `plugin`.
+    Plugin {
+        plugin: String,
+        id: String,
+    },
+}
+
+/// A dónde lleva un renglón de un vistazo de la app.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "los vistazos de la app llevan aquí en la tarea 6")
+)]
+pub enum Ir {
+    /// El panel fijo del proyecto.
+    Panel(ProyectoId),
+    /// La carpeta, en el Finder (en Linux, con lo que la abra).
+    Finder(PathBuf),
+    /// El worktree `w` del proyecto, en su pestaña.
+    Worktree(ProyectoId, usize),
+    /// El cajón, en el proyecto.
+    Cajon(ProyectoId),
+    /// La vista completa del plan de la pestaña.
+    Plan,
+    /// La hoja «Nombre y cara» del proyecto.
+    NombreYCara(ProyectoId),
+    /// Ajustes → Lados.
+    AjustesLados,
+}
+
+/// Una tira de las tareas de un plan (`.tareas i`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "el avance del plan las pone en la tarea 6")
+)]
+pub(crate) enum Tarea {
+    Hecha,
+    Ahora,
+    Falta,
+}
+
+/// Un renglón (`.renglon`): su marca (un kanji), su texto, lo de su derecha, si es «aquí» y lo que manda al tocarlo.
+/// Sin acción no se toca: ni mano ni fondo.
+#[derive(Clone, Debug)]
+pub(crate) struct Fila {
+    pub marca: Option<String>,
+    pub texto: String,
+    pub der: String,
+    pub aqui: bool,
+    pub accion: Option<Message>,
+}
+
+/// Lo que muestra un vistazo. Lo vacío no sale: ni sub, ni medidor, ni cifras, ni pista.
+#[derive(Clone, Debug)]
+pub(crate) struct Contenido {
+    pub rotulo: String,
+    pub titulo: String,
+    pub sub: String,
+    /// De 0 a 1.
+    pub medidor: Option<f32>,
+    /// Nombre y valor.
+    pub cifras: Vec<(String, String)>,
+    pub tareas: Vec<Tarea>,
+    pub filas: Vec<Fila>,
+    pub pista: String,
+}
+
+/// Una parte del vistazo, de arriba abajo, con lo que mide y lo que deja libre arriba y abajo: entre dos va lo mayor de
+/// los dos, como los márgenes del boceto.
+struct Parte {
+    que: Que,
+    arriba: f32,
+    abajo: f32,
+    alto: f32,
+}
+
+enum Que {
+    Encabezado,
+    Sub(Vec<String>),
+    Medidor(f32),
+    Cifras,
+    Tareas,
+    Filas,
+    Pista(Vec<String>),
+}
+
+/// El ancho de lo de adentro: sin el borde ni el margen.
+fn adentro(w: f32) -> f32 {
+    (w - 2.0 * BORDE - 2.0 * PAD_X).max(0.0)
+}
+
+/// El avance de Space Mono a `size`, desde el de `UI_SIZE`.
+fn a(advance: f32, size: f32) -> f32 {
+    advance * size / UI_SIZE
+}
+
+impl Contenido {
+    /// Lo que mide de alto la vista, para su rect.
+    pub(crate) fn alto(&self, advance: f32) -> f32 {
+        let partes = self.partes(advance, VISTAZO_ANCHO);
+        2.0 * BORDE
+            + 2.0 * PAD_Y
+            + entre(&partes).iter().sum::<f32>()
+            + partes.iter().map(|p| p.alto).sum::<f32>()
+    }
+
+    /// El de un plugin: sus renglones con botón mandan VistazoClic(plugin, button).
+    pub(crate) fn de_plugin(plugin: &str, v: &Vistazo) -> Contenido {
+        Contenido {
+            rotulo: v.rotulo.clone(),
+            titulo: v.titulo.clone(),
+            sub: v.sub.clone(),
+            medidor: v.medidor,
+            cifras: v
+                .cifras
+                .iter()
+                .map(|c| (c.nombre.clone(), c.valor.clone()))
+                .collect(),
+            tareas: Vec::new(),
+            filas: v
+                .renglones
+                .iter()
+                .map(|r| Fila {
+                    marca: None,
+                    texto: r.texto.clone(),
+                    der: r.der.clone(),
+                    aqui: false,
+                    accion: r
+                        .button
+                        .clone()
+                        .map(|b| Message::VistazoClic(plugin.to_owned(), b)),
+                })
+                .collect(),
+            pista: v.pista.clone(),
+        }
+    }
+
+    /// Lo que lleva, de arriba abajo, en un vistazo de `w`; `advance` es el de la interfaz.
+    fn partes(&self, advance: f32, w: f32) -> Vec<Parte> {
+        let room = adentro(w);
+        let parte = |que, arriba, abajo, alto| Parte {
+            que,
+            arriba,
+            abajo,
+            alto,
+        };
+        let mut partes = vec![parte(
+            Que::Encabezado,
+            0.0,
+            TITULO_ABAJO,
+            ROTULO + ROTULO_HUECO + TITULO_H,
+        )];
+        let lineas = |s: &str, size| renglones(s, a(advance, size), room);
+        if !self.sub.trim().is_empty() {
+            let sub = lineas(&self.sub, SUB);
+            let alto = sub.len() as f32 * SUB_H;
+            partes.push(parte(Que::Sub(sub), 0.0, SUB_ABAJO, alto));
+        }
+        if let Some(m) = self.medidor {
+            partes.push(parte(
+                Que::Medidor(m.clamp(0.0, 1.0)),
+                MEDIDOR_ARRIBA,
+                MEDIDOR_ABAJO,
+                MEDIDOR,
+            ));
+        }
+        let cifras = self.cifras().count();
+        if cifras > 0 {
+            let alto = cifras as f32 * CIFRA_H + (cifras - 1) as f32 * CIFRAS_HUECO;
+            partes.push(parte(Que::Cifras, CIFRAS_ARRIBA, 0.0, alto));
+        }
+        if !self.tareas.is_empty() {
+            partes.push(parte(Que::Tareas, TAREAS_ARRIBA, TAREAS_ABAJO, TAREA));
+        }
+        if !self.filas.is_empty() {
+            let alto = self.filas.len() as f32 * (RENGLON_H + 2.0 * RENGLON_PAD_Y);
+            partes.push(parte(Que::Filas, 0.0, 0.0, alto));
+        }
+        if !self.pista.trim().is_empty() {
+            let pista = lineas(&self.pista, PISTA);
+            let alto = PISTA_RAYA + PISTA_HUECO + pista.len() as f32 * PISTA_H;
+            partes.push(parte(Que::Pista(pista), PISTA_ARRIBA, 0.0, alto));
+        }
+        partes
+    }
+
+    /// Las cifras que llegaron de verdad: con nombre y valor.
+    fn cifras(&self) -> impl Iterator<Item = &(String, String)> {
+        self.cifras
+            .iter()
+            .filter(|(n, v)| !n.trim().is_empty() && !v.trim().is_empty())
+    }
+}
+
+/// Lo que va entre cada parte y la siguiente: lo mayor de lo que deja una abajo y la otra arriba.
+fn entre(partes: &[Parte]) -> Vec<f32> {
+    partes
+        .windows(2)
+        .map(|par| par[0].abajo.max(par[1].arriba))
+        .collect()
+}
+
+/// El vistazo `c` en `at` (px lógicos de la ventana), con el alfa de su capa y `sube` px más abajo de su lugar. El
+/// abierto se queda con los clics que caen en él; el que se va no responde.
+pub(crate) fn vista<'a>(
+    c: Contenido,
+    at: Rect,
+    alfa: f32,
+    sube: f32,
+    abierta: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let caja = caja(c, at.w, alfa, abierta, reducir);
+    let caja: Element<'a, Message> = if abierta { opaque(caja) } else { caja };
+    pin(caja).position(Point::new(at.x, at.y + sube)).into()
+}
+
+/// La x de su orilla izquierda: la de la pieza, sin salirse de `ventana_w`.
+pub(crate) fn x_de(pieza_x: f32, ventana_w: f32) -> f32 {
+    pieza_x
+        .min(ventana_w - VISTAZO_ANCHO - VISTAZO_MARGEN)
+        .max(VISTAZO_MARGEN)
+}
+
+/// La caja del vistazo de `w` de ancho, con el alto que pide lo que lleva (`Contenido::alto`).
+fn caja<'a>(c: Contenido, w: f32, alfa: f32, abierta: bool, reducir: bool) -> Element<'a, Message> {
+    let advance = crate::font::advance(&FamilyOwned::Name(UI_FONT_NAME.into()), UI_SIZE);
+    let partes = c.partes(advance, w);
+    let huecos = entre(&partes);
+    let room = adentro(w);
+    let mut col = Column::new().width(Fill);
+    for (i, p) in partes.iter().enumerate() {
+        if i > 0 {
+            col = col.push(space().height(huecos[i - 1]));
+        }
+        let pieza = match &p.que {
+            // Los renglones se salen del margen; lo demás, no.
+            Que::Filas => filas(&c, room, advance, alfa, abierta, reducir),
+            que => container(parte(que, &c, room, advance, alfa))
+                .padding(Padding::ZERO.left(RENGLON_PAD_X).right(RENGLON_PAD_X))
+                .width(Fill)
+                .into(),
+        };
+        col = col.push(pieza);
+    }
+    let fondo = fade(look::alzado(), alfa);
+    let borde = fade(look::borde(), alfa);
+    let sombra = Shadow {
+        color: fade(SOMBRA.color, alfa),
+        ..SOMBRA
+    };
+    container(col)
+        .padding(Padding {
+            top: BORDE + PAD_Y,
+            bottom: BORDE + PAD_Y,
+            left: BORDE + PAD_X - RENGLON_PAD_X,
+            right: BORDE + PAD_X - RENGLON_PAD_X,
+        })
+        .width(w)
+        .style(move |_| container::Style {
+            background: Some(fondo.into()),
+            border: Border {
+                color: borde,
+                width: BORDE,
+                radius: VISTAZO_RADIO.into(),
+            },
+            shadow: sombra,
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Un texto de un renglón en `font` a `size`, con renglón de `alto`, sin partirse, en `color` o, sin él, en el del que
+/// lo contiene (la letra de un `Tocable`).
+fn letra<'a>(
+    s: impl Into<String>,
+    font: iced::Font,
+    size: f32,
+    alto: f32,
+    color: Option<Color>,
+) -> iced::widget::Text<'a> {
+    let t = text(s.into())
+        .font(font)
+        .size(size)
+        .line_height(LineHeight::Absolute(alto.into()))
+        .wrapping(Wrapping::None);
+    match color {
+        Some(c) => t.color(c),
+        None => t,
+    }
+}
+
+/// Una parte que no son los renglones, de `room` de ancho.
+fn parte<'a>(que: &Que, c: &Contenido, room: f32, advance: f32, alfa: f32) -> Element<'a, Message> {
+    let tinta = fade(look::tinta(), alfa);
+    match que {
+        Que::Encabezado => column![
+            letra(
+                c.rotulo.to_uppercase(),
+                UI_FONT,
+                ROTULO,
+                ROTULO,
+                Some(fade(look::apagado(), alfa))
+            ),
+            space().height(ROTULO_HUECO),
+            container(letra(
+                c.titulo.clone(),
+                DISPLAY_FONT,
+                TITULO,
+                TITULO_H,
+                Some(tinta)
+            ))
+            .width(Fill)
+            .clip(true),
+        ]
+        .into(),
+        Que::Sub(lineas) => Column::with_children(lineas.iter().map(|l| {
+            letra(
+                l.clone(),
+                UI_FONT,
+                SUB,
+                SUB_H,
+                Some(fade(look::tenue(), alfa)),
+            )
+            .into()
+        }))
+        .into(),
+        Que::Medidor(m) => {
+            let lleno = container(space())
+                .width(room * m)
+                .height(MEDIDOR)
+                .style(move |_| barra(tinta, MEDIDOR_RADIO));
+            let riel = fade(look::tinta(), MEDIDOR_RIEL * alfa);
+            container(lleno)
+                .width(Fill)
+                .height(MEDIDOR)
+                .style(move |_| barra(riel, MEDIDOR_RADIO))
+                .into()
+        }
+        Que::Cifras => {
+            let adv = a(advance, CIFRA);
+            let nombre = fade(look::apagado(), alfa);
+            Column::with_children(c.cifras().map(|(n, v)| {
+                let cabe = room - CIFRAS_COLUMNA - text_width(cells(v), adv);
+                row![
+                    letra(
+                        cortar(n, adv, cabe.max(0.0)),
+                        UI_FONT,
+                        CIFRA,
+                        CIFRA_H,
+                        Some(nombre)
+                    ),
+                    space::horizontal(),
+                    letra(v.clone(), UI_FONT, CIFRA, CIFRA_H, Some(tinta)),
+                ]
+                .width(Fill)
+                .into()
+            }))
+            .spacing(CIFRAS_HUECO)
+            .into()
+        }
+        Que::Tareas => Row::with_children(c.tareas.iter().map(|t| {
+            let color = match t {
+                Tarea::Hecha => look::tinta(),
+                Tarea::Ahora => look::oxido(),
+                Tarea::Falta => fade(look::tinta(), TAREA_FALTA),
+            };
+            let color = fade(color, alfa);
+            container(space())
+                .width(Fill)
+                .height(TAREA)
+                .style(move |_| barra(color, TAREA_RADIO))
+                .into()
+        }))
+        .spacing(TAREAS_HUECO)
+        .into(),
+        Que::Pista(lineas) => {
+            let raya = fade(look::linea_suave(), alfa);
+            let apagado = fade(look::apagado(), alfa);
+            column![
+                container(space())
+                    .width(Fill)
+                    .height(PISTA_RAYA)
+                    .style(move |_| container::Style::default().background(raya)),
+                space().height(PISTA_HUECO),
+                Column::with_children(
+                    lineas
+                        .iter()
+                        .map(|l| letra(l.clone(), UI_FONT, PISTA, PISTA_H, Some(apagado)).into())
+                ),
+            ]
+            .into()
+        }
+        // Los renglones van aparte, fuera del margen (`filas`).
+        Que::Filas => space().into(),
+    }
+}
+
+/// Una barra de `color` con esquinas de `radio`.
+fn barra(color: Color, radio: f32) -> container::Style {
+    container::Style::default()
+        .background(color)
+        .border(Border::default().rounded(radio))
+}
+
+/// Los renglones, de `room` más lo que se salen a cada lado.
+fn filas<'a>(
+    c: &Contenido,
+    room: f32,
+    advance: f32,
+    alfa: f32,
+    abierta: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
+    Column::with_children(
+        c.filas
+            .iter()
+            .map(|f| fila(f, room, advance, alfa, abierta, reducir)),
+    )
+    .width(Fill)
+    .into()
+}
+
+/// Un renglón (`.renglon`): con acción, un `Tocable` con la mano; sin ella, quieto. El «aquí» lleva su punto de óxido,
+/// o su marca, y su texto en tinta.
+fn fila<'a>(
+    f: &Fila,
+    room: f32,
+    advance: f32,
+    alfa: f32,
+    abierta: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let adv = a(advance, RENGLON);
+    let mut partes = Row::new().spacing(RENGLON_HUECO).align_y(Center);
+    let mut cabe = room;
+    if let Some(m) = &f.marca {
+        let color = if f.aqui {
+            look::tinta()
+        } else {
+            look::apagado()
+        };
+        partes = partes.push(
+            container(letra(
+                m.clone(),
+                GHOST_FONT,
+                RENGLON,
+                RENGLON_H,
+                Some(fade(color, alfa)),
+            ))
+            .center_x(MARCA_W),
+        );
+        cabe -= MARCA_W + RENGLON_HUECO;
+    } else if f.aqui {
+        let oxido = fade(look::oxido(), alfa);
+        partes = partes.push(
+            container(space())
+                .width(PUNTO)
+                .height(PUNTO)
+                .style(move |_| barra(oxido, PUNTO / 2.0)),
+        );
+        cabe -= PUNTO + RENGLON_HUECO;
+    }
+    if !f.der.is_empty() {
+        cabe -= text_width(cells(&f.der), adv) + RENGLON_HUECO;
+    }
+    // Con acción, la letra es la del `Tocable`: `suave`, y tinta encima.
+    let color = match (&f.accion, f.aqui) {
+        (Some(_), _) => None,
+        (None, true) => Some(fade(look::tinta(), alfa)),
+        (None, false) => Some(fade(look::suave(), alfa)),
+    };
+    partes = partes.push(letra(
+        cortar(&f.texto, adv, cabe.max(0.0)),
+        UI_FONT,
+        RENGLON,
+        RENGLON_H,
+        color,
+    ));
+    if !f.der.is_empty() {
+        partes = partes.push(space::horizontal()).push(letra(
+            f.der.clone(),
+            UI_FONT,
+            RENGLON,
+            RENGLON_H,
+            Some(fade(look::tenue(), alfa)),
+        ));
+    }
+    let cuerpo = container(partes.width(Fill))
+        .padding(Padding::from([RENGLON_PAD_Y, RENGLON_PAD_X]))
+        .width(Fill);
+    match &f.accion {
+        Some(accion) => Element::new(
+            Tocable::new(cuerpo, tocable::renglon(look::suave(), look::tinta()))
+                .radio(RENGLON_RADIO)
+                .on_press(Some(accion.clone()))
+                .inerte(!abierta)
+                .alfa(alfa)
+                .reducir(reducir)
+                .width(Fill),
+        ),
+        None => cuerpo.into(),
+    }
+}
+
+impl App {
+    /// Abre el vistazo `m`; si ya estaba abierto, lo cierra, y si había otro, lo cambia. Al de un plugin se le dice que
+    /// se abrió, con las carpetas del proyecto de la pestaña (`ToPlugin::Vistazo`), para que lea lo que lee al abrir.
+    pub(crate) fn mirar(&mut self, m: Mira) -> Task<Message> {
+        let capa = Layer::Vistazo(m.clone());
+        if self.layers.top() == Some(&capa) {
+            self.layers.close(self.now);
+            return Task::none();
+        }
+        self.layers.open(capa, self.now);
+        if let (Mira::Plugin { plugin, id }, Some(pane)) = (m, self.focused) {
+            let abierto = ToPlugin::Vistazo {
+                pane: self.pane_ref(pane),
+                id,
+                dirs: self.carpetas_de_la_pestana(),
+            };
+            self.plugins.send_to(&plugin, &abierto);
+        }
+        Task::none()
+    }
+
+    /// Lo que muestra el vistazo `m`, si lo hay. Aquí solo el de un plugin; la tarea 6 suma los de la app.
+    pub(crate) fn contenido(&self, m: &Mira) -> Option<Contenido> {
+        match m {
+            Mira::Plugin { plugin, id } => self
+                .vistazo_de(plugin, id)
+                .map(|v| Contenido::de_plugin(plugin, v)),
+            Mira::Carpeta | Mira::Rama | Mira::Lado => None,
+        }
+    }
+
+    /// Dónde va el vistazo `m`, en px lógicos de la ventana: `VISTAZO_HUECO` sobre la línea del pie, con su orilla
+    /// izquierda en la de su pieza (`x_de`). Sin su pieza en el pie (`status::sitios`) o sin contenido, ninguno.
+    pub(crate) fn vistazo_rect(&self, m: &Mira) -> Option<Rect> {
+        let pieza = self.sitio_de(m)?;
+        let alto = self.contenido(m)?.alto(self.ui_advance);
+        let pie = self.chrome_del_pie().footer;
+        Some(Rect {
+            x: x_de(pieza.x, pie.x + pie.w),
+            y: (pie.y - VISTAZO_HUECO - alto).max(0.0),
+            w: VISTAZO_ANCHO,
+            h: alto,
+        })
+    }
+
+    /// Un renglón de un vistazo que lleva a otro lugar de la app: el vistazo se cierra. A dónde lleva cada uno es de
+    /// la tarea 6.
+    pub(crate) fn vistazo_ir(&mut self, _ir: Ir) -> Task<Message> {
+        self.cerrar_vistazo();
+        Task::none()
+    }
+
+    /// Un renglón con botón del vistazo de `plugin`: se lo dice como `clicked` con `layer: "vistazo"`, y el vistazo se
+    /// cierra.
+    pub(crate) fn vistazo_clic(&mut self, plugin: &str, button: ButtonId) {
+        self.plugins.send_to(
+            plugin,
+            &ToPlugin::Clicked {
+                layer: "vistazo".into(),
+                button,
+            },
+        );
+        self.cerrar_vistazo();
+    }
+
+    /// Cierra el vistazo, si está arriba.
+    fn cerrar_vistazo(&mut self) {
+        if matches!(self.layers.top(), Some(Layer::Vistazo(_))) {
+            self.layers.close(self.now);
+        }
+    }
+
+    /// Dónde está la pieza del pie que abre `m`.
+    fn sitio_de(&self, m: &Mira) -> Option<Rect> {
+        let sitios = status::sitios(&self.chrome_del_pie(), &self.pie());
+        #[cfg(test)]
+        let sitios: Vec<_> = self
+            .sitios_de_prueba
+            .iter()
+            .cloned()
+            .chain(sitios)
+            .collect();
+        sitios.into_iter().find(|(de, _)| de == m).map(|(_, r)| r)
+    }
+
+    /// Las carpetas del proyecto de la pestaña con foco, las mismas que se dicen al abrir su panel (la raíz y los
+    /// worktrees que ya se leyeron); fuera de un proyecto, la carpeta de la pestaña, si se sabe.
+    fn carpetas_de_la_pestana(&self) -> Vec<PathBuf> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Vec::new();
+        };
+        match &tab.proyecto {
+            ProyectoId::Repo(root) => carpetas(root, leido(self, &tab.proyecto)),
+            ProyectoId::Sueltas => carpeta(self, tab)
+                .map(Path::to_path_buf)
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use iced::advanced::widget::Id;
+    use iced::advanced::widget::operation::focusable::{Count, count};
+    use iced::advanced::widget::operation::{Outcome, scope};
+    use iced::keyboard::key::{Code, Named, Physical};
+    use iced::keyboard::{self, Key, Modifiers};
+    use iced::{Size, mouse};
+    use tsuba_plugin::{Cifra, FromPlugin, Renglon};
+    use tsuba_term::{Cmd, Mods, MouseAction, MouseButton, MouseInput};
+
+    use super::*;
+    use crate::header::tests::{is, px};
+    use crate::layers::Layers;
+    use crate::look::{LENTO, MEDIO, sobre};
+    use crate::palette::tests::{Ui, fraunces, space_mono};
+    use crate::panel_proyecto::tests::{donde, textos_de};
+    use crate::sheet_spec::tests::{click, widgets_click};
+    use crate::tab_life::tests::{with_projects, with_tabs};
+    use crate::tema::Tema;
+    use crate::tocable::tests::{Viva, mano};
+
+    /// Donde se dibuja una vista sola, y dónde va en ella.
+    const VENTANA: Size = Size::new(480.0, 420.0);
+    const X: f32 = 40.0;
+    const Y: f32 = 40.0;
+    /// La pieza de la prueba, sobre la línea del pie de `with_tabs` (800 − 38).
+    const PIEZA: Rect = Rect {
+        x: 300.0,
+        y: 762.0,
+        w: 80.0,
+        h: 32.0,
+    };
+
+    fn fuentes() {
+        space_mono();
+        fraunces();
+        look::poner_tema(Tema::hueso());
+    }
+
+    fn avance() -> f32 {
+        crate::font::advance(&FamilyOwned::Name(UI_FONT_NAME.into()), UI_SIZE)
+    }
+
+    fn renglon(texto: &str, button: &str) -> Renglon {
+        Renglon {
+            texto: texto.into(),
+            der: "⌘⇧U ›".into(),
+            button: Some(button.into()),
+        }
+    }
+
+    /// El vistazo de ctx del boceto, con dos cifras y un renglón.
+    fn de_ctx() -> Vistazo {
+        Vistazo {
+            id: "ctx".into(),
+            campos: vec![0],
+            rotulo: "Contexto y avance".into(),
+            titulo: "Lo que se toca".into(),
+            sub: "taisho · 4 planes".into(),
+            medidor: Some(0.23),
+            cifras: vec![
+                Cifra {
+                    nombre: "contexto usado".into(),
+                    valor: "23 % · queda 77 %".into(),
+                },
+                Cifra {
+                    nombre: "libre".into(),
+                    valor: "106 k".into(),
+                },
+            ],
+            renglones: vec![renglon("Abrir el consumo", "consumo")],
+            pista: String::new(),
+            avance: false,
+        }
+    }
+
+    fn ctx() -> Mira {
+        Mira::Plugin {
+            plugin: "agentes".into(),
+            id: "ctx".into(),
+        }
+    }
+
+    /// `c` en su lugar de la ventana de prueba.
+    fn en(c: &Contenido) -> Rect {
+        Rect {
+            x: X,
+            y: Y,
+            w: VISTAZO_ANCHO,
+            h: c.alto(avance()),
+        }
+    }
+
+    /// Dónde empieza cada parte de `c`, desde arriba de la caja.
+    fn arriba_de(c: &Contenido) -> Vec<f32> {
+        let partes = c.partes(avance(), VISTAZO_ANCHO);
+        let huecos = entre(&partes);
+        let mut y = BORDE + PAD_Y;
+        let mut ys = Vec::new();
+        for (i, p) in partes.iter().enumerate() {
+            if i > 0 {
+                y += huecos[i - 1];
+            }
+            ys.push(y);
+            y += p.alto;
+        }
+        ys
+    }
+
+    /// Los vistazos de `agentes` para el panel 100, con ctx anclado en `PIEZA` y estos renglones.
+    fn con_vistazo(app: &mut App, renglones: Vec<Renglon>) {
+        let pane = app.pane_ref(100);
+        let vistazo = Vistazo {
+            renglones,
+            ..de_ctx()
+        };
+        let _ = app.update(Message::Plugin(
+            "agentes".into(),
+            FromPlugin::Vistazos {
+                pane,
+                vistazos: vec![vistazo],
+            },
+        ));
+        app.sitios_de_prueba = vec![(ctx(), PIEZA)];
+    }
+
+    fn tecla(key: Key, code: Code, text: Option<&str>) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        }
+    }
+
+    fn suelta(key: Key, code: Code) -> keyboard::Event {
+        keyboard::Event::KeyReleased {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+        }
+    }
+
+    /// Lo último que se le mandó a un plugin, y a cuál.
+    fn al_plugin(app: &App) -> Option<(Option<String>, ToPlugin)> {
+        app.plugins.sent.borrow().last().cloned()
+    }
+
+    #[test]
+    fn the_glance_draws_like_the_sketch() {
+        fuentes();
+        let mut c = Contenido::de_plugin("agentes", &de_ctx());
+        c.tareas = vec![Tarea::Hecha, Tarea::Ahora, Tarea::Falta];
+        let at = en(&c);
+        let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+        // El rótulo, en mayúsculas, sobre el título.
+        let rotulo = donde(&textos, "CONTEXTO Y AVANCE");
+        let titulo = donde(&textos, "Lo que se toca");
+        assert!(
+            rotulo.y + rotulo.height <= titulo.y,
+            "{rotulo:?} {titulo:?}"
+        );
+        assert!((rotulo.x - (X + BORDE + PAD_X)).abs() < 1.0, "{rotulo:?}");
+        // Cada cifra con su valor a la derecha, en su renglón.
+        let derecha = X + VISTAZO_ANCHO - BORDE - PAD_X;
+        for (nombre, valor) in [("contexto usado", "23 % · queda 77 %"), ("libre", "106 k")] {
+            let (n, v) = (donde(&textos, nombre), donde(&textos, valor));
+            assert!((n.y - v.y).abs() < 1.0, "{nombre}: {n:?} {v:?}");
+            assert!((v.x + v.width - derecha).abs() <= 1.0, "{valor}: {v:?}");
+        }
+        // El renglón, al fondo, con su texto alineado con lo demás.
+        let fila = donde(&textos, "Abrir el consumo");
+        assert!(fila.y > donde(&textos, "libre").y, "{fila:?}");
+        assert!((fila.x - rotulo.x).abs() < 1.0, "{fila:?}");
+
+        let mut v = Viva::de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+        let p = v.pixeles(mouse::Cursor::Unavailable);
+        let en_px = |x: f32, y: f32| px(&p, VENTANA.width, x, y);
+        let alzado = look::alzado();
+        // Fondo alzado, borde de 1 px y la esquina redonda: ahí se ve la ventana.
+        assert!(
+            is(en_px(X + 12.0, Y + 6.0), alzado),
+            "{:?}",
+            en_px(X + 12.0, Y + 6.0)
+        );
+        let borde = sobre(look::borde(), look::borde().a, alzado);
+        let medio = Y + at.h / 2.0;
+        for (x, y) in [
+            (X, medio),
+            (X + at.w - 1.0, medio),
+            (X + 60.0, Y),
+            (X + 60.0, Y + at.h - 1.0),
+        ] {
+            assert!(
+                is(en_px(x, y), borde),
+                "borde en ({x}, {y}): {:?}",
+                en_px(x, y)
+            );
+        }
+        assert_eq!(en_px(X, Y), [0, 0, 0], "la esquina va redonda");
+        assert!(is(en_px(X + 1.0, medio), alzado), "el borde mide 1 px");
+        // Debajo del borde de abajo ya no hay vistazo: la columna mide `alto()`.
+        assert!(!is(en_px(X + 60.0, Y + at.h + 1.0), alzado));
+        let natural = Viva::de(caja(c.clone(), VISTAZO_ANCHO, 1.0, true, false), VENTANA)
+            .node
+            .size()
+            .height;
+        assert!((natural - at.h).abs() <= 1.0, "{natural} ≠ {}", at.h);
+
+        // El medidor: lleno en tinta hasta el 23 %, y el riel al 12 %.
+        let ys = arriba_de(&c);
+        let x0 = X + BORDE + PAD_X;
+        let room = adentro(VISTAZO_ANCHO);
+        let tinta = look::tinta();
+        let y_medidor = Y + ys[2] + MEDIDOR / 2.0;
+        assert!(is(en_px(x0 + room * 0.1, y_medidor), tinta));
+        let riel = sobre(tinta, MEDIDOR_RIEL, alzado);
+        assert!(
+            is(en_px(x0 + room * 0.6, y_medidor), riel),
+            "{:?}",
+            en_px(x0 + room * 0.6, y_medidor)
+        );
+        // Las tiras: hecha en tinta, ahora en óxido y la que falta en tinta al 14 %.
+        let y_tareas = Y + ys[4] + TAREA / 2.0;
+        let tira = (room - 2.0 * TAREAS_HUECO) / 3.0;
+        let centro = |i: f32| x0 + i * (tira + TAREAS_HUECO) + tira / 2.0;
+        assert!(is(en_px(centro(0.0), y_tareas), tinta));
+        assert!(is(en_px(centro(1.0), y_tareas), look::oxido()));
+        let falta = sobre(tinta, TAREA_FALTA, alzado);
+        assert!(
+            is(en_px(centro(2.0), y_tareas), falta),
+            "{:?}",
+            en_px(centro(2.0), y_tareas)
+        );
+    }
+
+    #[test]
+    fn only_rows_that_act_show_the_hand() {
+        fuentes();
+        let c = Contenido {
+            rotulo: "Worktrees del proyecto".into(),
+            titulo: "kiosko-api".into(),
+            sub: String::new(),
+            medidor: None,
+            cifras: vec![("ventana de 5 h".into(), "10 %".into())],
+            tareas: Vec::new(),
+            filas: vec![
+                Fila {
+                    marca: None,
+                    texto: "main".into(),
+                    der: "aquí".into(),
+                    aqui: true,
+                    accion: None,
+                },
+                Fila {
+                    marca: Some("公".into()),
+                    texto: "interaccion-3".into(),
+                    der: "36 commits ›".into(),
+                    aqui: false,
+                    accion: Some(Message::CloseLayer),
+                },
+            ],
+            pista: "Tocar una rama la abre en una pestaña nueva.".into(),
+        };
+        let at = en(&c);
+        let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+        let mut v = Viva::de(vista(c, at, 1.0, 0.0, true, false), VENTANA);
+        let sobre_el = |t: &str| mouse::Cursor::Available(donde(&textos, t).center());
+        let tocable = donde(&textos, "interaccion-3");
+        assert_eq!(
+            mano(&v, sobre_el("interaccion-3")),
+            mouse::Interaction::Pointer
+        );
+        // A lo ancho del renglón, también fuera de su texto.
+        let hueco = Point::new(tocable.x + tocable.width + 30.0, tocable.center_y());
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(hueco)),
+            mouse::Interaction::Pointer
+        );
+        for quieto in ["main", "aquí", "10 %", "ventana de 5 h", "kiosko-api"] {
+            assert_eq!(
+                mano(&v, sobre_el(quieto)),
+                mouse::Interaction::Idle,
+                "{quieto}"
+            );
+        }
+        assert_eq!(
+            mano(&v, sobre_el("Tocar una rama la abre en una pestaña nueva.")),
+            mouse::Interaction::Idle
+        );
+        // Encima, a `MEDIO`, el fondo del renglón con acción es tinta al 6 %; en reposo, alzado.
+        let [reposo, _, encima] = v.llega(hueco, Instant::now());
+        let en_px = |p: &[u8]| px(p, VENTANA.width, hueco.x, hueco.y);
+        assert!(is(en_px(&reposo), look::alzado()), "{:?}", en_px(&reposo));
+        let seis = sobre(look::tinta(), tocable::FONDO_ENCIMA, look::alzado());
+        assert!(is(en_px(&encima), seis), "{:?}", en_px(&encima));
+    }
+
+    #[test]
+    fn the_glance_rises_six_px_and_fades_in_medio() {
+        let t0 = Instant::now();
+        let capa = Layer::Vistazo(Mira::Lado);
+        let mut layers = Layers::default();
+        layers.open(capa.clone(), t0);
+        assert_eq!(layers.alpha(&capa, t0), 0.0);
+        assert_eq!(layers.rise(&capa, t0, false), VISTAZO_SUBE);
+        let medio = layers.alpha(&capa, t0 + MEDIO / 2);
+        assert!((medio - look::ease(0.5)).abs() < 0.01, "{medio}");
+        assert_eq!(layers.alpha(&capa, t0 + MEDIO), 1.0);
+        let sube = layers.rise(&capa, t0 + LENTO / 2, false);
+        assert!(sube > 0.0 && sube < VISTAZO_SUBE, "{sube}");
+        assert!(
+            (sube - VISTAZO_SUBE * (1.0 - look::sale(0.5))).abs() < 0.05,
+            "{sube}"
+        );
+        assert_eq!(layers.rise(&capa, t0 + LENTO, false), 0.0);
+        // Con «reducir», no sube desde el primer cuadro.
+        assert_eq!(layers.rise(&capa, t0, true), 0.0);
+        // Al cerrar, se va en `MEDIO`.
+        let t1 = t0 + LENTO;
+        layers.close(t1);
+        assert!(layers.alpha(&capa, t1 + MEDIO / 2) > 0.0);
+        assert_eq!(layers.alpha(&capa, t1 + MEDIO), 0.0);
+        // Las demás capas siguen fundiéndose en `LENTO`.
+        layers.open(Layer::Palette, t1);
+        assert!(layers.alpha(&Layer::Palette, t1 + MEDIO) < 1.0);
+    }
+
+    #[test]
+    fn the_glance_stays_inside_the_window() {
+        assert_eq!(x_de(10.0, 1200.0), 14.0);
+        assert_eq!(x_de(1000.0, 1200.0), 1200.0 - 360.0 - 14.0);
+        assert_eq!(x_de(500.0, 300.0), 14.0);
+        assert_eq!(x_de(400.0, 1200.0), 400.0);
+    }
+
+    #[test]
+    fn the_glance_sits_over_its_piece() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        con_vistazo(&mut app, Vec::new());
+        let at = app.vistazo_rect(&ctx()).expect("con su pieza");
+        let alto = app
+            .contenido(&ctx())
+            .expect("del plugin")
+            .alto(app.ui_advance);
+        assert_eq!(
+            at,
+            Rect {
+                x: PIEZA.x,
+                y: app.chrome.footer.y - VISTAZO_HUECO - alto,
+                w: VISTAZO_ANCHO,
+                h: alto,
+            }
+        );
+        // Sin su pieza en el pie, no se pinta.
+        app.sitios_de_prueba.clear();
+        assert_eq!(app.vistazo_rect(&ctx()), None);
+    }
+
+    #[test]
+    fn the_same_piece_closes_another_switches() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let _ = app.update(Message::Mirar(Mira::Carpeta));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Carpeta)));
+        let _ = app.update(Message::Mirar(Mira::Carpeta));
+        assert_eq!(app.layers.top(), None);
+        let _ = app.update(Message::Mirar(Mira::Carpeta));
+        let _ = app.update(Message::Mirar(Mira::Rama));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(Mira::Rama)));
+        assert_eq!(
+            app.layers.visible(app.now),
+            [Layer::Vistazo(Mira::Carpeta), Layer::Vistazo(Mira::Rama)],
+            "la de la carpeta se va fundiéndose"
+        );
+    }
+
+    #[test]
+    fn esc_and_a_click_outside_close_it() {
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        con_vistazo(&mut app, vec![renglon("Abrir el consumo", "consumo")]);
+        let abierto = Some(Layer::Vistazo(ctx()));
+        let _ = app.update(Message::Mirar(ctx()));
+        assert!(matches!(app.escape(), Some(Message::CloseLayer)));
+        let esc = tecla(Key::Named(Named::Escape), Code::Escape, None);
+        let _ = app.update(Message::Key(esc));
+        assert_eq!(app.layers.top(), None);
+
+        // Con la pieza a la orilla, el vistazo cae en parte sobre el riel, fuera de los paneles.
+        app.sitios_de_prueba = vec![(ctx(), Rect { x: 0.0, ..PIEZA })];
+        let _ = app.update(Message::Mirar(ctx()));
+        let at = app.vistazo_rect(&ctx()).expect("con su pieza");
+        // Dentro, junto al rótulo, sigue abierto, y se queda con el clic: no le llega a lo de debajo.
+        let dentro = Point::new(at.x + 10.0, at.y + 8.0);
+        assert!(dentro.x < app.chrome.rail.w, "{dentro:?}");
+        let ventana = app.window;
+        let (_, status) = widgets_click(&mut app, dentro, ventana);
+        assert_eq!(status, iced::event::Status::Captured);
+        click(&mut app, dentro);
+        assert_eq!(app.layers.top().cloned(), abierto);
+        // En el riel, fuera de él, se cierra.
+        click(&mut app, Point::new(20.0, 300.0));
+        assert_eq!(app.layers.top(), None);
+        // En la terminal, también, y el clic no le llega: es lo que manda la rejilla de un panel al apretar
+        // (`grid.rs`), que en la app de prueba no se dibuja porque sus paneles no tienen shell.
+        let _ = app.update(Message::Mirar(ctx()));
+        let pane = app.focused.expect("panel con foco");
+        for action in [MouseAction::Press, MouseAction::Release] {
+            let input = MouseInput {
+                action,
+                button: Some(MouseButton::Left),
+                cell: (3, 2),
+                px: (30.0, 40.0),
+                mods: Mods::default(),
+                clicks: 1,
+            };
+            let _ = app.update(Message::Mouse { pane, input });
+        }
+        assert_eq!(app.layers.top(), None);
+        let al_pty = app
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(id, c)| *id == pane && matches!(c, Cmd::Mouse(_)))
+            .count();
+        assert_eq!(al_pty, 0);
+    }
+
+    #[test]
+    fn tab_walks_the_rows_and_letters_reach_the_shell() {
+        fuentes();
+        let mut app = with_tabs(&["kiosko-api"], 0);
+        let pane = app.focused.expect("panel con foco");
+        con_vistazo(
+            &mut app,
+            vec![
+                renglon("Abrir el consumo", "consumo"),
+                renglon("Abrir el tablero", "tablero"),
+            ],
+        );
+        // Las letras siguen a la terminal; Tab, al vistazo.
+        assert!(!Layer::Vistazo(ctx()).keeps_keys());
+        let _ = app.update(Message::Mirar(ctx()));
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        let mut ui = Ui::new(&app);
+        let enfocado = |ui: &mut Ui, app: &App| match ui
+            .run(app, &mut scope(Id::new("capa-vistazo"), count()))
+        {
+            Outcome::Some(Count { focused, total }) => (focused, total),
+            _ => (None, 0),
+        };
+        assert_eq!(enfocado(&mut ui, &app), (None, 2));
+        let t = app.now;
+        let task = app.update(Message::Key(tecla(
+            Key::Named(Named::Tab),
+            Code::Tab,
+            Some("\t"),
+        )));
+        let _ = app.update(Message::Frame(t));
+        ui.hace(&app, task);
+        assert_eq!(enfocado(&mut ui, &app), (Some(0), 2));
+        let teclas = |app: &App| {
+            app.sent
+                .borrow()
+                .iter()
+                .filter(|(id, c)| *id == pane && matches!(c, Cmd::Key(_)))
+                .count()
+        };
+        assert_eq!(teclas(&app), 0, "Tab no fue a la shell");
+        // Una letra va a la terminal, y el vistazo se queda.
+        ui.send(
+            &mut app,
+            tecla(Key::Character("a".into()), Code::KeyA, Some("a")),
+        );
+        assert_eq!(teclas(&app), 1);
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+        // Enter manda lo del renglón enfocado.
+        let enter = Key::Named(Named::Enter);
+        ui.send(&mut app, tecla(enter.clone(), Code::Enter, Some("\r")));
+        ui.send(&mut app, suelta(enter, Code::Enter));
+        assert_eq!(
+            al_plugin(&app),
+            Some((
+                Some("agentes".into()),
+                ToPlugin::Clicked {
+                    layer: "vistazo".into(),
+                    button: "consumo".into(),
+                }
+            ))
+        );
+        assert_eq!(teclas(&app), 1, "Enter no fue a la shell");
+        assert_eq!(app.layers.top(), None);
+    }
+
+    #[test]
+    fn a_plugin_row_tells_its_plugin() {
+        let root = PathBuf::from("/Users/ana/kiosko-api");
+        let proyecto = ProyectoId::Repo(root.clone());
+        let mut app = with_projects(&[("kiosko-api", &proyecto)], 0);
+        con_vistazo(&mut app, vec![renglon("Abrir el consumo", "consumo")]);
+        let _ = app.update(Message::Mirar(ctx()));
+        let _ = app.update(Message::VistazoClic("agentes".into(), "consumo".into()));
+        assert_eq!(
+            al_plugin(&app),
+            Some((
+                Some("agentes".into()),
+                ToPlugin::Clicked {
+                    layer: "vistazo".into(),
+                    button: "consumo".into(),
+                }
+            ))
+        );
+        assert_eq!(app.layers.top(), None);
+
+        // Al abrirse, el del gasto se lo dice a su plugin, con las carpetas del proyecto.
+        let gasto = Mira::Plugin {
+            plugin: "agentes".into(),
+            id: "gasto".into(),
+        };
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        let abierto = |dirs: Vec<PathBuf>, app: &App| {
+            Some((
+                Some("agentes".to_owned()),
+                ToPlugin::Vistazo {
+                    pane: app.pane_ref(100),
+                    id: "gasto".into(),
+                    dirs,
+                },
+            ))
+        };
+        assert_eq!(al_plugin(&app), abierto(vec![root], &app));
+        // Al cerrarlo no se le dice nada más.
+        let antes = app.plugins.sent.borrow().len();
+        let _ = app.update(Message::Mirar(gasto.clone()));
+        assert_eq!(app.plugins.sent.borrow().len(), antes);
+        // Fuera de un proyecto y sin saber la carpeta de la pestaña, sin carpetas.
+        let mut app = with_tabs(&["suelta"], 0);
+        let _ = app.update(Message::Mirar(gasto));
+        assert_eq!(al_plugin(&app), abierto(Vec::new(), &app));
+    }
+
+    #[test]
+    fn every_way_out_closes_the_glance() {
+        let proyecto = ProyectoId::Repo("/Users/ana/kiosko-api".into());
+        for ir in [
+            Ir::Panel(proyecto.clone()),
+            Ir::Finder("/Users/ana/kiosko-api".into()),
+            Ir::Worktree(proyecto.clone(), 1),
+            Ir::Cajon(proyecto.clone()),
+            Ir::Plan,
+            Ir::NombreYCara(proyecto.clone()),
+            Ir::AjustesLados,
+        ] {
+            let mut app = with_tabs(&["kiosko-api"], 0);
+            let _ = app.update(Message::Mirar(Mira::Carpeta));
+            let _ = app.update(Message::VistazoIr(ir.clone()));
+            assert_eq!(app.layers.top(), None, "{ir:?}");
+        }
+    }
+}

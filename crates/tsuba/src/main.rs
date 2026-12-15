@@ -74,6 +74,7 @@ mod temas;
 mod tinte;
 mod tocable;
 mod view;
+mod vistazo;
 
 use iced::{Color, theme, window};
 
