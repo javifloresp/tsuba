@@ -268,8 +268,9 @@ pub fn tarjetas(
         .collect()
 }
 
-/// Los planes de `m`, que manda desde el panel `pane`, en su orden, con sus agentes menos quien manda. De un archivo
-/// con varios van todos, y uno sin archivo lleva su id del mando y nada más.
+/// Los planes de `m`, que manda desde el panel `pane`, con sus agentes menos quien manda: primero los que siguen y
+/// después los terminados, cada grupo en el orden del mando. De un archivo con varios van todos, y uno sin archivo lleva
+/// su id del mando y nada más.
 fn renglones(
     m: &Mando,
     planes: &[Plan],
@@ -347,6 +348,9 @@ fn renglones(
             });
         }
     }
+    // Los que siguen van primero: el tablero esconde los últimos, y uno vivo detrás de muchos terminados no se vería.
+    // Como en `sigue`, uno sin tareas, o sin archivo, no ha terminado.
+    renglones.sort_by_key(|p| p.total > 0 && p.done == p.total);
     renglones
 }
 
@@ -963,6 +967,53 @@ mod tests {
                 "tres"
             ]
         );
+    }
+
+    /// Los ids de los renglones del tablero de `1-1` con el mando `orden` y esos planes.
+    fn orden_del_tablero(orden: &[&str], planes: &[Plan]) -> Vec<String> {
+        let obra = Path::new("/r/kiosko-api");
+        let mut mesa = Mesa::default();
+        mesa.claude("1-1", "s-ana", obra, None);
+        let t = mesa.tableros(&[de("kiosko", mando(obra, orden))], planes);
+        t["1-1"].plans.iter().map(|p| p.id.clone()).collect()
+    }
+
+    #[test]
+    fn the_plans_that_go_on_come_first() {
+        let planes = [
+            plan("a", "A", "s-ana", 8),
+            plan("b", "B", "s-ana", 8),
+            plan("c", "C", "s-ana", 3),
+        ];
+        let ids = orden_del_tablero(&["a", "b", "c"], &planes);
+        assert_eq!(ids, ["tsuba:c/C", "tsuba:a/A", "tsuba:b/B"]);
+    }
+
+    #[test]
+    fn each_group_keeps_the_order_of_the_command() {
+        let planes = [
+            plan("uno", "Uno", "s-ana", 8),
+            plan("dos", "Dos", "s-ana", 2),
+            plan("tres", "Tres", "s-ana", 8),
+            plan("cuatro", "Cuatro", "s-ana", 5),
+        ];
+        let ids = orden_del_tablero(&["uno", "dos", "tres", "cuatro"], &planes);
+        assert_eq!(
+            ids,
+            [
+                "tsuba:dos/Dos",
+                "tsuba:cuatro/Cuatro",
+                "tsuba:uno/Uno",
+                "tsuba:tres/Tres"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plan_without_a_file_goes_with_the_ones_that_go_on() {
+        let planes = [plan("uno", "Uno", "s-ana", 8)];
+        let ids = orden_del_tablero(&["uno", "sin-archivo"], &planes);
+        assert_eq!(ids, ["sin-archivo", "tsuba:uno/Uno"]);
     }
 
     #[test]

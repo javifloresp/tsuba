@@ -602,11 +602,13 @@ impl<'a> Dentro<'a> {
 
 /// Quita los mensajes más viejos (nunca el último de un plan) y, si no basta, corta `brief` y `report` a CORTO bytes,
 /// hasta que la línea codificada mida `tope` o menos. Si aun así no cabe, queda lo más corto que dan los dos pasos.
+/// Los planes ceden del último al primero: el tablero pone al final los terminados, y los que siguen son los que se miran.
 pub fn recortar_tablero(card: &mut TaishoCard, tope: usize) {
     let largo = medida(card);
     let planes = card
         .plans
         .iter_mut()
+        .rev()
         .map(|p| (&mut p.agents, &mut p.thread))
         .collect();
     recortar(largo, planes, tope);
@@ -1605,6 +1607,42 @@ mod tests {
                 .iter()
                 .all(|p| p.thread.last().unwrap().id == "s-1:39")
         );
+    }
+
+    #[test]
+    fn the_finished_plans_give_way_first() {
+        let agente = PlanAgent {
+            brief: "x".repeat(1024),
+            report: "x".repeat(1024),
+            ..PlanAgent::default()
+        };
+        // Como los arma el tablero: primero el que sigue, después el terminado.
+        let plan = |id: &str, done| TaishoPlan {
+            id: id.into(),
+            done,
+            total: 8,
+            agents: vec![agente.clone()],
+            thread: vec![ThreadMsg::default()],
+            ..TaishoPlan::default()
+        };
+        let mut card = TaishoCard {
+            plans: vec![plan("vivo", 3), plan("terminado", 8)],
+            ..TaishoCard::default()
+        };
+        // Basta con cortar lo de un agente.
+        let tope = medida(&card) - 1000;
+        recortar_tablero(&mut card, tope);
+        assert!(medida(&card) <= tope, "{}", medida(&card));
+        let [vivo, terminado] = &card.plans[..] else {
+            panic!("{:?}", card.plans);
+        };
+        let largos = |p: &TaishoPlan| (p.agents[0].brief.len(), p.agents[0].report.len());
+        assert_eq!(largos(vivo), (1024, 1024));
+        assert!(
+            terminado.agents[0].brief.len() <= CORTO && terminado.agents[0].report.len() <= CORTO
+        );
+        // El último mensaje de cada plan se queda.
+        assert!(card.plans.iter().all(|p| p.thread.len() == 1));
     }
 
     #[test]
