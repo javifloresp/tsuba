@@ -46,8 +46,8 @@ impl App {
                 ..
             } => {
                 self.modifiers = *modifiers;
-                // Tab y ⇧Tab recorren lo que se toca en la capa de arriba que se queda con las teclas (`foco_id`); sin
-                // ella, Tab va a la shell. Antes que la regla del campo: si un campo lo trajera, Tab sale de él.
+                // Tab y ⇧Tab recorren lo que se toca en la capa de arriba que tiene `foco_id`; sin ella, Tab va a la
+                // shell. Antes que la regla del campo: si un campo lo trajera, Tab sale de él.
                 if let Some(atras) = tab(key, *modifiers)
                     && let Some(id) = self.layers.top().and_then(Layer::foco_id)
                 {

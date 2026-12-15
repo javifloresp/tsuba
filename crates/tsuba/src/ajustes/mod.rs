@@ -319,7 +319,10 @@ impl App {
         a.token = None;
         a.filtro.clear();
         a.lados.olvidar();
-        self.mostrar_seccion()
+        // Por cualquier camino (las flechas, un clic, Cmd+/, «Ajustes → Lados» del vistazo de la cuenta), el anillo de
+        // Tab se quedaría en un botón que ya es de otra sección (F11).
+        let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
+        Task::batch([suelta, self.mostrar_seccion()])
     }
 
     /// ↑ o ← (−1), ↓ o → (+1): la sección de al lado, dando la vuelta.
@@ -431,14 +434,13 @@ impl App {
             };
             if paso != 0 {
                 self.bindings.let_go();
-                let mueve = if de_lado && self.ajustes.seccion() == temas::ID {
-                    self.mover_tema(paso, *repeat)
-                } else {
-                    self.mover_seccion(paso)
-                };
-                // Mueven lo elegido, no el foco: el anillo de Tab se quedaría en un lugar que ya es otro (F11).
-                let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
-                return Task::batch([suelta, mueve]);
+                if de_lado && self.ajustes.seccion() == temas::ID {
+                    // Mueven lo elegido, no el foco: el anillo de Tab se quedaría en un lugar que ya es otro (F11).
+                    // Al cambiar de sección lo suelta `elegir_seccion`.
+                    let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
+                    return Task::batch([suelta, self.mover_tema(paso, *repeat)]);
+                }
+                return self.mover_seccion(paso);
             }
         }
         if self.ajustes.seccion() == atajos::ID && atajos::es_filtrar(self.os, key, *modifiers) {
@@ -1659,6 +1661,31 @@ pub(crate) mod tests {
             ui.cuadro(&mut app, despues),
             iced::window::RedrawRequest::Wait
         );
+    }
+
+    #[test]
+    fn going_to_a_section_puts_the_tab_focus_away() {
+        // Cmd+/ o «Ajustes → Lados» del vistazo de la cuenta cambian de sección como las flechas: el anillo de Tab se
+        // quedaría en un botón que ya es otro (F11), y lo suelta. Con Atajos, que no lee nada al mostrarse.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let enfocado = |app: &App, ui: &mut Ui| match ui.run(app, &mut count()) {
+            Outcome::Some(c) => c.focused,
+            _ => None,
+        };
+        for _ in 0..2 {
+            let tab = tecla(Key::Named(Named::Tab), Modifiers::empty());
+            let task = app.update(en(id, Message::Key(tab)));
+            ui.hace(&app, task);
+        }
+        assert_eq!(enfocado(&app, &mut ui), Some(1));
+        let antes = app.ajustes.elegida;
+        let task = app.abrir_ajustes_en(atajos::ID);
+        assert_ne!(app.ajustes.elegida, antes);
+        ui.hace(&app, task);
+        assert_eq!(enfocado(&app, &mut ui), None);
     }
 
     #[test]

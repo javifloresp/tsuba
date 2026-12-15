@@ -699,7 +699,7 @@ mod tests {
             vistazo,
         ]
         .iter()
-        .map(|l| l.foco_id().expect("se queda con las teclas"))
+        .map(|l| l.foco_id().expect("recorre con Tab"))
         .collect();
         // Cada una con el suyo: la que se va y la que llega no comparten `scope`.
         for (i, a) in con.iter().enumerate() {

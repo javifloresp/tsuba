@@ -430,26 +430,31 @@ fn caja<'a>(c: Contenido, w: f32, alfa: f32, abierta: bool, reducir: bool) -> El
         }
         None => col.into(),
     };
-    let fondo = fade(look::alzado(), alfa);
-    let borde = fade(look::borde(), alfa);
-    let sombra = Shadow {
-        color: fade(SOMBRA.color, alfa),
-        ..SOMBRA
-    };
+    let estilo = estilo_de_la_caja(alfa);
     container(adentro)
         .padding(BORDE)
         .width(w)
-        .style(move |_| container::Style {
-            background: Some(fondo.into()),
-            border: Border {
-                color: borde,
-                width: BORDE,
-                radius: VISTAZO_RADIO.into(),
-            },
-            shadow: sombra,
-            ..container::Style::default()
-        })
+        .style(move |_| estilo)
         .into()
+}
+
+/// El fondo, el borde y la sombra de la caja, fundidos con `alfa`. El borde que no se ve no pide su px, como
+/// `tocable::borde_de`.
+fn estilo_de_la_caja(alfa: f32) -> container::Style {
+    let borde = fade(look::borde(), alfa);
+    container::Style {
+        background: Some(fade(look::alzado(), alfa).into()),
+        border: Border {
+            color: borde,
+            width: if borde.a > 0.0 { BORDE } else { 0.0 },
+            radius: VISTAZO_RADIO.into(),
+        },
+        shadow: Shadow {
+            color: fade(SOMBRA.color, alfa),
+            ..SOMBRA
+        },
+        ..container::Style::default()
+    }
 }
 
 /// Dónde va el grabado `g` en un vistazo que mide `dentro` sin su borde: `ARTE_ALTO` de su alto, sin deformarse, y
@@ -1838,6 +1843,15 @@ pub(crate) mod tests {
             assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())), "{key:?}");
             assert_eq!(enfocado(&mut ui, &app), (None, 2), "{key:?} lo suelta");
         }
+    }
+
+    #[test]
+    fn the_box_asks_for_no_border_it_does_not_show() {
+        // Como `tocable::borde_de`: un borde que no se ve no pide su px, que en wgpu lleva su color y no el del fondo.
+        fuentes();
+        assert_eq!(estilo_de_la_caja(0.0).border.width, 0.0);
+        assert_eq!(estilo_de_la_caja(0.5).border.width, BORDE);
+        assert_eq!(estilo_de_la_caja(1.0).border.width, BORDE);
     }
 
     #[test]

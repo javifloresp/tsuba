@@ -131,6 +131,8 @@ La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe lleg
   un agente nuevo, o el `id` de uno de `choices`.
 - **El id de capa `"avisos"` también** (`AVISOS`). Es el de los avisos flotantes (`avisos`), que dibuja la app: un botón
   de un aviso llega como `clicked` con `layer: "avisos"` y el `id` de ese botón.
+- **El id de capa `"vistazo"` también.** Es el de los vistazos del pie (`vistazos`), que dibuja la app: un renglón de un
+  vistazo del plugin llega como `clicked` con `layer: "vistazo"` y el `button` de ese renglón.
 
 ## De la app al plugin
 
@@ -317,7 +319,8 @@ es de la app, cuenta como 5. Estos son los de los plugins que trae Tsuba:
 | 2 | el límite de la semana, o el único del plan |
 | 1 | el costo |
 
-Un `meter` o un `ring` lleva también `tip`, lo que se ve al pasar el puntero: cuándo se reinicia un límite.
+Un `meter` o un `ring` lleva también `tip`, lo que se ve al pasar el puntero: cuándo se reinicia un límite. Salvo si el
+campo abre un vistazo (`vistazos`): ahí lo dice el vistazo, y el `tip` no se ve.
 
 Se pueden omitir `bar`, `pill`, `icon`, `tip`, `keep`, `agent`, `since` y `kind`, así que un plugin de antes se lee igual.
 Sin `keep` es 0: el campo es el primero en irse.
