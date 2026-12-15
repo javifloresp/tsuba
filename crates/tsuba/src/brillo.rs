@@ -754,11 +754,21 @@ mod tests {
             .insert(101, ("agentes".into(), RunState::Working));
         let t0 = app.now + ms(10);
         let _ = app.update(Message::Frame(t0)); // nace aquí: su `desde` es t0
-        let _ = app.update(Message::Frame(t0 + ENTRA));
-        let _ = app.update(Message::SeVe(false));
+        // Se tapa a media entrada. `SeVe` solo cambia `se_ve`: va por `handle`, porque `update` pondría el reloj en
+        // `Instant::now()`, antes de los instantes de la prueba.
+        let medio = t0 + ENTRA / 2;
+        let _ = app.update(Message::Frame(medio));
+        let alfa = |app: &App, t| brillo(app, 1).haz(t, false).alfa;
+        assert!((alfa(&app, medio) - ease(0.5)).abs() < 1e-3);
+        let _ = app.handle(Message::SeVe(false));
         assert_eq!(app.ritmo(), Ritmo::Quieto);
-        let _ = app.update(Message::SeVe(true));
+        let _ = app.handle(Message::SeVe(true));
         assert_eq!(app.ritmo(), Ritmo::Brillo);
+        // Al volver, el alfa sigue donde iba, sin saltos: el mismo en `medio` y luego sube hasta entero.
+        let vuelve = medio + ms(100);
+        let _ = app.update(Message::Frame(vuelve));
+        assert!((alfa(&app, medio) - ease(0.5)).abs() < 1e-3);
+        assert!((alfa(&app, vuelve) - ease(400.0 / 600.0)).abs() < 1e-3);
         let _ = app.update(Message::Frame(t0 + ms(3000)));
         let haz = brillo(&app, 1).haz(t0 + ms(3000), false);
         assert_eq!(haz.alfa, 1.0);
