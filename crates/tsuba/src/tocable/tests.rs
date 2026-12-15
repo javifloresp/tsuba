@@ -469,6 +469,11 @@ fn without_a_border_no_border_is_asked() {
         ("ir", ir()),
         ("renglon", renglon(look::tinta(), look::tinta())),
         ("selector", selector(look::apagado(), look::suave())),
+        (
+            "opcion",
+            opcion(look::borde(), look::apagado(), look::suave()),
+        ),
+        ("quieto", quieto(look::terminal(1.0), nada, look::tinta())),
         ("proyecto", proyecto()),
         ("cruz", cruz(look::apagado())),
         ("op", op()),
@@ -505,6 +510,15 @@ fn the_buttons_read_in_every_theme() {
             ),
             ("selector", selector(look::apagado(), look::suave())),
             ("selector cubierto", selector(look::tinta(), look::tinta())),
+            // Un candidato del relevo, y el elegido.
+            (
+                "opcion",
+                opcion(fade(look::tinta(), 0.0), look::tinta(), look::tinta()),
+            ),
+            (
+                "quieto",
+                quieto(look::terminal(1.0), fade(look::tinta(), 0.0), look::tinta()),
+            ),
             ("op", op()),
             ("pastilla", pastilla()),
         ] {
@@ -674,23 +688,25 @@ fn secondary_follows_the_mock() {
 #[test]
 fn the_range_and_a_project_have_no_box() {
     look::poner_tema(Tema::hueso());
-    let nada = fade(look::tinta(), 0.0);
+    let tinta = look::tinta();
+    let nada = fade(tinta, 0.0);
     let (r, e) = (look::apagado(), look::suave());
     let s = selector(r, e);
     let p = proyecto();
-    for a in [
-        s.reposo,
-        s.encima,
-        s.presionado,
-        p.reposo,
-        p.encima,
-        p.presionado,
-    ] {
+    for a in [p.reposo, p.encima, p.presionado] {
         assert_eq!((a.fondo, a.borde, a.flecha), (nada, nada, 0.0));
     }
+    // El rango, una opción sin borde: sin caja en reposo, y encima y presionado, el fondo del 6 y del 16 %.
+    for a in [s.reposo, s.encima, s.presionado] {
+        assert_eq!((a.borde, a.flecha), (nada, 0.0));
+    }
+    assert_eq!(
+        [s.reposo.fondo, s.encima.fondo, s.presionado.fondo],
+        [nada, fade(tinta, FONDO_ENCIMA), fade(tinta, FONDO_PRESION)]
+    );
     assert_eq!(
         [s.reposo.tinta, s.encima.tinta, s.presionado.tinta],
-        [r, e, e]
+        [r, e, r]
     );
     assert_eq!(
         [p.reposo.tinta, p.encima.tinta, p.presionado.tinta],
@@ -704,6 +720,49 @@ fn the_range_and_a_project_have_no_box() {
         [p.reposo.escala, p.encima.escala, p.presionado.escala],
         [1.0, 1.0, ENCOGE_RENGLON]
     );
+}
+
+#[test]
+fn an_option_and_a_still_one_follow_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, apagado, suave, borde) =
+        (look::tinta(), look::apagado(), look::suave(), look::borde());
+    let nada = fade(tinta, 0.0);
+    let en = |fondo: Color, borde: Color, letra: Color, escala: f32| Aspecto {
+        fondo,
+        borde,
+        tinta: letra,
+        escala,
+        flecha: 0.0,
+    };
+    // Con borde: encima, el fondo al 6 %, el borde al 70 % y la letra de encima; presionada, el fondo al 16 %, el borde
+    // en tinta, la letra de reposo, y se encoge.
+    assert_eq!(
+        opcion(borde, apagado, suave),
+        Estilo {
+            reposo: en(nada, borde, apagado, 1.0),
+            encima: en(
+                fade(tinta, FONDO_ENCIMA),
+                fade(tinta, BORDE_ENCIMA),
+                suave,
+                1.0
+            ),
+            presionado: en(fade(tinta, FONDO_PRESION), tinta, apagado, ENCOGE),
+        }
+    );
+    // Sin borde (alfa 0), no lo gana ni encima ni presionada.
+    let sin = opcion(nada, apagado, suave);
+    assert_eq!(
+        [sin.reposo.borde, sin.encima.borde, sin.presionado.borde],
+        [nada; 3]
+    );
+    assert_eq!(sin.encima.fondo, fade(tinta, FONDO_ENCIMA));
+    // Lo elegido que no se enciende: encima, igual que en reposo; presionado, solo se encoge.
+    let (f, b) = (look::terminal(1.0), look::linea_fuerte());
+    let q = quieto(f, b, tinta);
+    assert_eq!(q.reposo, en(f, b, tinta, 1.0));
+    assert_eq!(q.encima, q.reposo);
+    assert_eq!(q.presionado, en(f, b, tinta, ENCOGE));
 }
 
 #[test]

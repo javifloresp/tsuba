@@ -291,29 +291,10 @@ pub(crate) fn ir() -> Estilo {
     .encoge(ENCOGE)
 }
 
-/// Un chip del rango del consumo (`.rango button`): sin caja, la pastilla la dibuja el rango. Su letra en `reposo` y,
-/// encima y presionado, en `encima`; presionado se encoge a `ENCOGE`.
+/// Un chip del rango del consumo (`.rango button`): una `opcion` sin borde, la pastilla la dibuja el rango. Su letra en
+/// `reposo` y, encima, en `encima`.
 pub(crate) fn selector(reposo: Color, encima: Color) -> Estilo {
-    let nada = fade(look::tinta(), 0.0);
-    let quieto = Aspecto {
-        fondo: nada,
-        borde: nada,
-        tinta: reposo,
-        escala: 1.0,
-        flecha: 0.0,
-    };
-    Estilo {
-        reposo: quieto,
-        encima: Aspecto {
-            tinta: encima,
-            ..quieto
-        },
-        presionado: Aspecto {
-            tinta: encima,
-            escala: ENCOGE,
-            ..quieto
-        },
-    }
+    opcion(fade(look::tinta(), 0.0), reposo, encima)
 }
 
 /// Un proyecto del consumo (`.registro .proy`): sin caja ni letra propia (lo que lleva trae su color, y sus marcas las
@@ -362,6 +343,55 @@ pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
             ..quieto
         },
     }
+}
+
+/// Lo que no está elegido en un selector (`.rango button`): su reposo de hoy, con `borde` (de alfa 0 si no lleva), la
+/// letra en `reposo` y sin fondo. Encima, el fondo de tinta al 6 %, el borde al 70 % si lo tiene y la letra en
+/// `encima`; presionado, el fondo al 16 %, el borde en tinta si lo tiene, la letra vuelve a `reposo` y se encoge a
+/// `ENCOGE`.
+pub(crate) fn opcion(borde: Color, reposo: Color, encima: Color) -> Estilo {
+    let tinta = look::tinta();
+    let con_borde = |c: Color| if borde.a > 0.0 { c } else { borde };
+    let quieta = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde,
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            borde: con_borde(fade(tinta, BORDE_ENCIMA)),
+            tinta: encima,
+            ..quieta
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            borde: con_borde(tinta),
+            ..quieta
+        },
+    }
+    .encoge(ENCOGE)
+}
+
+/// Lo elegido que no se enciende (`.rango button[aria-selected]`): su `fondo`, su `borde` y su `tinta` de hoy, en
+/// reposo y encima; presionado, solo se encoge a `ENCOGE`.
+pub(crate) fn quieto(fondo: Color, borde: Color, tinta: Color) -> Estilo {
+    let quieta = Aspecto {
+        fondo,
+        borde,
+        tinta,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: quieta,
+        presionado: quieta,
+    }
+    .encoge(ENCOGE)
 }
 
 /// Una pestaña sin elegir del riel de Ajustes (`.op`): sin caja, con la letra en `suave`. Encima, el fondo de tinta al

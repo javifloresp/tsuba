@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Row, button, column, container, opaque, pin, row, space, stack, text};
+use iced::widget::{Column, Row, column, container, opaque, pin, row, space, stack, text};
 use iced::{Background, Center, Color, Element, Fill, Padding, Point, Rectangle, Size};
 use tsuba_plugin::{BlockedKind, PlanCard, PlanDone, PlanTask, RunState, Stuck};
 
@@ -30,7 +30,7 @@ use crate::panel_vista::{cortado, placa_estilo};
 use crate::salir::AlVolver;
 use crate::status::desde;
 use crate::taisho_vista::llave;
-use crate::tocable::{self, Tocable};
+use crate::tocable::{self, Aspecto, Estilo, Tocable};
 
 // Las medidas del boceto.
 
@@ -580,7 +580,7 @@ fn tarjeta<'a>(app: &'a App, forma: Forma<'a>) -> Element<'a, Message> {
         avance(card),
     ];
     if let Some(tarea) = &card.current {
-        c = c.push(actual(card, tarea, hora, advance, lang));
+        c = c.push(actual(card, tarea, hora, advance, lang, app.reducir));
     }
     if !avisos.is_empty() {
         let lineas = avisos
@@ -592,14 +592,14 @@ fn tarjeta<'a>(app: &'a App, forma: Forma<'a>) -> Element<'a, Message> {
         c = c.push(los_agentes(app, card, agentes));
     }
     if let Some(f) = listas.faltan {
-        c = c.push(las_que_faltan(card, f, abierta, advance, lang));
+        c = c.push(las_que_faltan(card, f, abierta, advance, lang, app.reducir));
     }
     let completa = listas.hechas.is_some();
     if let Some(h) = listas.hechas {
         c = c.push(las_hechas(card, h, advance, lang));
     }
     if caben {
-        c = c.push(pie(card, completa, lang));
+        c = c.push(pie(card, completa, lang, app.reducir));
     }
     let dentro = Size::new(ADENTRO, alto - 2.0);
     placa(Size::new(W, alto), fondo(dentro, completa), c)
@@ -657,13 +657,36 @@ pub(crate) fn cabeza<'a>(texto: String, id: &str, reducir: bool) -> Element<'a, 
     .into()
 }
 
-/// Un botón sin caja: solo lo de adentro.
-fn boton<'a>(dentro: impl Into<Element<'a, Message>>, clic: Message) -> Element<'a, Message> {
-    button(dentro)
-        .padding(0)
-        .on_press(clic)
-        .style(|_, _| button::Style::default())
-        .into()
+/// Un botón sin caja, que responde como un renglón: encima, la tinta al 6 %; presionado, al 16 %, y se encoge a
+/// `ENCOGE`. Lo de adentro trae su color, el de los rótulos (`apagado`).
+fn boton<'a>(
+    dentro: impl Into<Element<'a, Message>>,
+    clic: Message,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let estilo = tocable::renglon(look::apagado(), look::tinta()).encoge(tocable::ENCOGE);
+    let boton = Tocable::new(dentro, estilo)
+        .width(Fill)
+        .on_press(Some(clic))
+        .reducir(reducir);
+    Element::new(boton)
+}
+
+/// La fila de la tarea actual con su agente: su `fondo` y su `borde` de hoy en reposo, y, encima y presionada, como un
+/// renglón, con la tinta al 6 y al 16 % sobre su fondo, y encogida a `ENCOGE_RENGLON`. Es la única fila sobre la
+/// terminal.
+fn sobre_la_terminal(fondo: Color, borde: Color) -> Estilo {
+    let renglon = tocable::renglon(look::tinta(), look::tinta());
+    let sobre_el_fondo = |a: Aspecto| Aspecto {
+        fondo: look::sobre(a.fondo, a.fondo.a, fondo),
+        borde,
+        ..a
+    };
+    Estilo {
+        reposo: sobre_el_fondo(renglon.reposo),
+        encima: sobre_el_fondo(renglon.encima),
+        presionado: sobre_el_fondo(renglon.presionado),
+    }
 }
 
 /// El nombre y cuántas van, en `room` px: si no caben, se corta el nombre. Va bajo `cabeza`, que ya ocupa `CAJA_FUERA`
@@ -792,13 +815,15 @@ pub(crate) fn punto<'a>(lado: f32, color: Color) -> Element<'a, Message> {
         .into()
 }
 
-/// La tarea que corre, sobre el negro de la terminal como la pestaña activa; si espera a la persona, en ámbar.
+/// La tarea que corre, sobre el negro de la terminal como la pestaña activa; si espera a la persona, en ámbar. Con su
+/// agente, un clic lleva a él y responde con tiempo (`sobre_la_terminal`); sin él, queda quieta en su caja (H5).
 fn actual<'a>(
     card: &PlanCard,
     tarea: &PlanTask,
     hora: SystemTime,
     advance: f32,
     lang: &str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let espera = card.stuck.is_some();
     let va = || {
@@ -840,16 +865,27 @@ fn actual<'a>(
     .spacing(GAP)
     .align_y(Center)
     .height(Fill);
-    let fila = button(dentro)
-        .padding([0.0, ACTUAL_PAD])
-        .width(Fill)
-        .height(ACTUAL_H)
-        .on_press_maybe(card.agent.clone().map(Message::IrAlAgente))
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(fondo)),
-            border: iced::border::rounded(ACTUAL_RADIO).width(1.0).color(borde),
-            ..button::Style::default()
-        });
+    let dentro = container(dentro).padding([0.0, ACTUAL_PAD]);
+    let fila: Element<'a, Message> = match &card.agent {
+        Some(agente) => {
+            let fila = Tocable::new(dentro, sobre_la_terminal(fondo, borde))
+                .width(Fill)
+                .height(ACTUAL_H)
+                .radio(ACTUAL_RADIO)
+                .on_press(Some(Message::IrAlAgente(agente.clone())))
+                .reducir(reducir);
+            Element::new(fila)
+        }
+        None => dentro
+            .width(Fill)
+            .height(ACTUAL_H)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fondo)),
+                border: iced::border::rounded(ACTUAL_RADIO).width(1.0).color(borde),
+                ..container::Style::default()
+            })
+            .into(),
+    };
     container(fila).padding([0.0, ACTUAL_X]).into()
 }
 
@@ -913,7 +949,8 @@ fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, agentes: Agentes) -> Elemen
         let b = bloque(&card.id, &card.agents, &card.thread, &abierto, ROOM, app);
         a_medias(b, agentes.bloque, agentes.t)
     });
-    column![boton(titulo, Message::AgentesDePlan(card.id.clone()))]
+    let clic = Message::AgentesDePlan(card.id.clone());
+    column![boton(titulo, clic, app.reducir)]
         .push(bloque)
         .padding([0.0, MARGEN])
         .into()
@@ -938,6 +975,7 @@ fn las_que_faltan<'a>(
     abierta: bool,
     advance: f32,
     lang: &str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let flecha = if abierta { "caret-up" } else { "caret-down" };
     let titulo = titulo_de_lista("faltan", card.pending.len().to_string(), None, lang).push(icon(
@@ -964,7 +1002,8 @@ fn las_que_faltan<'a>(
         .height(FILA_H)
         .into()
     });
-    column![boton(titulo, Message::FaltanDePlan(card.id.clone()))]
+    let clic = Message::FaltanDePlan(card.id.clone());
+    column![boton(titulo, clic, reducir)]
         .extend(filas)
         .extend(y_mas(ocultas, lang))
         .padding([0.0, MARGEN])
@@ -1024,7 +1063,7 @@ fn hecha<'a>(h: &PlanDone, advance: f32) -> Element<'a, Message> {
 }
 
 /// «Solo la tarea actual» o, encogida, «Ver las 7 hechas».
-fn pie<'a>(card: &PlanCard, completa: bool, lang: &str) -> Element<'a, Message> {
+fn pie<'a>(card: &PlanCard, completa: bool, lang: &str, reducir: bool) -> Element<'a, Message> {
     let (texto, otra) = if completa {
         (format!("↑ {}", t(lang, "solo-la-actual")), Vista::Encogida)
     } else {
@@ -1034,7 +1073,7 @@ fn pie<'a>(card: &PlanCard, completa: bool, lang: &str) -> Element<'a, Message> 
     let dentro = container(rotulo(texto, 1.0))
         .width(Fill)
         .padding(Padding::from([0.0, MARGEN]).top(PIE_TOP).bottom(PIE_BOTTOM));
-    boton(dentro, Message::VistaDePlan(card.id.clone(), otra))
+    boton(dentro, Message::VistaDePlan(card.id.clone(), otra), reducir)
 }
 
 #[cfg(test)]
@@ -1751,6 +1790,84 @@ pub(crate) mod tests {
             clic(&mut app, "La ventana de ajustes");
             assert_eq!(app.active, 0);
         }
+    }
+
+    #[test]
+    fn the_plan_buttons_and_the_current_task_answer_with_time() {
+        use std::time::Instant;
+
+        use crate::look::{MEDIO, RAPIDO};
+        use crate::tocable::{ENCOGE, ENCOGE_RENGLON, FONDO_ENCIMA, FONDO_PRESION};
+
+        let mut app = mesa(3, VENTANA);
+        let mut card = plan_7();
+        card.agent = Some(app.pane_ref(102));
+        llega(&mut app, 100, Some(card));
+        let t = textos(&app);
+        let w = app.window.width;
+        let de = |[r, g, b]: [u8; 3]| Color::from_rgb8(r, g, b);
+        let t0 = Instant::now();
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let antes = ui.pixeles(&app);
+        // El ratón por la interfaz, y la app asentada (`panel_vista::tests::raton`).
+        let raton = |ui: &mut Ui, app: &mut App, ev| {
+            ui.mouse(app, ev);
+            crate::agentes_vista::tests::asentar(app);
+        };
+        let ms = Duration::from_millis;
+        // «FALTAN» y el pie, sin caja: encima, en `MEDIO`, el fondo de tinta al 6 % sobre lo que había, arriba de su
+        // letra, donde no hay nada.
+        for (i, (en, arriba)) in [("FALTAN", 6.0), ("↑ SOLO LA TAREA ACTUAL", 4.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = donde(&t, en);
+            let (x, y) = (r.x + 2.0, r.y - arriba);
+            let position = medio(r);
+            raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+            let t1 = t0 + ms(500 * (i as u64 + 1));
+            ui.cuadro(&mut app, t1);
+            ui.cuadro(&mut app, t1 + MEDIO);
+            let p = px(&ui.pixeles(&app), w, x, y);
+            let encima = sobre(look::tinta(), FONDO_ENCIMA, de(px(&antes, w, x, y)));
+            assert!(is(p, encima), "{en}: {p:?}");
+        }
+        // La tarea actual conserva su fondo de terminal en reposo, de orilla a orilla.
+        let negro = look::terminal(1.0);
+        let r = donde(&t, "La ventana de ajustes");
+        let y = r.center_y();
+        let izq = (w - 342.0) as usize;
+        let orilla = (izq..izq + 40)
+            .find(|&x| is(px(&antes, w, x as f32, y), negro))
+            .expect("la fila de la actual") as f32;
+        assert!(is(px(&antes, w, orilla + 3.0, y), negro));
+        // Encima, en `MEDIO`, va a la tinta al 6 % sobre la terminal.
+        let position = medio(r);
+        raton(&mut ui, &mut app, mouse::Event::CursorMoved { position });
+        let t2 = t0 + ms(2000);
+        ui.cuadro(&mut app, t2);
+        ui.cuadro(&mut app, t2 + MEDIO);
+        let p = px(&ui.pixeles(&app), w, orilla + 3.0, y);
+        assert!(is(p, sobre(look::tinta(), FONDO_ENCIMA, negro)), "{p:?}");
+        // Presionada, al 16 % en `RAPIDO`, y encoge como un renglón: su orilla se corre menos de 2 px (con `ENCOGE`,
+        // más de 4, y a 3 px ya no habría fila).
+        let fila_w = ADENTRO - 2.0 * ACTUAL_X;
+        assert!(fila_w * (1.0 - ENCOGE) / 2.0 > 4.0);
+        assert!(fila_w * (1.0 - ENCOGE_RENGLON) / 2.0 < 2.0);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        );
+        let t3 = t0 + ms(3000);
+        ui.cuadro(&mut app, t3);
+        ui.cuadro(&mut app, t3 + RAPIDO);
+        let pixels = ui.pixeles(&app);
+        let p = px(&pixels, w, orilla + 3.0, y);
+        assert!(is(p, sobre(look::tinta(), FONDO_PRESION, negro)), "{p:?}");
+        let p = px(&pixels, w, orilla, y);
+        assert!(!is(p, negro), "{p:?}");
     }
 
     #[test]
