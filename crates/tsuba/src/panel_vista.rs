@@ -137,8 +137,9 @@ const CUERPO_BOTTOM: f32 = 22.0;
 /// Antes de la primera sección y antes de las demás.
 const PRIMERA: f32 = 10.0;
 const ENTRE: f32 = 20.0;
-/// El título de una sección (`h4`): su letra y el alto de su línea, y lo que deja abajo; lo que va entre dos acciones y
-/// entre una y su ícono.
+/// El título de una sección (`h4`): su letra y el alto de su línea, y lo que deja abajo; lo que va entre las letras de
+/// dos acciones y entre una y su ícono. La caja de una acción pasa `R_RADIO` de lo suyo a cada lado, y se lo come a
+/// `ACCION_GAP` y al margen derecho: las letras van donde irían sin caja.
 const TITULO: [f32; 2] = [13.5, 19.0];
 const TITULO_BOTTOM: f32 = 4.0;
 const ACCION_GAP: f32 = 18.0;
@@ -650,10 +651,11 @@ fn cabeza<'a>(app: &'a App, id: &ProyectoId, at: Rect, p: &Pluma) -> Element<'a,
         look::tinta(),
         alpha,
     );
-    // Sobre el grabado, sin caja encima: la mano y, al presionarlo, el encogido.
-    let estilo = tocable::renglon(look::tinta(), look::tinta())
+    // Sobre el grabado, sin caja: la mano y, al presionarlo, el encogido.
+    let mut estilo = tocable::renglon(look::tinta(), look::tinta())
         .encoge(ENCOGE)
         .sin_realce();
+    estilo.presionado.fondo = fade(look::tinta(), 0.0);
     let nombre = p.boton(nombre, Message::EditarProyecto(id.clone()), estilo);
     let mut quien = column![Element::new(nombre)];
     if let ProyectoId::Repo(root) = id {
@@ -808,14 +810,16 @@ impl<'a> Bloque<'a> {
                 ];
                 for (i, a) in acciones.into_iter().enumerate() {
                     if i > 0 {
-                        r = r.push(space().width(ACCION_GAP));
+                        r = r.push(space().width(ACCION_GAP - 2.0 * R_RADIO));
                     }
                     r = r.push(a.vista(p));
                 }
                 container(r.height(TITULO[1]).align_y(Center))
                     .padding(Padding {
                         bottom: TITULO_BOTTOM,
-                        ..Padding::from([0.0, R_PAD])
+                        left: R_PAD,
+                        right: R_PAD - R_RADIO,
+                        ..Padding::ZERO
                     })
                     .into()
             }
@@ -898,9 +902,10 @@ impl Accion {
         }
     }
 
+    /// Lo que mide con su caja.
     fn ancho(&self, app: &App) -> f32 {
         let icono = self.icono.map_or(0.0, |_| ICONO + ACCION_ICONO_GAP);
-        icono + ancho_de(app, &self.texto, NOTA[0])
+        icono + ancho_de(app, &self.texto, NOTA[0]) + 2.0 * R_RADIO
     }
 
     fn vista<'a>(self, p: &Pluma) -> Element<'a, Message> {
@@ -913,6 +918,7 @@ impl Accion {
             None => texto,
         };
         let estilo = tocable::renglon(look::tinta(), look::tinta()).encoge(ENCOGE);
+        let content = container(content).padding([0.0, R_RADIO]);
         Element::new(p.boton(content, self.clic, estilo))
     }
 }
@@ -1070,7 +1076,8 @@ impl<'a> Renglon<'a> {
                 })
                 .into();
         };
-        let mut estilo = tocable::renglon(look::tinta(), look::tinta());
+        // Lo único sin color propio es el «›»: en reposo, apagado, como el boceto, y en tinta encendido.
+        let mut estilo = tocable::renglon(look::apagado(), look::tinta());
         if self.pide {
             for a in [
                 &mut estilo.reposo,
@@ -1142,7 +1149,11 @@ fn bloques<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Vec<Bloque<'a>>> {
 
 /// El título de una sección, cortado para que quepan sus acciones.
 fn titulo<'a>(app: &App, w: f32, texto: &str, acciones: Vec<Accion>) -> Bloque<'a> {
-    let suyas: f32 = acciones.iter().map(|a| ACCION_GAP + a.ancho(app)).sum();
+    // Lo mismo que sin caja: lo que va entre el título y la primera, como entre dos.
+    let suyas: f32 = acciones
+        .iter()
+        .map(|a| ACCION_GAP - 2.0 * R_RADIO + a.ancho(app))
+        .sum();
     let room = (w - suyas).max(0.0);
     let texto = font::cortado(&cut(texto, MAX_TEXTO), TEXT_BOLD, TITULO[0], room);
     Bloque::Titulo(texto, acciones)
@@ -2876,6 +2887,13 @@ mod tests {
         assert_eq!((app.active, app.focused), (1, Some(101)));
     }
 
+    /// El ratón de `ev` por la interfaz, y la app asentada después: cada mensaje que no es un cuadro pone su reloj en
+    /// `Instant::now()`, unos ms después de abrirse el panel, que se vería apenas fundido.
+    fn raton(ui: &mut Ui, app: &mut App, ev: mouse::Event) {
+        ui.mouse(app, ev);
+        let _ = app.update(Message::Frame(app.now + LENTO));
+    }
+
     /// El panel de `tsuba_del_boceto`, fijo, con su interfaz viva en `t0` y el puntero sobre el renglón de `quien`, ya
     /// asentado en `t0 + MEDIO`: la app, su proyecto, el renglón, la interfaz y lo que dibujaba antes del puntero.
     fn encima_de(quien: &str, t0: Instant) -> (App, ProyectoId, Rectangle, Ui, Vec<u8>) {
@@ -2886,7 +2904,8 @@ mod tests {
         let mut ui = Ui::new(&app);
         ui.cuadro(&mut app, t0);
         let antes = ui.pixeles(&app);
-        ui.mouse(
+        raton(
+            &mut ui,
             &mut app,
             mouse::Event::CursorMoved {
                 position: Point::new(r.x + r.width + 40.0, medio(r)),
@@ -2901,7 +2920,7 @@ mod tests {
     /// «›», que no es un texto que se pueda buscar (`Tocable` no recorre su flecha).
     fn tras_la_nota(app: &App, id: &ProyectoId, nombre: &str) -> Rectangle {
         let ts = del_panel(app, id);
-        let r = donde(&ts, nombre);
+        let r = empieza(&ts, nombre).1;
         let fin = ts
             .iter()
             .filter(|(_, t)| (medio(*t) - medio(r)).abs() < 1.5)
@@ -2914,48 +2933,149 @@ mod tests {
         )
     }
 
-    /// La primera columna de `r` con un px de letra (algún canal sobre 110, que ni el panel ni su fondo encima tienen),
-    /// si hay.
+    /// La primera columna de `r` con un px de letra (algún canal sobre 70, que ni el panel ni sus fondos tienen), si
+    /// hay.
     fn primera_letra(pixels: &[u8], w: f32, r: Rectangle) -> Option<f32> {
         (r.x as usize..(r.x + r.width).ceil() as usize)
             .find(|&x| {
                 (r.y as usize..(r.y + r.height).ceil() as usize)
-                    .any(|y| px(pixels, w, x as f32, y as f32).iter().any(|&c| c > 110))
+                    .any(|y| px(pixels, w, x as f32, y as f32).iter().any(|&c| c > 70))
             })
             .map(|x| x as f32)
     }
 
+    /// La letra de `r` sobre su fondo, el de su primera columna: en el rojo, dónde cae su centro en x y cuánto sube su
+    /// px más fuerte. Lo que es más oscuro que el fondo (fuera del renglón) no cuenta. El centro no depende del color de
+    /// la letra, y lo que sube, a lo mismo de letra, es proporcional a lo que hay del fondo a su color.
+    fn letra_en(pixels: &[u8], w: f32, r: Rectangle) -> (f32, f32) {
+        let rojo = |x: usize, y: usize| f32::from(px(pixels, w, x as f32, y as f32)[0]);
+        let ys = r.y as usize..(r.y + r.height).ceil() as usize;
+        let fondo = rojo(r.x as usize, (r.y + r.height / 2.0) as usize);
+        let (mut suma, mut momento, mut fuerte) = (0.0, 0.0, 0.0_f32);
+        for x in r.x as usize..(r.x + r.width).ceil() as usize {
+            for y in ys.clone() {
+                let sube = (rojo(x, y) - fondo).max(0.0);
+                suma += sube;
+                momento += sube * x as f32;
+                fuerte = fuerte.max(sube);
+            }
+        }
+        assert!(suma > 0.0, "sin letra en {r:?}");
+        (momento / suma, fuerte)
+    }
+
     #[test]
     fn a_row_that_opens_has_an_arrow_that_moves() {
-        use crate::tocable::FLECHA_PX;
+        use crate::tocable::{FLECHA_PX, FONDO_ENCIMA};
 
         let t0 = Instant::now();
         let (app, id, _, mut ui, antes) = encima_de("claude en main", t0);
         let w = app.window.width;
         // Su «›», a la derecha de su nota; encima, ya en `MEDIO`, se corrió `FLECHA_PX` a la derecha.
         let caja = tras_la_nota(&app, &id, "claude en main");
-        let quieta = primera_letra(&antes, w, caja).expect("el «›» del agente");
-        let corrida = primera_letra(&ui.pixeles(&app), w, caja).expect("el «›» encima");
-        assert_eq!(corrida - quieta, FLECHA_PX, "{quieta} → {corrida}");
+        let (quieta, apagada) = letra_en(&antes, w, caja);
+        let (corrida, encendida) = letra_en(&ui.pixeles(&app), w, caja);
+        assert!(
+            (corrida - quieta - FLECHA_PX).abs() < 0.3,
+            "{quieta} → {corrida}"
+        );
+        // En reposo va en `apagado` y encima sube a la tinta (Ruling del taisho, como el boceto): lo que sube su px más
+        // fuerte crece como de `apagado` sobre el panel a tinta sobre el 6 %. En tinta las dos, sería menos de 1.
+        let rojo = |c: Color| f32::from(c.into_rgba8()[0]);
+        let fondo_encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        let espera = (rojo(INK) - rojo(fondo_encima)) / (rojo(MUTED) - rojo(ALZADO));
+        let k = encendida / apagada;
+        assert!((k - espera).abs() < 0.12, "{k} contra {espera}");
         // Sin el puntero, la de los worktrees se queda; abren su pestaña, así que también la llevan.
         let wt = tras_la_nota(&app, &id, "plan-9-ajustes-cuentas");
         assert!(primera_letra(&antes, w, wt).is_some(), "{wt:?}");
-        // Un comando no abre nada, corre: sin «›».
+        // Un comando no abre nada, corre: sin «›». Su letra sí se ve.
         let comando = tras_la_nota(&app, &id, "cargo test --workspace");
         assert_eq!(primera_letra(&antes, w, comando), None, "{comando:?}");
+        let suyo = donde(&textos(&app), "cargo test --workspace");
+        assert!(primera_letra(&antes, w, suyo).is_some(), "{suyo:?}");
+        // Un renglón de plugin con botón tampoco (H13).
+        let (mut app, id, leido) = kiosko_del_boceto();
+        fijo(&mut app, &id, leido);
+        let pixels = render(app.view(), size(&app));
+        let w = app.window.width;
+        let clic = empieza(&textos(&app), "#2151").1.center();
+        assert_eq!(sends(&mut app, clic).len(), 1, "un renglón con botón");
+        let de_plugin = tras_la_nota(&app, &id, "#2151");
+        assert_eq!(primera_letra(&pixels, w, de_plugin), None, "{de_plugin:?}");
+        let nota = donde(&textos(&app), "CI falla");
+        assert!(primera_letra(&pixels, w, nota).is_some(), "{nota:?}");
     }
 
     #[test]
     fn a_row_that_asks_keeps_its_amber_under_the_pointer() {
-        let (app, _, r, mut ui, _) = encima_de("claude en plan-8-temas", Instant::now());
+        let t0 = Instant::now();
+        let (mut app, _, r, mut ui, _) = encima_de("claude en plan-8-temas", t0);
         // Entre el nombre y el estado no hay letras.
-        let p = px(
-            &ui.pixeles(&app),
-            app.window.width,
-            r.x + r.width + 12.0,
-            medio(r),
+        let fondo = |ui: &mut Ui, app: &App| {
+            let pixels = ui.pixeles(app);
+            px(&pixels, app.window.width, r.x + r.width + 12.0, medio(r))
+        };
+        let ambar = sobre(AMBER, super::PIDE, ALZADO);
+        let p = fondo(&mut ui, &app);
+        assert!(is(p, ambar), "{p:?}");
+        // Presionado, en `RAPIDO`, tampoco va al 16 %.
+        let t1 = t0 + Duration::from_millis(500);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
         );
-        assert!(is(p, sobre(AMBER, super::PIDE, ALZADO)), "{p:?}");
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        let p = fondo(&mut ui, &app);
+        assert!(is(p, ambar), "{p:?}");
+    }
+
+    #[test]
+    fn an_action_lights_with_room_around_its_letters() {
+        use crate::tocable::FONDO_ENCIMA;
+
+        crate::palette::tests::space_mono();
+        let (mut app, id, leido) = tsuba_del_boceto();
+        app.proyectos
+            .poner_mesa(&id, mesa_de(&["claude", "nvim", "Cargo Watch"]));
+        fijo(&mut app, &id, leido);
+        let at = app.panel_rect(&id);
+        let ts = del_panel(&app, &id);
+        let (abrir, guardar) = (donde(&ts, "Abrir la mesa"), donde(&ts, "Guardar como está"));
+        // Las letras van donde iban: la última acción acaba en el margen y entre una y otra van `ACCION_GAP`.
+        let fin = guardar.x + guardar.width;
+        assert!((fin - (at.x + DERECHA)).abs() < 1.5, "{guardar:?}");
+        let entre = guardar.x - (abrir.x + abrir.width);
+        assert!((entre - ACCION_GAP).abs() < 1.5, "{entre}");
+        // «Nuevo», con su ícono, también acaba en el margen. Encima, su caja pasa `R_RADIO` de lo suyo a cada lado.
+        let nuevo = donde(&ts, "Nuevo");
+        let fin = nuevo.x + nuevo.width;
+        assert!((fin - (at.x + DERECHA)).abs() < 1.5, "{nuevo:?}");
+        let t0 = Instant::now();
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::CursorMoved {
+                position: nuevo.center(),
+            },
+        );
+
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        let pixels = ui.pixeles(&app);
+        let en = |x: f32| px(&pixels, app.window.width, x, medio(nuevo));
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        let icono = nuevo.x - ACCION_ICONO_GAP - ICONO;
+        for x in [icono - R_RADIO + 2.0, fin + R_RADIO - 2.0] {
+            assert!(is(en(x), encima), "{x}: {:?}", en(x));
+        }
+        for x in [icono - R_RADIO - 2.0, fin + R_RADIO + 2.0] {
+            assert!(is(en(x), ALZADO), "{x}: {:?}", en(x));
+        }
     }
 
     #[test]
@@ -2980,7 +3100,11 @@ mod tests {
         let suelto = orilla(&pixels, encima);
         // Presionado, en `RAPIDO`: el fondo al 16 % y encogido a `ENCOGE_RENGLON` sobre su centro.
         let t1 = t0 + Duration::from_millis(500);
-        ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
+        raton(
+            &mut ui,
+            &mut app,
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+        );
         ui.cuadro(&mut app, t1);
         ui.cuadro(&mut app, t1 + RAPIDO);
         let pixels = ui.pixeles(&app);
