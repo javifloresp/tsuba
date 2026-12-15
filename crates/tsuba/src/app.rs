@@ -1307,6 +1307,11 @@ impl App {
             Message::Pasted(_) if self.capa_con_teclas() => {}
             Message::Pasted(Some(text)) => {
                 self.send_to(self.focused, Cmd::Paste { text, force: false });
+                // Lo pegado (⌘V, «Pegar» del menú, soltar un archivo) va a la shell, como una tecla: el renglón del
+                // vistazo enfocado con Tab suelta el foco, y el Enter que corre el comando no lo aprieta (N1).
+                if let Some(capa) = self.layers.top().and_then(Layer::foco_id) {
+                    return crate::tocable::quita_foco(capa, None);
+                }
             }
             // Sin texto, lo copiado puede ser una imagen, y una terminal no lleva imágenes: los agentes la leen ellos del
             // portapapeles con Ctrl+V. A los demás programas no les llega nada.
