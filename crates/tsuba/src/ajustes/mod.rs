@@ -567,7 +567,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use iced::advanced::widget::operation::focusable::count;
-    use iced::advanced::widget::operation::{self, Focusable, Outcome};
+    use iced::advanced::widget::operation::{Focusable, Outcome};
     use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::{Code, Physical};
@@ -1507,12 +1507,30 @@ pub(crate) mod tests {
         assert!(nuevos.is_empty(), "{nuevos:?}");
     }
 
-    /// Tab (⇧Tab con `atras`) en la ventana de ajustes que dibuja `v`: lo que pide la app (`tocable::recorre`).
-    fn tab_en(v: &mut Viva<'_>, atras: bool) {
-        v.opera(&mut operation::scope(
-            Id::new(vista::AJUSTES_ID),
-            tocable::rodea::<()>(atras),
-        ));
+    /// Las operaciones que pide la app con Tab (⇧Tab con `atras`) en su ventana de ajustes `id`, para correrlas sobre
+    /// una `Viva` con `corre`. Antes de armar la `Viva`, que toma prestada la app.
+    fn tab_de(app: &mut App, id: window::Id, atras: bool) -> Vec<Box<dyn Operation>> {
+        let mods = if atras {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let tab = tecla(Key::Named(Named::Tab), mods);
+        acciones(app.update(en(id, Message::Key(tab))))
+            .into_iter()
+            .filter_map(|hace| match hace {
+                Hace::Widget(op) => Some(op),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Corre `ops` sobre lo que dibuja `v`, como iced: también lo que encadenan.
+    fn corre(v: &mut Viva<'_>, ops: Vec<Box<dyn Operation>>) {
+        assert!(!ops.is_empty(), "Tab pide recorrer");
+        for mut op in ops {
+            v.opera(op.as_mut());
+        }
     }
 
     /// Cada enfocable de lo que dibuja `v`, en el orden de Tab: dónde está y si tiene el foco.
@@ -1546,10 +1564,11 @@ pub(crate) mod tests {
     fn tab_walks_the_settings() {
         crate::palette::tests::space_mono();
         let mut app = app();
-        let _ = abierta(&mut app);
+        let id = abierta(&mut app);
+        let (uno, dos) = (tab_de(&mut app, id, false), tab_de(&mut app, id, false));
         let mut v = Viva::de(vista_de(&app), TAMANO);
-        tab_en(&mut v, false);
-        tab_en(&mut v, false);
+        corre(&mut v, uno);
+        corre(&mut v, dos);
         assert_eq!(v.opera(&mut count()).and_then(|c| c.focused), Some(1));
         // Empieza por la columna, de arriba abajo: la primera es la pestaña de la primera sección.
         let todos = enfocables(&mut v);
@@ -1563,7 +1582,8 @@ pub(crate) mod tests {
         // La otra ventana, a cada lado: iced corre cada operación en todas las ventanas a la vez.
         crate::palette::tests::space_mono();
         let mut app = app();
-        let _ = abierta(&mut app);
+        let id = abierta(&mut app);
+        let (atras, adelante) = (tab_de(&mut app, id, true), tab_de(&mut app, id, false));
         let fuera = || {
             Element::new(
                 Tocable::new(text("x"), tocable::secundario())
@@ -1575,11 +1595,14 @@ pub(crate) mod tests {
         let arbol = row![fuera(), vista_de(&app), fuera()];
         let mut v = Viva::de(arbol.into(), Size::new(TAMANO.width + 80.0, TAMANO.height));
         let n = enfocables(&mut v).len();
-        // Sin foco, ⇧Tab va a la última de ajustes y Tab, dando la vuelta, a la primera; las de fuera, nunca.
-        tab_en(&mut v, true);
-        assert_eq!(con_foco(&enfocables(&mut v)), [n - 2]);
-        tab_en(&mut v, false);
-        assert_eq!(con_foco(&enfocables(&mut v)), [1]);
+        // La primera de fuera ya tiene el foco, de un Tab en la otra ventana: lo conserva.
+        v.opera(&mut tocable::rodea::<()>(false));
+        assert_eq!(con_foco(&enfocables(&mut v)), [0]);
+        // Sin foco en ajustes, ⇧Tab va a la última de ajustes y Tab, dando la vuelta, a la primera; las de fuera, nunca.
+        corre(&mut v, atras);
+        assert_eq!(con_foco(&enfocables(&mut v)), [0, n - 2]);
+        corre(&mut v, adelante);
+        assert_eq!(con_foco(&enfocables(&mut v)), [0, 1]);
     }
 
     #[test]

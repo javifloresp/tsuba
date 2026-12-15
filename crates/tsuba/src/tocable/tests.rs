@@ -265,6 +265,11 @@ fn columna(pixels: &[u8], x: f32) -> u32 {
         .unwrap_or(0)
 }
 
+/// Cuánta luz tiene un px: la suma de sus canales.
+fn suma(c: [u8; 3]) -> u32 {
+    c.iter().map(|&c| u32::from(c)).sum()
+}
+
 /// La tinta al `alpha` sobre el negro de la captura.
 fn tinta_al(alpha: f32) -> Color {
     sobre(look::tinta(), alpha, Color::BLACK)
@@ -1003,7 +1008,6 @@ fn going_inert_returns_to_rest_without_a_jump() {
     let fondo = color_en(&v, medio).fondo.a;
     assert!(0.0 < fondo && fondo < FONDO_PRESION, "{fondo}");
     let p = el_px(&v.pixeles(ENCIMA), FONDO);
-    let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
     assert!(
         0 < suma(p) && suma(p) < suma(presionada),
         "{p:?} {presionada:?}"
@@ -1707,7 +1711,6 @@ fn with_no_radius_the_ring_is_square() {
     // Las cuatro esquinas de afuera del anillo llevan tinta, como un `outline` sobre una caja sin `border-radius`. El
     // renderer de pruebas (tiny-skia) traza la línea de 1 px y deja sus esquinas al 75 %; con esquinas redondeadas no
     // llegaban ni al 5 %.
-    let suma = |c: [u8; 3]| c.iter().map(|&c| u32::from(c)).sum::<u32>();
     let [r, g, b, _] = look::tinta().into_rgba8();
     let tinta = suma([r, g, b]);
     let (x0, y0) = (x_de(0) - 3.0, LEJOS - 3.0);
@@ -1732,7 +1735,10 @@ fn a_ring_on_a_fractional_edge_is_not_cut() {
     let mut v = Viva::de(pieza.into(), ventana);
     tab(&mut v, false);
     let p = v.pixeles(SIN_PUNTERO);
-    assert_ne!(px(&p, ventana.width, 7.0, 10.6 + H / 2.0), [0, 0, 0]);
+    // El anillo cubre el 40 % de la columna: lleva al menos una quinta parte de la tinta.
+    let [r, g, b, _] = look::tinta().into_rgba8();
+    let columna = px(&p, ventana.width, 7.0, 10.6 + H / 2.0);
+    assert!(suma(columna) * 5 >= suma([r, g, b]), "{columna:?}");
 }
 
 #[test]
