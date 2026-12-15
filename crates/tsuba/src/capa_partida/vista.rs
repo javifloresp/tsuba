@@ -1321,7 +1321,7 @@ fn bloque<'a>(
             .into()
         }
         Block::Md { .. } if leido.is_empty() => space().into(),
-        Block::Md { .. } => container(md::ver(leido, w, c.term, a, c.reducir))
+        Block::Md { .. } => container(md::ver(leido, w, c.term, a, c.reducir, c.abierta))
             .padding(Padding::default().top(MD_Y[0]).bottom(MD_Y[1]))
             .width(w)
             .into(),

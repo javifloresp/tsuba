@@ -629,7 +629,7 @@ impl App {
 /// La vista previa `p` en `at`, con su fundido (`alpha`, y `rise` px más abajo, o más arriba si es negativo), el avance
 /// de la letra de la interfaz y la de la rejilla (`font`). Arriba, «VISTA PREVIA · ruta», cortada por la izquierda si
 /// no cabe; debajo, lo que muestra, en un `scrollable`. Solo la abierta (`open`) lleva el id del `scrollable`, para que
-/// `scroll_to` no mueva la que se va. Con `reducir`, lo que se toca adentro cambia de golpe.
+/// `scroll_to` no mueva la que se va, y solo en ella responde lo que se toca adentro. Con `reducir`, eso cambia de golpe.
 #[allow(clippy::too_many_arguments)]
 pub fn preview<'a>(
     p: &'a Preview,
@@ -670,7 +670,7 @@ pub fn preview<'a>(
         Shown::Text { lines, focus } => {
             text_lines(lines, *focus, font, alpha, offset(p, at), seen(at))
         }
-        Shown::Markdown(items) => md::ver(items, room, font, alpha, reducir),
+        Shown::Markdown(items) => md::ver(items, room, font, alpha, reducir, open),
         Shown::Image(handle, size) => {
             let (w, h) = fitted(*size, room);
             image(handle.clone())

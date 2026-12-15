@@ -394,18 +394,21 @@ pub fn leer(texto: &str) -> Vec<Item> {
 }
 
 /// `items` en `ancho` px, con el código en `font` (la letra de la rejilla) y todo fundido con `alpha`. Va sobre
-/// `look::alzado` (la vista previa) o `look::capa` (la de GitHub). Con `reducir`, «Copiar» cambia de golpe.
+/// `look::alzado` (la vista previa) o `look::capa` (la de GitHub). Con `reducir`, «Copiar» cambia de golpe. Solo en una
+/// hoja abierta (`open`) responden «Copiar» y los enlaces: la que se va no se queda con los clics.
 pub fn ver<'a>(
     items: &'a [Item],
     ancho: f32,
     font: Font,
     alpha: f32,
     reducir: bool,
+    open: bool,
 ) -> Element<'a, Message> {
     let look = Look {
         font,
         alpha,
         reducir,
+        open,
         hueco: CODIGO_X / font::ancho("\u{a0}", font, 1.0),
         ancho,
         celda: false,
@@ -437,6 +440,7 @@ struct Look {
     hueco: f32,
     alpha: f32,
     reducir: bool,
+    open: bool,
     ancho: f32,
     celda: bool,
     cita: bool,
@@ -611,8 +615,13 @@ impl Look {
             .line_height(LineHeight::Absolute(renglon.into()))
             .font(l.normal)
             .color(l.color)
-            .wrapping(Wrapping::WordOrGlyph)
-            .on_link_click(Message::Enlace);
+            .wrapping(Wrapping::WordOrGlyph);
+        // En la hoja que se va, un enlace no se abre ni pone la mano.
+        let parrafo = if self.open {
+            parrafo.on_link_click(Message::Enlace)
+        } else {
+            parrafo
+        };
         if enlaza {
             con_destino(parrafo)
         } else {
@@ -782,7 +791,8 @@ impl<'a> Viewer<'a, Message> for Look {
             .radio(CODIGO_RADIO)
             .alfa(alpha)
             .reducir(self.reducir)
-            .on_press(Some(Message::Copiar(codigo.to_owned()))),
+            .on_press(Some(Message::Copiar(codigo.to_owned())))
+            .inerte(!self.open),
         );
         let arriba = container(row![lenguaje, copiar].spacing(ETIQUETA_GAP).align_y(Center))
             .padding(Padding::default().left(ETIQUETA_X))
@@ -952,6 +962,7 @@ mod tests {
             hueco: 8.0,
             alpha: 1.0,
             reducir: false,
+            open: true,
             ancho: DENTRO,
             celda: false,
             cita: false,
@@ -977,7 +988,7 @@ mod tests {
     fn pinta_en(texto: &str, ancho: f32, alto: f32) -> Vec<u8> {
         fuentes();
         let items = leer(&preparar(texto, REPO));
-        let hoja = container(ver(&items, ancho, UI_FONT, 1.0, false))
+        let hoja = container(ver(&items, ancho, UI_FONT, 1.0, false, true))
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style::default().background(look::alzado()));
@@ -1039,7 +1050,7 @@ mod tests {
     fn tras(texto: &str, p: Point, eventos: &[mouse::Event]) -> (Vec<Message>, Vec<u8>) {
         fuentes();
         let items = leer(&preparar(texto, REPO));
-        let mut vista: Element<'_, Message> = corre(ver(&items, DENTRO, UI_FONT, 1.0, false))
+        let mut vista: Element<'_, Message> = corre(ver(&items, DENTRO, UI_FONT, 1.0, false, true))
             .width(Fill)
             .height(Fill)
             .on_scroll(|v| Message::PreviewScrolled(0, v.absolute_offset().y))
@@ -1547,7 +1558,7 @@ mod tests {
         fuentes();
         let items = leer("```json\n{}\n```");
         let size = Size::new(DENTRO, 80.0);
-        let mut v = Viva::de(ver(&items, DENTRO, UI_FONT, 1.0, false), size);
+        let mut v = Viva::de(ver(&items, DENTRO, UI_FONT, 1.0, false, true), size);
         // «Copiar», y un px de su fondo, en su margen de arriba.
         let copiar = Point::new(DENTRO - 8.0 - 11.0, 7.0 + 11.0);
         let fondo = |v: &mut Viva<'_>, c| {
@@ -1572,6 +1583,41 @@ mod tests {
         v.cuadro(t0 + look::MEDIO, encima);
         let lleno = fondo(&mut v, encima);
         assert!(is(lleno, seis), "{lleno:?} contra {seis:?}");
+    }
+
+    #[test]
+    fn while_its_sheet_leaves_copy_and_links_do_not_answer() {
+        fuentes();
+        let size = Size::new(DENTRO, 80.0);
+        let t0 = Instant::now();
+        // Lo que manda un clic en `p` sobre `texto`, en una hoja abierta (`open`) o que se va, y la mano encima.
+        let clic = |texto: &str, p: Point, open: bool| {
+            let items = leer(&preparar(texto, REPO));
+            let mut v = Viva::de(ver(&items, DENTRO, UI_FONT, 1.0, false, open), size);
+            let encima = mouse::Cursor::Available(p);
+            v.cuadro(t0, encima);
+            v.raton(mouse::Event::CursorMoved { position: p }, encima);
+            let mano = mano(&v, encima);
+            for ev in CLIC {
+                v.raton(ev, encima);
+            }
+            (std::mem::take(&mut v.mensajes), mano)
+        };
+        let copiar = Point::new(DENTRO - 8.0 - 11.0, 7.0 + 11.0);
+        let enlace = Point::new(15.0, 12.0);
+        for (que, texto, p) in [
+            ("Copiar", "```json\n{}\n```", copiar),
+            ("enlace", "[enlace](https://x.dev)", enlace),
+        ] {
+            // Abierta, responde.
+            let (mensajes, mano) = clic(texto, p, true);
+            assert_eq!(mensajes.len(), 1, "{que}: {mensajes:?}");
+            assert_eq!(mano, mouse::Interaction::Pointer, "{que}");
+            // La que se va, no: ni manda nada ni pone la mano.
+            let (mensajes, mano) = clic(texto, p, false);
+            assert!(mensajes.is_empty(), "{que}: {mensajes:?}");
+            assert_eq!(mano, mouse::Interaction::default(), "{que}");
+        }
     }
 
     #[test]
@@ -1990,7 +2036,7 @@ mod tests {
             let items = leer(&preparar(texto, REPO));
             for ancho in [120.0, 0.0] {
                 render(
-                    ver(&items, ancho, UI_FONT, 0.5, false),
+                    ver(&items, ancho, UI_FONT, 0.5, false, true),
                     Size::new(120.0, 80.0),
                 );
             }
