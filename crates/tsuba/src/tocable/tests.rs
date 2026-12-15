@@ -1,0 +1,704 @@
+use std::time::{Duration, Instant};
+
+use iced::advanced::Layout as Placement;
+use iced::advanced::layout::{Limits, Node};
+use iced::advanced::overlay::Nested;
+use iced::advanced::renderer::{Headless, Style};
+use iced::advanced::widget::Tree;
+use iced::advanced::{Shell, clipboard};
+use iced::event::Status;
+use iced::widget::container;
+use iced::widget::text::{LineHeight, Wrapping};
+use iced::window::RedrawRequest;
+use iced::{Color, Element, Event, Fill, Point, Rectangle, Size, Theme, Vector, mouse};
+
+use super::*;
+use crate::app::Message;
+use crate::header::tests::{headless, is, px, render_a};
+use crate::look::{self, UI_FONT, fade, sobre};
+use crate::tema::Tema;
+
+/// Una vista con su árbol de widgets, para mandarle eventos con su instante y ver cómo queda.
+pub(crate) struct Viva<'a> {
+    pub(crate) element: Element<'a, Message>,
+    pub(crate) tree: Tree,
+    pub(crate) node: Node,
+    pub(crate) renderer: iced::Renderer,
+    pub(crate) mensajes: Vec<Message>,
+    pub(crate) size: Size,
+}
+
+impl<'a> Viva<'a> {
+    pub(crate) fn de(mut element: Element<'a, Message>, size: Size) -> Viva<'a> {
+        let renderer = headless();
+        let mut tree = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+        Viva {
+            element,
+            tree,
+            node,
+            renderer,
+            mensajes: Vec::new(),
+            size,
+        }
+    }
+
+    /// Le manda `ev`: los cuadros que pide y si alguien se quedó con el evento.
+    pub(crate) fn manda(&mut self, ev: Event, cursor: mouse::Cursor) -> (RedrawRequest, Status) {
+        let mut shell = Shell::new(&mut self.mensajes);
+        self.element.as_widget_mut().update(
+            &mut self.tree,
+            &ev,
+            Placement::new(&self.node),
+            cursor,
+            &self.renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(self.size),
+        );
+        (shell.redraw_request(), shell.event_status())
+    }
+
+    pub(crate) fn cuadro(&mut self, t: Instant, cursor: mouse::Cursor) -> (RedrawRequest, Status) {
+        self.manda(
+            Event::Window(iced::window::Event::RedrawRequested(t)),
+            cursor,
+        )
+    }
+
+    pub(crate) fn raton(
+        &mut self,
+        ev: mouse::Event,
+        cursor: mouse::Cursor,
+    ) -> (RedrawRequest, Status) {
+        self.manda(Event::Mouse(ev), cursor)
+    }
+
+    /// Lo dibujado, con lo que va encima (los globos de los `tooltip`), cada vez en un renderer nuevo: el de pruebas
+    /// junta lo dibujado antes.
+    pub(crate) fn pixeles(&mut self, cursor: mouse::Cursor) -> Vec<u8> {
+        self.renderer = headless();
+        let viewport = Rectangle::with_size(self.size);
+        self.element.as_widget().draw(
+            &self.tree,
+            &mut self.renderer,
+            &Theme::Dark,
+            &Style::default(),
+            Placement::new(&self.node),
+            cursor,
+            &viewport,
+        );
+        let capa = self.element.as_widget_mut().overlay(
+            &mut self.tree,
+            Placement::new(&self.node),
+            &self.renderer,
+            &viewport,
+            Vector::ZERO,
+        );
+        if let Some(capa) = capa {
+            let mut capa = Nested::new(capa);
+            let node = capa.layout(&self.renderer, self.size);
+            capa.draw(
+                &mut self.renderer,
+                &Theme::Dark,
+                &Style::default(),
+                Placement::new(&node),
+                cursor,
+            );
+        }
+        let shot = Size::new(self.size.width as u32, self.size.height as u32);
+        Headless::screenshot(&mut self.renderer, shot, 1.0, Color::BLACK)
+    }
+}
+
+/// Donde se dibuja: el `Tocable` de prueba mide `W` × `H` desde la esquina, y sobra lugar para apuntar afuera.
+const VENTANA: Size = Size::new(200.0, 60.0);
+const W: f32 = 100.0;
+const H: f32 = 30.0;
+const CENTRO: Point = Point::new(W / 2.0, H / 2.0);
+const ENCIMA: mouse::Cursor = mouse::Cursor::Available(CENTRO);
+const FUERA: mouse::Cursor = mouse::Cursor::Available(Point::new(150.0, 45.0));
+/// Un px del fondo: lejos de la letra y del borde, y adentro aun encogido.
+const FONDO: (f32, f32) = (10.0, 15.0);
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// `s` en Space Mono de 12, de un renglón, sin color propio.
+fn letra<'a>(s: &'a str) -> iced::widget::Text<'a> {
+    crate::palette::tests::space_mono();
+    iced::widget::text(s)
+        .font(UI_FONT)
+        .size(12.0)
+        .line_height(LineHeight::Absolute(12.0.into()))
+        .wrapping(Wrapping::None)
+}
+
+/// Un «×» con `ctl()` de `W` × `H`, sin `on_press`.
+fn equis<'a>() -> Tocable<'a> {
+    look::poner_tema(Tema::hueso());
+    Tocable::new(container(letra("×")).center(Fill), ctl())
+        .width(W)
+        .height(H)
+}
+
+/// El mismo, que cierra la capa.
+fn viva<'a>() -> Tocable<'a> {
+    equis().on_press(Some(Message::CloseLayer))
+}
+
+fn pulso<'b>(v: &'b Viva<'_>) -> &'b Pulso {
+    v.tree.state.downcast_ref::<Pulso>()
+}
+
+/// Los colores de `ctl()` en `t`.
+fn color_en(v: &Viva<'_>, t: Instant) -> Aspecto {
+    let (e, p) = pulso(v).en(t);
+    ctl().en(e, p)
+}
+
+/// La escala de `ctl()` en `t`.
+fn escala_en(v: &Viva<'_>, t: Instant) -> f32 {
+    let (e, _) = pulso(v).en(t);
+    ctl().en(e, pulso(v).encogido(t)).escala
+}
+
+fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
+    v.element.as_widget().mouse_interaction(
+        &v.tree,
+        Placement::new(&v.node),
+        cursor,
+        &Rectangle::with_size(v.size),
+        &v.renderer,
+    )
+}
+
+/// El puntero entra en `t0` y se queda: en `t0 + MEDIO` ya está encendido del todo.
+fn encendida<'a>(t: Tocable<'a>, t0: Instant) -> Viva<'a> {
+    let mut v = Viva::de(Element::new(t), VENTANA);
+    v.cuadro(t0, mouse::Cursor::Unavailable);
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    v.cuadro(t0, ENCIMA);
+    v.cuadro(t0 + MEDIO, ENCIMA);
+    v
+}
+
+fn el_px(pixels: &[u8], (x, y): (f32, f32)) -> [u8; 3] {
+    px(pixels, VENTANA.width, x, y)
+}
+
+/// Lo más claro de la columna `x` de la caja: la suma de los canales del px más claro.
+fn columna(pixels: &[u8], x: f32) -> u32 {
+    (0..H as u32)
+        .map(|y| {
+            el_px(pixels, (x, y as f32))
+                .iter()
+                .map(|&c| u32::from(c))
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// La tinta al `alpha` sobre el negro de la captura.
+fn tinta_al(alpha: f32) -> Color {
+    sobre(look::tinta(), alpha, Color::BLACK)
+}
+
+/// Un estilo quieto en `escala`, con la letra en tinta y sin fondo ni borde: solo cuenta el texto.
+fn quieto_en(escala: f32) -> Estilo {
+    let a = Aspecto {
+        fondo: fade(look::tinta(), 0.0),
+        borde: fade(look::tinta(), 0.0),
+        tinta: look::tinta(),
+        escala,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: a,
+        encima: a,
+        presionado: a,
+    }
+}
+
+/// «Instalar» a 12 px en un `Tocable` de 120 × 30 a `escala`, dibujado a 2×.
+fn instalar(escala: f32) -> Vec<u8> {
+    let tocable = Tocable::new(container(letra("Instalar")).center(Fill), quieto_en(escala))
+        .width(120.0)
+        .height(30.0)
+        .on_press(Some(Message::CloseLayer));
+    render_a(
+        2,
+        &Theme::Dark,
+        &mut Tree::empty(),
+        Element::new(tocable),
+        Size::new(120.0, 30.0),
+    )
+}
+
+/// La luminancia de cada px de una captura RGBA.
+fn lumas(pixels: &[u8]) -> Vec<f32> {
+    pixels
+        .chunks_exact(4)
+        .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
+        .collect()
+}
+
+/// Lo que cuenta como tinta sobre el negro de la captura.
+const TINTA: f32 = 8.0;
+
+/// La media de `|Δ luminancia|` entre px vecinos en horizontal, sobre los pares donde alguno tiene tinta: cuanto más
+/// nítido, más brusco el paso de la letra al fondo.
+fn nitidez(pixels: &[u8], ancho: usize) -> f32 {
+    let l = lumas(pixels);
+    let (mut suma, mut n) = (0.0, 0u32);
+    for fila in l.chunks_exact(ancho) {
+        for par in fila.windows(2) {
+            if par[0] > TINTA || par[1] > TINTA {
+                suma += (par[0] - par[1]).abs();
+                n += 1;
+            }
+        }
+    }
+    suma / n.max(1) as f32
+}
+
+#[test]
+fn the_shrunk_text_stays_sharp() {
+    let ancho = 240;
+    let entero = instalar(1.0);
+    for escala in [ENCOGE, ENCOGE_ICONO] {
+        let encogido = instalar(escala);
+        let (e, n) = (nitidez(&encogido, ancho), nitidez(&entero, ancho));
+        assert!(e >= 0.9 * n, "{escala}: {e} {n}");
+    }
+}
+
+#[test]
+fn a_style_mixes_its_three_states() {
+    look::poner_tema(Tema::hueso());
+    let e = ctl();
+    assert_eq!(e.en(0.0, 0.0), e.reposo);
+    assert_eq!(e.en(1.0, 0.0), e.encima);
+    assert_eq!(e.en(1.0, 1.0), e.presionado);
+    assert!((e.en(0.5, 0.0).fondo.a - (e.reposo.fondo.a + e.encima.fondo.a) / 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn ctl_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let tinta = look::tinta();
+    let suave = look::suave();
+    assert_eq!(
+        ctl(),
+        Estilo {
+            reposo: Aspecto {
+                fondo: fade(tinta, 0.0),
+                borde: look::borde(),
+                tinta: suave,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            encima: Aspecto {
+                fondo: fade(tinta, FONDO_ENCIMA),
+                borde: fade(tinta, BORDE_ENCIMA),
+                tinta,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            presionado: Aspecto {
+                fondo: fade(tinta, FONDO_PRESION),
+                borde: tinta,
+                tinta: suave,
+                escala: ENCOGE_ICONO,
+                flecha: 0.0,
+            },
+        }
+    );
+}
+
+#[test]
+fn secondary_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let tinta = look::tinta();
+    let suave = look::suave();
+    assert_eq!(
+        secundario(),
+        Estilo {
+            reposo: Aspecto {
+                fondo: fade(tinta, 0.0),
+                borde: look::borde(),
+                tinta: suave,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            encima: Aspecto {
+                fondo: fade(tinta, FONDO_ENCIMA),
+                borde: fade(tinta, BORDE_ENCIMA),
+                tinta,
+                escala: 1.0,
+                flecha: 0.0,
+            },
+            presionado: Aspecto {
+                fondo: fade(tinta, FONDO_PRESION),
+                borde: tinta,
+                tinta: suave,
+                escala: ENCOGE,
+                flecha: 0.0,
+            },
+        }
+    );
+}
+
+#[test]
+fn the_range_and_a_project_have_no_box() {
+    look::poner_tema(Tema::hueso());
+    let nada = fade(look::tinta(), 0.0);
+    let (r, e) = (look::apagado(), look::suave());
+    let s = selector(r, e);
+    let p = proyecto();
+    for a in [
+        s.reposo,
+        s.encima,
+        s.presionado,
+        p.reposo,
+        p.encima,
+        p.presionado,
+    ] {
+        assert_eq!((a.fondo, a.borde, a.flecha), (nada, nada, 0.0));
+    }
+    assert_eq!(
+        [s.reposo.tinta, s.encima.tinta, s.presionado.tinta],
+        [r, e, e]
+    );
+    assert_eq!(
+        [p.reposo.tinta, p.encima.tinta, p.presionado.tinta],
+        [nada; 3]
+    );
+    assert_eq!(
+        [s.reposo.escala, s.encima.escala, s.presionado.escala],
+        [1.0, 1.0, ENCOGE]
+    );
+    assert_eq!(
+        [p.reposo.escala, p.encima.escala, p.presionado.escala],
+        [1.0, 1.0, ENCOGE_RENGLON]
+    );
+}
+
+#[test]
+fn the_marks_light_on_hover_and_shrink_with_it() {
+    look::poner_tema(Tema::hueso());
+    let marca = Rectangle::new(Point::new(0.0, 10.0), Size::new(10.0, 10.0));
+    let (reposo, encima) = (fade(look::tinta(), 0.3), look::tinta());
+    let t0 = Instant::now();
+    let fila = Tocable::new(iced::widget::space(), proyecto())
+        .width(W)
+        .height(H)
+        .on_press(Some(Message::CloseLayer))
+        .marcas(vec![marca], reposo, encima);
+    let mut v = Viva::de(Element::new(fila), VENTANA);
+    v.cuadro(t0, mouse::Cursor::Unavailable);
+    let p = el_px(&v.pixeles(mouse::Cursor::Unavailable), (5.0, 15.0));
+    assert!(is(p, tinta_al(0.3)), "{p:?}");
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    v.cuadro(t0, ENCIMA);
+    v.cuadro(t0 + MEDIO, ENCIMA);
+    let p = el_px(&v.pixeles(ENCIMA), (5.0, 15.0));
+    assert!(is(p, look::tinta()), "{p:?}");
+    // Se dibujan con lo demás, encogidas sobre el centro: a la mitad, la marca de la orilla va de 25 a 30.
+    let mitad = Tocable::new(iced::widget::space(), quieto_en(0.5))
+        .width(W)
+        .height(H)
+        .on_press(Some(Message::CloseLayer))
+        .marcas(vec![marca], encima, encima);
+    let mut v = Viva::de(Element::new(mitad), VENTANA);
+    let pixels = v.pixeles(mouse::Cursor::Unavailable);
+    assert!(is(el_px(&pixels, (2.0, 15.0)), Color::BLACK));
+    assert!(is(el_px(&pixels, (27.0, 15.0)), look::tinta()));
+}
+
+#[test]
+fn hover_reaches_six_percent_in_medio() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(viva()), VENTANA);
+    v.cuadro(t0, mouse::Cursor::Unavailable);
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    v.cuadro(t0, ENCIMA);
+    let medio = color_en(&v, t0 + ms(90)).fondo.a;
+    assert!((medio - FONDO_ENCIMA * ease(0.5)).abs() < 1e-5, "{medio}");
+    assert!((color_en(&v, t0 + MEDIO).fondo.a - FONDO_ENCIMA).abs() < 1e-5);
+    // Y así se dibuja.
+    v.cuadro(t0 + MEDIO, ENCIMA);
+    let p = el_px(&v.pixeles(ENCIMA), FONDO);
+    assert!(is(p, tinta_al(FONDO_ENCIMA)), "{p:?}");
+}
+
+#[test]
+fn a_press_shrinks_in_rapido_and_returns_in_medio() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    let t1 = t0 + ms(500);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    v.cuadro(t1, ENCIMA);
+    let medio = escala_en(&v, t1 + ms(60));
+    assert!(
+        (medio - (1.0 - (1.0 - ENCOGE_ICONO) * sale(0.5))).abs() < 1e-5,
+        "{medio}"
+    );
+    assert!((escala_en(&v, t1 + RAPIDO) - ENCOGE_ICONO).abs() < 1e-5);
+    // Asentado, su fondo al 16 %.
+    v.cuadro(t1 + RAPIDO, ENCIMA);
+    let p = el_px(&v.pixeles(ENCIMA), FONDO);
+    assert!(is(p, tinta_al(FONDO_PRESION)), "{p:?}");
+    // Al soltar también sale rápido y se asienta: a la mitad ya recorrió más de la mitad.
+    let t2 = t1 + ms(300);
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), ENCIMA);
+    v.cuadro(t2, ENCIMA);
+    let vuelta = escala_en(&v, t2 + ms(90));
+    assert!(
+        (vuelta - (ENCOGE_ICONO + (1.0 - ENCOGE_ICONO) * sale(0.5))).abs() < 1e-5,
+        "{vuelta}"
+    );
+    assert!(vuelta > (1.0 + ENCOGE_ICONO) / 2.0, "{vuelta}");
+    assert!((escala_en(&v, t2 + MEDIO) - 1.0).abs() < 1e-5);
+    assert!(
+        matches!(v.mensajes.as_slice(), [Message::CloseLayer]),
+        "{:?}",
+        v.mensajes
+    );
+}
+
+#[test]
+fn the_shrink_is_drawn_about_the_center() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    v.cuadro(t0 + ms(500), ENCIMA);
+    v.cuadro(t0 + ms(800), ENCIMA);
+    let pixels = v.pixeles(ENCIMA);
+    // Encogido a 0.94 sobre su centro: el borde se corre 100 × 0.06 / 2 = 3 px hacia adentro.
+    assert_eq!(columna(&pixels, 0.0), 0);
+    assert!(columna(&pixels, 3.0) > 400, "{}", columna(&pixels, 3.0));
+    // Donde se recibe el clic no se encoge: en la esquina, fuera de lo dibujado, sigue presionado, con mano, y al
+    // soltar ahí cierra; y otro apretar en la esquina también es suyo.
+    let esquina = Point::new(1.0, 1.0);
+    let en_esquina = mouse::Cursor::Available(esquina);
+    v.raton(mouse::Event::CursorMoved { position: esquina }, en_esquina);
+    v.cuadro(t0 + ms(900), en_esquina);
+    let pixels = v.pixeles(en_esquina);
+    assert_eq!(columna(&pixels, 0.0), 0);
+    assert!(columna(&pixels, 3.0) > 400, "{}", columna(&pixels, 3.0));
+    assert_eq!(mano(&v, en_esquina), mouse::Interaction::Pointer);
+    v.raton(
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+        en_esquina,
+    );
+    assert!(
+        matches!(v.mensajes.as_slice(), [Message::CloseLayer]),
+        "{:?}",
+        v.mensajes
+    );
+    let (_, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), en_esquina);
+    assert_eq!(status, Status::Captured);
+}
+
+#[test]
+fn at_rest_it_asks_for_no_frames() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(viva()), VENTANA);
+    assert_eq!(v.cuadro(t0, FUERA).0, RedrawRequest::Wait);
+    assert_eq!(
+        v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA)
+            .0,
+        RedrawRequest::NextFrame
+    );
+    assert_eq!(v.cuadro(t0, ENCIMA).0, RedrawRequest::NextFrame);
+    assert_eq!(v.cuadro(t0 + ms(90), ENCIMA).0, RedrawRequest::NextFrame);
+    // Asentado encima, ni un cuadro más ni el puntero quieto piden nada.
+    assert_eq!(v.cuadro(t0 + MEDIO, ENCIMA).0, RedrawRequest::Wait);
+    assert_eq!(v.cuadro(t0 + ms(400), ENCIMA).0, RedrawRequest::Wait);
+    assert_eq!(
+        v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA)
+            .0,
+        RedrawRequest::Wait
+    );
+    // Al salir se mueve, y asentado afuera tampoco pide nada.
+    let afuera = Point::new(150.0, 45.0);
+    assert_eq!(
+        v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA)
+            .0,
+        RedrawRequest::NextFrame
+    );
+    let t1 = t0 + ms(500);
+    assert_eq!(v.cuadro(t1, FUERA).0, RedrawRequest::NextFrame);
+    assert_eq!(v.cuadro(t1 + MEDIO, FUERA).0, RedrawRequest::Wait);
+    assert_eq!(v.cuadro(t1 + ms(400), FUERA).0, RedrawRequest::Wait);
+    assert_eq!(
+        v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA)
+            .0,
+        RedrawRequest::Wait
+    );
+}
+
+#[test]
+fn going_inert_returns_to_rest_without_a_jump() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    let t1 = t0 + ms(500);
+    v.cuadro(t1, ENCIMA);
+    v.cuadro(t1 + RAPIDO, ENCIMA);
+    let presionada = el_px(&v.pixeles(ENCIMA), FONDO);
+    // Su clic cerró la hoja: la vista se vuelve a armar con el mismo árbol, ya inerte.
+    v.element = Element::new(viva().inerte(true));
+    v.tree.diff(v.element.as_widget());
+    let t2 = t0 + ms(800);
+    assert_eq!(v.cuadro(t2, ENCIMA).0, RedrawRequest::NextFrame);
+    // A la mitad, entre presionado y reposo, en la escala y en lo dibujado.
+    let medio = t2 + ms(90);
+    assert_eq!(v.cuadro(medio, ENCIMA).0, RedrawRequest::NextFrame);
+    let escala = escala_en(&v, medio);
+    assert!(ENCOGE_ICONO < escala && escala < 1.0, "{escala}");
+    let fondo = color_en(&v, medio).fondo.a;
+    assert!(0.0 < fondo && fondo < FONDO_PRESION, "{fondo}");
+    let p = el_px(&v.pixeles(ENCIMA), FONDO);
+    let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+    assert!(
+        0 < suma(p) && suma(p) < suma(presionada),
+        "{p:?} {presionada:?}"
+    );
+    // Al final, en reposo y sin pedir cuadros: como uno que nunca se tocó.
+    assert_eq!(v.cuadro(t2 + MEDIO, ENCIMA).0, RedrawRequest::Wait);
+    assert_eq!(pulso(&v).en(t2 + MEDIO), (0.0, 0.0));
+    assert_eq!(pulso(&v).encogido(t2 + MEDIO), 0.0);
+    let quieta = v.pixeles(ENCIMA);
+    let mut nueva = Viva::de(Element::new(viva()), VENTANA);
+    assert!(quieta == nueva.pixeles(mouse::Cursor::Unavailable));
+    assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+}
+
+#[test]
+fn with_reduce_motion_it_arrives_on_the_first_frame() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(viva().reducir(true)), VENTANA);
+    v.cuadro(t0, mouse::Cursor::Unavailable);
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    assert_eq!(v.cuadro(t0, ENCIMA).0, RedrawRequest::Wait);
+    assert!((color_en(&v, t0).fondo.a - FONDO_ENCIMA).abs() < 1e-5);
+    let p = el_px(&v.pixeles(ENCIMA), FONDO);
+    assert!(is(p, tinta_al(FONDO_ENCIMA)), "{p:?}");
+}
+
+#[test]
+fn without_on_press_it_is_off() {
+    let mut v = Viva::de(Element::new(equis()), VENTANA);
+    assert_eq!(mano(&v, ENCIMA), mouse::Interaction::default());
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    let (_, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    assert_eq!(status, Status::Ignored);
+    let apagada = columna(&v.pixeles(ENCIMA), 0.0);
+    let mut vivo = Viva::de(Element::new(viva()), VENTANA);
+    let viva = columna(&vivo.pixeles(mouse::Cursor::Unavailable), 0.0);
+    assert!(
+        f64::from(apagada) <= 0.45 * f64::from(viva),
+        "{apagada} {viva}"
+    );
+}
+
+#[test]
+fn an_inert_one_looks_alive_but_does_nothing() {
+    let t0 = Instant::now();
+    let mut v = Viva::de(Element::new(viva().inerte(true)), VENTANA);
+    v.cuadro(t0, ENCIMA);
+    v.raton(mouse::Event::CursorMoved { position: CENTRO }, ENCIMA);
+    let (r, status) = v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    assert_eq!((r, status), (RedrawRequest::Wait, Status::Ignored));
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), ENCIMA);
+    v.cuadro(t0 + MEDIO, ENCIMA);
+    assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+    assert_eq!(mano(&v, ENCIMA), mouse::Interaction::default());
+    let inerte = v.pixeles(ENCIMA);
+    let mut vivo = Viva::de(Element::new(viva()), VENTANA);
+    assert!(inerte == vivo.pixeles(mouse::Cursor::Unavailable));
+}
+
+#[test]
+fn an_inert_disabled_one_stays_at_forty() {
+    let mut v = Viva::de(Element::new(equis().inerte(true)), VENTANA);
+    let mut apagado = Viva::de(Element::new(equis()), VENTANA);
+    let mut vivo = Viva::de(Element::new(viva()), VENTANA);
+    let inerte = v.pixeles(mouse::Cursor::Unavailable);
+    assert!(inerte == apagado.pixeles(mouse::Cursor::Unavailable));
+    assert!(inerte != vivo.pixeles(mouse::Cursor::Unavailable));
+}
+
+#[test]
+fn dragging_out_and_releasing_does_not_click() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    v.cuadro(t0 + ms(300), ENCIMA);
+    let t1 = t0 + ms(500);
+    assert_eq!(pulso(&v).en(t1), (1.0, 1.0));
+    v.raton(
+        mouse::Event::CursorMoved {
+            position: Point::new(150.0, 45.0),
+        },
+        FUERA,
+    );
+    v.cuadro(t1, FUERA);
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), FUERA);
+    v.cuadro(t1 + ms(10), FUERA);
+    assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+    assert_eq!(pulso(&v).en(t1 + MEDIO), (0.0, 0.0));
+}
+
+#[test]
+fn leaving_the_window_turns_it_off() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    let t1 = t0 + ms(500);
+    assert_eq!(pulso(&v).en(t1).0, 1.0);
+    v.cuadro(t1, mouse::Cursor::Unavailable);
+    assert_eq!(pulso(&v).en(t1 + MEDIO).0, 0.0);
+}
+
+#[test]
+fn a_quick_tap_does_not_jump() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva(), t0);
+    let t1 = t0 + ms(500);
+    v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), ENCIMA);
+    v.cuadro(t1, ENCIMA);
+    let suelta = t1 + ms(30);
+    let antes = escala_en(&v, suelta);
+    assert!(ENCOGE_ICONO < antes && antes < 1.0, "{antes}");
+    v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), ENCIMA);
+    v.cuadro(suelta, ENCIMA);
+    let despues = escala_en(&v, suelta);
+    assert!((antes - despues).abs() < 1e-5, "{antes} {despues}");
+}
+
+#[test]
+fn the_sheet_fade_reaches_the_button() {
+    let t0 = Instant::now();
+    let mut v = encendida(viva().alfa(0.5), t0);
+    let p = el_px(&v.pixeles(ENCIMA), FONDO);
+    // A la mitad de su hoja: ni al 6 % entero ni sin fondo.
+    assert!(is(p, tinta_al(0.5 * FONDO_ENCIMA)), "{p:?}");
+    assert!(
+        !is(p, tinta_al(FONDO_ENCIMA)) && !is(p, Color::BLACK),
+        "{p:?}"
+    );
+}
+
+#[test]
+fn the_pointer_shows_only_where_it_acts() {
+    let v = Viva::de(Element::new(viva()), VENTANA);
+    assert_eq!(mano(&v, ENCIMA), mouse::Interaction::Pointer);
+    assert_eq!(mano(&v, FUERA), mouse::Interaction::default());
+}
