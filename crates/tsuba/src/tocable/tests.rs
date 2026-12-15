@@ -1810,3 +1810,167 @@ fn tab_does_not_refocus_the_only_one() {
     assert!(campo.foco);
     assert_eq!(campo.pedidas, 0);
 }
+
+/// Lo que se ve de la lista de `lista`.
+const ALTO_LISTA: f32 = 100.0;
+const LISTA: Size = Size::new(200.0, 200.0);
+const LISTA_ID: &str = "lista";
+
+/// Diez botones de `H` en un `scrollable` de `ALTO_LISTA`, y uno más después, fuera de él (F10); todo en un contenedor
+/// con `LISTA_ID`, como una capa.
+fn lista<'a>() -> Viva<'a> {
+    let dentro = iced::widget::Column::with_children((0..10).map(|n| Element::new(boton(n))));
+    let todo = iced::widget::column![
+        iced::widget::scrollable(dentro).height(ALTO_LISTA),
+        Element::new(boton(10)),
+    ]
+    .padding(LEJOS);
+    Viva::de(container(todo).id(LISTA_ID).into(), LISTA)
+}
+
+/// Cuánto va desplazado, hacia abajo, cada `scrollable` de `v`.
+fn desplazados(v: &mut Viva<'_>) -> Vec<f32> {
+    struct Desplazados(Vec<f32>);
+    impl Operation<Vec<f32>> for Desplazados {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: Rectangle,
+            _: Rectangle,
+            translation: Vector,
+            _: &mut dyn operation::Scrollable,
+        ) {
+            self.0.push(translation.y);
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Vec<f32>>)) {
+            operate(self);
+        }
+
+        fn finish(&self) -> Outcome<Vec<f32>> {
+            Outcome::Some(self.0.clone())
+        }
+    }
+    v.opera(&mut Desplazados(Vec::new())).unwrap_or_default()
+}
+
+/// Le da el foco al enfocable `n` de `v` y se lo quita a los demás, sin desplazar nada.
+fn enfoca(v: &mut Viva<'_>, n: usize) {
+    struct Enfoca(usize, usize);
+    impl Operation for Enfoca {
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if self.0 == self.1 {
+                state.focus();
+            } else {
+                state.unfocus();
+            }
+            self.1 += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+    v.opera(&mut Enfoca(n, 0));
+    assert_eq!(enfocada(v), Some(n));
+}
+
+/// Lo que sobra alrededor de una pieza para ver su anillo.
+const MARGEN: f32 = FOCO_HUECO + FOCO_ANCHO;
+
+#[test]
+fn the_focused_one_scrolls_into_view() {
+    let mut v = lista();
+    // Con el primero, nada que desplazar.
+    enfoca(&mut v, 0);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(desplazados(&mut v), [0.0]);
+    // El 4 baja lo justo para verse entero con su anillo: su orilla de abajo, más el anillo, en la de lo visible.
+    enfoca(&mut v, 4);
+    v.opera(&mut muestra::<()>());
+    let abajo = 5.0 * H + MARGEN - ALTO_LISTA;
+    assert_eq!(desplazados(&mut v), [abajo]);
+    let (arriba_4, abajo_4) = (4.0 * H - MARGEN - abajo, 5.0 * H + MARGEN - abajo);
+    assert!(
+        arriba_4 >= 0.0 && abajo_4 <= ALTO_LISTA,
+        "{arriba_4} {abajo_4}"
+    );
+    // Y su anillo se ve: la línea de abajo, en el último px de lo visible.
+    let p = v.pixeles(SIN_PUNTERO);
+    assert!(casi(
+        px(&p, LISTA.width, LEJOS + W / 2.0, LEJOS + ALTO_LISTA - 1.0),
+        look::tinta()
+    ));
+    // El que va después del `scrollable` no es suyo: no lo mueve.
+    enfoca(&mut v, 10);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(desplazados(&mut v), [abajo]);
+    // El 1, que quedó arriba: sube lo justo, con su anillo en la orilla de arriba.
+    enfoca(&mut v, 1);
+    v.opera(&mut muestra::<()>());
+    assert_eq!(desplazados(&mut v), [H - MARGEN]);
+}
+
+#[test]
+fn tab_shows_what_it_focuses() {
+    // En la misma operación, no en una tarea aparte: iced corre lo encadenado de una operación antes de redibujar, y
+    // una segunda tarea llegaría después, sin pedir el cuadro que la mostraría.
+    let mut v = lista();
+    for _ in 0..5 {
+        tab(&mut v, false);
+    }
+    assert_eq!(enfocada(&mut v), Some(4));
+    assert_eq!(desplazados(&mut v), [5.0 * H + MARGEN - ALTO_LISTA]);
+    // Con lo que pide la app (`recorre`, en su contenedor): ⇧Tab va al último, el de fuera, que no desplaza nada, y
+    // luego al 9, el último de la lista: baja hasta el final, que no da para más (su anillo de abajo se corta).
+    let atras = |v: &mut Viva<'_>| {
+        let ops = crate::ajustes::tests::acciones(recorre(Id::new(LISTA_ID), true));
+        assert_eq!(ops.len(), 1, "una sola operación");
+        for op in ops {
+            let iced_runtime::Action::Widget(mut op) = op else {
+                panic!("una operación");
+            };
+            v.opera(op.as_mut());
+        }
+    };
+    let mut v = lista();
+    atras(&mut v);
+    assert_eq!(enfocada(&mut v), Some(10));
+    assert_eq!(desplazados(&mut v), [0.0]);
+    atras(&mut v);
+    assert_eq!(enfocada(&mut v), Some(9));
+    assert_eq!(desplazados(&mut v), [10.0 * H - ALTO_LISTA]);
+}
+
+#[test]
+fn arrows_put_the_tab_focus_away() {
+    // Las flechas mueven lo elegido, no el foco (D2): sueltan el de Tab. El campo que se nombra lo recupera, sin que
+    // se lo vuelvan a dar si ya lo tiene (a un `text_input` le movería el cursor al final).
+    let lugar = Rectangle::with_size(Size::new(10.0, 10.0));
+    let campo_id = Id::new("campo");
+    let nuevo = |foco| Campo { foco, pedidas: 0 };
+    let (mut campo, mut boton) = (nuevo(false), nuevo(true));
+    let mut op = deja::<()>(Some(campo_id.clone()));
+    op.focusable(Some(&campo_id), lugar, &mut campo);
+    op.focusable(None, lugar, &mut boton);
+    assert!(campo.foco && !boton.foco);
+    assert_eq!(campo.pedidas, 1);
+    let mut op = deja::<()>(Some(campo_id.clone()));
+    op.focusable(Some(&campo_id), lugar, &mut campo);
+    assert!(campo.foco);
+    assert_eq!(campo.pedidas, 1);
+    // Sin campo, nadie se queda con el foco.
+    let mut op = deja::<()>(None);
+    op.focusable(Some(&campo_id), lugar, &mut campo);
+    assert!(!campo.foco);
+    // Con lo que pide la app (`quita_foco`): solo dentro de su contenedor.
+    let mut v = lista();
+    enfoca(&mut v, 3);
+    for op in crate::ajustes::tests::acciones(quita_foco(Id::new(LISTA_ID), None)) {
+        let iced_runtime::Action::Widget(mut op) = op else {
+            panic!("una operación");
+        };
+        v.opera(op.as_mut());
+    }
+    assert_eq!(enfocada(&mut v), None);
+}

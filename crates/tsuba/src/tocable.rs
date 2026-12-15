@@ -14,11 +14,13 @@
 //!
 //! Lo que responde se puede enfocar con Tab (`rodea`), como `:focus-visible`: lleva un anillo de tinta a `FOCO_HUECO`
 //! por fuera, que no se encoge, no reserva lugar y aparece y se va de golpe. Enter y espacio lo aprietan como un clic, y
-//! un clic en cualquier lugar le quita el foco.
+//! un clic en cualquier lugar le quita el foco. Lo que enfoca Tab se desplaza a la vista (`muestra`), y las flechas,
+//! que mueven lo elegido, le quitan el foco (`quita_foco`).
 
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::operation::focusable::Count;
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
 use iced::advanced::widget::operation::{self, Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, renderer};
@@ -734,14 +736,18 @@ impl Focusable for Pulso {
 
 /// Pasa el foco al siguiente enfocable (al anterior con `atras`), dando la vuelta; sin foco, al primero (al último con
 /// `atras`). Como `focus_next` de iced, en dos pasadas: la primera cuenta como `count()` y encadena la que enfoca, que
-/// desenfoca a todos los demás. No con `operation::then`, que pide un `fn` y no deja llevar `atras`.
+/// desenfoca a todos los demás. No con `operation::then`, que pide un `fn` y no deja llevar `atras`. Al final encadena
+/// `muestra`, que desplaza lo enfocado a la vista: en la misma operación y no en otra `Task` (`Task::chain`), porque
+/// iced corre en el `update` solo las acciones que ya están listas y pide el cuadro después; la de una segunda tarea le
+/// llega más tarde, por fuera (`UserEvent`), y nadie pide el cuadro que mostraría el desplazamiento (iced_winit 0.14.1,
+/// `lib.rs:748`, `:1236-1255` y `:1318-1332`).
 pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
     struct Cuenta {
         atras: bool,
         count: Count,
     }
 
-    impl<T> Operation<T> for Cuenta {
+    impl<T: Send + 'static> Operation<T> for Cuenta {
         fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
             if state.is_focused() {
                 self.count.focused = Some(self.count.total);
@@ -771,7 +777,7 @@ pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
         i: usize,
     }
 
-    impl<T> Operation<T> for Enfoca {
+    impl<T: Send + 'static> Operation<T> for Enfoca {
         fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
             // Al que ya lo tiene no se lo vuelve a dar: a un campo le movería el cursor al final.
             if self.i == self.destino {
@@ -787,6 +793,10 @@ pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
             operate(self);
         }
+
+        fn finish(&self) -> Outcome<T> {
+            Outcome::Chain(Box::new(muestra()))
+        }
     }
 
     Cuenta {
@@ -799,6 +809,165 @@ pub(crate) fn rodea<T: Send + 'static>(atras: bool) -> impl Operation<T> {
 /// todas las ventanas a la vez, y lo de fuera de `id` ni se enfoca ni pierde el foco.
 pub(crate) fn recorre(id: Id, atras: bool) -> Task<Message> {
     iced::advanced::widget::operate(operation::scope(id, rodea(atras)))
+}
+
+/// Lo enfocado, si cae fuera de lo que se ve del `scrollable` que lo contiene, se desplaza lo justo para verse entero
+/// con su anillo (`FOCO_HUECO + FOCO_ANCHO` de margen), hacia abajo o hacia arriba (D4). Solo el `scrollable` más
+/// cercano. En dos pasadas (F10): un `scrollable` presta su estado solo mientras se anuncia, antes de su contenido. La
+/// primera lleva la pila de los que envuelven a cada enfocable y halla cuál y a dónde; la segunda le pide `scroll_to` a
+/// ese, por su número de orden.
+pub(crate) fn muestra<T: Send + 'static>() -> impl Operation<T> {
+    /// Un `scrollable` recorrido: su número de orden, dónde está, lo que mide su contenido y cuánto va desplazado. Sin
+    /// `anchor_bottom` (Tsuba no lo usa), su desplazamiento es lo que pide `scroll_to`.
+    #[derive(Clone, Copy)]
+    struct Marco {
+        n: usize,
+        bounds: Rectangle,
+        contenido: Rectangle,
+        va: Vector,
+    }
+
+    impl Marco {
+        /// A dónde desplazarlo para ver `r` entero; `None` si ya se ve o si no puede.
+        fn para_ver(&self, r: Rectangle) -> Option<AbsoluteOffset<Option<f32>>> {
+            let (b, c) = (self.bounds, self.contenido);
+            let x = eje(r.x, r.width, b.x, b.width, c.width, self.va.x);
+            let y = eje(r.y, r.height, b.y, b.height, c.height, self.va.y);
+            (x.is_some() || y.is_some()).then_some(AbsoluteOffset { x, y })
+        }
+    }
+
+    struct Busca {
+        vistos: usize,
+        /// El que acaba de anunciarse: el `traverse` que sigue es el de su contenido.
+        anunciado: Option<Marco>,
+        pila: Vec<Marco>,
+        destino: Option<(usize, AbsoluteOffset<Option<f32>>)>,
+    }
+
+    impl<T: Send + 'static> Operation<T> for Busca {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            contenido: Rectangle,
+            va: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.anunciado = Some(Marco {
+                n: self.vistos,
+                bounds,
+                contenido,
+                va,
+            });
+            self.vistos += 1;
+        }
+
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            if let Some(m) = self.pila.last()
+                && state.is_focused()
+            {
+                let r = bounds.expand(FOCO_HUECO + FOCO_ANCHO);
+                self.destino = m.para_ver(r).map(|a| (m.n, a));
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            match self.anunciado.take() {
+                Some(m) => {
+                    self.pila.push(m);
+                    operate(self);
+                    self.pila.pop();
+                }
+                None => operate(self),
+            }
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            match self.destino {
+                Some((n, a)) => Outcome::Chain(Box::new(Desplaza { n, a, vistos: 0 })),
+                None => Outcome::None,
+            }
+        }
+    }
+
+    struct Desplaza {
+        n: usize,
+        a: AbsoluteOffset<Option<f32>>,
+        vistos: usize,
+    }
+
+    impl<T> Operation<T> for Desplaza {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: Rectangle,
+            _: Rectangle,
+            _: Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if self.vistos == self.n {
+                state.scroll_to(self.a);
+            }
+            self.vistos += 1;
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+
+    Busca {
+        vistos: 0,
+        anunciado: None,
+        pila: Vec::new(),
+        destino: None,
+    }
+}
+
+/// A dónde desplazar, en un eje, un `scrollable` que empieza en `desde`, ve `ve` de un contenido de `mide` y va
+/// desplazado `va`, para ver entero lo que va de `lo` a `lo + largo`; `None` si ya se ve o si no puede moverse. Si no
+/// cabe, se ve su principio. Redondea hacia donde se ve entero: iced redondea el desplazamiento al dibujar.
+fn eje(lo: f32, largo: f32, desde: f32, ve: f32, mide: f32, va: f32) -> Option<f32> {
+    let mut a = va;
+    if lo + largo > desde + a + ve {
+        a = (lo + largo - desde - ve).ceil();
+    }
+    if lo < desde + a {
+        a = (lo - desde).floor();
+    }
+    let a = a.clamp(0.0, (mide - ve).max(0.0));
+    (a != va).then_some(a)
+}
+
+/// Le quita el foco a todo enfocable, menos a `campo`, que lo recupera; sin volver a dárselo si ya lo tiene, que a un
+/// campo le movería el cursor al final.
+fn deja<T: Send + 'static>(campo: Option<Id>) -> impl Operation<T> {
+    struct Deja(Option<Id>);
+
+    impl<T> Operation<T> for Deja {
+        fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if id.is_some() && id == self.0.as_ref() {
+                if !state.is_focused() {
+                    state.focus();
+                }
+            } else {
+                state.unfocus();
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+
+    Deja(campo)
+}
+
+/// Las flechas mueven lo elegido y no el foco (D2): con ellas, lo que hay en el contenedor `id` suelta el foco de Tab,
+/// que se quedaría en un lugar que ya es otro (F11). Si se nombra `campo`, el foco vuelve a él (`deja`).
+pub(crate) fn quita_foco(id: Id, campo: Option<Id>) -> Task<Message> {
+    iced::advanced::widget::operate(operation::scope(id, deja(campo)))
 }
 
 /// 1 si `si`, y si no 0: a dónde va un tramo.

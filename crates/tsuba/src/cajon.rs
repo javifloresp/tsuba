@@ -651,7 +651,8 @@ impl App {
     }
 
     /// Elige el renglón `step` más abajo (arriba si es negativo), dando la vuelta. El campo «Rama» vuelve a ser
-    /// «+ nuevo worktree», y el foco, al de buscar.
+    /// «+ nuevo worktree», y el foco, al de buscar: también el de Tab, que se quedaría en un renglón que ya no es el
+    /// elegido (F11).
     pub(crate) fn cajon_mover(&mut self, step: i32) -> Task<Message> {
         if !self.cajon_open() {
             return Task::none();
@@ -663,10 +664,10 @@ impl App {
         let c = &mut self.cajon;
         c.chosen = (c.chosen as i64 + i64::from(step)).rem_euclid(n as i64) as usize;
         c.quitar = None;
-        if c.rama.take().is_some() {
-            return operation::focus(CAMPO);
-        }
-        Task::none()
+        c.rama = None;
+        Layer::Cajon.foco_id().map_or_else(Task::none, |capa| {
+            tocable::quita_foco(capa, Some(CAMPO.into()))
+        })
     }
 
     /// Hace lo del renglón `i`: un proyecto abierto pasa a ser el activo; un worktree va a la pestaña que está en su
@@ -875,9 +876,9 @@ impl App {
     /// Lo que se escribe con el foco en un renglón (por Tab), que no se quedó ningún campo: vuelve al campo, al de la
     /// rama si está abierto, y se hace ahí, como en Spotlight. Una letra se escribe al final y ⌫ borra la última, o la
     /// última palabra con ⌥ (Ctrl en Linux), como en el campo. Una tecla muerta («´») solo devuelve el foco: sin un
-    /// campo enfocado no hay IME (winit no llama a `interpretKeyEvents`) y llega sola, sin texto y con `modified_key` en
-    /// `Unidentified` (iced no tiene `Key::Dead`). `None` si el cajón no está arriba, con ⌘, con ⌃ (salvo ⌫) o con una
-    /// tecla que no escribe (Enter, F5).
+    /// campo enfocado no hay IME (winit no llama a `interpretKeyEvents`) y llega sola, sin texto y con `modified_key`
+    /// en `Unidentified` (iced no tiene `Key::Dead`). `None` si el cajón no está arriba, con ⌘, con ⌃ (salvo ⌫) o con
+    /// una tecla que no escribe (Enter, F5).
     pub(crate) fn cajon_escribe(&mut self, ev: &keyboard::Event) -> Option<Task<Message>> {
         let keyboard::Event::KeyPressed {
             key,
@@ -2798,6 +2799,22 @@ mod tests {
         ui.hace(&app, task);
         assert!(ui.focused(&app, RAMA));
         assert_eq!(rama(&app), Some("xyz"));
+    }
+
+    #[test]
+    fn arrows_give_the_focus_back_to_the_field() {
+        // ↓ mueve la pastilla, no el foco (D2): el anillo de Tab se quedaría en un renglón que ya no es el elegido
+        // (F11).
+        let (mut app, mut ui) = en_el_primer_renglon();
+        let antes = app.cajon.chosen;
+        let abajo = || Key::Named(Named::ArrowDown);
+        let task = app.update(tecla(abajo(), abajo(), None, Modifiers::empty()));
+        ui.hace(&app, task);
+        assert_ne!(app.cajon.chosen, antes);
+        assert!(ui.focused(&app, CAMPO));
+        assert_eq!(en_la_capa(&mut ui, &app, &Layer::Cajon).focused, Some(0));
+        let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
+        assert_eq!(anillo, hueco);
     }
 
     #[test]

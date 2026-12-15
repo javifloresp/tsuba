@@ -393,9 +393,9 @@ impl App {
 
     /// Una tecla en la ventana de ajustes: Esc (`esc_ajustes`), Tab y ⇧Tab, que recorren lo que se toca (Enter y
     /// espacio aprietan el que tiene el foco), y las flechas, que recorren las secciones (dando la vuelta; elegir es
-    /// moverse, como en el boceto). En Temas, ← y → recorren los temas (T13); en Atajos, Cmd+F va al filtro. De los
-    /// atajos de la app solo valen los que no son de la terminal: Cmd+, (le da el foco), Cmd+/ (va a Atajos), salir, y
-    /// Cmd+W, que cierra esta ventana. Nada llega a la terminal.
+    /// moverse, como en el boceto) y le quitan el foco a lo que lo tenga. En Temas, ← y → recorren los temas (T13); en
+    /// Atajos, Cmd+F va al filtro. De los atajos de la app solo valen los que no son de la terminal: Cmd+, (le da el
+    /// foco), Cmd+/ (va a Atajos), salir, y Cmd+W, que cierra esta ventana. Nada llega a la terminal.
     fn tecla_ajustes(&mut self, ev: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed {
             key,
@@ -430,11 +430,14 @@ impl App {
             };
             if paso != 0 {
                 self.bindings.let_go();
-                return if de_lado && self.ajustes.seccion() == temas::ID {
+                let mueve = if de_lado && self.ajustes.seccion() == temas::ID {
                     self.mover_tema(paso, *repeat)
                 } else {
                     self.mover_seccion(paso)
                 };
+                // Mueven lo elegido, no el foco: el anillo de Tab se quedaría en un lugar que ya es otro (F11).
+                let suelta = tocable::quita_foco(Id::new(vista::AJUSTES_ID), None);
+                return Task::batch([suelta, mueve]);
             }
         }
         if self.ajustes.seccion() == atajos::ID && atajos::es_filtrar(self.os, key, *modifiers) {
@@ -1624,6 +1627,28 @@ pub(crate) mod tests {
         assert_eq!(pulsa(&mut app, &mut ui, Modifiers::SHIFT), Some(0));
         // ⌃Tab no recorre: es la pestaña siguiente de la principal, y en ajustes no hace nada.
         assert_eq!(pulsa(&mut app, &mut ui, Modifiers::CTRL), Some(0));
+    }
+
+    #[test]
+    fn arrows_put_the_tab_focus_away() {
+        // ↓ cambia de sección y el anillo de Tab se quedaría en un botón que ya es otro (F11): lo suelta.
+        crate::palette::tests::space_mono();
+        let mut app = app();
+        let id = abierta(&mut app);
+        let mut ui = Ui::de(&app, id);
+        let pulsa = |app: &mut App, ui: &mut Ui, key| {
+            let task = app.update(en(id, Message::Key(tecla(key, Modifiers::empty()))));
+            ui.hace(app, task);
+            match ui.run(app, &mut count()) {
+                Outcome::Some(c) => c.focused,
+                _ => None,
+            }
+        };
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::Tab)), Some(0));
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::Tab)), Some(1));
+        let antes = app.ajustes.elegida;
+        assert_eq!(pulsa(&mut app, &mut ui, Key::Named(Named::ArrowDown)), None);
+        assert_ne!(app.ajustes.elegida, antes);
     }
 
     #[test]
