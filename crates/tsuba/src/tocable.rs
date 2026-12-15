@@ -7,8 +7,9 @@
 //! `with_transformation`, así que ni el layout ni el lugar donde recibe el clic cambian. El texto escalado se vuelve a
 //! rasterizar a su tamaño (tiny-skia y wgpu), y no sale borroso (`the_shrunk_text_stays_sharp`).
 //!
-//! Los colores van con `ease` y lo que se mueve (el encogido) con `sale`: en `MEDIO` al entrar o salir el puntero y al
-//! soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
+//! Los colores van con `ease` y lo que se mueve (el encogido) con `sale`, cada curva sobre el tiempo de su tramo, como
+//! una `transition` de CSS: al apretar y al soltar sale rápido y se asienta. En `MEDIO` al entrar o salir el puntero y
+//! al soltar, y en `RAPIDO` al presionar. Con «reducir movimiento», todo llega en el primer cuadro.
 
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use iced::{
 };
 
 use crate::app::Message;
-use crate::look::{self, MEDIO, RAPIDO, ease, fade, sale};
+use crate::look::{self, MEDIO, RAPIDO, ease, fade};
 use crate::motion::Tramo;
 use crate::registro_vista::mezcla;
 
@@ -70,7 +71,7 @@ pub(crate) struct Estilo {
 
 impl Estilo {
     /// El aspecto con `encima` y `presionado` de 0 a 1: de reposo hacia encima con `encima`, y de ahí hacia presionado
-    /// con `presionado`. En línea recta: las curvas las pone quien lo dibuja.
+    /// con `presionado`. En línea recta: las curvas ya vienen en lo que lleva cada tramo (`Pulso`).
     pub(crate) fn en(&self, encima: f32, presionado: f32) -> Aspecto {
         self.reposo
             .hacia(&self.encima, encima)
@@ -128,9 +129,11 @@ pub(crate) struct Tocable<'a> {
 /// Lo que recuerda un `Tocable` entre cuadros.
 pub(crate) struct Pulso {
     apretado: bool,
-    /// Lo encendido y lo presionado, de 0 a 1, en línea recta: las curvas van al dibujar.
+    /// Lo encendido y lo presionado de los colores, de 0 a 1 con `ease`.
     encima: Tramo,
     presionado: Tramo,
+    /// Lo presionado de la escala: el mismo camino que `presionado`, con `sale`.
+    encoge: Tramo,
     /// A dónde van desde el último evento: arrancan en el siguiente cuadro.
     quiere: (f32, f32),
     now: Option<Instant>,
@@ -140,22 +143,27 @@ impl Pulso {
     fn reposo() -> Pulso {
         Pulso {
             apretado: false,
-            encima: Tramo::new(0.0).con(recta),
-            presionado: Tramo::new(0.0).con(recta),
+            encima: Tramo::new(0.0).con(ease),
+            presionado: Tramo::new(0.0).con(ease),
+            encoge: Tramo::new(0.0),
             quiere: (0.0, 0.0),
             now: None,
         }
     }
 
-    /// Lo encendido y lo presionado en `now`.
+    /// Lo encendido y lo presionado de los colores en `now`, ya con `ease`.
     pub(crate) fn en(&self, now: Instant) -> (f32, f32) {
         (self.encima.at(now), self.presionado.at(now))
     }
-}
 
-/// Sin curva: el `Tramo` da cuánto lleva, y quien dibuja le pone la suya.
-fn recta(t: f32) -> f32 {
-    t
+    /// Lo presionado de la escala en `now`, ya con `sale`.
+    pub(crate) fn encogido(&self, now: Instant) -> f32 {
+        self.encoge.at(now)
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.encima.moving(now) || self.presionado.moving(now) || self.encoge.moving(now)
+    }
 }
 
 impl<'a> Tocable<'a> {
@@ -326,10 +334,10 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
             let dura = |d: Duration| if self.reducir { Duration::ZERO } else { d };
             pulso.encima.ir(encima, dura(MEDIO), at);
             let baja = presionado > pulso.presionado.destino();
-            pulso
-                .presionado
-                .ir(presionado, dura(if baja { RAPIDO } else { MEDIO }), at);
-            if pulso.encima.moving(at) || pulso.presionado.moving(at) {
+            let dura = dura(if baja { RAPIDO } else { MEDIO });
+            pulso.presionado.ir(presionado, dura, at);
+            pulso.encoge.ir(presionado, dura, at);
+            if pulso.moving(at) {
                 shell.request_redraw();
             }
         } else if pulso.quiere != (pulso.encima.destino(), pulso.presionado.destino()) {
@@ -348,13 +356,20 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
         viewport: &Rectangle,
     ) {
         let pulso = tree.state.downcast_ref::<Pulso>();
-        let (encima, presionado) = match pulso.now {
-            _ if !self.responde() => (0.0, 0.0),
-            Some(now) => pulso.en(now),
-            None => (pulso.encima.destino(), pulso.presionado.destino()),
+        let (encima, presionado, encogido) = match pulso.now {
+            _ if !self.responde() => (0.0, 0.0, 0.0),
+            Some(now) => {
+                let (e, p) = pulso.en(now);
+                (e, p, pulso.encogido(now))
+            }
+            None => (
+                pulso.encima.destino(),
+                pulso.presionado.destino(),
+                pulso.encoge.destino(),
+            ),
         };
-        let color = self.estilo.en(ease(encima), ease(presionado));
-        let escala = self.estilo.en(sale(encima), sale(presionado)).escala;
+        let color = self.estilo.en(encima, presionado);
+        let escala = self.estilo.en(encima, encogido).escala;
         let alfa = if self.on_press.is_some() {
             self.alfa
         } else {
@@ -434,7 +449,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::app::Message;
     use crate::header::tests::{headless, is, px, render_a};
-    use crate::look::{self, UI_FONT, fade, sobre};
+    use crate::look::{self, UI_FONT, fade, sale, sobre};
     use crate::tema::Tema;
 
     /// Una vista con su árbol de widgets, para mandarle eventos con su instante y ver cómo queda.
@@ -586,16 +601,16 @@ pub(crate) mod tests {
         v.tree.state.downcast_ref::<Pulso>()
     }
 
-    /// Los colores de `ctl()` en `t`, con la curva de los colores.
+    /// Los colores de `ctl()` en `t`.
     fn color_en(v: &Viva<'_>, t: Instant) -> Aspecto {
         let (e, p) = pulso(v).en(t);
-        ctl().en(ease(e), ease(p))
+        ctl().en(e, p)
     }
 
-    /// La escala de `ctl()` en `t`, con la curva de lo que se mueve.
+    /// La escala de `ctl()` en `t`.
     fn escala_en(v: &Viva<'_>, t: Instant) -> f32 {
-        let (e, p) = pulso(v).en(t);
-        ctl().en(sale(e), sale(p)).escala
+        let (e, _) = pulso(v).en(t);
+        ctl().en(e, pulso(v).encogido(t)).escala
     }
 
     fn mano(v: &Viva<'_>, cursor: mouse::Cursor) -> mouse::Interaction {
@@ -787,9 +802,16 @@ pub(crate) mod tests {
         v.cuadro(t1 + RAPIDO, ENCIMA);
         let p = el_px(&v.pixeles(ENCIMA), FONDO);
         assert!(is(p, tinta_al(FONDO_PRESION)), "{p:?}");
+        // Al soltar también sale rápido y se asienta: a la mitad ya recorrió más de la mitad.
         let t2 = t1 + ms(300);
         v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), ENCIMA);
         v.cuadro(t2, ENCIMA);
+        let vuelta = escala_en(&v, t2 + ms(90));
+        assert!(
+            (vuelta - (ENCOGE_ICONO + (1.0 - ENCOGE_ICONO) * sale(0.5))).abs() < 1e-5,
+            "{vuelta}"
+        );
+        assert!(vuelta > (1.0 + ENCOGE_ICONO) / 2.0, "{vuelta}");
         assert!((escala_en(&v, t2 + MEDIO) - 1.0).abs() < 1e-5);
         assert!(
             matches!(v.mensajes.as_slice(), [Message::CloseLayer]),
