@@ -48,11 +48,25 @@ pub struct Gasto {
 
 /// Lo de las sesiones de `sessions` que corrieron en alguna de `dirs`, visto en `now`. Sin commits.
 pub fn sumar(sessions: &[&Session], dirs: &[PathBuf], now: SystemTime) -> Hoy {
-    let starts = [Range::Today.start(now), Range::Week.start(now)];
-    let mine = |s: &Session| {
+    sumar_si(sessions, now, |s| {
         dirs.iter()
             .any(|d| !d.as_os_str().is_empty() && s.cwd.starts_with(d))
-    };
+    })
+}
+
+/// De todas las sesiones (hoy, semana) y de las que corrieron en `dirs` (hoy). `None` si ninguna lo dijo.
+pub fn gasto(sessions: &[&Session], dirs: &[PathBuf], now: SystemTime) -> Gasto {
+    let [hoy, semana] = sumar_si(sessions, now, |_| true).cost;
+    Gasto {
+        hoy,
+        semana,
+        proyecto_hoy: sumar(sessions, dirs, now).cost[0],
+    }
+}
+
+/// Lo de las sesiones de `sessions` que cumplen `mine`, visto en `now`. Sin commits.
+fn sumar_si(sessions: &[&Session], now: SystemTime, mine: impl Fn(&Session) -> bool) -> Hoy {
+    let starts = [Range::Today.start(now), Range::Week.start(now)];
     let mut hoy = Hoy::default();
     for s in sessions.iter().filter(|s| mine(s)) {
         for (i, from) in starts.iter().enumerate() {
@@ -332,6 +346,43 @@ mod tests {
             panic!("{section:?}");
         };
         assert_eq!(note, "— · 600.0 k tokens");
+    }
+
+    #[test]
+    fn spend_adds_today_week_and_project() {
+        use crate::ajustes::tests::{local_at, viernes};
+
+        let now = viernes();
+        let lunes = local_at(12, 7, 10, 0);
+        let all = [
+            session(
+                "/Users/ana/kiosko-api/src",
+                now - 60 * MIN,
+                10,
+                Some(2.0),
+                MIN,
+            ),
+            session("/Users/ana/kiosko-api", lunes, 10, Some(3.0), MIN),
+            // Codex no dice su costo: no suma.
+            session("/Users/ana/kiosko-api", now - 30 * MIN, 10, None, MIN),
+            session("/Users/ana/estudio-ana", now - 90 * MIN, 10, Some(5.0), MIN),
+            // El viernes de la semana pasada ya no cuenta.
+            session("/Users/ana/estudio-ana", now - 7 * DAY, 10, Some(8.0), MIN),
+        ];
+        let refs: Vec<&Session> = all.iter().collect();
+        let kiosko = dirs(&["/Users/ana/kiosko-api"]);
+        assert_eq!(
+            gasto(&refs, &kiosko, now),
+            Gasto {
+                hoy: Some(7.0),
+                semana: Some(10.0),
+                proyecto_hoy: Some(2.0),
+            }
+        );
+        // Sin carpetas, el proyecto no se sabe; lo de todos, sí.
+        assert_eq!(gasto(&refs, &[], now).proyecto_hoy, None);
+        // Solo Codex: nadie dijo cuánto.
+        assert_eq!(gasto(&refs[2..3], &kiosko, now), Gasto::default());
     }
 
     #[test]

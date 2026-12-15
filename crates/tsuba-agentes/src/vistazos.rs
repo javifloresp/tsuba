@@ -20,6 +20,8 @@ use crate::panel::span;
 pub const CAPA: &str = "vistazo";
 /// El renglón que abre la hoja del consumo, como su atajo.
 pub const CONSUMO: &str = "consumo";
+/// El vistazo del gasto: al abrirlo se lee lo de hoy y la semana (`hoy::gasto`).
+pub const GASTO: &str = "gasto";
 
 /// Lo que se sabe del uso del agente de un panel.
 #[derive(Debug)]
@@ -150,7 +152,7 @@ pub fn vistazos(fields: &[Field], d: &Datos, now: SystemTime, lang: &str) -> Vec
             sub: d.model.to_owned(),
             cifras,
             renglones: vec![al_consumo(lang)],
-            ..vistazo("gasto", gasto, "vistazo-gasto-rotulo", &titulo, lang)
+            ..vistazo(GASTO, gasto, "vistazo-gasto-rotulo", &titulo, lang)
         });
     }
     out

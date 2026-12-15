@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone, Vistazo};
 
 use crate::codex::{CodexEvent, CodexUsage};
+use crate::hoy::Gasto;
 use crate::idioma::t;
 use crate::lineas::{self, Capture};
 use crate::vistazos::{self, Datos};
@@ -76,6 +77,8 @@ pub struct PaneState {
     capture: Option<Capture>,
     /// El uso que dijo el rollout de Codex.
     codex_usage: CodexUsage,
+    /// Lo que gastaron los agentes hoy y en la semana, leído la última vez que se abrió el vistazo del gasto.
+    gasto: Option<Gasto>,
     /// La ficha que ya se mandó.
     shown: Option<RunState>,
     /// Los campos del pie que ya se mandaron.
@@ -108,6 +111,7 @@ impl PaneState {
             notice: None,
             capture: None,
             codex_usage: CodexUsage::default(),
+            gasto: None,
             shown: None,
             shown_fields: Vec::new(),
             shown_vistazos: Vec::new(),
@@ -157,6 +161,7 @@ impl PaneState {
         self.notice = None;
         self.capture = None;
         self.codex_usage = CodexUsage::default();
+        self.gasto = None;
     }
 
     /// Los campos del pie: el uso del agente y su estado. Sin agente, ninguno.
@@ -208,7 +213,7 @@ impl PaneState {
                     cost: c.cost_usd,
                     duration: c.duration,
                     limits: &de_la_cuenta,
-                    gasto: None,
+                    gasto: self.gasto.as_ref(),
                 }
             }
             (Some(Agent::Codex), _) => {
@@ -222,7 +227,7 @@ impl PaneState {
                     cost: None,
                     duration: None,
                     limits: &u.limits,
-                    gasto: None,
+                    gasto: self.gasto.as_ref(),
                 }
             }
             _ => return Vec::new(),
@@ -671,6 +676,16 @@ impl Panes {
         self.refresh(pane, now)
     }
 
+    /// El gasto de hoy y la semana para el vistazo del gasto del panel: se queda hasta que su agente se va. Devuelve
+    /// los vistazos si cambiaron. No crea paneles, y uno que llega cuando su agente ya se fue no se guarda.
+    pub fn poner_gasto(&mut self, pane: &str, g: Gasto, now: SystemTime) -> Vec<FromPlugin> {
+        let Some(p) = self.each.get_mut(pane).filter(|p| p.agent.is_some()) else {
+            return Vec::new();
+        };
+        p.gasto = Some(g);
+        self.refresh(pane, now)
+    }
+
     /// Lo que el aviso necesita de un panel con agente y estado. Sin uno de los dos, nada.
     pub fn vista(&self, pane: &str) -> Option<Vista<'_>> {
         let p = self.each.get(pane)?;
@@ -1086,6 +1101,80 @@ mod tests {
         let mut quieto = opened(Some("/r"));
         let out = quieto.apply(&foreground(Some("vim")), at(1));
         assert_eq!(sent(&out), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_spend_goes_to_its_pane() {
+        use tsuba_plugin::Cifra;
+
+        use crate::hoy::Gasto;
+
+        let mut panes = Panes::default();
+        for pane in ["p1", "p2"] {
+            let _ = panes.apply(
+                &ToPlugin::PaneOpened {
+                    pane: pane.into(),
+                    cwd: None,
+                },
+                at(0),
+            );
+            let _ = panes.capture(capture(&format!("s-{pane}"), pane, 10.0, at(1)), at(1));
+        }
+        // Las cifras del vistazo del gasto de `pane` en lo que se mandó.
+        let cifras = |out: &[FromPlugin], pane: &str| -> Vec<(String, String)> {
+            let vistazos = out
+                .iter()
+                .find_map(|m| match m {
+                    FromPlugin::Vistazos { pane: p, vistazos } if p == pane => Some(vistazos),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{out:?}"));
+            let gasto = vistazos.iter().find(|v| v.id == "gasto").unwrap();
+            let par = |c: &Cifra| (c.nombre.clone(), c.valor.clone());
+            gasto.cifras.iter().map(par).collect()
+        };
+        let par = |nombre: &str, valor: &str| (nombre.to_owned(), valor.to_owned());
+        let g = Gasto {
+            hoy: Some(7.0),
+            semana: Some(10.0),
+            proyecto_hoy: Some(2.0),
+        };
+        let out = panes.poner_gasto("p1", g.clone(), at(2));
+        // Solo los vistazos de p1: el pie no cambia y p2 tampoco.
+        assert_eq!(sent(&out), ["vistazos p1 [ctx modelo limites gasto]"]);
+        assert_eq!(
+            cifras(&out, "p1"),
+            [
+                par("hoy", "$7.00"),
+                par("esta semana", "$10.00"),
+                par("este proyecto, hoy", "$2.00"),
+            ]
+        );
+        // El mismo otra vez: nada.
+        assert!(panes.poner_gasto("p1", g.clone(), at(2)).is_empty());
+        // Sin lo del proyecto, esa cifra no sale.
+        let sin = Gasto {
+            proyecto_hoy: None,
+            ..g.clone()
+        };
+        let out = panes.poner_gasto("p1", sin, at(2));
+        assert_eq!(
+            cifras(&out, "p1"),
+            [par("hoy", "$7.00"), par("esta semana", "$10.00")]
+        );
+        // Un panel que la app no abrió no nace.
+        assert!(panes.poner_gasto("p3", g.clone(), at(2)).is_empty());
+        assert!(!panes.knows("p3"));
+        // El gasto es del agente: cuando se va, se va con él, y uno que llega después no se guarda.
+        let _ = panes.poner_gasto("p2", g.clone(), at(2));
+        let end = ToPlugin::CommandEnd {
+            pane: "p2".into(),
+            exit: Some(0),
+        };
+        let _ = panes.apply(&end, at(3));
+        assert!(panes.poner_gasto("p2", g, at(3)).is_empty());
+        let out = panes.capture(capture("s-p2", "p2", 10.0, at(4)), at(4));
+        assert_eq!(cifras(&out, "p2"), Vec::<(String, String)>::new());
     }
 
     #[test]

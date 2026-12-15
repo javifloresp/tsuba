@@ -527,6 +527,8 @@ enum Input {
     Turns(PaneRef, PathBuf, Vec<Turn>),
     /// Las sesiones de Claude Code y Codex, para el consumo, con los nombres de los lados (`consumo::side_names`).
     Usage(Vec<Session>, Vec<(Option<String>, String)>),
+    /// Lo que gastaron los agentes, para el vistazo del gasto de un panel.
+    Gasto(PaneRef, hoy::Gasto),
     /// «Uso» de un proyecto (`FromPlugin::ProjectSection`) o una sección de los ajustes
     /// (`FromPlugin::SettingsSection`), tal cual se manda.
     Section(FromPlugin),
@@ -557,11 +559,28 @@ struct Avances {
 }
 
 /// Lo que se le pide al hilo del consumo.
+#[derive(Debug, PartialEq)]
 enum Ask {
     /// Las sesiones, para la hoja (⌘⇧U).
     Usage,
     /// «Uso» del proyecto de `root`, con sus carpetas (`ProjectOpened`).
     Project(PathBuf, Vec<PathBuf>),
+    /// El gasto para el vistazo del gasto de un panel, con las carpetas de su proyecto (`ToPlugin::Vistazo`).
+    Gasto(PaneRef, Vec<PathBuf>),
+}
+
+/// Lo que un mensaje de la app le pide al hilo del consumo, aparte de las sesiones de la hoja: «Uso» del proyecto que
+/// se abrió, o el gasto del vistazo del gasto que se abrió. Los otros vistazos no piden nada.
+fn pide_al_consumo(msg: &ToPlugin) -> Option<Ask> {
+    match msg {
+        ToPlugin::ProjectOpened { root, dirs, .. } => {
+            Some(Ask::Project(root.clone(), dirs.clone()))
+        }
+        ToPlugin::Vistazo { pane, id, dirs } if id == vistazos::GASTO => {
+            Some(Ask::Gasto(pane.clone(), dirs.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// Lo que se le pide al hilo de los ajustes.
@@ -768,8 +787,8 @@ fn run(
                     if read {
                         let _ = ask.send(Ask::Usage);
                     }
-                    if let ToPlugin::ProjectOpened { root, dirs, .. } = &msg {
-                        let _ = ask.send(Ask::Project(root.clone(), dirs.clone()));
+                    if let Some(pedido) = pide_al_consumo(&msg) {
+                        let _ = ask.send(pedido);
                     }
                 }
                 let de_permisos = |clic| Pedido::Permisos(asks.concedidas().clone(), clic);
@@ -892,6 +911,7 @@ fn run(
                 usage.loaded(sessions);
                 Vec::new()
             }
+            Input::Gasto(pane, g) => panes.poner_gasto(&pane, g, now),
             Input::Section(section) => vec![section],
             Input::Avance(nuevos) => {
                 avances = nuevos;
@@ -991,10 +1011,11 @@ fn read_input(mut input: impl BufRead, tx: &Sender<Input>) {
     let _ = tx.send(Input::End);
 }
 
-/// Lee las sesiones cada vez que se abre la capa del consumo o el panel de un proyecto (`asks`): solo las que cambiaron
-/// (`Index::refresh`), guarda el índice en `state` (`consumo::INDEX`) y manda todas al bucle del plugin, con su lado
-/// (de las capturas de la línea de estado) y los nombres de los lados, o «Uso» de cada proyecto que se pidió, con sus
-/// commits. Varios pedidos juntos se leen una vez; los de un mismo proyecto, con sus carpetas más nuevas.
+/// Lee las sesiones cada vez que se abre la capa del consumo, el panel de un proyecto o el vistazo del gasto (`asks`):
+/// solo las que cambiaron (`Index::refresh`), guarda el índice en `state` (`consumo::INDEX`) y manda todas al bucle del
+/// plugin, con su lado (de las capturas de la línea de estado) y los nombres de los lados, «Uso» de cada proyecto que se
+/// pidió, con sus commits, o el gasto de cada panel que lo pidió. Varios pedidos juntos se leen una vez; los de un mismo
+/// proyecto o panel, con sus carpetas más nuevas.
 fn read_usage(
     state: &Path,
     claude: &Path,
@@ -1009,12 +1030,17 @@ fn read_usage(
     while let Ok(first) = asks.recv() {
         let mut usage = false;
         let mut projects: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        let mut gastos: Vec<(PaneRef, Vec<PathBuf>)> = Vec::new();
         for ask in std::iter::once(first).chain(asks.try_iter()) {
             match ask {
                 Ask::Usage => usage = true,
                 Ask::Project(root, dirs) => {
                     projects.retain(|(r, _)| *r != root);
                     projects.push((root, dirs));
+                }
+                Ask::Gasto(pane, dirs) => {
+                    gastos.retain(|(p, _)| *p != pane);
+                    gastos.push((pane, dirs));
                 }
             }
         }
@@ -1048,6 +1074,12 @@ fn read_usage(
                 .send(Input::Section(hoy::seccion(&root, &day, lang)))
                 .is_err()
             {
+                return;
+            }
+        }
+        for (pane, dirs) in gastos {
+            let g = hoy::gasto(&sessions, &dirs, now);
+            if tx.send(Input::Gasto(pane, g)).is_err() {
                 return;
             }
         }
@@ -2780,6 +2812,125 @@ mod tests {
         );
         send(ToPlugin::Bye);
         plugin.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn opening_the_spend_glance_asks_once() {
+        // Abrir el vistazo del gasto le pide el gasto al hilo del consumo, con las carpetas de la pestaña; los otros
+        // vistazos no piden nada.
+        use std::time::Duration;
+
+        use crate::transcripcion::tests::{scratch, write};
+
+        let kiosko = vec![PathBuf::from("/Users/ana/kiosko-api")];
+        let abre = |id: &str| ToPlugin::Vistazo {
+            pane: "p1".into(),
+            id: id.into(),
+            dirs: kiosko.clone(),
+        };
+        assert_eq!(
+            pide_al_consumo(&abre(vistazos::GASTO)),
+            Some(Ask::Gasto("p1".into(), kiosko.clone()))
+        );
+        assert_eq!(pide_al_consumo(&abre("ctx")), None);
+
+        // De punta a punta: la respuesta llega a los vistazos de su panel.
+        let dir = scratch("vistazo-gasto");
+        let projects = dir.join("claude/projects");
+        fs::create_dir_all(projects.join("-Users-ana-kiosko-api")).unwrap();
+        fs::create_dir_all(projects.join("-Users-ana-estudio-ana")).unwrap();
+        // Sin `timestamp`: empiezan a la hora del archivo, que es ahora.
+        let sesion = |cwd: &str, usd: f64| {
+            vec![
+                format!(r#"{{"type":"user","message":{{"role":"user","content":"hola"}},"cwd":"{cwd}"}}"#),
+                r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
+                format!(r#"{{"type":"cost-state","totalCostUSD":{usd}}}"#),
+            ]
+        };
+        write(
+            &projects.join("-Users-ana-kiosko-api/s1.jsonl"),
+            &sesion("/Users/ana/kiosko-api", 2.0),
+        );
+        write(
+            &projects.join("-Users-ana-estudio-ana/s2.jsonl"),
+            &sesion("/Users/ana/estudio-ana", 5.0),
+        );
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let roots = (dir.join("codex/sessions"), projects);
+        let plugin = thread::spawn(move || {
+            run(
+                BufReader::new(input),
+                Lines(out),
+                Some(roots.0),
+                Some(roots.1),
+                None,
+                Rutas::default(),
+            )
+        });
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let state = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: state.clone(),
+            lang: "es".into(),
+        });
+        send(ToPlugin::PaneOpened {
+            pane: "p1".into(),
+            cwd: Some("/Users/ana/kiosko-api".into()),
+        });
+        let wait = Duration::from_secs(10);
+        assert!(matches!(heard.next(wait), Some(FromPlugin::Hello { .. })));
+        // Ruling R11: la captura se escribe cuando el plugin ya contestó.
+        let capture = Capture {
+            session: "s".into(),
+            pane: Some("p1".into()),
+            model: "Opus 5.5".into(),
+            model_id: String::new(),
+            ctx_used: None,
+            ctx_size: None,
+            cost_usd: Some(1.0),
+            duration: None,
+            five_hour: None,
+            seven_day: None,
+            transcript: None,
+            cwd: Some("/Users/ana/kiosko-api".into()),
+            config: None,
+            at: SystemTime::now(),
+        };
+        lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
+        // Las cifras del vistazo del gasto en unos `Vistazos` de p1.
+        let cifras = |m: &FromPlugin| match m {
+            FromPlugin::Vistazos { pane, vistazos } if pane == "p1" => {
+                vistazos.iter().find(|v| v.id == vistazos::GASTO).map(|v| {
+                    v.cifras
+                        .iter()
+                        .map(|c| format!("{} {}", c.nombre, c.valor))
+                        .collect::<Vec<_>>()
+                })
+            }
+            _ => None,
+        };
+        let antes = std::iter::from_fn(|| heard.next(wait))
+            .find_map(|m| cifras(&m))
+            .expect("el vistazo del gasto");
+        assert_eq!(antes, Vec::<String>::new());
+        send(abre("ctx"));
+        send(abre(vistazos::GASTO));
+        let despues = std::iter::from_fn(|| heard.next(wait))
+            .find_map(|m| cifras(&m))
+            .expect("el gasto");
+        assert_eq!(
+            despues,
+            ["hoy $7.00", "esta semana $7.00", "este proyecto, hoy $2.00"]
+        );
+        send(ToPlugin::Bye);
+        plugin.join().unwrap().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
