@@ -325,6 +325,48 @@ fn ctl_follows_the_mock() {
 }
 
 #[test]
+fn a_row_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, suave) = (look::tinta(), look::suave());
+    let nada = fade(tinta, 0.0);
+    let r = renglon(suave, tinta);
+    assert_eq!(
+        [r.reposo.fondo, r.encima.fondo, r.presionado.fondo],
+        [nada, fade(tinta, FONDO_ENCIMA), fade(tinta, FONDO_PRESION)]
+    );
+    assert_eq!(
+        [r.reposo.borde, r.encima.borde, r.presionado.borde],
+        [nada; 3]
+    );
+    // Presionado, la letra vuelve a la de reposo (`:is(.renglon, .fila):active { color: var(--dim) }`).
+    assert_eq!(
+        [r.reposo.tinta, r.encima.tinta, r.presionado.tinta],
+        [suave, tinta, suave]
+    );
+    assert_eq!(
+        [r.reposo.escala, r.encima.escala, r.presionado.escala],
+        [1.0, 1.0, ENCOGE_RENGLON]
+    );
+    assert_eq!(
+        [r.reposo.flecha, r.encima.flecha, r.presionado.flecha],
+        [0.0; 3]
+    );
+    // Sin realce, encima solo cambia la letra.
+    let s = r.sin_realce();
+    assert_eq!(s.encima.fondo, nada);
+    assert_eq!(
+        Estilo {
+            encima: Aspecto {
+                fondo: nada,
+                ..r.encima
+            },
+            ..r
+        },
+        s
+    );
+}
+
+#[test]
 fn primary_follows_the_mock() {
     look::poner_tema(Tema::hueso());
     let (tinta, claro, suave, negro) = (look::tinta(), look::claro(), look::suave(), look::negro());

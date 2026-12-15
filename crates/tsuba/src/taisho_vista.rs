@@ -19,8 +19,7 @@ use tsuba_plugin::{
 };
 
 use crate::agentes_vista::{
-    self, FLECHA_GAP, a_medias, alto_del_bloque, bloque, con_mouse, flecha, fondo_al, quieto,
-    quietos,
+    self, FLECHA_GAP, a_medias, alto_del_bloque, bloque, flecha, quieto, quietos,
 };
 use crate::app::{App, Message};
 use crate::dossier::{con_halo, con_halo_fuerte, lamina, linea, raya};
@@ -846,27 +845,28 @@ fn fila<'a>(
     } else {
         NOMBRE_H
     };
-    // El que abre un bloque se enciende con el mouse encima y al apretarlo (`.fila:hover`); el que lleva a su agente,
-    // como siempre.
-    let llave = agentes_vista::llave(tablero, &plan.id);
-    let alfa = if abre {
-        app.agentes_mov.fondo(&llave, app.now)
-    } else {
-        0.0
-    };
-    let boton = button(
-        column![container(nombre).height(alto)]
-            .extend(detalles.iter().map(|d| detalle(d, advance))),
-    )
-    .padding([0.0, MARGEN])
-    .width(Fill)
-    .height(alto_de_plan(detalles))
-    .on_press_maybe(clic)
-    .style(move |_, _| fondo_al(alfa));
+    let dentro = column![container(nombre).height(alto)]
+        .extend(detalles.iter().map(|d| detalle(d, advance)));
+    // El que abre un bloque responde como un renglón (`.fila:hover`); el que lleva a su agente, como siempre, sin
+    // realce.
     if abre {
-        con_mouse(boton, llave, app)
+        let renglon = Tocable::new(
+            container(dentro).padding([0.0, MARGEN]),
+            tocable::renglon(look::tinta(), look::tinta()),
+        )
+        .width(Fill)
+        .height(alto_de_plan(detalles))
+        .on_press(clic)
+        .reducir(app.reducir);
+        Element::new(renglon)
     } else {
-        boton.into()
+        button(dentro)
+            .padding([0.0, MARGEN])
+            .width(Fill)
+            .height(alto_de_plan(detalles))
+            .on_press_maybe(clic)
+            .style(|_, _| button::Style::default())
+            .into()
     }
 }
 
@@ -1041,9 +1041,9 @@ pub(crate) mod tests {
     use crate::bindings::Action;
     use crate::header::tests::{headless, is, px, render, render_a};
     use crate::layers::Layer;
-    use crate::look::LENTO;
     use crate::look::tests::poner;
     use crate::look::{ALZADO, AMBER, INK, NEGRO, RUST};
+    use crate::look::{LENTO, MEDIO, RAPIDO};
     use crate::palette::PALETTE;
     use crate::palette::tests::Ui;
     use crate::panel_proyecto::tests::{donde, hay, textos};
@@ -1051,7 +1051,8 @@ pub(crate) mod tests {
     use crate::sheet_spec::tests::{click_in, widgets_click};
     use crate::tema::contraste;
     use crate::tema::tests::los_14;
-    use crate::tocable::tests::Viva;
+    use crate::tocable::tests::{Viva, mano as tocable_mano};
+    use crate::tocable::{FONDO_ENCIMA, FONDO_PRESION};
 
     /// El reloj de `mesa`.
     const AHORA: u64 = 1_797_001_200;
@@ -1710,77 +1711,85 @@ pub(crate) mod tests {
         assert_eq!(caja(&app), caja(&ya));
     }
 
-    /// Lo que mandan los widgets de la vista cuando el mouse llega a `p`, sin dárselo a la app.
-    fn al_mover(app: &App, p: Point) -> Vec<Message> {
-        let mut mandados = Vec::new();
-        let renderer = headless();
-        let mut e = app.view();
-        let mut tree = Tree::new(e.as_widget());
-        let limites = Limits::new(Size::ZERO, app.window);
-        let node = e.as_widget_mut().layout(&mut tree, &renderer, &limites);
-        e.as_widget_mut().update(
-            &mut tree,
-            &iced::Event::Mouse(mouse::Event::CursorMoved { position: p }),
-            Layout::new(&node),
-            mouse::Cursor::Available(p),
-            &renderer,
-            &mut clipboard::Null,
-            &mut Shell::new(&mut mandados),
-            &Rectangle::with_size(app.window),
-        );
-        mandados
+    /// `c` como lo guarda un px.
+    fn px_de(c: Color) -> [u8; 3] {
+        let [r, g, b, _] = c.into_rgba8();
+        [r, g, b]
+    }
+
+    /// El color de un px.
+    fn color_de([r, g, b]: [u8; 3]) -> Color {
+        Color::from_rgb8(r, g, b)
+    }
+
+    /// Donde no hay letra en el renglón del plan cuyo nombre está en `p`: abajo a su izquierda.
+    fn hueco_de(p: Point) -> Point {
+        Point::new(p.x - 30.0, p.y + FILA_H / 2.0 - 2.0)
     }
 
     #[test]
     fn the_plan_row_answers_the_mouse() {
-        let card = con_agentes();
-        let renglon = crate::agentes_vista::llave(&llave(&card), QR);
-        let mut app = en_alta(card);
+        let app = en_alta(con_agentes());
         let p = donde(&dice(&app), "Pagos con QR").center();
-        // Encima del que abre un bloque: avisa, y su fondo va a tinta al 6 % en `MEDIO`, más claro donde no hay letra.
-        let mandado = al_mover(&app, p);
-        assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, true)] if *l == renglon),
-            "{mandado:?}"
-        );
-        let hueco = Point::new(p.x, p.y + FILA_H / 2.0 - 2.0);
-        let claro = |app: &App| {
-            let pixels = render(app.view(), app.window);
-            px(&pixels, app.window.width, hueco.x - 30.0, hueco.y)
-                .iter()
-                .map(|&c| u32::from(c))
-                .sum::<u32>()
-        };
-        let antes = claro(&app);
-        let _ = app.update(mandado[0].clone());
-        let t0 = app.now;
-        let fondo = |app: &App, n: u64| {
-            app.agentes_mov
-                .fondo(&renglon, t0 + std::time::Duration::from_millis(n))
-        };
-        assert!((fondo(&app, 90) - crate::agentes_vista::ENCIMA * look::ease(0.5)).abs() < 1e-5);
-        asentar(&mut app);
-        assert!(claro(&app) > antes, "{} ≤ {antes}", claro(&app));
-        // Apretarlo avisa sin quitarle el clic, que abre su bloque.
-        let (mandado, _) = widgets_click(&mut app, p, ALTA);
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::ApretarRenglon(l) if *l == renglon)),
-            "{mandado:?}"
-        );
-        assert!(
-            mandado
-                .iter()
-                .any(|m| matches!(m, Message::AbrirPlanDelTablero(_, plan) if plan == QR))
-        );
-        // Uno sin agentes queda como hoy: al pasar no avisa nada de sí, solo que el mouse salió del otro.
         let impresora = donde(&dice(&app), "Impresora").center();
-        let mandado = al_mover(&app, impresora);
+        let (hueco, otro) = (hueco_de(p), hueco_de(impresora));
+        let (c, fuera) = (mouse::Cursor::Available(p), mouse::Cursor::Unavailable);
+        let ms = std::time::Duration::from_millis;
+        let mut v = Viva::de(app.view(), ALTA);
+        let en =
+            |v: &mut Viva<'_>, c: mouse::Cursor, p: Point| px(&v.pixeles(c), ALTA.width, p.x, p.y);
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        let antes = en(&mut v, fuera, hueco);
+        let encima = look::sobre(look::tinta(), FONDO_ENCIMA, color_de(antes));
+        // Encima del que abre un bloque: entre los dos a la mitad de `MEDIO`, y en `MEDIO`, tinta al 6 %.
+        v.raton(mouse::Event::CursorMoved { position: p }, c);
+        v.cuadro(t0, c);
+        v.cuadro(t0 + ms(90), c);
+        let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+        let medio = suma(en(&mut v, c, hueco));
         assert!(
-            matches!(&mandado[..], [Message::EncimaDeRenglon(l, false)] if *l == renglon),
-            "{mandado:?}"
+            suma(antes) < medio && medio < suma(px_de(encima)),
+            "{medio}"
         );
+        v.cuadro(t0 + MEDIO, c);
+        let lit = en(&mut v, c, hueco);
+        assert!(is(lit, encima), "{lit:?}");
+        assert_eq!(tocable_mano(&v, c), mouse::Interaction::Pointer);
+        // Apretado, al 16 % en `RAPIDO`; soltarlo abre su bloque.
+        let t1 = t0 + ms(400);
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+        v.cuadro(t1, c);
+        v.cuadro(t1 + RAPIDO, c);
+        let hundido = en(&mut v, c, hueco);
+        assert!(
+            is(
+                hundido,
+                look::sobre(look::tinta(), FONDO_PRESION, color_de(antes))
+            ),
+            "{hundido:?}"
+        );
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), c);
+        assert!(
+            matches!(&v.mensajes[..], [Message::AbrirPlanDelTablero(_, plan)] if plan == QR),
+            "{:?}",
+            v.mensajes
+        );
+        // Uno sin agentes queda como hoy: no se enciende ni pone la mano, y el otro se apaga.
+        let c = mouse::Cursor::Available(impresora);
+        let sin = en(&mut v, fuera, otro);
+        let t2 = t1 + ms(1000);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: impresora,
+            },
+            c,
+        );
+        v.cuadro(t2, c);
+        v.cuadro(t2 + MEDIO, c);
+        assert_eq!(en(&mut v, c, otro), sin);
+        assert_eq!(en(&mut v, c, hueco), antes);
+        assert_ne!(tocable_mano(&v, c), mouse::Interaction::Pointer);
     }
 
     #[test]
@@ -1796,21 +1805,34 @@ pub(crate) mod tests {
         assert!((app.tarjeta_rect().unwrap().h - (cerrado + bloque)).abs() < 0.01);
         assert!(hay(&dice(&app), "Aprobado, con dos detalles."));
         assert!(!app.moving());
-        // El hilo y el fondo de un renglón, igual.
+        // El hilo, igual.
         let _ = app.update(Message::AbrirHilo(QR.into()));
         assert_eq!(app.abierto(QR).hilo, 1.0);
-        let renglon = crate::agentes_vista::llave(QR, "a1");
-        let _ = app.update(Message::EncimaDeRenglon(renglon.clone(), true));
-        assert_eq!(
-            app.agentes_mov.fondo(&renglon, app.now),
-            crate::agentes_vista::ENCIMA
-        );
-        let _ = app.update(Message::ApretarRenglon(renglon.clone()));
-        assert_eq!(
-            app.agentes_mov.fondo(&renglon, app.now),
-            crate::agentes_vista::APRETADO
-        );
         assert!(!app.moving());
+        // Y el fondo de un renglón: encima, al 6 % en el primer cuadro; apretado, al 16 %.
+        {
+            let p = donde(&dice(&app), "Pagos con QR").center();
+            let (hueco, c) = (hueco_de(p), mouse::Cursor::Available(p));
+            let mut v = Viva::de(app.view(), ALTA);
+            let en = |v: &mut Viva<'_>| px(&v.pixeles(c), ALTA.width, hueco.x, hueco.y);
+            let t0 = std::time::Instant::now();
+            v.cuadro(t0, mouse::Cursor::Unavailable);
+            let antes = color_de(en(&mut v));
+            v.raton(mouse::Event::CursorMoved { position: p }, c);
+            v.cuadro(t0, c);
+            let lit = en(&mut v);
+            assert!(
+                is(lit, look::sobre(look::tinta(), FONDO_ENCIMA, antes)),
+                "{lit:?}"
+            );
+            v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), c);
+            v.cuadro(t0, c);
+            let hundido = en(&mut v);
+            assert!(
+                is(hundido, look::sobre(look::tinta(), FONDO_PRESION, antes)),
+                "{hundido:?}"
+            );
+        }
         // Lo que hace un agente cambia sin entrar.
         let mut otra = con_agentes();
         otra.plans[0].agents[0].doing = "lee el resultado: 1980 pasan".into();

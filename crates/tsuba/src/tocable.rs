@@ -89,6 +89,13 @@ impl Estilo {
             .hacia(&self.encima, encima)
             .hacia(&self.presionado, presionado)
     }
+
+    /// El mismo, sin fondo encima: solo al presionarlo («N mensajes» y un mensaje del hilo, que encima solo encienden
+    /// su letra).
+    pub(crate) fn sin_realce(mut self) -> Estilo {
+        self.encima.fondo = fade(self.encima.fondo, 0.0);
+        self
+    }
 }
 
 /// El «–» y la «×» (pieza 9, `.ctl`): un cuadro con borde al 36 % que marca el blanco antes de apuntar. Encima, la letra
@@ -288,6 +295,33 @@ pub(crate) fn proyecto() -> Estilo {
         reposo: quieto,
         encima: quieto,
         presionado: Aspecto {
+            escala: ENCOGE_RENGLON,
+            ..quieto
+        },
+    }
+}
+
+/// Un renglón del tablero de agentes (`.renglon` del boceto): sin caja, con la letra en `reposo` y, encima, en
+/// `encima`, y el fondo de tinta al 6 %; presionado, el fondo al 16 %, la letra vuelve a `reposo` y se encoge a
+/// `ENCOGE_RENGLON`.
+pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
+    let tinta = look::tinta();
+    let quieto = Aspecto {
+        fondo: fade(tinta, 0.0),
+        borde: fade(tinta, 0.0),
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta: encima,
+            ..quieto
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
             escala: ENCOGE_RENGLON,
             ..quieto
         },
