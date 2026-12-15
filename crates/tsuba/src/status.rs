@@ -2296,6 +2296,14 @@ mod tests {
                 hay.iter().zip(quiere).all(|(a, b)| (a - b).abs() < 0.04),
                 "{ambar}: {hay:?} {quiere:?}"
             );
+            // El tono no basta: el ámbar al 60 % de reposo tiene el mismo que el entero. Presionada, más luz.
+            let luz = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+            assert!(
+                luz(en(&apretada, borde)) > luz(en(&reposo, borde)),
+                "{ambar}: {:?} {:?}",
+                en(&apretada, borde),
+                en(&reposo, borde)
+            );
         }
     }
 

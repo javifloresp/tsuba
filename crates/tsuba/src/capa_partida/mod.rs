@@ -445,6 +445,13 @@ impl App {
         };
         Some(clic.map_or_else(Task::none, |m| self.handle(m)))
     }
+
+    /// Un clic, en cualquier lugar, quita el foco del teclado de las pestañas, como `Tocable` lo quita del resto.
+    pub(crate) fn partida_clic(&mut self) {
+        for p in self.partidas.values_mut() {
+            p.foco = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -755,6 +762,39 @@ mod tests {
             app.partida_tecla(&Key::Named(Named::ArrowLeft), Modifiers::empty())
                 .is_none()
         );
+    }
+
+    /// Un clic quita el foco del teclado de las pestañas, como en el resto de la app: el anillo no sigue a la pestaña
+    /// que eligió el clic, ni vuelve cuando la capa llega otra vez.
+    #[test]
+    fn a_click_takes_the_ring_off_the_tabs() {
+        let mut app = with_tabs(&["a"], 0);
+        let _ = app.update(capa(split(false)));
+        let tab = iced::keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Tab),
+            modified_key: Key::Named(Named::Tab),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Tab),
+            location: iced::keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        };
+        let clic =
+            |status| Message::Pointer(mouse::Event::ButtonPressed(mouse::Button::Left), status);
+        // El clic que se queda una pestaña (capturado), y el plugin que contesta con ella activa.
+        let _ = app.update(Message::Key(tab.clone()));
+        assert_eq!(app.partidas[&llave()].foco, Some(0));
+        let _ = app.update(clic(iced::event::Status::Captured));
+        assert_eq!(app.partidas[&llave()].foco, None, "el clic en una pestaña");
+        let _ = app.update(capa(split(true)));
+        assert_eq!(app.partidas[&llave()].foco, None, "ni sigue a la elegida");
+        // Un clic en cualquier otro lugar, que nadie captura.
+        let _ = app.update(Message::Key(tab));
+        assert_eq!(app.partidas[&llave()].foco, Some(1));
+        let _ = app.update(clic(iced::event::Status::Ignored));
+        assert_eq!(app.partidas[&llave()].foco, None, "un clic fuera");
+        let _ = app.update(capa(split(true)));
+        assert_eq!(app.partidas[&llave()].foco, None, "ni vuelve con la capa");
     }
 
     // --- El cuerpo y el pie ---

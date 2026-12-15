@@ -2816,8 +2816,10 @@ mod tests {
         let (anillo, hueco) = anillo_y_hueco(&app, &mut ui);
         assert_eq!(anillo, hueco);
         // En reposo: solo el parpadeo del cursor del campo, ningún cuadro seguido.
-        assert_ne!(ahora_mismo(&mut ui, &mut app), RedrawRequest::NextFrame);
-        assert_ne!(ahora_mismo(&mut ui, &mut app), RedrawRequest::NextFrame);
+        assert!(matches!(
+            ahora_mismo(&mut ui, &mut app),
+            RedrawRequest::At(_)
+        ));
     }
 
     #[test]

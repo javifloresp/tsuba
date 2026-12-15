@@ -455,6 +455,7 @@ impl App {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 self.press_outside(status);
+                self.partida_clic();
                 self.tomar_la_pagina();
                 self.arrastre = self.ficha_pulsada(status);
                 // La tarjeta de un plan tapa el divisor que le queda debajo.
