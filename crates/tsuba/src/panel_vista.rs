@@ -14,17 +14,16 @@
 
 use std::borrow::Cow;
 
-use iced::widget::button::Status;
 use iced::widget::canvas::{self, Frame, Geometry};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    Column, Row as Fila, button, canvas as canvas_widget, column, container, mouse_area, opaque,
-    pin, row, scrollable, space, stack, text, text_input,
+    Column, Row as Fila, canvas as canvas_widget, column, container, mouse_area, opaque, pin, row,
+    scrollable, space, stack, text, text_input,
 };
 use iced::{
-    Background, Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Renderer,
-    Shadow, Size, Theme, Vector, mouse,
+    Border, Center, Color, Element, Fill, Font, Padding, Point, Rectangle, Renderer, Shadow, Size,
+    Theme, Vector, mouse,
 };
 use tsuba_plugin::{Row, RunState, Slot, Tone};
 use unicode_segmentation::UnicodeSegmentation;
@@ -36,8 +35,8 @@ use crate::caras;
 use crate::chrome::INSET;
 use crate::dossier::{
     LABEL, ROTULO, ROW_H, SEC_BOTTOM, SEC_LABEL, SEC_LABEL_H, SEC_TOP, VALOR, VALOR_H,
-    con_halo_fuerte, cortados, desvanece_redondo, fantasma, fila, lamina, linea, raya, rotulo,
-    seccion, valor_con_tono,
+    con_halo_fuerte, con_halo_heredado, cortados, desvanece_redondo, fantasma, fila, lamina, linea,
+    raya, rotulo, seccion, valor_con_tono,
 };
 use crate::finder::pane_detail;
 use crate::font::{self, ancho as medido};
@@ -56,6 +55,7 @@ use crate::proyecto::{ProyectoId, Worktree};
 use crate::rail::{cara_de, cara_rect};
 use crate::sheet_spec::{MAX_CELL, MAX_CELLS, MAX_CHARS, cut, row_h, section_row, tone};
 use crate::tema::legible;
+use crate::tocable::{self, ENCOGE, Estilo, FLECHA_HUECO, FONDO_PRESION, Tocable};
 
 /// El ancho del panel fijo y el del resumen (boceto `.pp`, `.pp.peek`), si caben.
 const W: f32 = 560.0;
@@ -176,6 +176,8 @@ const MAX_RENGLONES: usize = 40;
 const PROYECTO: &str = "PROYECTO";
 const TIP: &str = "CLIC PARA FIJARLO";
 const ESC_TEXT: &str = "Esc";
+/// Lo que va al final de un renglón que abre algo: no se traduce.
+const FLECHA: &str = "›";
 const LEYENDO: &str = "…";
 const RAMA_LABEL: &str = "RAMA";
 const AGENTES_LABEL: &str = "AGENTES";
@@ -535,6 +537,7 @@ pub fn panel<'a>(app: &'a App, id: &ProyectoId, alpha: f32) -> Element<'a, Messa
         w: adentro(ancho(app, W)),
         alpha,
         open,
+        reducir: app.reducir,
     };
     let secciones = bloques(app, id, p.w);
     let at = app.rect_con(&secciones);
@@ -568,12 +571,14 @@ pub fn panel<'a>(app: &'a App, id: &ProyectoId, alpha: f32) -> Element<'a, Messa
         .into()
 }
 
-/// Con qué se dibuja el panel: el avance de la letra de la interfaz, el ancho de sus textos, su fundido y si responde.
+/// Con qué se dibuja el panel: el avance de la letra de la interfaz, el ancho de sus textos, su fundido, si responde y
+/// si se mueve.
 struct Pluma {
     advance: f32,
     w: f32,
     alpha: f32,
     open: bool,
+    reducir: bool,
 }
 
 impl Pluma {
@@ -594,13 +599,19 @@ impl Pluma {
             .into()
     }
 
-    /// Un botón sin fondo con `clic`, o solo lo de adentro si el panel ya no responde.
-    fn boton<'a>(&self, content: Element<'a, Message>, clic: Message) -> Element<'a, Message> {
-        button(content)
-            .padding(0)
-            .on_press_maybe(self.open.then_some(clic))
-            .style(|_, _| button::Style::default())
-            .into()
+    /// Algo del panel que se toca con `clic`, en `estilo`. Mientras el panel se va, no responde, sin apagarse.
+    fn boton<'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        clic: Message,
+        estilo: Estilo,
+    ) -> Tocable<'a> {
+        Tocable::new(content, estilo)
+            .on_press(Some(clic))
+            .inerte(!self.open)
+            .alfa(self.alpha)
+            .reducir(self.reducir)
+            .radio(R_RADIO)
     }
 }
 
@@ -639,7 +650,12 @@ fn cabeza<'a>(app: &'a App, id: &ProyectoId, at: Rect, p: &Pluma) -> Element<'a,
         look::tinta(),
         alpha,
     );
-    let mut quien = column![p.boton(nombre, Message::EditarProyecto(id.clone()))];
+    // Sobre el grabado, sin caja encima: la mano y, al presionarlo, el encogido.
+    let estilo = tocable::renglon(look::tinta(), look::tinta())
+        .encoge(ENCOGE)
+        .sin_realce();
+    let nombre = p.boton(nombre, Message::EditarProyecto(id.clone()), estilo);
+    let mut quien = column![Element::new(nombre)];
     if let ProyectoId::Repo(root) = id {
         let ruta = pane_detail(Some(root), None, app.home.as_deref());
         let ruta = cortar(&cut(&ruta, MAX_CHARS), p.advance * RUTA / UI_SIZE, room);
@@ -652,10 +668,20 @@ fn cabeza<'a>(app: &'a App, id: &ProyectoId, at: Rect, p: &Pluma) -> Element<'a,
             fade(look::alzado(), alpha),
         ));
     }
-    let cerrar = button(linea(ESC_TEXT, UI_FONT, ESC, ESC, look::suave(), alpha))
-        .padding(ESC_PAD)
-        .on_press_maybe(p.open.then_some(Message::CloseLayer))
-        .style(move |_, status| realzado(status, alpha));
+    let letra = con_halo_heredado(
+        ESC_TEXT.to_owned(),
+        UI_FONT,
+        ESC,
+        ESC,
+        fade(look::alzado(), alpha),
+        1,
+    );
+    let estilo = tocable::renglon(look::suave(), look::tinta()).encoge(ENCOGE);
+    let cerrar = Element::new(p.boton(
+        container(letra).padding(ESC_PAD),
+        Message::CloseLayer,
+        estilo,
+    ));
     stack![
         grabado_de_cabeza(g, arte, cabeza, alpha),
         pin(row![cara, quien].spacing(CARA_GAP))
@@ -674,16 +700,6 @@ fn cabeza<'a>(app: &'a App, id: &ProyectoId, at: Rect, p: &Pluma) -> Element<'a,
 fn lugar_del_nombre(arte: Rectangle, x: f32, room: f32) -> f32 {
     room.min(arte.x + ARTE_ORILLA * arte.width - x)
         .max(room / 2.0)
-}
-
-/// El estilo de un botón que solo se nota con el puntero encima.
-fn realzado(status: Status, alpha: f32) -> button::Style {
-    let encima = matches!(status, Status::Hovered | Status::Pressed);
-    button::Style {
-        background: encima.then(|| Background::Color(fade(look::realce(), alpha))),
-        border: iced::border::rounded(R_RADIO),
-        ..button::Style::default()
-    }
 }
 
 /// Dónde va el grabado `g` en el encabezado de un panel de `ancho` por dentro.
@@ -750,7 +766,8 @@ struct Accion {
     clic: Message,
 }
 
-/// Un renglón (`.r`): su marca, su nombre, si es «aquí» y, a la derecha, lo que se dice de él, por tramos.
+/// Un renglón (`.r`): su marca, su nombre, si es «aquí» y, a la derecha, lo que se dice de él, por tramos. Si abre algo
+/// (un agente, un worktree), lleva «›» al final.
 struct Renglon<'a> {
     marca: Marca<'a>,
     nombre: String,
@@ -758,11 +775,12 @@ struct Renglon<'a> {
     nota: Vec<(String, Color)>,
     pide: bool,
     clic: Option<Message>,
+    abre: bool,
 }
 
-/// Lo que va antes de un renglón, en una caja de `agente_dibujo::ANCHO`.
+/// Lo que va antes de un renglón, en una caja de `agente_dibujo::ANCHO`. El ícono y el texto, en su color.
 enum Marca<'a> {
-    Icono(&'a str),
+    Icono(&'a str, Color),
     Agente(&'a str),
     Texto(String, Color),
     Nada,
@@ -851,12 +869,15 @@ impl<'a> Bloque<'a> {
                         placeholder: fade(look::apagado(), alpha),
                         ..campo_estilo(alpha)
                     });
-                row![Marca::Icono("git-branch").vista(alpha), campo]
-                    .spacing(R_GAP)
-                    .padding([0.0, R_PAD])
-                    .height(R_H)
-                    .align_y(Center)
-                    .into()
+                row![
+                    Marca::Icono("git-branch", look::apagado()).vista(alpha),
+                    campo
+                ]
+                .spacing(R_GAP)
+                .padding([0.0, R_PAD])
+                .height(R_H)
+                .align_y(Center)
+                .into()
             }
             Bloque::DeCapa(s, i) => {
                 container(section_row(app, &s.plugin, &s.id, &s.rows, i, p.w, p.alpha))
@@ -891,14 +912,15 @@ impl Accion {
                 .into(),
             None => texto,
         };
-        p.boton(content, self.clic)
+        let estilo = tocable::renglon(look::tinta(), look::tinta()).encoge(ENCOGE);
+        Element::new(p.boton(content, self.clic, estilo))
     }
 }
 
 impl<'a> Marca<'a> {
     fn vista(self, alpha: f32) -> Element<'a, Message> {
         let content: Element<'a, Message> = match self {
-            Marca::Icono(name) => icon(name, ICONO, fade(look::apagado(), alpha)),
+            Marca::Icono(name, color) => icon(name, ICONO, fade(color, alpha)),
             Marca::Agente(agent) => return dibujo(agent, alpha),
             Marca::Texto(s, color) => text(s)
                 .font(UI_FONT)
@@ -972,20 +994,22 @@ impl<'a> Renglon<'a> {
             nota: partes,
             pide: false,
             clic: None,
+            abre: false,
         }
     }
 
-    /// El renglón con su clic. El puntero lo realza, así que sus tonos se acercan a la tinta lo que haga falta para
-    /// leerse ahí; el que pide permiso conserva su fondo, y sus tonos.
+    /// El renglón con su clic. El puntero le pone fondo de tinta, hasta `FONDO_PRESION` al presionarlo, así que sus
+    /// tonos se acercan a la tinta lo que haga falta para leerse sobre el más fuerte; el que pide permiso conserva su
+    /// fondo, y sus tonos.
     fn con_clic(mut self, clic: Message) -> Renglon<'a> {
         self.clic = Some(clic);
         if self.pide {
             return self;
         }
         let encima = |fondo| sobre(look::realce(), look::realce().a, fondo);
-        let fondo = encima(look::alzado());
+        let fondo = sobre(look::tinta(), FONDO_PRESION, look::alzado());
         let acerca = |c: &mut Color, fondo| *c = legible(*c, fondo, look::tinta()).0;
-        if let Marca::Texto(_, color) = &mut self.marca {
+        if let Marca::Icono(_, color) | Marca::Texto(_, color) = &mut self.marca {
             acerca(color, fondo);
         }
         for (_, color) in &mut self.nota {
@@ -996,6 +1020,12 @@ impl<'a> Renglon<'a> {
             acerca(color, encima(fondo));
         }
         self
+    }
+
+    /// El renglón con su clic, que abre algo: lleva «›». Sus textos ya se cortaron en el ancho de `sin_flecha`.
+    fn que_abre(mut self, clic: Message) -> Renglon<'a> {
+        self.abre = true;
+        self.con_clic(clic)
     }
 
     fn vista(self, p: &Pluma) -> Element<'a, Message> {
@@ -1020,23 +1050,64 @@ impl<'a> Renglon<'a> {
             .into_iter()
             .map(|(s, c)| p.texto(s, UI_FONT, NOTA, c));
         r = r.push(Fila::with_children(nota));
-        let pide = self.pide;
-        button(r.height(Fill))
-            .padding([0.0, R_PAD])
+        // Con «›», lo de la derecha lo pone ella.
+        let derecha = if self.abre { 0.0 } else { R_PAD };
+        let r = container(r.height(Fill)).padding(Padding {
+            left: R_PAD,
+            right: derecha,
+            ..Padding::ZERO
+        });
+        let Some(clic) = self.clic else {
+            // Lo que no se toca no va en un `Tocable`, que lo apagaría: queda quieto, con su fondo si pide.
+            let pide = self.pide;
+            return container(r.width(Fill))
+                .width(Fill)
+                .height(R_H)
+                .style(move |_| container::Style {
+                    background: pide.then(|| fade(fondo_que_pide(), alpha).into()),
+                    border: iced::border::rounded(R_RADIO),
+                    ..container::Style::default()
+                })
+                .into();
+        };
+        let mut estilo = tocable::renglon(look::tinta(), look::tinta());
+        if self.pide {
+            for a in [
+                &mut estilo.reposo,
+                &mut estilo.encima,
+                &mut estilo.presionado,
+            ] {
+                a.fondo = fondo_que_pide();
+            }
+        }
+        if self.abre {
+            estilo = estilo.con_flecha();
+        }
+        let mut t = Tocable::new(r.width(Fill), estilo)
+            .on_press(Some(clic))
+            .inerte(!p.open)
+            .alfa(alpha)
+            .reducir(p.reducir)
             .width(Fill)
             .height(R_H)
-            .on_press_maybe(self.clic.filter(|_| p.open))
-            .style(move |_, status| {
-                let estilo = realzado(status, alpha);
-                button::Style {
-                    background: pide
-                        .then(|| fade(fondo_que_pide(), alpha).into())
-                        .or(estilo.background),
-                    ..estilo
-                }
-            })
-            .into()
+            .radio(R_RADIO);
+        if self.abre {
+            let flecha = text(FLECHA)
+                .font(UI_FONT)
+                .size(NOTA[0])
+                .line_height(LineHeight::Absolute(NOTA[1].into()));
+            t = t.flecha(container(flecha).padding(Padding {
+                right: R_PAD,
+                ..Padding::ZERO
+            }));
+        }
+        Element::new(t)
     }
+}
+
+/// Lo que queda para los textos de un renglón de `w` que abre algo: su «›» y lo que la separa van a la derecha.
+fn sin_flecha(app: &App, w: f32) -> f32 {
+    (w - FLECHA_HUECO - ancho_de(app, FLECHA, NOTA[0])).max(0.0)
 }
 
 /// El fondo del renglón de un agente que pide permiso.
@@ -1107,9 +1178,11 @@ fn agentes_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
                 _ => look::apagado(),
             };
             let marca = Marca::Agente(a.agent);
-            let mut r = Renglon::new(app, w, marca, &nombre, vec![(dice, color)], Cede::Nombre);
+            let nota = vec![(dice, color)];
+            let w = sin_flecha(app, w);
+            let mut r = Renglon::new(app, w, marca, &nombre, nota, Cede::Nombre);
             r.pide = a.pide;
-            Bloque::Renglon(Box::new(r.con_clic(Message::IrAlPanel(a.pane))))
+            Bloque::Renglon(Box::new(r.que_abre(Message::IrAlPanel(a.pane))))
         })
         .collect()
 }
@@ -1136,9 +1209,9 @@ fn worktrees_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
     if app.panel_rama.is_some() {
         lista.push(Bloque::Rama(id.clone()));
     }
-    let renglon = |nombre: &str, es: bool, nota| {
+    let renglon = |w, nombre: &str, es: bool, nota| {
         let aqui = es.then(|| t(lang, "aqui"));
-        let marca = Marca::Icono("git-branch");
+        let marca = Marca::Icono("git-branch", look::apagado());
         Renglon::con_aqui(
             app,
             w,
@@ -1153,7 +1226,7 @@ fn worktrees_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
         let activa = app.tabs.get(app.active).filter(|t| &t.proyecto == id);
         let rama = activa.and_then(|_| app.branch.name());
         let nota = vec![(t(lang, "leyendo").to_owned(), look::apagado())];
-        let r = renglon(rama.unwrap_or_default(), rama.is_some(), nota);
+        let r = renglon(w, rama.unwrap_or_default(), rama.is_some(), nota);
         lista.push(Bloque::Renglon(Box::new(r)));
         return lista;
     };
@@ -1187,8 +1260,8 @@ fn worktrees_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
             let color = que_avisa(Some(tono.clone())).unwrap_or(look::apagado());
             nota.push((ultimo.to_owned(), color));
         }
-        let r = renglon(&nombre_wt(wt), activo == Some(i), nota);
-        Bloque::Renglon(Box::new(r.con_clic(Message::PanelIr(id.clone(), i))))
+        let r = renglon(sin_flecha(app, w), &nombre_wt(wt), activo == Some(i), nota);
+        Bloque::Renglon(Box::new(r.que_abre(Message::PanelIr(id.clone(), i))))
     }));
     lista
 }
@@ -1251,7 +1324,13 @@ fn seccion_de_plugin<'a>(app: &'a App, s: &'a Seccion, w: f32) -> Vec<Bloque<'a>
                 note,
                 tone,
                 button,
-            } => renglon(Marca::Icono(icon), text, note, tone, button),
+            } => renglon(
+                Marca::Icono(icon, look::apagado()),
+                text,
+                note,
+                tone,
+                button,
+            ),
             Row::Metric {
                 value,
                 label,
@@ -1342,7 +1421,7 @@ fn mesa_b<'a>(app: &App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
     let r = Renglon::new(
         app,
         w,
-        Marca::Icono("terminal-window"),
+        Marca::Icono("terminal-window", look::apagado()),
         &titulos.join(", "),
         vec![(estado, look::apagado())],
         Cede::Nombre,
@@ -1366,7 +1445,14 @@ fn comandos_b<'a>(app: &App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
         let nota = c.nota.as_deref().unwrap_or(c.fuente).to_owned();
         let nota = vec![(nota, look::apagado())];
         let comando = cut(&c.linea, MAX_CHARS);
-        let r = Renglon::new(app, w, Marca::Icono("play"), &comando, nota, Cede::Nota);
+        let r = Renglon::new(
+            app,
+            w,
+            Marca::Icono("play", look::apagado()),
+            &comando,
+            nota,
+            Cede::Nota,
+        );
         Bloque::Renglon(Box::new(r.con_clic(Message::Comando(c.linea.clone()))))
     }));
     lista
@@ -1484,7 +1570,7 @@ impl canvas::Program<Message> for Fundido {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     use iced::advanced::Layout;
     use iced::advanced::layout::Limits;
@@ -1505,7 +1591,7 @@ mod tests {
     use crate::grid::PaneId;
     use crate::header::tests::{headless, is, px, render};
     use crate::look::tests::poner;
-    use crate::look::{ALZADO, AMBER, FILO, INK, LENTO, MUTED, sobre};
+    use crate::look::{ALZADO, AMBER, FILO, INK, LENTO, MEDIO, MUTED, RAPIDO, sobre};
     use crate::mesa::{Mesa, PanelMesa, TabMesa};
     use crate::palette::tests::Ui;
     use crate::panel_proyecto::Leido;
@@ -1845,6 +1931,11 @@ mod tests {
     /// De la orilla del panel, por dentro de su borde, a sus textos; y lo que miden sus renglones.
     const MARGEN: f32 = 24.0;
     const DERECHA: f32 = 560.0 - 1.0 - MARGEN;
+
+    /// Donde acaba lo que dice un renglón que abre algo, desde la orilla del panel: antes de su «›» y lo que la separa.
+    fn antes_de_la_flecha(app: &App) -> f32 {
+        DERECHA - FLECHA_HUECO - ancho_de(app, FLECHA, NOTA[0])
+    }
 
     /// El evento de `agent` en el pie de `pane`, que empezó hace `hace` segundos.
     fn dice(
@@ -2707,7 +2798,7 @@ mod tests {
                 "{quien}: {q:?} {e:?}"
             );
             assert!(
-                (e.x + e.width - (app.panel_rect(&id).x + DERECHA)).abs() < 2.0,
+                (e.x + e.width - (app.panel_rect(&id).x + antes_de_la_flecha(&app))).abs() < 2.0,
                 "{e:?}"
             );
             y = q.y;
@@ -2783,6 +2874,128 @@ mod tests {
         // Un panel que se cerró entre el dibujo y el clic no hace nada más.
         let _ = app.update(Message::IrAlPanel(999));
         assert_eq!((app.active, app.focused), (1, Some(101)));
+    }
+
+    /// El panel de `tsuba_del_boceto`, fijo, con su interfaz viva en `t0` y el puntero sobre el renglón de `quien`, ya
+    /// asentado en `t0 + MEDIO`: la app, su proyecto, el renglón, la interfaz y lo que dibujaba antes del puntero.
+    fn encima_de(quien: &str, t0: Instant) -> (App, ProyectoId, Rectangle, Ui, Vec<u8>) {
+        crate::palette::tests::space_mono();
+        let (mut app, id, leido) = tsuba_del_boceto();
+        fijo(&mut app, &id, leido);
+        let r = donde(&del_panel(&app, &id), quien);
+        let mut ui = Ui::new(&app);
+        ui.cuadro(&mut app, t0);
+        let antes = ui.pixeles(&app);
+        ui.mouse(
+            &mut app,
+            mouse::Event::CursorMoved {
+                position: Point::new(r.x + r.width + 40.0, medio(r)),
+            },
+        );
+        ui.cuadro(&mut app, t0);
+        ui.cuadro(&mut app, t0 + MEDIO);
+        (app, id, r, ui, antes)
+    }
+
+    /// Lo que queda a la derecha de lo último que dice el renglón de `nombre`, hasta el borde del panel: donde va su
+    /// «›», que no es un texto que se pueda buscar (`Tocable` no recorre su flecha).
+    fn tras_la_nota(app: &App, id: &ProyectoId, nombre: &str) -> Rectangle {
+        let ts = del_panel(app, id);
+        let r = donde(&ts, nombre);
+        let fin = ts
+            .iter()
+            .filter(|(_, t)| (medio(*t) - medio(r)).abs() < 1.5)
+            .map(|(_, t)| t.x + t.width)
+            .fold(0.0, f32::max);
+        let at = app.panel_rect(id);
+        Rectangle::new(
+            Point::new(fin + 1.0, r.y),
+            Size::new(at.x + at.w - 2.0 - (fin + 1.0), r.height),
+        )
+    }
+
+    /// La primera columna de `r` con un px de letra (algún canal sobre 110, que ni el panel ni su fondo encima tienen),
+    /// si hay.
+    fn primera_letra(pixels: &[u8], w: f32, r: Rectangle) -> Option<f32> {
+        (r.x as usize..(r.x + r.width).ceil() as usize)
+            .find(|&x| {
+                (r.y as usize..(r.y + r.height).ceil() as usize)
+                    .any(|y| px(pixels, w, x as f32, y as f32).iter().any(|&c| c > 110))
+            })
+            .map(|x| x as f32)
+    }
+
+    #[test]
+    fn a_row_that_opens_has_an_arrow_that_moves() {
+        use crate::tocable::FLECHA_PX;
+
+        let t0 = Instant::now();
+        let (app, id, _, mut ui, antes) = encima_de("claude en main", t0);
+        let w = app.window.width;
+        // Su «›», a la derecha de su nota; encima, ya en `MEDIO`, se corrió `FLECHA_PX` a la derecha.
+        let caja = tras_la_nota(&app, &id, "claude en main");
+        let quieta = primera_letra(&antes, w, caja).expect("el «›» del agente");
+        let corrida = primera_letra(&ui.pixeles(&app), w, caja).expect("el «›» encima");
+        assert_eq!(corrida - quieta, FLECHA_PX, "{quieta} → {corrida}");
+        // Sin el puntero, la de los worktrees se queda; abren su pestaña, así que también la llevan.
+        let wt = tras_la_nota(&app, &id, "plan-9-ajustes-cuentas");
+        assert!(primera_letra(&antes, w, wt).is_some(), "{wt:?}");
+        // Un comando no abre nada, corre: sin «›».
+        let comando = tras_la_nota(&app, &id, "cargo test --workspace");
+        assert_eq!(primera_letra(&antes, w, comando), None, "{comando:?}");
+    }
+
+    #[test]
+    fn a_row_that_asks_keeps_its_amber_under_the_pointer() {
+        let (app, _, r, mut ui, _) = encima_de("claude en plan-8-temas", Instant::now());
+        // Entre el nombre y el estado no hay letras.
+        let p = px(
+            &ui.pixeles(&app),
+            app.window.width,
+            r.x + r.width + 12.0,
+            medio(r),
+        );
+        assert!(is(p, sobre(AMBER, super::PIDE, ALZADO)), "{p:?}");
+    }
+
+    #[test]
+    fn a_panel_row_lights_and_shrinks() {
+        use crate::tocable::tests::{Viva, mano};
+        use crate::tocable::{ENCOGE_RENGLON, FONDO_ENCIMA, FONDO_PRESION};
+
+        let t0 = Instant::now();
+        let (mut app, id, r, mut ui, _) = encima_de("claude en main", t0);
+        let w = app.window.width;
+        let y = medio(r);
+        let encima = sobre(INK, FONDO_ENCIMA, ALZADO);
+        let pixels = ui.pixeles(&app);
+        assert!(is(px(&pixels, w, r.x + r.width + 12.0, y), encima));
+        // Su orilla izquierda: el primer px del fondo, desde fuera del renglón.
+        let at = app.panel_rect(&id);
+        let orilla = |pixels: &[u8], fondo: Color| {
+            (at.x as usize..r.x as usize)
+                .find(|&x| is(px(pixels, w, x as f32, y), fondo))
+                .expect("el fondo del renglón") as f32
+        };
+        let suelto = orilla(&pixels, encima);
+        // Presionado, en `RAPIDO`: el fondo al 16 % y encogido a `ENCOGE_RENGLON` sobre su centro.
+        let t1 = t0 + Duration::from_millis(500);
+        ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
+        ui.cuadro(&mut app, t1);
+        ui.cuadro(&mut app, t1 + RAPIDO);
+        let pixels = ui.pixeles(&app);
+        let presionado = sobre(INK, FONDO_PRESION, ALZADO);
+        let ancho = at.w - 2.0 - 2.0 * (MARGEN - R_PAD);
+        let entra = ancho * (1.0 - ENCOGE_RENGLON) / 2.0;
+        let apretado = orilla(&pixels, presionado);
+        assert!(
+            (apretado - suelto - entra).abs() <= 1.0,
+            "{suelto} → {apretado}, {entra}"
+        );
+        // Con la mano.
+        let v = Viva::de(app.view(), size(&app));
+        let sobre_el = mouse::Cursor::Available(Point::new(r.x + r.width + 40.0, y));
+        assert_eq!(mano(&v, sobre_el), mouse::Interaction::Pointer);
     }
 
     #[test]
@@ -2914,7 +3127,7 @@ mod tests {
         assert!(nombre.x + nombre.width + 16.0 <= cambios.x);
         assert!((pr.x - (cambios.x + cambios.width)).abs() < 1.5);
         assert!((falla.x - (pr.x + pr.width)).abs() < 1.5);
-        assert!((falla.x + falla.width - (at.x + DERECHA)).abs() < 1.5);
+        assert!((falla.x + falla.width - (at.x + antes_de_la_flecha(&app))).abs() < 1.5);
         // Solo «CI falla» va en óxido; los cambios, en tinta, y lo demás, apagado.
         assert!(oxidado(&pixels, w, falla) && !oxidado(&pixels, w, pr));
         assert!(mas_claro(&pixels, w, cambios) > 0xb0);
@@ -2969,17 +3182,19 @@ mod tests {
                 .zip(b.iter().flatten())
                 .all(|(a, b)| a.abs_diff(*b) <= 10)
         };
-        for (t, icono) in [
-            ("main", "git-branch"),
-            ("#1551", "git-pull-request"),
-            ("#1548", "record"),
-            ("uno", "terminal-window"),
-            ("composer run check", "play"),
+        // En un renglón con clic, el ícono se acerca a la tinta para leerse sobre su fondo presionado; la Mesa no tiene.
+        let acercado = legible(MUTED, sobre(INK, FONDO_PRESION, ALZADO), INK).0;
+        for (t, icono, color) in [
+            ("main", "git-branch", acercado),
+            ("#1551", "git-pull-request", acercado),
+            ("#1548", "record", acercado),
+            ("uno", "terminal-window", MUTED),
+            ("composer run check", "play", acercado),
         ] {
-            assert!(parecido(t, icon(icono, 14.0, MUTED)), "{t}: {icono}");
+            assert!(parecido(t, icon(icono, 14.0, color)), "{t}: {icono}");
         }
         assert!(parecido("claude en main", dibujo("claude", 1.0)));
-        assert!(!parecido("main", icon("play", 14.0, MUTED)));
+        assert!(!parecido("main", icon("play", 14.0, acercado)));
     }
 
     #[test]
@@ -3458,8 +3673,9 @@ mod tests {
             let _hueso = poner(tema);
             let panel = look::alzado();
             let encima = |c: Color| sobre(c, c.a, panel);
-            // Cada texto de un renglón con clic, sobre el fondo que le pone el puntero; el que pide permiso conserva el
-            // suyo.
+            // Cada texto de un renglón con clic, sobre el fondo más fuerte que le pone el puntero, el de presionado; el
+            // que pide permiso conserva el suyo.
+            let presionado = sobre(look::tinta(), FONDO_PRESION, panel);
             let (mut con_clic, mut aquies) = (0, 0);
             for b in bloques(&app, &id, 500.0).into_iter().flatten() {
                 let Bloque::Renglon(r) = b else { continue };
@@ -3467,14 +3683,13 @@ mod tests {
                     continue;
                 }
                 con_clic += 1;
-                let fondo = encima(if r.pide {
-                    fondo_que_pide()
+                let fondo = if r.pide {
+                    encima(fondo_que_pide())
                 } else {
-                    look::realce()
-                });
+                    presionado
+                };
                 let marca = match &r.marca {
-                    Marca::Texto(_, color) => Some(*color),
-                    Marca::Icono(_) => Some(look::apagado()),
+                    Marca::Icono(_, color) | Marca::Texto(_, color) => Some(*color),
                     _ => None,
                 };
                 let nota = r.nota.iter().map(|(_, color)| *color);
