@@ -1133,6 +1133,34 @@ fn the_ficha_x_follows_the_mock() {
 }
 
 #[test]
+fn an_icon_follows_the_mock() {
+    look::poner_tema(Tema::hueso());
+    let (tinta, nada) = (look::tinta(), super::nada());
+    let i = icono();
+    // En reposo, tenue como la × de las fichas (H11); encima, en tinta; presionado, en `suave`.
+    assert_eq!(
+        [i.reposo.tinta, i.encima.tinta, i.presionado.tinta],
+        [look::tenue(), tinta, look::suave()]
+    );
+    assert_eq!(
+        [i.reposo.fondo, i.encima.fondo, i.presionado.fondo],
+        [nada, fade(tinta, FONDO_ENCIMA), fade(tinta, FONDO_PRESION)]
+    );
+    assert_eq!(
+        [i.reposo.borde, i.encima.borde, i.presionado.borde],
+        [nada; 3]
+    );
+    assert_eq!(
+        [i.reposo.escala, i.encima.escala, i.presionado.escala],
+        [1.0, 1.0, ENCOGE_ICONO]
+    );
+    assert_eq!(
+        [i.reposo.flecha, i.encima.flecha, i.presionado.flecha],
+        [0.0; 3]
+    );
+}
+
+#[test]
 fn the_ficha_x_asks_for_no_border_and_rests_with_wait() {
     use crate::look::MUTED;
     look::poner_tema(Tema::hueso());

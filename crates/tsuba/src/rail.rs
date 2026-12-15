@@ -37,6 +37,7 @@ use crate::layout::Rect;
 use crate::look::{self, ICON_W, UI_FONT, UI_SIZE};
 use crate::proyecto::ProyectoId;
 use crate::proyectos::Proyecto;
+use crate::tocable::{self, Tocable};
 
 /// El principio de los metadatos: el nombre y la versión mayor.menor del crate. La línea que se ve le suma la shell
 /// (`meta_line`). El refresco del monitor («120 HZ» en el boceto) no va: iced 0.14 no lo expone (winit sí, pero la
@@ -356,6 +357,7 @@ pub fn rail<'a>(
     esperan: usize,
     abre: bool,
     lang: &'static str,
+    reducir: bool,
 ) -> Element<'a, Message> {
     let rail = chrome.rail;
     let mut items: Vec<Element<'a, Message>> = Vec::new();
@@ -370,13 +372,13 @@ pub fn rail<'a>(
                 let ring = Vector::new(DOT_AT - DOT_RING, DOT_AT - DOT_RING);
                 dots.push(pin(dot(cara.estado)).position(at + ring).into());
             }
-            items.push(face(cara, &cara.id == activo));
+            items.push(face(cara, &cara.id == activo, reducir));
         }
         if fit.count {
-            items.push(count(more));
+            items.push(count(more, reducir));
         }
         items.push(canvas_widget(Meta).width(Fill).height(Fill).into());
-        items.extend([separator(), bell(esperan, abre, lang)]);
+        items.extend([separator(), bell(esperan, abre, lang, reducir)]);
     }
 
     let column = column(items)
@@ -403,8 +405,9 @@ fn bell_tip(esperan: usize, lang: &'static str) -> String {
 /// La campana de los avisos, con su `tooltip`. Con `esperan` permisos y preguntas que esperan (`Pila::esperan`) va en
 /// la tinta y lleva su número arriba a la derecha, en ámbar, como lo que espera en el resto de la app; sin ninguno, va
 /// tenue y sin número. Si `abre` (hay escondidos con «–» y la ventana de avisos se puede mostrar), un clic los vuelve a
-/// mostrar (`Message::AbrirAvisos`), con la mano; si no, no hace nada.
-fn bell<'a>(esperan: usize, abre: bool, lang: &'static str) -> Element<'a, Message> {
+/// mostrar (`Message::AbrirAvisos`), con la mano, y responde como un ícono (`tocable::icono`); si no, es solo dibujo:
+/// sin mano, sin fondo y sin apagarse.
+fn bell<'a>(esperan: usize, abre: bool, lang: &'static str, reducir: bool) -> Element<'a, Message> {
     let mut cell = stack![
         canvas_widget(Glyph::Bell {
             espera: esperan > 0
@@ -429,50 +432,58 @@ fn bell<'a>(esperan: usize, abre: bool, lang: &'static str) -> Element<'a, Messa
             .align_top(CELL),
         );
     }
-    let mut pick = mouse_area(cell);
-    if abre && esperan > 0 {
-        pick = pick
-            .on_press(Message::AbrirAvisos)
-            .interaction(mouse::Interaction::Pointer);
+    let tip = bell_tip(esperan, lang);
+    if !(abre && esperan > 0) {
+        return hint(cell, tip, Position::Right);
     }
-    hint(pick, bell_tip(esperan, lang), Position::Right)
+    let campana = Tocable::new(cell, tocable::icono())
+        .on_press(Some(Message::AbrirAvisos))
+        .reducir(reducir);
+    hint(Element::new(campana), tip, Position::Right)
 }
 
-/// Un ícono que manda `press` con un clic, con su `tooltip`: el engrane del pie.
-pub fn boton<'a>(glyph: Glyph, tip: &'static str, press: Message) -> Element<'a, Message> {
-    let pick = mouse_area(canvas_widget(glyph).width(CELL).height(CELL))
-        .on_press(press)
-        .interaction(mouse::Interaction::Pointer);
-    hint(pick, tip, Position::Right)
+/// Un ícono que manda `press` con un clic, con su `tooltip`: el engrane del pie. Responde como un ícono
+/// (`tocable::icono`).
+pub fn boton<'a>(
+    glyph: Glyph,
+    tip: &'static str,
+    press: Message,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let icono = Tocable::new(
+        canvas_widget(glyph).width(CELL).height(CELL),
+        tocable::icono(),
+    )
+    .on_press(Some(press))
+    .reducir(reducir);
+    hint(Element::new(icono), tip, Position::Right)
 }
 
 /// La cara de un proyecto (`caras::dibujar`) en su celda de 40 × 40: la encendida con su marco marcado y más tinta que
-/// las demás (`.cell`, `.cell.on` del boceto marco v2). Al pasar el mouse se asoma el resumen del proyecto
-/// (`panel_proyecto.rs`); un clic en la del activo fija su panel, y en la de otro cambia a él (P1). La de «Sueltas»,
+/// las demás (`.cell`, `.cell.on` del boceto marco v2). Responde como un ícono (`tocable::icono`), y el marco va en su
+/// contenido. Al pasar el mouse se asoma el resumen del proyecto (`panel_proyecto.rs`) con un `mouse_area` por fuera,
+/// que solo entra y sale; un clic en la del activo fija su panel, y en la de otro cambia a él (P1). La de «Sueltas»,
 /// que no tiene panel, cambia a ella y dice su nombre en un `tooltip`.
-fn face<'a>(cara: &CaraRiel, on: bool) -> Element<'a, Message> {
-    let frame = if on {
-        look::linea_fuerte()
-    } else {
-        Color::TRANSPARENT
-    };
-    let cell = container(caras::dibujar(&cara.cara, CELL, on, 1.0))
-        .center(CELL)
-        .style(move |_| container::Style::default().border(line(frame)));
-    let pick = mouse_area(cell).interaction(mouse::Interaction::Pointer);
-    if cara.id == ProyectoId::Sueltas {
-        return hint(
-            pick.on_press(Message::ElegirProyecto(cara.id.clone())),
-            cara.nombre.clone(),
-            Position::Right,
-        );
+fn face<'a>(cara: &CaraRiel, on: bool, reducir: bool) -> Element<'a, Message> {
+    let mut cell = container(caras::dibujar(&cara.cara, CELL, on, 1.0)).center(CELL);
+    if on {
+        cell = cell.style(|_| container::Style::default().border(line(look::linea_fuerte())));
     }
-    let press = if on {
+    let sueltas = cara.id == ProyectoId::Sueltas;
+    let press = if on && !sueltas {
         Message::FijarProyecto(cara.id.clone())
     } else {
         Message::ElegirProyecto(cara.id.clone())
     };
-    pick.on_press(press)
+    let pick = Element::new(
+        Tocable::new(cell, tocable::icono())
+            .on_press(Some(press))
+            .reducir(reducir),
+    );
+    if sueltas {
+        return hint(pick, cara.nombre.clone(), Position::Right);
+    }
+    mouse_area(pick)
         .on_enter(Message::AsomarProyecto(cara.id.clone()))
         .on_exit(Message::DejarDeAsomar)
         .into()
@@ -486,25 +497,26 @@ fn dot<'a>(estado: Option<RunState>) -> Element<'a, Message> {
         .into()
 }
 
-/// Los proyectos que no caben. Mide `COUNT_H`, lo que cuenta `Fit::height`. Apretarlo abre el cajón de proyectos
+/// Los proyectos que no caben. Mide `COUNT_H`, lo que cuenta `Fit::height`. Un clic abre el cajón de proyectos
 /// (Ruling R4); con el cajón arriba, el conteo cuenta como parte del cajón (`App::layer_controls`): el clic no lo
-/// cierra, y el cajón se queda como estaba. Soltar ahí un arrastre que empezó en otro lado no hace nada.
-fn count<'a>(more: usize) -> Element<'a, Message> {
+/// cierra, y el cajón se queda como estaba. Soltar ahí un arrastre que empezó en otro lado no hace nada. Responde como
+/// un ícono (`tocable::icono`): su letra va sin color, en la de `Tocable`, y su borde en su contenido.
+fn count<'a>(more: usize, reducir: bool) -> Element<'a, Message> {
     let count = container(
         text(format!("+{more}"))
             .font(UI_FONT)
             .size(UI_SIZE)
             .line_height(1.0)
-            .wrapping(Wrapping::None)
-            .color(look::tenue()),
+            .wrapping(Wrapping::None),
     )
     .padding(COUNT_PAD)
     .height(COUNT_H)
     .style(|_| container::Style::default().border(line(look::linea_suave())));
-    mouse_area(count)
-        .on_press(Message::AbrirCajon)
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+    Element::new(
+        Tocable::new(count, tocable::icono())
+            .on_press(Some(Message::AbrirCajon))
+            .reducir(reducir),
+    )
 }
 
 fn separator<'a>() -> Element<'a, Message> {
@@ -1340,6 +1352,7 @@ mod tests {
                 3,
                 true,
                 "es",
+                false,
             );
         }
     }
@@ -1433,6 +1446,7 @@ mod tests {
             esperan,
             abre,
             "es",
+            false,
         );
         let at = bell_cell(Rect {
             x: 0.0,
@@ -1522,6 +1536,125 @@ mod tests {
         let (messages, mano) = click_y_mano(app.view(), size(&app), centro);
         assert!(!abre(&messages), "{messages:?}");
         assert_ne!(mano, mouse::Interaction::Pointer);
+    }
+
+    #[test]
+    fn the_rail_buttons_answer_with_time() {
+        use std::time::Instant;
+
+        use crate::look::{MEDIO, sobre};
+        use crate::tema::Tema;
+        use crate::tocable::tests::{Viva, mano};
+        use crate::tocable::{ENCOGE_ICONO, FONDO_ENCIMA, FONDO_PRESION};
+
+        crate::palette::tests::space_mono();
+        let _hueso = poner(Tema::hueso());
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        let (seis, dieciseis) = (
+            sobre(tinta, FONDO_ENCIMA, negro),
+            sobre(tinta, FONDO_PRESION, negro),
+        );
+        let t0 = Instant::now();
+        // Del ancho de la celda y lo que necesita su `tooltip`, que va a la derecha.
+        let size = Size::new(CELL + 300.0, CELL);
+        let centro = Point::new(CELL / 2.0, CELL / 2.0);
+        // Un px del fondo, lejos del dibujo; con `ENCOGE_ICONO` la esquina queda fuera de la celda encogida.
+        let (fondo, esquina) = ((2.0, 2.0), (0.0, 0.0));
+        let en = |p: &[u8], (x, y): (f32, f32)| px(p, size.width, x, y);
+        let responde = |element: Element<'static, Message>, que: &str| {
+            let mut v = Viva::de(element, size);
+            let [reposo, medio, lit] = v.llega(centro, t0);
+            assert_eq!(
+                mano(&v, mouse::Cursor::Available(centro)),
+                mouse::Interaction::Pointer,
+                "{que}"
+            );
+            assert!(
+                is(en(&reposo, fondo), negro),
+                "{que}: {:?}",
+                en(&reposo, fondo)
+            );
+            // A medio `MEDIO`, en camino: ni negro ni tan claro como al llegar.
+            let suma = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>();
+            let (m, l) = (en(&medio, fondo), en(&lit, fondo));
+            assert!(
+                !is(m, negro) && suma(m) < suma(l),
+                "{que}, a medio MEDIO: {m:?} {l:?}"
+            );
+            assert!(is(l, seis), "{que}: {l:?}");
+            let p = v.aprieta(centro, t0 + MEDIO * 3);
+            assert!(is(en(&p, fondo), dieciseis), "{que}: {:?}", en(&p, fondo));
+            // Encogido a `ENCOGE_ICONO` sobre su centro: la esquina se queda sin fondo.
+            const { assert!(CELL * (1.0 - ENCOGE_ICONO) / 2.0 > 1.0) };
+            assert!(is(en(&p, esquina), negro), "{que}: {:?}", en(&p, esquina));
+            v
+        };
+
+        responde(
+            boton(Glyph::Gear, "Ajustes", Message::AbrirAjustes, false),
+            "engrane",
+        );
+        responde(bell(2, true, "es", false), "campana");
+        // La campana sin nada que esperar, o sin ventana que abrir, no responde: ni mano ni fondo.
+        for (esperan, abre) in [(0, true), (2, false)] {
+            let mut v = Viva::de(bell(esperan, abre, "es", false), size);
+            let [_, _, lit] = v.llega(centro, t0);
+            let mano = mano(&v, mouse::Cursor::Available(centro));
+            assert_ne!(mano, mouse::Interaction::Pointer, "{esperan} {abre}");
+            assert!(is(en(&lit, fondo), negro), "{esperan} {abre}");
+        }
+
+        // Una cara sin encender: responde y se asoma su proyecto al entrar.
+        let cara = |id: &str| CaraRiel {
+            id: repo_id(id),
+            nombre: id.into(),
+            cara: EMPTY.clone(),
+            estado: None,
+        };
+        let v = responde(face(&cara("a"), false, false), "cara");
+        let asoma = |m: &Message| matches!(m, Message::AsomarProyecto(id) if *id == repo_id("a"));
+        assert!(v.mensajes.iter().any(asoma), "{:?}", v.mensajes);
+        // La encendida conserva su marco `linea_fuerte`, también encima.
+        let mut v = Viva::de(face(&cara("b"), true, false), size);
+        let [reposo, _, lit] = v.llega(centro, t0);
+        let fuerte = look::linea_fuerte();
+        let marco = (0.0, CELL / 2.0);
+        assert!(
+            is(en(&reposo, marco), sobre(fuerte, fuerte.a, negro)),
+            "{:?}",
+            en(&reposo, marco)
+        );
+        assert!(
+            is(en(&lit, marco), sobre(fuerte, fuerte.a, seis)),
+            "{:?}",
+            en(&lit, marco)
+        );
+
+        // «+N»: su borde `linea_suave` va en su contenido, y su letra en `tenue` sube a la tinta.
+        let mut v = Viva::de(count(3, false), size);
+        let dentro = Point::new(3.0, 3.0);
+        let [reposo, _, lit] = v.llega(dentro, t0);
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(dentro)),
+            mouse::Interaction::Pointer
+        );
+        assert!(is(en(&reposo, (3.0, 3.0)), negro));
+        assert!(is(en(&lit, (3.0, 3.0)), seis), "{:?}", en(&lit, (3.0, 3.0)));
+        let suave = look::linea_suave();
+        assert!(is(en(&reposo, (0.0, 3.0)), sobre(suave, suave.a, negro)));
+        let letra = |p: &[u8]| {
+            (0..COUNT_H as u32)
+                .flat_map(|y| (0..40).map(move |x| (x as f32, y as f32)))
+                .map(|q| en(p, q).iter().map(|&c| u32::from(c)).sum::<u32>())
+                .max()
+                .unwrap_or(0)
+        };
+        assert!(
+            letra(&lit) > letra(&reposo) + 60,
+            "{} {}",
+            letra(&lit),
+            letra(&reposo)
+        );
     }
 
     /// Un clic de verdad en la campana vuelve a mostrar los que esperan, escondidos con «–», en la ventana de avisos.

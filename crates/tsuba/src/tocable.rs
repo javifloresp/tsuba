@@ -179,6 +179,34 @@ pub(crate) fn cruz(reposo: Color) -> Estilo {
     }
 }
 
+/// Un ícono sin caja (el engrane, la campana, una cara, «+N», el «+»): la letra en `tenue`. Encima, el fondo de tinta
+/// al 6 % y la letra en tinta; presionado, el fondo al 16 %, la letra en `suave` y se encoge a `ENCOGE_ICONO`. Lo
+/// dibujado en canvas conserva su color.
+pub(crate) fn icono() -> Estilo {
+    let tinta = look::tinta();
+    let quieto = Aspecto {
+        fondo: nada(),
+        borde: nada(),
+        tinta: look::tenue(),
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieto,
+        encima: Aspecto {
+            fondo: fade(tinta, FONDO_ENCIMA),
+            tinta,
+            ..quieto
+        },
+        presionado: Aspecto {
+            fondo: fade(tinta, FONDO_PRESION),
+            tinta: look::suave(),
+            escala: ENCOGE_ICONO,
+            ..quieto
+        },
+    }
+}
+
 /// El botón principal (pieza 1, `.btn.lleno`): lleno de tinta, con la letra en `negro`. Encima, lo lleno pasa a
 /// `look::claro()`; presionado, a `suave`, y se encoge a `ENCOGE`.
 pub(crate) fn principal() -> Estilo {

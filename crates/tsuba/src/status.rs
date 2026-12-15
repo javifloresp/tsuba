@@ -9,11 +9,10 @@ use std::cmp::Reverse;
 use std::mem::MaybeUninit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iced::widget::button::Status;
 use iced::widget::canvas::{self, Path, Stroke, path::Arc};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position;
-use iced::widget::{button, canvas as canvas_widget, container, row, space, stack, text};
+use iced::widget::{canvas as canvas_widget, container, row, space, stack, text};
 use iced::{
     Background, Border, Center, Color, Element, Fill, Padding, Radians, Rectangle, Renderer, Theme,
     mouse,
@@ -33,6 +32,7 @@ use crate::rail::{Glyph, boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
 use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
+use crate::tocable::{self, ENCOGE_RENGLON, Tocable};
 
 /// Lo que se ve si la hora local no se puede saber.
 const NO_CLOCK: &str = "--:--";
@@ -203,6 +203,8 @@ pub struct Pie<'a> {
     pub lang: &'static str,
     /// El avance de la fuente de la interfaz.
     pub advance: f32,
+    /// «Reducir movimiento»: lo que se toca llega a su estado en el primer cuadro.
+    pub reducir: bool,
 }
 
 impl<'a> Pie<'a> {
@@ -291,7 +293,7 @@ impl<'a> Evento<'a> {
         Some(Evento { dice, ..self })
     }
 
-    fn vista(self, advance: f32) -> Element<'a, Message> {
+    fn vista(self, advance: f32, reducir: bool) -> Element<'a, Message> {
         let w = self.fijo(advance) + width(&self.dice, advance);
         let (tinta, apagado) = if self.pide {
             (look::ambar(), look::ambar())
@@ -309,26 +311,33 @@ impl<'a> Evento<'a> {
         if !self.cuando.is_empty() {
             dentro = dentro.push(label(self.cuando, apagado, advance));
         }
-        let pide = self.pide;
-        let clic = self.button.map(|b| Message::FooterClick(b.to_owned()));
-        button(dentro.height(Fill))
+        let dentro = container(dentro.height(Fill))
             .padding([0.0, EVENT_PAD])
             .width(w)
-            .height(EVENT_H)
-            .on_press_maybe(clic)
-            .style(move |_, status| {
-                let fondo = match status {
-                    _ if pide => Some(look::fondo_ambar()),
-                    Status::Hovered | Status::Pressed => Some(look::realce()),
-                    _ => None,
-                };
-                button::Style {
+            .height(EVENT_H);
+        // Sin botón, un clic no hace nada: va sin `Tocable`, con su fondo de hoy (H5).
+        let Some(b) = self.button else {
+            let fondo = self.pide.then(look::fondo_ambar);
+            return dentro
+                .style(move |_| container::Style {
                     background: fondo.map(Background::Color),
                     border: iced::border::rounded(EVENT_RADIUS),
-                    ..button::Style::default()
-                }
-            })
-            .into()
+                    ..container::Style::default()
+                })
+                .into();
+        };
+        // Encima, la tinta al 6 % de un renglón; el que pide permiso conserva su fondo ámbar, también encima.
+        let estilo = if self.pide {
+            tocable::quieto(look::fondo_ambar(), tocable::nada(), tinta).encoge(ENCOGE_RENGLON)
+        } else {
+            tocable::renglon(tinta, tinta)
+        };
+        Element::new(
+            Tocable::new(dentro, estilo)
+                .radio(EVENT_RADIUS)
+                .on_press(Some(Message::FooterClick(b.to_owned())))
+                .reducir(reducir),
+        )
     }
 }
 
@@ -363,7 +372,7 @@ impl<'a> Pieza<'a> {
         }
     }
 
-    fn vista(self, advance: f32) -> Element<'a, Message> {
+    fn vista(self, advance: f32, reducir: bool) -> Element<'a, Message> {
         let w = self.ancho(advance);
         match self {
             Pieza::Carpeta(s) => con_icono(
@@ -378,8 +387,8 @@ impl<'a> Pieza<'a> {
             ),
             Pieza::Campo(field) => campo(field, advance),
             Pieza::Aviso(s, kind) => label(s, kind.color(), advance),
-            Pieza::Evento(e) => e.vista(advance),
-            Pieza::Pastilla(p) => p.vista(w),
+            Pieza::Evento(e) => e.vista(advance, reducir),
+            Pieza::Pastilla(p) => p.vista(w, reducir),
             Pieza::Lado(kanji, s) => {
                 let kanji = kanji.map(|k| {
                     text(k.to_string())
@@ -590,6 +599,7 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
         Glyph::Gear,
         t(pie.lang, "ajustes"),
         Message::AbrirAjustes,
+        pie.reducir,
     ))
     .width(RAIL)
     .height(Fill)
@@ -600,9 +610,11 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
     let fuera = if agente.is_some() { EVENT_OUT } else { 0.0 };
     let room = (footer.w - RAIL - PANEL_GAP - 2.0 * PAD + fuera).max(0.0);
     let [izquierda, derecha] = reparto(&pie, agente, room).map(|piezas| {
-        row(piezas.into_iter().map(|p| p.vista(pie.advance)))
-            .spacing(ITEM_GAP)
-            .align_y(Center)
+        row(piezas
+            .into_iter()
+            .map(|p| p.vista(pie.advance, pie.reducir)))
+        .spacing(ITEM_GAP)
+        .align_y(Center)
     });
     let bar = row![izquierda, space::horizontal(), derecha]
         .padding(Padding::ZERO.left(PAD).right(PANEL_GAP + PAD - fuera))
@@ -820,7 +832,7 @@ impl Pastilla {
     }
 
     /// De `w` px: un clic trae completo lo que esconde.
-    fn vista<'a>(self, w: f32) -> Element<'a, Message> {
+    fn vista<'a>(self, w: f32, reducir: bool) -> Element<'a, Message> {
         let (tono, letra, borde) = if self.ambar {
             let ambar = look::ambar();
             (ambar, ambar, fade(ambar, PLAN_BORDE))
@@ -849,20 +861,17 @@ impl Pastilla {
         .spacing(PLAN_GAP)
         .align_y(Center)
         .height(Fill);
-        let boton = button(dentro)
-            .padding([0.0, PILL_PAD])
-            .width(w)
-            .height(PLAN_H)
-            .on_press(Message::VistaDePlan(self.id, Vista::Completa))
-            .style(move |_, status| {
-                let encima = matches!(status, Status::Hovered | Status::Pressed);
-                button::Style {
-                    background: encima.then(|| Background::Color(look::realce())),
-                    border: iced::border::rounded(PILL_RADIUS).width(1.0).color(borde),
-                    ..button::Style::default()
-                }
-            });
-        hint(boton, self.asoma, Position::Top)
+        // Su borde de hoy en reposo y la tinta al 70 % encima; su letra trae su color.
+        let boton = Tocable::new(
+            container(dentro).padding([0.0, PILL_PAD]),
+            tocable::opcion(borde, letra, letra),
+        )
+        .width(w)
+        .height(PLAN_H)
+        .radio(PILL_RADIUS)
+        .on_press(Some(Message::VistaDePlan(self.id, Vista::Completa)))
+        .reducir(reducir);
+        hint(Element::new(boton), self.asoma, Position::Top)
     }
 }
 
@@ -1090,6 +1099,7 @@ mod tests {
             lado: None,
             lang: "es",
             advance: ui_advance(),
+            reducir: false,
         }
     }
 
@@ -2193,7 +2203,82 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_event_and_pill_answer_with_time() {
+        use std::time::Instant;
+
+        use crate::tema::Tema;
+        use crate::tocable::tests::{Viva, mano};
+        use crate::tocable::{BORDE_ENCIMA, FONDO_ENCIMA};
+
+        space_mono();
+        let _hueso = poner(Tema::hueso());
+        let (tinta, negro) = (look::tinta(), Color::BLACK);
+        let seis = sobre(tinta, FONDO_ENCIMA, negro);
+        let t0 = Instant::now();
+        let (a, size) = (ui_advance(), Size::new(600.0, 80.0));
+        let en = |p: &[u8], q: Point| px(p, size.width, q.x, q.y);
+
+        // El evento de un agente: encima, la tinta al 6 % y no el realce al 8 %.
+        let fondo = Point::new(4.0, EVENT_H / 2.0);
+        let campos = [trabaja()];
+        let evento = Evento::de(&campos[0], &pie(&campos)).expect("un evento");
+        let mut v = Viva::de(evento.vista(a, false), size);
+        let [reposo, medio, lit] = v.llega(fondo, t0);
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(fondo)),
+            mouse::Interaction::Pointer
+        );
+        assert!(is(en(&reposo, fondo), negro), "{:?}", en(&reposo, fondo));
+        assert!(!is(en(&medio, fondo), negro), "{:?}", en(&medio, fondo));
+        assert!(is(en(&lit, fondo), seis), "{:?}", en(&lit, fondo));
+        assert!(!is(
+            en(&lit, fondo),
+            sobre(look::realce(), look::realce().a, negro)
+        ));
+        // El que pide permiso conserva su fondo ámbar, también encima.
+        let pide = [pide()];
+        let ambar = sobre(look::fondo_ambar(), look::fondo_ambar().a, negro);
+        let evento = Evento::de(&pide[0], &pie(&pide)).expect("un evento");
+        let mut v = Viva::de(evento.vista(a, false), size);
+        let [reposo, _, lit] = v.llega(fondo, t0);
+        assert!(is(en(&reposo, fondo), ambar), "{:?}", en(&reposo, fondo));
+        assert!(is(en(&lit, fondo), ambar), "{:?}", en(&lit, fondo));
+
+        // La pastilla: su borde de hoy en reposo y la tinta al 70 % encima. Su globo va arriba, donde sobra lugar.
+        let arriba = 50.0;
+        let borde = Point::new(100.0, arriba);
+        let plan = plan_7();
+        for ambar in [false, true] {
+            let pastilla = Pastilla {
+                ambar,
+                ..Pastilla::del_plan(&plan, "es")
+            };
+            let hoy = if ambar {
+                fade(look::ambar(), PLAN_BORDE)
+            } else {
+                look::linea_fuerte()
+            };
+            let vista = iced::widget::column![space().height(arriba), pastilla.vista(200.0, false)];
+            let mut v = Viva::de(vista.into(), size);
+            let [reposo, _, lit] = v.llega(Point::new(100.0, arriba + PLAN_H / 2.0), t0);
+            assert!(
+                is(en(&reposo, borde), sobre(hoy, hoy.a, negro)),
+                "{ambar}: {:?}",
+                en(&reposo, borde)
+            );
+            let encima = sobre(tinta, BORDE_ENCIMA, seis);
+            assert!(
+                is(en(&lit, borde), encima),
+                "{ambar}: {:?} {encima:?}",
+                en(&lit, borde)
+            );
+        }
+    }
+
+    #[test]
     fn the_bar_reads_in_every_theme() {
+        use crate::tocable::FONDO_ENCIMA;
+
         for (nombre, tema) in los_14() {
             let _hueso = poner(tema);
             let terminal = if tema.claro {
@@ -2214,7 +2299,17 @@ mod tests {
                 (
                     "el agente bajo el puntero",
                     look::apagado(),
-                    encima(look::realce()),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
+                ),
+                (
+                    "la pastilla bajo el puntero",
+                    look::tinta(),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
+                ),
+                (
+                    "la pastilla en ámbar bajo el puntero",
+                    look::ambar(),
+                    encima(fade(look::tinta(), FONDO_ENCIMA)),
                 ),
                 ("pide permiso", look::ambar(), encima(look::fondo_ambar())),
             ];

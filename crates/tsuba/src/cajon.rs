@@ -2924,7 +2924,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_opens_the_drawer_on_press() {
+    fn the_count_opens_the_drawer_on_release() {
         use crate::palette::tests::Ui;
         use iced::{Point, mouse};
 
@@ -2940,9 +2940,9 @@ mod tests {
         ui.mouse(&mut app, mouse::Event::CursorMoved { position: sobre });
         ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
         assert_eq!(app.layers.top(), None);
-        // Apretar lo abre, y soltar no cambia nada.
+        // Como todo lo que se toca, apretar todavía no lo abre; soltar encima sí.
         ui.mouse(&mut app, mouse::Event::ButtonPressed(mouse::Button::Left));
-        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert_eq!(app.layers.top(), None);
         ui.mouse(&mut app, mouse::Event::ButtonReleased(mouse::Button::Left));
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
         // Con el cajón abierto, otro clic en el conteo lo deja como está: no lo vacía ni vuelve a leer.

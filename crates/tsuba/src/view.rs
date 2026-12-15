@@ -146,6 +146,7 @@ impl App {
                 self.avisos.esperan().0,
                 self.avisos_activos() && self.avisos.hay_escondidos(),
                 self.lang,
+                self.reducir,
             ))
             .padding(Padding::ZERO.top(BAR).bottom(FOOT))
             .height(Fill),
@@ -283,6 +284,7 @@ impl App {
                 }),
             lang: self.lang,
             advance: self.ui_advance,
+            reducir: self.reducir,
         }
     }
 

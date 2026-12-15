@@ -31,9 +31,7 @@ use iced::futures::channel::mpsc;
 use iced::widget::canvas::path::Builder;
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::Position;
-use iced::widget::{
-    button, column, container, mouse_area, operation, row, space, stack, text, text_input,
-};
+use iced::widget::{column, container, mouse_area, operation, row, space, stack, text, text_input};
 use iced::{Animation, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, Task, mouse};
 
 use crate::ajustes::atajos::junto;
@@ -57,6 +55,7 @@ use crate::paths::Target;
 use crate::plugins::web_url;
 use crate::rail::hint;
 use crate::salir::act;
+use crate::tocable::{self, Tocable};
 pub use agente::{Contesta, pedidos};
 pub use destino::Suceso;
 use destino::{Destino, Edicion, Estado, Falla, Motivo, Visto, de_archivo};
@@ -77,8 +76,6 @@ const BARRA_X: f32 = 6.0;
 const HUECO: f32 = 2.0;
 /// Las esquinas de un botón.
 const BOTON_RADIO: f32 = 6.0;
-/// Lo que ni siquiera hay: sin historia, atrás y adelante se ven apagados.
-const APAGADO: f32 = 0.35;
 
 /// El botón del encabezado (`.abrir`): su lugar desde la esquina de arriba a la derecha, lo que mide y su ícono.
 const ABRIR: Size = Size::new(30.0, 26.0);
@@ -1212,17 +1209,23 @@ impl App {
         } else {
             look::apagado()
         };
-        let boton = button(container(icon("globe", ABRIR_ICONO, color)).center(Fill))
-            .width(ABRIR.width)
-            .height(ABRIR.height)
-            .padding(0)
-            .on_press(Message::Pagina(Aviso::Alternar))
-            .style(move |_, _| button::Style {
-                background: on.then(|| look::linea_suave().into()),
-                border: Border::default().rounded(BOTON_RADIO),
-                ..button::Style::default()
-            });
-        let boton = mouse_area(boton)
+        // Responde como una opción sin borde; mientras la página está a la vista, como lo elegido, con su fondo
+        // `linea_suave` de siempre, que cruza en `MEDIO`. El ícono trae su color.
+        let boton = Tocable::new(
+            container(icon("globe", ABRIR_ICONO, color)).center(Fill),
+            tocable::opcion(tocable::nada(), color, color),
+        )
+        .elegida(
+            tocable::quieto(look::linea_suave(), tocable::nada(), color),
+            on,
+        )
+        .width(ABRIR.width)
+        .height(ABRIR.height)
+        .radio(BOTON_RADIO)
+        .on_press(Some(Message::Pagina(Aviso::Alternar)))
+        .reducir(self.reducir);
+        // Entrar y salir van por fuera, en un `mouse_area` sin clic, que no se queda con él.
+        let boton = mouse_area(Element::new(boton))
             .on_enter(Message::Pagina(Aviso::Encima(true)))
             .on_exit(Message::Pagina(Aviso::Encima(false)));
         let teclas = junto(self.os, shortcut(self.os, Action::Pagina));
@@ -1278,12 +1281,25 @@ impl App {
                     "arrow-left",
                     p.estado.atras || p.hay_debajo(),
                     tinta,
-                    Aviso::Atras
+                    Aviso::Atras,
+                    self.reducir,
                 ),
-                boton("arrow-right", p.estado.adelante, tinta, Aviso::Adelante),
-                boton("arrow-clockwise", p.web.is_some(), tinta, Aviso::Recargar),
+                boton(
+                    "arrow-right",
+                    p.estado.adelante,
+                    tinta,
+                    Aviso::Adelante,
+                    self.reducir
+                ),
+                boton(
+                    "arrow-clockwise",
+                    p.web.is_some(),
+                    tinta,
+                    Aviso::Recargar,
+                    self.reducir
+                ),
                 dir,
-                boton("x", true, tinta, Aviso::Cerrar),
+                boton("x", true, tinta, Aviso::Cerrar, self.reducir),
             ]
             .spacing(HUECO)
             .align_y(Center),
@@ -1584,23 +1600,31 @@ fn contenido(r: Rect) -> Rect {
     }
 }
 
-/// Un botón de la barra; apagado y sin clic si no `vale`.
-fn boton<'a>(nombre: &str, vale: bool, tinta: Color, aviso: Aviso) -> Element<'a, Message> {
-    let color = fade(tinta, if vale { 1.0 } else { APAGADO });
-    button(container(icon(nombre, ICONO, color)).center(Fill))
+/// Un botón de la barra, que responde como una opción sin borde (`tocable::opcion`); apagado y sin clic si no `vale`.
+/// Su ícono trae su color y no toma el de `Tocable`: sin `vale`, se apaga aparte, al 40 % como lo demás (H12).
+fn boton<'a>(
+    nombre: &str,
+    vale: bool,
+    tinta: Color,
+    aviso: Aviso,
+    reducir: bool,
+) -> Element<'a, Message> {
+    let color = if vale {
+        tinta
+    } else {
+        fade(tinta, tocable::APAGADO)
+    };
+    Element::new(
+        Tocable::new(
+            container(icon(nombre, ICONO, color)).center(Fill),
+            tocable::opcion(tocable::nada(), tinta, tinta),
+        )
         .width(BOTON)
         .height(BOTON)
-        .padding(0)
-        .on_press_maybe(vale.then_some(Message::Pagina(aviso)))
-        .style(|_, estado| {
-            let encima = matches!(estado, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: encima.then(|| look::linea_suave().into()),
-                border: Border::default().rounded(BOTON_RADIO),
-                ..button::Style::default()
-            }
-        })
-        .into()
+        .radio(BOTON_RADIO)
+        .on_press(vale.then_some(Message::Pagina(aviso)))
+        .reducir(reducir),
+    )
 }
 
 #[cfg(test)]

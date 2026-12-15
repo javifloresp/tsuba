@@ -24,7 +24,7 @@ use crate::brillo::{Anillos, Haz};
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
 use crate::layout::Rect;
-use crate::look::{self, ICON_W, UI_FONT, UI_SIZE, fade};
+use crate::look::{self, UI_FONT, UI_SIZE, fade};
 use crate::motion::Grow;
 use crate::tabs::RENAME;
 use crate::tocable::{self, FONDO_ENCIMA, Tocable};
@@ -433,7 +433,7 @@ pub struct HeaderState<'a> {
     pub marco: Option<(f32, f32, f32)>,
     /// El avance de la fuente de la interfaz (`font::ui_advance`).
     pub advance: f32,
-    /// «Reducir movimiento»: la × de cada ficha llega a su estado en el primer cuadro.
+    /// «Reducir movimiento»: la × de cada ficha y el «+» llegan a su estado en el primer cuadro.
     pub reducir: bool,
 }
 
@@ -541,15 +541,7 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             .clip(true);
         fichas.push(pin(cortada).position(at(x0)).into());
     }
-    fichas.push(
-        pin(
-            mouse_area(canvas_widget(Icon::Plus).width(ADD).height(PILL_H))
-                .on_press(Message::NewTab)
-                .interaction(mouse::Interaction::Pointer),
-        )
-        .position(at(geometry.add_x))
-        .into(),
-    );
+    fichas.push(pin(mas(state.reducir)).position(at(geometry.add_x)).into());
     // Las que se van, al final: las de las pestañas no cambian de lugar en el árbol de widgets y el campo del
     // renombrado conserva su estado.
     for (label, x, width) in &geometry.gone {
@@ -989,42 +981,24 @@ fn trazo(b: &mut canvas::path::Builder, d: &str, en: impl Fn(f32, f32) -> Point)
     }
 }
 
-/// El `+`: tenue, en tinta con el mouse encima.
-enum Icon {
-    Plus,
-}
-
-impl canvas::Program<Message> for Icon {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let color = if cursor.is_over(bounds) {
-            look::tinta()
-        } else {
-            look::tenue()
-        };
-        let stroke = Stroke::default().with_width(ICON_W).with_color(color);
-        let c = frame.center();
-        // El trazo del boceto: el `+` en un cuadro de 11 px, con 1 px de aire.
-        let path = match self {
-            Icon::Plus => Path::new(|p| {
-                p.move_to(Point::new(c.x, c.y - 4.5));
-                p.line_to(Point::new(c.x, c.y + 4.5));
-                p.move_to(Point::new(c.x - 4.5, c.y));
-                p.line_to(Point::new(c.x + 4.5, c.y));
-            }),
-        };
-        frame.stroke(&path, stroke);
-        vec![frame.into_geometry()]
-    }
+/// El «+», que abre una pestaña: un texto en la letra de la × de las fichas, que responde como un ícono
+/// (`tocable::icono`): en `tenue` en reposo y en tinta encima, con tiempo.
+fn mas<'a>(reducir: bool) -> Element<'a, Message> {
+    let mas = container(
+        text("+")
+            .font(UI_FONT)
+            .size(FICHA_SIZE)
+            .line_height(LineHeight::Absolute(FICHA_SIZE.into()))
+            .wrapping(Wrapping::None),
+    )
+    .center_x(ADD)
+    .center_y(PILL_H);
+    Element::new(
+        Tocable::new(mas, tocable::icono())
+            .radio(MARCO_RADIO)
+            .on_press(Some(Message::NewTab))
+            .reducir(reducir),
+    )
 }
 
 #[cfg(test)]
@@ -1197,6 +1171,61 @@ pub(crate) mod tests {
             assert_eq!(rects.last().unwrap().x, layout.add_x);
             assert_eq!(rects.last().unwrap().w, ADD);
         }
+    }
+
+    #[test]
+    fn the_plus_lights_with_time() {
+        use std::time::Instant;
+
+        use crate::look::MEDIO;
+        use crate::tema::Tema;
+        use crate::tocable::tests::{Viva, mano};
+
+        crate::palette::tests::space_mono();
+        let _hueso = poner(Tema::hueso());
+        let size = Size::new(ADD, PILL_H);
+        let centro = Point::new(ADD / 2.0, PILL_H / 2.0);
+        let mut v = Viva::de(mas(false), size);
+        let t0 = Instant::now();
+        let [reposo, medio, lit] = v.llega(centro, t0);
+        assert_eq!(
+            mano(&v, mouse::Cursor::Available(centro)),
+            mouse::Interaction::Pointer
+        );
+        // La letra es lo más claro: en `tenue` en reposo, como la × de las fichas, y en tinta al llegar; a medio `MEDIO`,
+        // entre las dos.
+        let letra = |p: &[u8]| {
+            p.chunks(4)
+                .map(|c| [c[0], c[1], c[2]])
+                .max_by_key(|c| c.iter().map(|&x| u32::from(x)).sum::<u32>())
+                .expect("hay px")
+        };
+        let luz = |c: [u8; 3]| c.iter().map(|&x| u32::from(x)).sum::<u32>();
+        let (q, m, l) = (letra(&reposo), letra(&medio), letra(&lit));
+        assert!(luz(q) < luz(m) && luz(m) < luz(l), "{q:?} {m:?} {l:?}");
+        // El trazo del «+» no cubre entero ningún px: queda en algo más del 90 % de su color.
+        let cerca = |p: [u8; 3], c: Color| {
+            let [r, g, b, _] = c.into_rgba8();
+            let k = luz(p) as f32 / luz([r, g, b]) as f32;
+            (0.9..=1.0).contains(&k)
+        };
+        assert!(cerca(q, look::tenue()), "{q:?}");
+        assert!(cerca(l, look::tinta()), "{l:?}");
+        // Asentado, no pide cuadros; un clic abre una pestaña al soltar.
+        assert_eq!(
+            v.cuadro(t0 + MEDIO, mouse::Cursor::Available(centro)).0,
+            iced::window::RedrawRequest::Wait
+        );
+        let _ = v.aprieta(centro, t0 + MEDIO * 2);
+        v.raton(
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            mouse::Cursor::Available(centro),
+        );
+        assert!(
+            v.mensajes.iter().any(|m| matches!(m, Message::NewTab)),
+            "{:?}",
+            v.mensajes
+        );
     }
 
     /// Donde termina lo que puede ocupar la fila: el borde derecho del encabezado menos su margen.
