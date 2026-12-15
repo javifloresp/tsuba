@@ -268,6 +268,17 @@ mod hueso {
 #[cfg(test)]
 pub use hueso::*;
 
+/// De `a` a `b` en `t`, canal por canal.
+pub(crate) fn mezcla(a: Color, b: Color, t: f32) -> Color {
+    let m = |x: f32, y: f32| x + (y - x) * t;
+    Color {
+        r: m(a.r, b.r),
+        g: m(a.g, b.g),
+        b: m(a.b, b.b),
+        a: m(a.a, b.a),
+    }
+}
+
 /// `c` al `alpha` sobre el RGB de `fondo`, ya mezclado: un color opaco.
 pub const fn sobre(c: Color, alpha: f32, fondo: Color) -> Color {
     Color {

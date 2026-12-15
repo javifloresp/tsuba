@@ -1424,6 +1424,7 @@ impl App {
                 true,
                 Message::Pagina(aviso),
                 1.0,
+                false,
                 self.reducir
             ),
         ]

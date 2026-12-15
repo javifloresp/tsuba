@@ -43,7 +43,7 @@ use crate::grabados::{Grabado, de_nombre};
 use crate::header::{cells, cortar, text_width};
 use crate::layers::Layer;
 use crate::layout::Rect;
-use crate::look::{self, DISPLAY_FONT, LENTO, MEDIO, UI_FONT, UI_SIZE, ease, fade, sale};
+use crate::look::{self, DISPLAY_FONT, LENTO, MEDIO, UI_FONT, UI_SIZE, ease, fade, mezcla, sale};
 use crate::motion::{Slide, paso_con};
 use crate::registro_dias::{self, Dias, asienta, fin_de};
 use crate::sheet_spec::{
@@ -615,6 +615,7 @@ fn rango<'a>(
         .width(bw)
         .height(BOTON_H)
         .on_press(Some(on(name, id, &c.button)()))
+        .inerte(!p.open)
         .alfa(alpha)
         .reducir(m.reducir);
         Element::new(chip)
@@ -1054,6 +1055,7 @@ fn proyecto<'a>(
         .width(room)
         .height(PROY_H)
         .on_press(s.button.as_deref().map(|b| on(name, id, b)()))
+        .inerte(!p.open)
         .marcas(marcas_en, fade(marcas, a), fade(encendidas, a))
         .reducir(m.reducir);
     Element::new(renglon)
@@ -1213,13 +1215,14 @@ fn sin_color<'a>(s: String, size: f32) -> Element<'a, Message> {
 }
 
 /// «quitar filtro» (`.quitar`) con su texto `nota`, que mide `nota_w`: una caja de `QUITAR_H` con su borde, que manda
-/// `al_presionar`: un secundario (`tocable::secundario`). Con lo que mide.
+/// `al_presionar`: un secundario (`tocable::secundario`). `inerte` (su hoja se va), no responde. Con lo que mide.
 pub(crate) fn quitar<'a>(
     nota: String,
     nota_w: f32,
     size: f32,
     al_presionar: Message,
     alpha: f32,
+    inerte: bool,
     reducir: bool,
 ) -> (Element<'a, Message>, f32) {
     let w = nota_w + 2.0 * QUITAR_X + 2.0;
@@ -1232,6 +1235,7 @@ pub(crate) fn quitar<'a>(
     .width(w)
     .height(QUITAR_H)
     .on_press(Some(al_presionar))
+    .inerte(inerte)
     .alfa(alpha)
     .reducir(reducir);
     (Element::new(caja), w)
@@ -1544,17 +1548,6 @@ fn subida(l: &Ledger) -> Duration {
 /// Las capas que guardan su registro.
 pub(crate) type Registros = HashMap<(String, LayerId), Asiento>;
 
-/// De `a` a `b` en `t`, canal por canal.
-pub(crate) fn mezcla(a: Color, b: Color, t: f32) -> Color {
-    let m = |x: f32, y: f32| x + (y - x) * t;
-    Color {
-        r: m(a.r, b.r),
-        g: m(a.g, b.g),
-        b: m(a.b, b.b),
-        a: m(a.a, b.a),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use iced::advanced::Layout as Placement;
@@ -1574,7 +1567,7 @@ mod tests {
     use crate::sheet_spec::lista;
     use crate::sheet_spec::tests::{bright, click_in, opened, to_uno};
     use crate::tab_life::tests::with_tabs;
-    use crate::tocable::tests::Viva;
+    use crate::tocable::tests::{Viva, mano};
 
     /// Una ventana alta: lo de arriba cabe entero sobre la tabla.
     const ALTA: Size = Size::new(1400.0, 1200.0);
@@ -3334,6 +3327,45 @@ mod tests {
             let raya = i32::from(a[c]) + i32::from(b[c]) - 2 * i32::from(fondo[c]);
             let entera = i32::from(e) - i32::from(fondo[c]);
             assert!(raya.abs_diff(entera) <= 3, "{a:?} {b:?} {fondo:?} {e}");
+        }
+    }
+
+    #[test]
+    fn while_the_sheet_leaves_its_buttons_do_not_answer() {
+        let mut s = hoja(Ledger {
+            selected: Some(1),
+            ..registro()
+        });
+        s.rows.pop();
+        s.rows.push(Row::Item {
+            icon: String::new(),
+            text: "3 sesiones de kandy".into(),
+            note: "quitar filtro ×".into(),
+            tone: Tone::Dim,
+            button: Some("quitar-filtro".into()),
+        });
+        let (mut app, _) = abierta(s);
+        // Se va: aún se ve, fundiéndose, pero ya no está abierta.
+        app.layers.close(app.now);
+        despues(&mut app, ms(20));
+        let textos = textos(&app);
+        // Un chip del rango, un proyecto y «quitar filtro», como el «×» (`equis`).
+        for nombre in ["Hoy", "tsuba", "quitar filtro ×"] {
+            let r = donde(&textos, nombre);
+            let p = Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+            let encima = mouse::Cursor::Available(p);
+            let mut v = Viva::de(app.view(), ALTA);
+            let t0 = Instant::now();
+            v.cuadro(t0, mouse::Cursor::Unavailable);
+            let quieta = v.pixeles(mouse::Cursor::Unavailable);
+            assert_eq!(mano(&v, encima), mouse::Interaction::default(), "{nombre}");
+            v.raton(mouse::Event::CursorMoved { position: p }, encima);
+            v.cuadro(t0 + ms(10), encima);
+            v.cuadro(t0 + ms(400), encima);
+            assert!(quieta == v.pixeles(encima), "{nombre}: no se enciende");
+            v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+            v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+            assert!(v.mensajes.is_empty(), "{nombre}: {:?}", v.mensajes);
         }
     }
 

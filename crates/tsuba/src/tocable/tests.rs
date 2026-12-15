@@ -442,6 +442,35 @@ fn danger_follows_the_mock() {
 }
 
 #[test]
+fn without_a_border_no_border_is_asked() {
+    look::poner_tema(Tema::hueso());
+    // En wgpu el px del borde lleva su color en vez del relleno: uno de alfa 0 dejaría un aro sin fondo.
+    let nada = fade(look::tinta(), 0.0);
+    assert_eq!(borde_de(nada, 3.0).width, 0.0);
+    assert_eq!(borde_de(look::borde(), 3.0).width, 1.0);
+    assert_eq!(borde_de(fade(look::borde(), APAGADO), 3.0).width, 1.0);
+    assert_eq!(borde_de(nada, 3.0).radius, 3.0.into());
+    // Ningún estilo enciende un borde que no trae en reposo, ni apaga del todo el que trae: el ancho no salta.
+    for (pieza, e) in [
+        ("ctl", ctl()),
+        ("secundario", secundario()),
+        ("principal", principal()),
+        ("peligro", peligro()),
+        ("si", si()),
+        ("ir", ir()),
+        ("renglon", renglon(look::tinta(), look::tinta())),
+        ("selector", selector(look::apagado(), look::suave())),
+        ("proyecto", proyecto()),
+    ] {
+        let a = [e.reposo.borde.a, e.encima.borde.a, e.presionado.borde.a];
+        assert!(
+            a.iter().all(|&x| x == 0.0) || a.iter().all(|&x| x > 0.0),
+            "{pieza}: {a:?}"
+        );
+    }
+}
+
+#[test]
 fn the_buttons_read_in_every_theme() {
     for (nombre, t) in los_14() {
         let _hueso = poner(t);
@@ -452,6 +481,18 @@ fn the_buttons_read_in_every_theme() {
             ("peligro", peligro()),
             ("si", si()),
             ("ir", ir()),
+            // Los renglones y los chips del rango, con las letras con que se usan.
+            ("renglon", renglon(look::tinta(), look::tinta())),
+            (
+                "renglon suave",
+                renglon(look::suave(), look::tinta()).sin_realce(),
+            ),
+            (
+                "renglon tinta",
+                renglon(look::tinta(), look::tinta()).sin_realce(),
+            ),
+            ("selector", selector(look::apagado(), look::suave())),
+            ("selector cubierto", selector(look::tinta(), look::tinta())),
         ] {
             for (estado, a) in [
                 ("reposo", e.reposo),

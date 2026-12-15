@@ -21,9 +21,8 @@ use iced::{
 };
 
 use crate::app::Message;
-use crate::look::{self, MEDIO, RAPIDO, ease, fade, sale};
+use crate::look::{self, MEDIO, RAPIDO, ease, fade, mezcla, sale};
 use crate::motion::Tramo;
-use crate::registro_vista::mezcla;
 
 /// El fondo encima: tinta al 6 % (`--fondo-encima`).
 pub(crate) const FONDO_ENCIMA: f32 = 0.06;
@@ -41,7 +40,7 @@ pub(crate) const ENCOGE_ICONO: f32 = 0.94;
 pub(crate) const ENCOGE_RENGLON: f32 = 0.99;
 /// Lo que queda de óxido en la letra del peligro presionado, el resto hacia `negro`. El boceto dice 80 %, pero así no
 /// llega al 3:1 sobre su fondo al 20 % en 11 de los 14 temas (2.57 en hueso). Es la mezcla más oscura, de centésima en
-/// centésima, que llega a 3:1 en todos (`the_buttons_read_in_every_theme`): el mínimo es 3.05, en hueso.
+/// centésima, que llega a 3:1 en todos (`the_buttons_read_in_every_theme`): el mínimo es 3.045, en hueso.
 pub(crate) const OXIDO_PRESIONADO: f32 = 0.89;
 /// Lo que avanza una flecha «›» encima y presionado (`translateX(2px)`).
 pub(crate) const FLECHA_PX: f32 = 2.0;
@@ -325,6 +324,16 @@ pub(crate) fn renglon(reposo: Color, encima: Color) -> Estilo {
             escala: ENCOGE_RENGLON,
             ..quieto
         },
+    }
+}
+
+/// El borde que pide su cuadro, ya con `alfa` y apagado: de 1 px en `color`, o de ninguno si `color` no se ve. En wgpu
+/// el px del borde lleva su color en vez del relleno (`solid.wgsl`): uno transparente dejaría un aro sin fondo.
+fn borde_de(color: Color, radio: f32) -> Border {
+    Border {
+        color,
+        width: if color.a > 0.0 { 1.0 } else { 0.0 },
+        radius: radio.into(),
     }
 }
 
@@ -696,11 +705,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 r.fill_quad(
                     renderer::Quad {
                         bounds: b,
-                        border: Border {
-                            color: borde,
-                            width: 1.0,
-                            radius: self.radio.into(),
-                        },
+                        border: borde_de(borde, self.radio),
                         ..renderer::Quad::default()
                     },
                     fondo,

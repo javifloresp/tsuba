@@ -298,12 +298,18 @@ impl App {
             Layer::Salir => {
                 let at = self.salir_rect();
                 let alpha = self.layers.alpha(layer, self.now);
-                self.veiled(hoja_salir(&self.salir, at, alpha, self.reducir), layer, at)
+                let open = self.layers.top() == Some(layer);
+                self.veiled(
+                    hoja_salir(&self.salir, at, alpha, open, self.reducir),
+                    layer,
+                    at,
+                )
             }
             Layer::Otra(otra) => {
                 let at = self.otra_rect(otra);
                 let alpha = self.layers.alpha(layer, self.now);
-                self.veiled(hoja_otra(otra, at, alpha, self.reducir), layer, at)
+                let open = self.layers.top() == Some(layer);
+                self.veiled(hoja_otra(otra, at, alpha, open, self.reducir), layer, at)
             }
             Layer::NombreYCara => match &self.edicion {
                 Some(e) => {

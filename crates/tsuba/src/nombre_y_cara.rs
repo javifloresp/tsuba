@@ -699,8 +699,24 @@ pub fn hoja<'a>(
     );
     let botones = row![
         space().width(Fill),
-        act(None, CANCELAR, false, Message::CloseLayer, alpha, reducir),
-        act(None, GUARDAR, true, Message::EdGuardar, alpha, reducir),
+        act(
+            None,
+            CANCELAR,
+            false,
+            Message::CloseLayer,
+            alpha,
+            !open,
+            reducir
+        ),
+        act(
+            None,
+            GUARDAR,
+            true,
+            Message::EdGuardar,
+            alpha,
+            !open,
+            reducir
+        ),
     ]
     .spacing(BUTTON_GAP)
     .padding(Padding {

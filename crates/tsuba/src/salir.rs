@@ -346,13 +346,15 @@ fn lista<'a>(v: &Vivas, w: f32, alpha: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// Un botón con su ícono, si lleva: el principal (`primary`) o el secundario. Sin mensaje, apagado.
+/// Un botón con su ícono, si lleva: el principal (`primary`) o el secundario. Sin mensaje, apagado; `inerte` (su hoja se
+/// va), no responde.
 pub(crate) fn act<'a>(
     name: Option<&'static str>,
     label: &'static str,
     primary: bool,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
     reducir: bool,
 ) -> Element<'a, Message> {
     let estilo = if primary {
@@ -360,7 +362,7 @@ pub(crate) fn act<'a>(
     } else {
         tocable::secundario()
     };
-    boton(name, label, estilo, on, alpha, reducir)
+    boton(name, label, estilo, on, alpha, inerte, reducir)
 }
 
 /// «Cerrarlas todas» y «Cerrarlas y empezar» (`.btn.peligro`): en óxido con su ×, porque cierran agentes vivos.
@@ -368,9 +370,18 @@ fn peligro<'a>(
     label: &'static str,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
     reducir: bool,
 ) -> Element<'a, Message> {
-    boton(Some("x"), label, tocable::peligro(), on, alpha, reducir)
+    boton(
+        Some("x"),
+        label,
+        tocable::peligro(),
+        on,
+        alpha,
+        inerte,
+        reducir,
+    )
 }
 
 /// Un botón con su ícono, si lleva, y su `Estilo`. El texto va sin color: toma la letra del estado. El ícono, que es un
@@ -381,6 +392,7 @@ fn boton<'a>(
     estilo: Estilo,
     on: impl Into<Option<Message>>,
     alpha: f32,
+    inerte: bool,
     reducir: bool,
 ) -> Element<'a, Message> {
     let on = on.into();
@@ -403,6 +415,7 @@ fn boton<'a>(
     .width(button_w(label, name.is_some()))
     .height(BUTTON_H)
     .on_press(on)
+    .inerte(inerte)
     .alfa(alpha)
     .reducir(reducir);
     Element::new(boton)
@@ -533,13 +546,27 @@ fn hoja<'a>(
 
 /// Lo de adentro de la hoja de salir en `at` (sobre la placa de `layers::sheet`), fundido con `alpha`: el rótulo, el
 /// número con «Siguen corriendo» y la frase, «Los agentes primero» y los botones: «Cerrarlas todas», pegado a la
-/// izquierda, y «Salir y dejarlas», el relleno, a la derecha.
-pub fn hoja_salir<'a>(v: &'a Vivas, at: Rect, alpha: f32, reducir: bool) -> Element<'a, Message> {
+/// izquierda, y «Salir y dejarlas», el relleno, a la derecha. Sin `open` (se va), sus botones ya no responden.
+pub fn hoja_salir<'a>(
+    v: &'a Vivas,
+    at: Rect,
+    alpha: f32,
+    open: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
     let n = v.total();
     let botones = row![
-        peligro(CLOSE_ALL, Message::SalirCerrando, alpha, reducir),
+        peligro(CLOSE_ALL, Message::SalirCerrando, alpha, !open, reducir),
         space().width(Fill),
-        act(None, LEAVE, true, Message::SalirDejando, alpha, reducir),
+        act(
+            None,
+            LEAVE,
+            true,
+            Message::SalirDejando,
+            alpha,
+            !open,
+            reducir
+        ),
     ]
     .spacing(BUTTON_GAP);
     hoja(
@@ -584,18 +611,31 @@ fn otra_titulo(n: usize) -> &'static str {
 /// la otra versión con su título y lo que pasa con ellas, y los dos botones, a la derecha. «Cerrarlas y empezar» va en
 /// óxido con su ×, como «Cerrarlas todas», porque también cierra terminales vivas, que pueden tener agentes
 /// (Ruling R9); «Abrir sin ellas», el relleno y ningún ícono (el de salir diría lo contrario de abrir), y hace lo mismo
-/// que Esc: cerrar la hoja.
-pub fn hoja_otra<'a>(o: &OtraVersion, at: Rect, alpha: f32, reducir: bool) -> Element<'a, Message> {
+/// que Esc: cerrar la hoja. Sin `open` (se va), sus botones ya no responden.
+pub fn hoja_otra<'a>(
+    o: &OtraVersion,
+    at: Rect,
+    alpha: f32,
+    open: bool,
+    reducir: bool,
+) -> Element<'a, Message> {
     let n = o.terminales;
     let botones = row![
         space().width(Fill),
-        peligro(CLOSE_START, Message::OtraCerrar(o.clone()), alpha, reducir),
+        peligro(
+            CLOSE_START,
+            Message::OtraCerrar(o.clone()),
+            alpha,
+            !open,
+            reducir
+        ),
         act(
             None,
             OPEN_WITHOUT,
             true,
             Message::CloseLayer,
             alpha,
+            !open,
             reducir
         ),
     ]
@@ -1157,7 +1197,7 @@ mod tests {
     };
     use crate::palette::tests::{fraunces, space_mono};
     use crate::sheet_spec::tests::{click, sends};
-    use crate::tocable::tests::Viva;
+    use crate::tocable::tests::{Viva, mano};
 
     /// La ventana de `app()`.
     const WINDOW: Size = Size::new(1200.0, 800.0);
@@ -1281,7 +1321,7 @@ mod tests {
             h: alto(v.total(), BODY, Some(lines(v).len()), W),
         };
         let pixels = render(
-            pin(hoja_salir(v, at, 1.0, false))
+            pin(hoja_salir(v, at, 1.0, true, false))
                 .position(Point::new(at.x, at.y))
                 .into(),
             WINDOW,
@@ -1748,6 +1788,47 @@ mod tests {
     }
 
     #[test]
+    fn while_the_sheet_leaves_its_buttons_do_not_answer() {
+        space_mono();
+        fraunces();
+        let v = cinco();
+        let at = Rect {
+            x: 350.0,
+            y: 200.0,
+            w: W,
+            h: alto(v.total(), BODY, Some(lines(&v).len()), W),
+        };
+        let (close, leave) = botones(at);
+        for (nombre, r) in [("Cerrarlas todas", close), ("Salir y dejarlas", leave)] {
+            // A medio fundirse: se ve, pero ya no está abierta.
+            let mut vista = Viva::de(
+                pin(hoja_salir(&v, at, 0.6, false, false))
+                    .position(Point::new(at.x, at.y))
+                    .into(),
+                WINDOW,
+            );
+            let t0 = Instant::now();
+            let fuera = mouse::Cursor::Unavailable;
+            vista.cuadro(t0, fuera);
+            let reposo = vista.pixeles(fuera);
+            let c = center(r);
+            let encima = mouse::Cursor::Available(c);
+            assert_eq!(
+                mano(&vista, encima),
+                mouse::Interaction::default(),
+                "{nombre}"
+            );
+            vista.raton(mouse::Event::CursorMoved { position: c }, encima);
+            vista.cuadro(t0, encima);
+            vista.cuadro(t0 + MEDIO, encima);
+            assert!(vista.pixeles(encima) == reposo, "{nombre}: no se enciende");
+            vista.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+            vista.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+            assert!(vista.mensajes.is_empty(), "{nombre}: {:?}", vista.mensajes);
+        }
+    }
+
+    #[test]
     fn closing_them_all_is_a_danger_button() {
         space_mono();
         fraunces();
@@ -1760,7 +1841,7 @@ mod tests {
         };
         let (close, _) = botones(at);
         let mut vista = Viva::de(
-            pin(hoja_salir(&v, at, 1.0, false))
+            pin(hoja_salir(&v, at, 1.0, true, false))
                 .position(Point::new(at.x, at.y))
                 .into(),
             WINDOW,
@@ -1809,7 +1890,7 @@ mod tests {
             h: alto(o.terminales, OTRA_BODY, None, W),
         };
         let pixels = render(
-            pin(hoja_otra(&o, at, 1.0, false))
+            pin(hoja_otra(&o, at, 1.0, true, false))
                 .position(Point::new(at.x, at.y))
                 .into(),
             WINDOW,

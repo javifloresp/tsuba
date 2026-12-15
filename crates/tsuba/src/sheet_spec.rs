@@ -1419,6 +1419,7 @@ pub(crate) fn row_view<'a>(
                     TEXT,
                     on(name, id, b)(),
                     alpha,
+                    !p.open,
                     m.reducir,
                 );
                 let n = fit(l.w - 2.0 * l.pad - SCROLLBAR_W - GAP - caja_w, a12);
@@ -1546,6 +1547,7 @@ fn ask_button<'a>(
             .height(BUTTON_H)
             .alfa(p.alpha)
             .on_press(enabled.then(on(name, id, b)))
+            .inerte(!p.open)
             .reducir(p.reducir),
     )
 }
@@ -3162,7 +3164,8 @@ pub(crate) mod tests {
         Point::new(x + w / 2.0, y + h / 2.0)
     }
 
-    /// Si «Sí» se ve como un botón que responde: relleno de tinta (un apagado no tiene relleno ni letra clara).
+    /// Si «Sí» se ve como un botón que responde: relleno de tinta clara (un apagado lleva su relleno al 40 %, que no
+    /// llega a claro).
     fn lit(pixels: &[u8], rect: (f32, f32, f32, f32)) -> bool {
         lit_in(pixels, WINDOW.width, rect)
     }
@@ -3561,6 +3564,11 @@ pub(crate) mod tests {
 
     /// El botón «Sí» (`si`) de un permiso del plugin `agente`, el primero, en una capa abierta.
     fn permiso<'a>(enabled: bool) -> Viva<'a> {
+        permiso_en(enabled, true)
+    }
+
+    /// El mismo, en una capa abierta (`open`) o que se va.
+    fn permiso_en<'a>(enabled: bool, open: bool) -> Viva<'a> {
         crate::palette::tests::space_mono();
         let p = Placed {
             at: Rect {
@@ -3576,7 +3584,7 @@ pub(crate) mod tests {
             grid_advance: 7.0,
             offset: 0.0,
             stick: false,
-            open: true,
+            open,
             top_only: false,
             momento: None,
             visto: None,
@@ -3590,6 +3598,34 @@ pub(crate) mod tests {
     fn fondo_permiso(v: &mut Viva<'_>, cursor: mouse::Cursor) -> [u8; 3] {
         let pixeles = v.pixeles(cursor);
         px(&pixeles, PERMISO.width, FONDO_PERMISO.x, FONDO_PERMISO.y)
+    }
+
+    #[test]
+    fn while_its_layer_leaves_a_permission_button_does_not_answer() {
+        let mut v = permiso_en(true, false);
+        let (fuera, encima) = (
+            mouse::Cursor::Unavailable,
+            mouse::Cursor::Available(FONDO_PERMISO),
+        );
+        let t0 = std::time::Instant::now();
+        v.cuadro(t0, fuera);
+        // Se ve vivo, como lo deja el fundido de su hoja: en tinta y no al 40 %.
+        let reposo = fondo_permiso(&mut v, fuera);
+        assert!(is(reposo, look::tinta()), "{reposo:?}");
+        assert_eq!(mano(&v, encima), mouse::Interaction::default());
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: FONDO_PERMISO,
+            },
+            encima,
+        );
+        v.cuadro(t0, encima);
+        v.cuadro(t0 + crate::look::MEDIO, encima);
+        let encima_px = fondo_permiso(&mut v, encima);
+        assert_eq!(encima_px, reposo, "no se enciende");
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
     }
 
     #[test]
