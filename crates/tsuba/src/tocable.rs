@@ -127,6 +127,31 @@ pub(crate) fn ctl() -> Estilo {
     }
 }
 
+/// La × de una ficha (pieza 5, `.ficha .x`): sin caja. La letra en `reposo`, en tinta con el puntero encima; presionada,
+/// en `suave` y encogida a `ENCOGE_ICONO`.
+pub(crate) fn cruz(reposo: Color) -> Estilo {
+    let nada = fade(look::tinta(), 0.0);
+    let quieta = Aspecto {
+        fondo: nada,
+        borde: nada,
+        tinta: reposo,
+        escala: 1.0,
+        flecha: 0.0,
+    };
+    Estilo {
+        reposo: quieta,
+        encima: Aspecto {
+            tinta: look::tinta(),
+            ..quieta
+        },
+        presionado: Aspecto {
+            tinta: look::suave(),
+            escala: ENCOGE_ICONO,
+            ..quieta
+        },
+    }
+}
+
 /// El botón principal (pieza 1, `.btn.lleno`): lleno de tinta, con la letra en `negro`. Encima, lo lleno pasa a
 /// `look::claro()`; presionado, a `suave`, y se encoge a `ENCOGE`.
 pub(crate) fn principal() -> Estilo {

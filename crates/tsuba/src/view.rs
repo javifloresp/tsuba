@@ -159,16 +159,13 @@ impl App {
                 badges: &badges,
                 agentes: &agentes,
                 brillos: &brillos,
-                // Sin pestañas en la fila, ninguna ficha es la activa.
-                active: self.en_fila(self.active).unwrap_or(usize::MAX),
-                // Las que pasan bajo la levantada no enseñan su ×.
-                hover: self.hover.filter(|_| levantada.is_none()),
                 levantada,
                 renaming,
                 chrome: &self.chrome,
                 slide,
                 marco: self.marco.at(self.now),
                 advance: self.ui_advance,
+                reducir: self.reducir,
             }))
             .position(Point::new(header.x, header.y)),
             self.boton_del_explorador(),

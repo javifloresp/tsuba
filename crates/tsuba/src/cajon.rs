@@ -1795,7 +1795,7 @@ mod tests {
         let _ = app.action(Action::Cajon);
         listos(&mut app, Leidos::default());
         let _ = app.update(Message::Frame(app.now + LENTO));
-        let (_, at) = crate::panel_proyecto::tests::textos(&app)
+        let (_, at) = crate::panel_proyecto::tests::textos_bajo_el_encabezado(&app)
             .into_iter()
             .find(|(t, _)| t == EQUIS)
             .expect("la ×");

@@ -556,6 +556,15 @@ pub(crate) mod tests {
         textos_de(app.view(), app.window)
     }
 
+    /// Los textos de la vista de `app` bajo el encabezado: sin los de las fichas, que también llevan su «×».
+    pub(crate) fn textos_bajo_el_encabezado(app: &App) -> Vec<(String, Rectangle)> {
+        let abajo = app.chrome.header.y + app.chrome.header.h;
+        textos(app)
+            .into_iter()
+            .filter(|(_, r)| r.y >= abajo)
+            .collect()
+    }
+
     /// Los textos de `element` en una ventana de `size`.
     pub(crate) fn textos_de(
         mut element: Element<'_, Message>,

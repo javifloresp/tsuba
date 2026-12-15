@@ -461,6 +461,7 @@ fn without_a_border_no_border_is_asked() {
         ("renglon", renglon(look::tinta(), look::tinta())),
         ("selector", selector(look::apagado(), look::suave())),
         ("proyecto", proyecto()),
+        ("cruz", cruz(look::apagado())),
     ] {
         let a = [e.reposo.borde.a, e.encima.borde.a, e.presionado.borde.a];
         assert!(
@@ -1004,4 +1005,46 @@ fn the_pointer_shows_only_where_it_acts() {
     let v = Viva::de(Element::new(viva()), VENTANA);
     assert_eq!(mano(&v, ENCIMA), mouse::Interaction::Pointer);
     assert_eq!(mano(&v, FUERA), mouse::Interaction::default());
+}
+
+#[test]
+fn the_ficha_x_follows_the_mock() {
+    use crate::look::{INK, MUTED, SOFT_INK};
+    look::poner_tema(Tema::hueso());
+    let c = cruz(MUTED);
+    assert_eq!(c.reposo.tinta, MUTED);
+    assert_eq!(c.encima.tinta, INK);
+    assert_eq!(
+        (c.presionado.tinta, c.presionado.escala),
+        (SOFT_INK, ENCOGE_ICONO)
+    );
+    for a in [c.reposo, c.encima, c.presionado] {
+        assert_eq!((a.fondo.a, a.borde.a), (0.0, 0.0), "sin caja");
+        assert_eq!(a.flecha, 0.0);
+    }
+    assert_eq!([c.reposo.escala, c.encima.escala], [1.0, 1.0]);
+}
+
+#[test]
+fn the_ficha_x_asks_for_no_border_and_rests_with_wait() {
+    use crate::look::MUTED;
+    look::poner_tema(Tema::hueso());
+    let c = cruz(MUTED);
+    for a in [c.reposo, c.encima, c.presionado] {
+        assert_eq!(borde_de(a.borde, 0.0).width, 0.0);
+    }
+    let x = Tocable::new(container(letra("×")).center(Fill), c)
+        .width(W)
+        .height(H)
+        .on_press(Some(Message::CloseTab(7)));
+    let t0 = Instant::now();
+    let mut v = encendida(x, t0);
+    // Asentada encima, no pide cuadros.
+    assert_eq!(v.cuadro(t0 + MEDIO, ENCIMA).0, RedrawRequest::Wait);
+    // Al salir se mueve, y asentada afuera tampoco pide nada.
+    let afuera = Point::new(150.0, 45.0);
+    v.raton(mouse::Event::CursorMoved { position: afuera }, FUERA);
+    let t1 = t0 + ms(500);
+    assert_eq!(v.cuadro(t1, FUERA).0, RedrawRequest::NextFrame);
+    assert_eq!(v.cuadro(t1 + MEDIO, FUERA).0, RedrawRequest::Wait);
 }

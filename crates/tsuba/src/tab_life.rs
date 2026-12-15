@@ -20,7 +20,7 @@ use crate::bindings::Lado;
 use crate::comandos::escribible;
 use crate::dividers::snap;
 use crate::grid::PaneId;
-use crate::header::{Growth, Layout, Leaving, ficha_width};
+use crate::header::{Growth, Layout, Leaving, ficha_width, sobre_la_cruz};
 use crate::lados::LadoId;
 use crate::layers::Layer;
 use crate::layout::Toward;
@@ -450,13 +450,15 @@ impl App {
     }
 
     /// La ficha que queda lista para arrastrarse con este clic: la que tiene el mouse encima, que el mismo clic acaba de
-    /// elegir. La × no elige la suya, y la que se renombra no se mueve.
+    /// elegir. La × no la levanta (cierra al soltarla), y la que se renombra no se mueve.
     pub(crate) fn ficha_pulsada(&self, status: iced::event::Status) -> Option<Arrastre> {
         let r = self.hover?;
         let t = *self.visibles().get(r)?;
-        let x = *self.header_layout(&Growth::default()).xs.get(r)?;
+        let still = self.header_layout(&Growth::default());
+        let x = *still.xs.get(r)?;
         let elegida = status == iced::event::Status::Captured && t == self.active;
-        (elegida && self.renaming.is_none()).then(|| Arrastre {
+        let en_la_cruz = sobre_la_cruz(&still, r, self.pointer, &self.chrome);
+        (elegida && !en_la_cruz && self.renaming.is_none()).then(|| Arrastre {
             serie: self.tabs[t].serie,
             desde: self.pointer.x,
             agarre: self.pointer.x - x,
@@ -1516,6 +1518,59 @@ pub(crate) mod tests {
         raton(
             app,
             iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+        );
+    }
+
+    /// El centro de la ranura de la × de la ficha `r` de la fila quieta, en la ventana.
+    fn centro_de_la_cruz(app: &App, r: usize) -> iced::Point {
+        let (x, w) = quieta(app, r);
+        let y = app.chrome.header.y + crate::header::PILL_Y + crate::header::PILL_H / 2.0;
+        iced::Point::new(
+            crate::header::ranura_de_la_cruz(x, w) + crate::header::SLOT / 2.0,
+            y,
+        )
+    }
+
+    #[test]
+    fn pressing_the_x_does_not_lift_the_ficha() {
+        let mut app = with_tabs(&["a", "bbbb"], 0);
+        app.hover = Some(0);
+        app.pointer = centro_de_la_cruz(&app, 0);
+        assert!(
+            app.ficha_pulsada(iced::event::Status::Captured).is_none(),
+            "la × no levanta su ficha"
+        );
+        // En el centro de la ficha, sobre su texto, sigue quedando lista para arrastrarse.
+        let (x, w) = quieta(&app, 0);
+        app.pointer.x = x + w / 2.0;
+        assert!(app.ficha_pulsada(iced::event::Status::Captured).is_some());
+    }
+
+    #[test]
+    fn the_x_of_an_inactive_ficha_closes_it() {
+        use iced::mouse::{Button, Cursor, Event};
+
+        use crate::tocable::tests::Viva;
+
+        let app = with_tabs(&["a", "bbbb"], 0);
+        let p = centro_de_la_cruz(&app, 1);
+        let encima = Cursor::Available(p);
+        let mut v = Viva::de(app.view(), app.window);
+        v.cuadro(app.now, encima);
+        v.raton(Event::CursorMoved { position: p }, encima);
+        v.raton(Event::ButtonPressed(Button::Left), encima);
+        v.raton(Event::ButtonReleased(Button::Left), encima);
+        assert!(
+            v.mensajes
+                .iter()
+                .any(|m| matches!(m, Message::CloseTab(101))),
+            "cierra la 1"
+        );
+        assert!(
+            !v.mensajes
+                .iter()
+                .any(|m| matches!(m, Message::SelectTab(_))),
+            "no la elige"
         );
     }
 

@@ -1562,7 +1562,7 @@ mod tests {
     use super::*;
     use crate::header::tests::{headless, is, px};
     use crate::look::{self, LENTO, MEDIO};
-    use crate::panel_proyecto::tests::{donde, entintado, hay, textos};
+    use crate::panel_proyecto::tests::{donde, entintado, hay, textos, textos_bajo_el_encabezado};
     use crate::registro_dias::{self, columna_x};
     use crate::sheet_spec::lista;
     use crate::sheet_spec::tests::{bright, click_in, opened, to_uno};
@@ -1934,7 +1934,7 @@ mod tests {
         let t = lista(&s, at);
         let fijo = cabeza_h(&s.rows[..t.cabeza]);
         assert_eq!(t.arriba - fijo, arriba(&l), "lo de arriba cabe entero");
-        let textos = textos(&app);
+        let textos = textos_bajo_el_encabezado(&app);
         // Cada grupo, entero debajo del anterior.
         let grupos: [&[&str]; 6] = [
             &["費 · CONSUMO", "⌘⇧U", "×"],
@@ -2146,7 +2146,7 @@ mod tests {
             [clicked("proyecto:kandy"), clicked("rango:semana")]
         );
         // «×» cierra la capa, como Esc.
-        let equis = medio(donde(&textos(&app), "×"));
+        let equis = medio(donde(&textos_bajo_el_encabezado(&app), "×"));
         click_in(&mut app, equis, ALTA);
         assert_eq!(app.layers.top(), None);
         assert!(
@@ -3194,7 +3194,7 @@ mod tests {
     #[test]
     fn a_button_lights_on_hover_and_tints_when_pressed() {
         let (app, _) = abierta(hoja(registro()));
-        let equis = donde(&textos(&app), "×");
+        let equis = donde(&textos_bajo_el_encabezado(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
         // La caja del «×»: 24 × 24 alrededor de su letra.
         let caja = Rectangle::new(
@@ -3244,7 +3244,7 @@ mod tests {
         app.reducir = true;
         llega(&mut app, hoja(registro()));
         despues(&mut app, ASENTADA);
-        let equis = donde(&textos(&app), "×");
+        let equis = donde(&textos_bajo_el_encabezado(&app), "×");
         let centro = Point::new(equis.x + equis.width / 2.0, equis.y + equis.height / 2.0);
         let encima = mouse::Cursor::Available(centro);
         let mut v = Viva::de(app.view(), ALTA);
