@@ -65,7 +65,8 @@ impl Layer {
     /// El id del contenedor de la capa, para Tab (`tocable::recorre`): las que se quedan con las teclas, menos la paleta,
     /// que ya recorre su lista con ↑ y ↓ (D5), y el vistazo, que deja las letras a la terminal pero recorre sus
     /// renglones con Tab (P7); con las demás, Tab va a la shell. Cada una con el suyo, para que la que
-    /// se va y la que llega no compartan `scope`.
+    /// se va y la que llega no compartan `scope`, salvo dos vistazos al cambiar de uno a otro: el que se va es inerte y
+    /// no es enfocable, y su renglón enfocado suelta el foco al cerrarse (`Tocable::suelta_el_foco`).
     pub fn foco_id(&self) -> Option<Id> {
         let id = match self {
             Layer::Cajon => "capa-cajon",
@@ -681,16 +682,24 @@ mod tests {
     }
 
     #[test]
-    fn only_layers_that_keep_keys_have_a_focus_id() {
+    fn layers_that_walk_with_tab_have_a_focus_id() {
         let otra = Layer::Otra(OtraVersion {
             version: 1,
             pid: 2,
             terminales: 3,
         });
-        let con: Vec<_> = [Layer::Cajon, Layer::NombreYCara, Layer::Salir, otra]
-            .iter()
-            .map(|l| l.foco_id().expect("se queda con las teclas"))
-            .collect();
+        // Las que se quedan con las teclas, y el vistazo, que deja las letras a la shell pero recorre sus renglones.
+        let vistazo = Layer::Vistazo(crate::vistazo::Mira::Carpeta);
+        let con: Vec<_> = [
+            Layer::Cajon,
+            Layer::NombreYCara,
+            Layer::Salir,
+            otra,
+            vistazo,
+        ]
+        .iter()
+        .map(|l| l.foco_id().expect("se queda con las teclas"))
+        .collect();
         // Cada una con el suyo: la que se va y la que llega no comparten `scope`.
         for (i, a) in con.iter().enumerate() {
             assert!(con[i + 1..].iter().all(|b| a != b), "{con:?}");

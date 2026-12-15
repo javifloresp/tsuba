@@ -11,6 +11,7 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{Column, Row, column, container, opaque, pin, row, space, text};
 use iced::{Border, Center, Color, Element, Fill, Padding, Point, Shadow, Task, Vector};
 use tsuba_plugin::{ButtonId, ToPlugin, Vistazo};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agentes_vista::renglones;
 use crate::app::{App, Message};
@@ -41,8 +42,10 @@ pub(crate) const VISTAZO_MARGEN: f32 = 14.0;
 const BORDE: f32 = 1.0;
 const PAD_Y: f32 = 16.0;
 const PAD_X: f32 = 18.0;
-/// El rótulo (`.rotulo`, mono 11 en mayúsculas) y lo que lo separa del título.
+/// El rótulo (`.rotulo`, mono 11 en mayúsculas, `letter-spacing: 0.2em`) y lo que lo separa del título. iced no tiene
+/// espaciado entre letras: va letra por letra, separadas `ROTULO_ESPACIADO`.
 const ROTULO: f32 = 11.0;
+const ROTULO_ESPACIADO: f32 = 0.2 * ROTULO;
 const ROTULO_HUECO: f32 = 8.0;
 /// El título (`h3`, la letra del nombre del panel del proyecto a 20, renglón de 1.2) y lo que deja abajo.
 const TITULO: f32 = 20.0;
@@ -59,7 +62,7 @@ const MEDIDOR_ARRIBA: f32 = 6.0;
 const MEDIDOR_ABAJO: f32 = 4.0;
 const MEDIDOR_RIEL: f32 = 0.12;
 /// Las cifras (`.cifras`, mono 12, renglón de 1.4): entre renglones, entre el nombre y el valor, y lo que dejan arriba
-/// (el `margin-top: 8px` de las del modelo).
+/// justo bajo el título (el `margin-top: 8px` de las del modelo); bajo otra parte, lo que esa deje.
 const CIFRA: f32 = 12.0;
 const CIFRA_H: f32 = 17.0;
 const CIFRAS_HUECO: f32 = 6.0;
@@ -280,7 +283,15 @@ impl Contenido {
         let cifras = self.cifras().count();
         if cifras > 0 {
             let alto = cifras as f32 * CIFRA_H + (cifras - 1) as f32 * CIFRAS_HUECO;
-            partes.push(parte(Que::Cifras, CIFRAS_ARRIBA, 0.0, alto));
+            let bajo_el_titulo = matches!(
+                partes.last(),
+                Some(Parte {
+                    que: Que::Encabezado,
+                    ..
+                })
+            );
+            let arriba = if bajo_el_titulo { CIFRAS_ARRIBA } else { 0.0 };
+            partes.push(parte(Que::Cifras, arriba, 0.0, alto));
         }
         if !self.tareas.is_empty() {
             partes.push(parte(Que::Tareas, TAREAS_ARRIBA, TAREAS_ABAJO, TAREA));
@@ -408,13 +419,12 @@ fn parte<'a>(que: &Que, c: &Contenido, room: f32, advance: f32, alfa: f32) -> El
     let tinta = fade(look::tinta(), alfa);
     match que {
         Que::Encabezado => column![
-            letra(
-                c.rotulo.to_uppercase(),
-                UI_FONT,
-                ROTULO,
-                ROTULO,
-                Some(fade(look::apagado(), alfa))
-            ),
+            container(espaciado(
+                &c.rotulo.to_uppercase(),
+                fade(look::apagado(), alfa)
+            ))
+            .width(Fill)
+            .clip(true),
             space().height(ROTULO_HUECO),
             container(letra(
                 c.titulo.clone(),
@@ -509,6 +519,17 @@ fn parte<'a>(que: &Que, c: &Contenido, room: f32, advance: f32, alfa: f32) -> El
     }
 }
 
+/// El rótulo letra por letra, separadas `ROTULO_ESPACIADO` (`letter-spacing: 0.2em`).
+fn espaciado<'a>(rotulo: &str, color: Color) -> Element<'a, Message> {
+    Row::with_children(
+        rotulo
+            .graphemes(true)
+            .map(|g| letra(g.to_owned(), UI_FONT, ROTULO, ROTULO, Some(color)).into()),
+    )
+    .spacing(ROTULO_ESPACIADO)
+    .into()
+}
+
 /// Una barra de `color` con esquinas de `radio`.
 fn barra(color: Color, radio: f32) -> container::Style {
     container::Style::default()
@@ -577,11 +598,11 @@ fn fila<'a>(
     if !f.der.is_empty() {
         cabe -= text_width(cells(&f.der), adv) + RENGLON_HUECO;
     }
-    // Con acción, la letra es la del `Tocable`: `suave`, y tinta encima.
-    let color = match (&f.accion, f.aqui) {
-        (Some(_), _) => None,
-        (None, true) => Some(fade(look::tinta(), alfa)),
-        (None, false) => Some(fade(look::suave(), alfa)),
+    // El «aquí», en tinta; con acción, la letra es la del `Tocable`: `suave`, y tinta encima.
+    let color = match (f.aqui, &f.accion) {
+        (true, _) => Some(fade(look::tinta(), alfa)),
+        (false, Some(_)) => None,
+        (false, None) => Some(fade(look::suave(), alfa)),
     };
     partes = partes.push(letra(
         cortar(&f.texto, adv, cabe.max(0.0)),
@@ -608,6 +629,7 @@ fn fila<'a>(
                 .radio(RENGLON_RADIO)
                 .on_press(Some(accion.clone()))
                 .inerte(!abierta)
+                .suelta_el_foco(true)
                 .alfa(alfa)
                 .reducir(reducir)
                 .width(Fill),
@@ -679,6 +701,17 @@ impl App {
             },
         );
         self.cerrar_vistazo();
+    }
+
+    /// Cierra el vistazo de arriba si ya no tiene qué mostrar: su plugin lo quitó (`Vistazos []`, otro id) o se apagó.
+    /// Arriba e invisible se comería Tab, Esc y el primer clic. Cuando su pieza se va del pie (`status::sitios`) se
+    /// cierra en la tarea 5: hasta entonces `sitios` no tiene ninguna.
+    pub(crate) fn vistazo_sin_contenido(&mut self) {
+        if let Some(Layer::Vistazo(m)) = self.layers.top()
+            && self.contenido(m).is_none()
+        {
+            self.layers.close(self.now);
+        }
     }
 
     /// Cierra el vistazo, si está arriba.
@@ -880,8 +913,19 @@ mod tests {
         c.tareas = vec![Tarea::Hecha, Tarea::Ahora, Tarea::Falta];
         let at = en(&c);
         let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
-        // El rótulo, en mayúsculas, sobre el título.
-        let rotulo = donde(&textos, "CONTEXTO Y AVANCE");
+        // El rótulo, en mayúsculas y letra por letra, con su espaciado de 0.2 em, sobre el título.
+        let letras: Vec<_> = textos
+            .iter()
+            .filter(|(t, _)| t.chars().count() == 1)
+            .collect();
+        let dice: String = letras.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(dice, "CONTEXTO Y AVANCE");
+        let (rotulo, segunda) = (letras[0].1, letras[1].1);
+        let paso = a(avance(), ROTULO) + 0.2 * ROTULO;
+        assert!(
+            (segunda.x - rotulo.x - paso).abs() < 0.5,
+            "{rotulo:?} {segunda:?}"
+        );
         let titulo = donde(&textos, "Lo que se toca");
         assert!(
             rotulo.y + rotulo.height <= titulo.y,
@@ -940,6 +984,8 @@ mod tests {
         let room = adentro(VISTAZO_ANCHO);
         let tinta = look::tinta();
         let y_medidor = Y + ys[2] + MEDIDOR / 2.0;
+        // Entre el medidor y las cifras, 4 px, como el boceto.
+        assert_eq!(ys[3] - (ys[2] + MEDIDOR), 4.0);
         assert!(is(en_px(x0 + room * 0.1, y_medidor), tinta));
         let riel = sobre(tinta, MEDIDOR_RIEL, alzado);
         assert!(
@@ -986,11 +1032,37 @@ mod tests {
                     aqui: false,
                     accion: Some(Message::CloseLayer),
                 },
+                // El mismo texto en un «aquí» con acción y en otro renglón con acción: el del «aquí», en tinta.
+                Fila {
+                    marca: None,
+                    texto: "plan-11".into(),
+                    der: String::new(),
+                    aqui: true,
+                    accion: Some(Message::CloseLayer),
+                },
+                Fila {
+                    marca: None,
+                    texto: "plan-11".into(),
+                    der: String::new(),
+                    aqui: false,
+                    accion: Some(Message::CloseLayer),
+                },
             ],
             pista: "Tocar una rama la abre en una pestaña nueva.".into(),
         };
         let at = en(&c);
         let textos = textos_de(vista(c.clone(), at, 1.0, 0.0, true, false), VENTANA);
+        // La que se va no responde: sin mano, y un clic no manda nada. No es `opaque`: no dice nada del puntero
+        // (`None`), y decide lo de debajo.
+        let mut yendo = Viva::de(vista(c.clone(), at, 1.0, 0.0, false, false), VENTANA);
+        let sobre_fila = mouse::Cursor::Available(donde(&textos, "interaccion-3").center());
+        assert_eq!(mano(&yendo, sobre_fila), mouse::Interaction::None);
+        yendo.raton(mouse::Event::ButtonPressed(mouse::Button::Left), sobre_fila);
+        yendo.raton(
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+            sobre_fila,
+        );
+        assert!(yendo.mensajes.is_empty(), "{:?}", yendo.mensajes);
         let mut v = Viva::de(vista(c, at, 1.0, 0.0, true, false), VENTANA);
         let sobre_el = |t: &str| mouse::Cursor::Available(donde(&textos, t).center());
         let tocable = donde(&textos, "interaccion-3");
@@ -1015,6 +1087,24 @@ mod tests {
             mano(&v, sobre_el("Tocar una rama la abre en una pestaña nueva.")),
             mouse::Interaction::Idle
         );
+        // El «aquí» con acción va en tinta; el otro, en `suave`: su px más claro lo es menos.
+        let p = v.pixeles(mouse::Cursor::Unavailable);
+        let planes: Vec<_> = textos
+            .iter()
+            .filter(|(t, _)| t == "plan-11")
+            .map(|(_, r)| *r)
+            .collect();
+        let claro = |r: &iced::Rectangle| {
+            let mut max = 0;
+            for y in r.y as usize..(r.y + r.height) as usize {
+                for x in r.x as usize..(r.x + r.width) as usize {
+                    max = max.max(px(&p, VENTANA.width, x as f32, y as f32)[0]);
+                }
+            }
+            max
+        };
+        let (aqui, otro) = (claro(&planes[0]), claro(&planes[1]));
+        assert!(aqui > otro + 10, "aquí {aqui}, otro {otro}");
         // Encima, a `MEDIO`, el fondo del renglón con acción es tinta al 6 %; en reposo, alzado.
         let [reposo, _, encima] = v.llega(hueco, Instant::now());
         let en_px = |p: &[u8]| px(p, VENTANA.width, hueco.x, hueco.y);
@@ -1203,7 +1293,7 @@ mod tests {
         // Enter manda lo del renglón enfocado.
         let enter = Key::Named(Named::Enter);
         ui.send(&mut app, tecla(enter.clone(), Code::Enter, Some("\r")));
-        ui.send(&mut app, suelta(enter, Code::Enter));
+        ui.teclea(&mut app, suelta(enter, Code::Enter));
         assert_eq!(
             al_plugin(&app),
             Some((
@@ -1216,6 +1306,12 @@ mod tests {
         );
         assert_eq!(teclas(&app), 1, "Enter no fue a la shell");
         assert_eq!(app.layers.top(), None);
+        // El que se va suelta el foco de su renglón en su primer cuadro: inerte, Tab no lo cuenta, pero lo conservaría
+        // mientras se funde (con su anillo). Al volver a abrirse sobre el mismo árbol se ve si lo conservó.
+        let t = app.now;
+        ui.cuadro(&mut app, t);
+        let _ = app.update(Message::Mirar(ctx()));
+        assert_eq!(enfocado(&mut ui, &app), (None, 2));
     }
 
     #[test]
@@ -1263,6 +1359,45 @@ mod tests {
         let mut app = with_tabs(&["suelta"], 0);
         let _ = app.update(Message::Mirar(gasto));
         assert_eq!(al_plugin(&app), abierto(Vec::new(), &app));
+    }
+
+    #[test]
+    fn a_glance_without_content_closes() {
+        let mut app = with_tabs(&["kiosko-api", "estudio-ana"], 0);
+        let pane = app.focused.expect("panel con foco");
+        con_vistazo(&mut app, vec![renglon("Abrir el consumo", "consumo")]);
+        let _ = app.update(Message::Mirar(ctx()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+        // El plugin quita sus vistazos: el de arriba se cierra, y Esc vuelve a la terminal.
+        let sin = FromPlugin::Vistazos {
+            pane: app.pane_ref(pane),
+            vistazos: Vec::new(),
+        };
+        let _ = app.update(Message::Plugin("agentes".into(), sin));
+        assert_eq!(app.layers.top(), None);
+        let al_pty = |app: &App| {
+            app.sent
+                .borrow()
+                .iter()
+                .filter(|(id, c)| *id == pane && matches!(c, Cmd::Key(_)))
+                .count()
+        };
+        let antes = al_pty(&app);
+        let esc = tecla(Key::Named(Named::Escape), Code::Escape, None);
+        let _ = app.update(Message::Key(esc));
+        assert_eq!(al_pty(&app), antes + 1);
+        // El plugin se apaga con su vistazo abierto: también.
+        con_vistazo(&mut app, Vec::new());
+        let _ = app.update(Message::Mirar(ctx()));
+        app.plugin_off("agentes", "agentes se apagó".into());
+        assert_eq!(app.layers.top(), None);
+        // Otro panel toma el foco: lo que mostraba ya no es suyo.
+        con_vistazo(&mut app, Vec::new());
+        let _ = app.update(Message::Mirar(ctx()));
+        assert_eq!(app.layers.top(), Some(&Layer::Vistazo(ctx())));
+        let _ = app.update(Message::SelectTab(1));
+        assert_ne!(app.focused, Some(pane));
+        assert_eq!(app.layers.top(), None);
     }
 
     #[test]

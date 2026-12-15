@@ -1753,6 +1753,10 @@ impl App {
             }
             self.focused = focus;
             self.cursor_on = true;
+            // Lo que muestra un vistazo es del panel con foco: con otro, ya no es suyo.
+            if matches!(self.layers.top(), Some(Layer::Vistazo(_))) {
+                self.layers.close(self.now);
+            }
         }
     }
 

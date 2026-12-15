@@ -992,6 +992,7 @@ impl App {
                         self.fields.remove(&id);
                     }
                 }
+                self.vistazo_sin_contenido();
             }
             // Se guardan junto a los campos del panel, aunque lleguen antes que ellos.
             FromPlugin::Vistazos { pane, vistazos } => {
@@ -1002,6 +1003,7 @@ impl App {
                         self.fields.remove(&id);
                     }
                 }
+                self.vistazo_sin_contenido();
             }
             FromPlugin::Layer {
                 id,
@@ -1182,6 +1184,7 @@ impl App {
             campos.poner_vistazos(name.to_owned(), Vec::new());
         }
         self.fields.retain(|_, campos| !campos.vacio());
+        self.vistazo_sin_contenido();
         self.insignias.retain(|_, (by, _)| by != name);
         for lista in self.secciones.values_mut() {
             lista.retain(|s| s.plugin != name);
