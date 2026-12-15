@@ -216,7 +216,7 @@ mod tests {
     /// Los extremos de cada línea del camino aplanado, en orden.
     fn aplanado(camino: &Path) -> Vec<Point> {
         let mut puntos = Vec::new();
-        for event in camino.raw().iter().flattened(0.1) {
+        for event in camino.raw().iter().flattened(TOLERANCIA) {
             if let PathEvent::Line { from, to } = event {
                 if puntos.is_empty() {
                     puntos.push(Point::new(from.x, from.y));
@@ -377,17 +377,23 @@ mod tests {
         let abierto =
             frame::camino_de_la_ficha(Size::new(1078.0, 811.0), Some((300.0, 120.0)), None)
                 .unwrap();
-        for camino in [abierto, pastilla(FICHA)] {
+        for (camino, cerrado) in [(abierto, false), (pastilla(FICHA), true)] {
             let total = largo(&aplanado(&camino));
             for g in (0..360).step_by(15) {
                 let t = tramos(&camino, g as f32);
-                // La parte encendida es un solo intervalo de la vuelta: se corta a lo más una vez, donde se apaga o
-                // donde el camino abierto termina y vuelve a empezar.
-                let cortes = t
-                    .windows(2)
-                    .filter(|p| p[0].0.last() != p[1].0.first())
-                    .count();
-                assert!(cortes <= 1, "{g}: {cortes} cortes");
+                // La parte encendida es un solo intervalo de la vuelta. En el camino abierto se corta una vez si la luz
+                // pasa por donde termina y vuelve a empezar, y si no, ninguna. En la pastilla, cerrada, se cuenta
+                // también del último tramo al primero: el único corte es la parte apagada.
+                let se_corta =
+                    |a: &(Vec<Point>, f32), b: &(Vec<Point>, f32)| a.0.last() != b.0.first();
+                let mut cortes = t.windows(2).filter(|p| se_corta(&p[0], &p[1])).count();
+                let esperados = if cerrado {
+                    cortes += usize::from(se_corta(t.last().unwrap(), &t[0]));
+                    1
+                } else {
+                    usize::from(luz(0.0, g as f32) > 1.0 / 64.0)
+                };
+                assert_eq!(cortes, esperados, "{g}: {cortes} cortes");
                 // La luz redondeada pasa de 0 en 1/64: de 240° + 90/64 a 360° − 30/64. Cada orilla se corre a lo más
                 // medio trozo.
                 let encendido = (120.0 - 90.0 / 64.0 - 30.0 / 64.0) / 360.0 * total;
