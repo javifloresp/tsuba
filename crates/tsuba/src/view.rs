@@ -167,6 +167,7 @@ impl App {
                 renaming,
                 chrome: &self.chrome,
                 slide,
+                marco: self.marco.at(self.now),
                 advance: self.ui_advance,
             }))
             .position(Point::new(header.x, header.y)),

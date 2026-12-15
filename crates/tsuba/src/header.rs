@@ -27,7 +27,10 @@ use crate::layout::Rect;
 use crate::look::{self, ICON_W, UI_FONT, UI_SIZE, fade};
 use crate::motion::Grow;
 use crate::tabs::RENAME;
+use crate::tocable::FONDO_ENCIMA;
 
+/// El radio del marco de la ficha que apuntas (`HeaderState::marco`).
+pub const MARCO_RADIO: f32 = 6.0;
 /// Alto de una ficha; la fila va centrada en `AXIS`. La forma de la activa es más alta (`frame::Plate`).
 pub const PILL_H: f32 = 26.0;
 /// Dónde empieza la fila, desde arriba del encabezado: las fichas, la marca y el `+` van a esa altura.
@@ -427,6 +430,8 @@ pub struct HeaderState<'a> {
     pub chrome: &'a Chrome,
     /// El x y el ancho de la forma de la activa, que va hacia ella (`motion::Slide`). `None` si está oculta.
     pub slide: Option<(f32, f32)>,
+    /// El x, el ancho y el alfa del marco de la ficha que apuntas (`motion::Marco`). `None` si no se ve.
+    pub marco: Option<(f32, f32, f32)>,
     /// El avance de la fuente de la interfaz (`font::ui_advance`).
     pub advance: f32,
 }
@@ -453,7 +458,28 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             .is_some_and(|(sx, sw)| sx <= center && center < sx + sw)
     };
 
-    let mut fichas: Vec<Element<'a, Message>> = Vec::new();
+    // El marco, bajo todas las fichas. Su lugar es fijo, vacío si no se ve: si entrara y saliera, las fichas se
+    // correrían en el árbol de widgets y el campo del renombrado perdería su estado.
+    let (marco_x, marco_w, marco_alfa) = state.marco.unwrap_or((header.x, 0.0, 0.0));
+    let mut fichas: Vec<Element<'a, Message>> = vec![
+        pin(container(space())
+            .width(marco_w)
+            .height(PILL_H)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fade(
+                    look::tinta(),
+                    FONDO_ENCIMA * marco_alfa,
+                ))),
+                border: Border {
+                    radius: MARCO_RADIO.into(),
+                    width: 0.0,
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            }))
+        .position(at(marco_x))
+        .into(),
+    ];
     for (i, ((label, &width), &x)) in geometry
         .texts
         .iter()
@@ -1551,6 +1577,7 @@ pub(crate) mod tests {
                     renaming: None,
                     chrome: &chrome,
                     slide: Some((row.xs[0], row.widths[0])),
+                    marco: None,
                     advance,
                 }),
                 iced::Size::new(chrome.header.w, chrome.header.h),
@@ -1608,6 +1635,14 @@ pub(crate) mod tests {
     /// Tres fichas en la Mac con `badges`, la 0 activa y la pastilla quieta en ella, dibujadas con Space Mono: la
     /// fila, los px del encabezado y su ancho.
     fn pill_row(badges: &[Option<RunState>]) -> (Layout, Vec<u8>, f32) {
+        pill_row_con(badges, None)
+    }
+
+    /// Lo mismo, con el marco en la ficha `marco.0` con alfa `marco.1`.
+    fn pill_row_con(
+        badges: &[Option<RunState>],
+        marco: Option<(usize, f32)>,
+    ) -> (Layout, Vec<u8>, f32) {
         crate::palette::tests::space_mono();
         let chrome = chrome(Os::Mac);
         let advance = crate::font::ui_advance();
@@ -1626,11 +1661,41 @@ pub(crate) mod tests {
                 renaming: None,
                 chrome: &chrome,
                 slide: Some((row.xs[0], row.widths[0])),
+                marco: marco.map(|(i, alfa)| (row.xs[i], row.widths[i], alfa)),
                 advance,
             }),
             Size::new(chrome.header.w, chrome.header.h),
         );
         (row, pixels, chrome.header.w)
+    }
+
+    #[test]
+    fn the_frame_is_drawn_under_the_ficha_at_six_percent() {
+        let fondo = |alfa: f32| look::sobre(INK, FONDO_ENCIMA * alfa, NEGRO);
+        // Un px dentro de la ficha 1, fuera de su texto y de su marca: a 2 px de su orilla izquierda, a media altura.
+        let dentro = |row: &Layout| (row.xs[1] + 2.0, PILL_Y + PILL_H / 2.0);
+        for (marco, tono) in [
+            (Some((1, 1.0)), fondo(1.0)),
+            (Some((1, 0.5)), fondo(0.5)),
+            (None, NEGRO),
+        ] {
+            let (row, pixels, w) = pill_row_con(&[], marco);
+            let (x, y) = dentro(&row);
+            let p = px(&pixels, w, x, y);
+            assert!(is(p, tono), "{marco:?}: {p:?}");
+        }
+        // Sin borde: fuera de la ficha 1 no hay marco.
+        let (row, pixels, w) = pill_row_con(&[], Some((1, 1.0)));
+        let (_, y) = dentro(&row);
+        assert!(is(px(&pixels, w, row.xs[1] - 1.0, y), NEGRO));
+        assert!(is(
+            px(&pixels, w, row.xs[1] + row.widths[1] + 1.0, y),
+            NEGRO
+        ));
+        // El texto de la ficha 1 se sigue leyendo, sobre el tono del marco.
+        let [_, _, text, _] = parts(&row, 1);
+        let (_, bright) = extremes(&pixels, w, text);
+        assert!(stroke_of(bright, MUTED, fondo(1.0)), "{bright:?}");
     }
 
     /// Las partes de la ficha `i`, cada una `(x, y, w, h)` a lo alto de la pastilla: la ranura del estado, la marca,
@@ -1776,6 +1841,7 @@ pub(crate) mod tests {
             renaming: None,
             chrome: &chrome,
             slide: Some((row.xs[0], row.widths[0])),
+            marco: None,
             advance,
         });
         let mut tree = iced::advanced::widget::Tree::new(vista.as_widget());

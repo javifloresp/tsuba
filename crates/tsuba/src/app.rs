@@ -52,7 +52,7 @@ use crate::look;
 #[cfg(target_os = "macos")]
 use crate::menu::DelMenu;
 use crate::metrics::Metrics;
-use crate::motion::Slide;
+use crate::motion::{Marco, Slide};
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::palette::Palette;
@@ -652,6 +652,8 @@ pub struct App {
     pub slide: Option<Slide>,
     /// La pestaña activa la última vez que se acomodó la pastilla (`settle`).
     pub(crate) slid_to: usize,
+    /// El marco de la ficha que tiene el mouse encima (`settle`).
+    pub marco: Marco,
     /// Las fichas de las pestañas que se cerraron, mientras se encogen; en orden de `slot`.
     pub leaving: Vec<Leaving>,
     /// Las capas sobre la terminal: la abierta y las que se van.
@@ -942,6 +944,7 @@ impl App {
             now: Instant::now(),
             slide: None,
             slid_to: 0,
+            marco: Marco::new(),
             leaving: Vec::new(),
             layers: Layers::default(),
             palette: Palette::default(),

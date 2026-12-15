@@ -24,7 +24,7 @@ use crate::header::{Growth, Layout, Leaving, ficha_width};
 use crate::lados::LadoId;
 use crate::layers::Layer;
 use crate::layout::Toward;
-use crate::motion::{Desvio, Grow, Slide};
+use crate::motion::{Desvio, Grow, Hacia, Slide};
 use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
 use crate::panel_proyecto::leido;
 use crate::proyecto::{ProyectoId, Ubicacion, ubicar_con_origin};
@@ -865,9 +865,9 @@ impl App {
         );
     }
 
-    /// Tras cada mensaje: suelta las fichas que terminaron de nacer o de irse y lleva la pastilla a la ficha activa
-    /// de la fila ya quieta. La pastilla se desliza si cambió la ficha activa, si alguna ficha nace o se va, o si ya
-    /// se movía (nunca salta a medio camino). Cualquier otro cambio de la fila, como una etiqueta nueva o el
+    /// Tras cada mensaje: suelta las fichas que terminaron de nacer o de irse, apunta el marco (`apuntar_el_marco`) y
+    /// lleva la pastilla a la ficha activa de la fila ya quieta. La pastilla se desliza si cambió la ficha activa, si
+    /// alguna ficha nace o se va, o si ya se movía (nunca salta a medio camino). Cualquier otro cambio de la fila, como una etiqueta nueva o el
     /// renombrado, mueve las fichas al instante, y la pastilla va con ellas.
     ///
     /// Una ficha oculta (`header::layout`) no tiene campo ni pastilla: si es la que se renombra, el renombrado
@@ -891,6 +891,7 @@ impl App {
             self.renaming = None;
             still = self.header_layout(&Growth::default());
         }
+        self.apuntar_el_marco(&still);
         let shown = self
             .en_fila(self.active)
             .and_then(|r| still.xs.get(r).zip(still.widths.get(r)));
@@ -913,6 +914,22 @@ impl App {
         }
     }
 
+    /// El marco va a la ficha que tiene el mouse encima, en la fila quieta `still`. Sobre la activa se funde, como en el
+    /// boceto (`.fichas:has(.ficha[aria-selected]:hover) .marco`), y con una ficha levantada no hay marco. Apretar una
+    /// ficha la elige en ese momento (`on_press`): el marco se funde mientras llega la placa, sin presionado propio.
+    fn apuntar_el_marco(&mut self, still: &Layout) {
+        let apuntada = self
+            .hover
+            .filter(|_| self.levantada(still).is_none())
+            .and_then(|r| Some((r, *still.xs.get(r)?, *still.widths.get(r)?)));
+        let hacia = match apuntada {
+            Some((r, ..)) if self.en_fila(self.active) == Some(r) => Hacia::LaActiva,
+            _ if self.growing() || self.acomodando() => Hacia::ConLaFila,
+            _ => Hacia::Ella,
+        };
+        self.marco.apunta(apuntada, hacia, self.now, self.reducir);
+    }
+
     /// Si alguna ficha va a un lugar nuevo de la fila.
     fn acomodando(&self) -> bool {
         self.tabs.iter().any(|t| t.desvio.is_some())
@@ -928,6 +945,7 @@ impl App {
         self.growing()
             || self.acomodando()
             || self.slide.as_ref().is_some_and(|s| s.moving(self.now))
+            || self.marco.moving(self.now)
             || self.layers.moving(self.now)
             || self.aviso_moving()
             || self.partidas_moving()
@@ -1053,6 +1071,10 @@ pub(crate) mod tests {
         let mut app = with_tabs(&["a", "b"], 1);
         app.renaming = Some((1, "x".to_owned()));
         app.hover = Some(0);
+        // El marco ya está entero en la ficha 0, la que tiene el mouse encima.
+        let (x, w) = quieta(&app, 0);
+        app.marco
+            .apunta(Some((0, x, w)), Hacia::Ella, app.now, true);
         let _ = app.update(Message::CloseTab(999));
         assert_eq!(names(&app), ["a", "b"]);
         assert_eq!(app.active, 1);
@@ -2007,5 +2029,67 @@ pub(crate) mod tests {
         for texto in ["ls\n", "ls\r", "a\x1b[2J", "a\u{202e}b"] {
             assert_eq!(espera(&mut app, Some(obra.clone()), texto), None);
         }
+    }
+
+    /// La ficha `r` de la fila quieta: su x y su ancho.
+    fn quieta(app: &App, r: usize) -> (f32, f32) {
+        let still = app.header_layout(&Growth::default());
+        (still.xs[r], still.widths[r])
+    }
+
+    // Lo que sigue al primer `HoverTab` va por `handle` y un `Frame`: `update` pondría el reloj en `Instant::now()`,
+    // antes de los instantes de la prueba.
+
+    #[test]
+    fn hovering_an_inactive_ficha_frames_it_and_the_active_does_not() {
+        let mut app = with_tabs(&["a", "bbbb", "c"], 0);
+        let _ = app.update(Message::HoverTab(1));
+        let t = app.now;
+        let _ = app.update(Message::Frame(t + MEDIO));
+        let (x, w) = quieta(&app, 1);
+        assert_eq!(app.marco.at(app.now), Some((x, w, 1.0)));
+        assert!(!app.moving());
+        let _ = app.handle(Message::HoverTab(0));
+        let _ = app.update(Message::Frame(t + MEDIO));
+        let _ = app.update(Message::Frame(t + MEDIO * 2));
+        assert_eq!(app.marco.at(app.now), None);
+        assert!(!app.moving(), "en reposo no se piden cuadros");
+    }
+
+    #[test]
+    fn closing_the_pointed_ficha_fades_the_frame() {
+        let mut app = with_tabs(&["a", "bbbb", "c"], 0);
+        let _ = app.update(Message::HoverTab(2));
+        let t = app.now + MEDIO;
+        let _ = app.update(Message::Frame(t));
+        let (x, w) = quieta(&app, 2);
+        assert_eq!(app.marco.at(t), Some((x, w, 1.0)));
+        let _ = app.handle(Message::CloseTab(102));
+        let _ = app.update(Message::Frame(t));
+        let _ = app.update(Message::Frame(t + MEDIO / 2));
+        let (en, _, alfa) = app.marco.at(app.now).expect("aún se ve");
+        assert_eq!(en, x, "se funde donde estaba");
+        assert!(alfa < 1.0, "{alfa}");
+        let _ = app.update(Message::Frame(t + MEDIO));
+        assert_eq!(app.marco.at(app.now), None);
+    }
+
+    #[test]
+    fn a_lifted_ficha_has_no_frame() {
+        let mut app = with_tabs(&["a", "bbbb", "c"], 0);
+        let (x, _) = quieta(&app, 1);
+        app.pointer.x = x + 10.0;
+        app.arrastre = Some(Arrastre {
+            serie: app.tabs[1].serie,
+            desde: x,
+            agarre: 10.0,
+            levantada: true,
+            movida: false,
+        });
+        app.hover = Some(1);
+        let t = app.now + Duration::from_millis(1);
+        let _ = app.update(Message::Frame(t));
+        let _ = app.update(Message::Frame(t + MEDIO));
+        assert_eq!(app.marco.at(app.now), None);
     }
 }
