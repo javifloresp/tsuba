@@ -14,7 +14,8 @@
 
 use std::borrow::Cow;
 
-use iced::widget::canvas::{self, Frame, Geometry};
+use iced::border::Radius;
+use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
@@ -1242,7 +1243,7 @@ fn worktrees_b<'a>(app: &'a App, id: &ProyectoId, w: f32) -> Vec<Bloque<'a>> {
         lista.push(Bloque::Renglon(Box::new(r)));
         return lista;
     };
-    let todos: Vec<Worktree> = l.worktrees.iter().map(|(w, _)| w.clone()).collect();
+    let todos = l.lista();
     let activo = aqui(app, id, &todos);
     lista.extend(l.worktrees.iter().enumerate().map(|(i, (wt, cambios))| {
         let mut nota: Vec<(String, Color)> = cambios
@@ -1507,11 +1508,14 @@ fn borde(color: Color) -> Border {
 }
 
 /// El desvanecido de un grabado (su `mask` en el boceto), pintado sobre él con el color del fondo, que es opaco: a qué
-/// altura llega entero y empieza a irse, y lo mismo a lo ancho.
+/// altura llega entero y empieza a irse, y lo mismo a lo ancho. A la izquierda puede taparlo entero hasta `tapa`, y
+/// con `esquina` no pinta fuera de la esquina redonda de abajo a la derecha de su lienzo.
 pub(crate) struct Fundido {
     arte: Rectangle,
     alto: [f32; 2],
     ancho: [f32; 2],
+    tapa: f32,
+    esquina: f32,
     alpha: f32,
 }
 
@@ -1522,6 +1526,8 @@ impl Fundido {
             arte,
             alto: [0.18, 0.70],
             ancho: [0.40, 1.0],
+            tapa: 0.0,
+            esquina: 0.0,
             alpha,
         }
     }
@@ -1532,7 +1538,23 @@ impl Fundido {
             arte,
             alto: [0.0, 0.62],
             ancho: [0.45, 1.0],
+            tapa: 0.0,
+            esquina: 0.0,
             alpha: 1.0,
+        }
+    }
+
+    /// El de un vistazo (`.sube .arte`), con el alfa de su capa: entero hasta el 55 % de su alto y nada abajo; a lo
+    /// ancho, entero hasta el 35 % contado desde la derecha y nada al 90 %. El grabado se sale por la esquina redonda
+    /// del vistazo, `radio`: ahí no se pinta.
+    pub(crate) fn vistazo(arte: Rectangle, radio: f32, alpha: f32) -> Fundido {
+        Fundido {
+            arte,
+            alto: [0.0, 0.55],
+            ancho: [0.65, 1.0],
+            tapa: 0.10,
+            esquina: radio,
+            alpha,
         }
     }
 
@@ -1542,6 +1564,8 @@ impl Fundido {
             arte,
             alto: [0.0, 1.0],
             ancho: [0.38, 0.70],
+            tapa: 0.0,
+            esquina: 0.0,
             alpha,
         }
     }
@@ -1563,16 +1587,36 @@ impl canvas::Program<Message> for Fundido {
         let nada = Color { a: 0.0, ..fondo };
         let a = self.arte;
         let (abajo, derecha) = (Vector::new(0.0, a.height), Vector::new(a.width, 0.0));
-        for ([entra, sale], lado) in [(self.alto, abajo), (self.ancho, derecha)] {
+        // Lo que se pinta: el grabado o, con `esquina`, lo que de él cae en el lienzo, con esa esquina redonda.
+        let forma = (self.esquina > 0.0)
+            .then(|| a.intersection(&Rectangle::with_size(bounds.size())))
+            .flatten()
+            .map(|r| {
+                Path::rounded_rectangle(
+                    r.position(),
+                    r.size(),
+                    Radius::default().bottom_right(self.esquina),
+                )
+            });
+        for ([entra, sale], tapa, lado) in
+            [(self.alto, 0.0, abajo), (self.ancho, self.tapa, derecha)]
+        {
             let mut fundido = canvas::gradient::Linear::new(a.position(), a.position() + lado);
             if entra > 0.0 {
-                fundido = fundido.add_stop(0.0, fondo).add_stop(entra, nada);
+                fundido = fundido.add_stop(0.0, fondo);
+                if tapa > 0.0 {
+                    fundido = fundido.add_stop(tapa, fondo);
+                }
+                fundido = fundido.add_stop(entra, nada);
             }
             if sale < 1.0 {
                 fundido = fundido.add_stop(sale, nada).add_stop(1.0, fondo);
             }
             if entra > 0.0 || sale < 1.0 {
-                frame.fill_rectangle(a.position(), a.size(), fundido);
+                match &forma {
+                    Some(forma) => frame.fill(forma, fundido),
+                    None => frame.fill_rectangle(a.position(), a.size(), fundido),
+                }
             }
         }
         vec![frame.into_geometry()]
@@ -1580,7 +1624,7 @@ impl canvas::Program<Message> for Fundido {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -1950,7 +1994,7 @@ mod tests {
     }
 
     /// El evento de `agent` en el pie de `pane`, que empezó hace `hace` segundos.
-    fn dice(
+    pub(crate) fn dice(
         app: &mut App,
         pane: PaneId,
         agent: &str,
@@ -1976,7 +2020,7 @@ mod tests {
 
     const PIDE: (RunState, BlockedKind, &str) =
         (RunState::Blocked, BlockedKind::Permission, "Pide permiso");
-    const TRABAJA: (RunState, BlockedKind, &str) =
+    pub(crate) const TRABAJA: (RunState, BlockedKind, &str) =
         (RunState::Working, BlockedKind::None, "Trabajando");
 
     fn comando(linea: &str, fuente: &'static str, nota: Option<&str>) -> Comando {
@@ -2023,7 +2067,7 @@ mod tests {
     }
 
     /// Un proceso de verdad en `pane`, con `dir` como su carpeta.
-    fn en_carpeta(app: &mut App, pane: PaneId, dir: &str) {
+    pub(crate) fn en_carpeta(app: &mut App, pane: PaneId, dir: &str) {
         crate::tab_life::tests::ready(app);
         let sleep = tsuba_term::CommandSpec {
             program: "sleep".into(),

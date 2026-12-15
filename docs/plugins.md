@@ -213,7 +213,8 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 
 **`clicked`.** Se pulsó un botón de una capa del plugin, un campo `event` del pie (`layer: "footer"`) o un botón del
 dossier de una sección de ajustes que mandó el plugin (`layer: "settings:<id>"`), se eligió a alguien en el tablero del
-taisho (`layer: "taisho"`), o se pulsó un botón de un aviso (`layer: "avisos"`).
+taisho (`layer: "taisho"`), se pulsó un botón de un aviso (`layer: "avisos"`) o un renglón de un vistazo del plugin
+(`layer: "vistazo"`).
 
 ```json
 {"t":"clicked","layer":"agente","button":"si"}
@@ -257,6 +258,14 @@ solo al confirmarlo con Enter, nunca letra por letra, y solo al plugin de esa ca
 
 ```json
 {"t":"typed","layer":"settings:github","field":"token","text":"ghp_ejemplo"}
+```
+
+**`vistazo`.** Se abrió el vistazo `id` del plugin, el que abre una pieza del pie de `pane` (ver `vistazos`). Llega
+solo a ese plugin, cada vez que se abre. `dirs` son las carpetas del proyecto de la pestaña, como en `project_opened`
+(la raíz y sus worktrees vivos), o ninguna. Es el momento de leer lo que cuesta leer y mandar sus `vistazos` frescos.
+
+```json
+{"t":"vistazo","pane":"4127-3","id":"gasto","dirs":["/Users/ana/Sites/kiosko-api","/Users/ana/Sites/kiosko-api-caja"]}
 ```
 
 **`bye`.** La app se cierra. El plugin debe salir.
@@ -686,6 +695,26 @@ pueden omitir `detalle`, `cambio`, `nota`, `agente`, `botones`, `soltar`, `vence
 ```json
 {"t":"avisos","avisos":[{"id":"4127-3:permiso:1797001380:7","pane":"4127-3","clase":"permiso","titulo":"Editar un archivo","detalle":["/Users/ana/Sites/kiosko-api/src/caja.rs"],"cambio":[14,3],"nota":null,"agente":"claude","desde":1797001380,"botones":[{"texto":"Sí","id":"permiso:si:7","aprueba":true,"relleno":true},{"texto":"Siempre","id":"permiso:siempre:7","aprueba":true,"relleno":false},{"texto":"No","id":"permiso:no:7","aprueba":false,"relleno":false}],"soltar":null,"vence":"permiso:soltar:7"},{"id":"4127-5:pregunta:1797001400:8","pane":"4127-5","clase":"pregunta","titulo":"¿Qué base usa el corte de caja?","detalle":[],"cambio":null,"nota":null,"agente":"codex","desde":1797001400,"botones":[{"texto":"SQLite","id":"pregunta:0:8","aprueba":false,"relleno":true},{"texto":"Postgres","id":"pregunta:1:8","aprueba":false,"relleno":false}],"soltar":"pregunta:soltar:8","vence":"pregunta:soltar:8"},{"id":"4127-7:termino:1797001500","pane":"4127-7","clase":"termino","titulo":"Terminó","detalle":[],"cambio":null,"nota":"Las pruebas de kiosko-api pasan.","agente":"claude","desde":1797001500,"botones":[],"soltar":null,"vence":null}]}
 {"t":"avisos","avisos":[]}
+```
+
+**`vistazos`.** Lo que abren las piezas del pie de ese panel: tocar una abre encima su vistazo. Otra `vistazos` del
+mismo plugin para el mismo panel reemplaza a la anterior entera, y una lista vacía quita las suyas; las de otro plugin
+se quedan. Pueden llegar antes que su `status`. Cada vistazo lleva:
+- `id`: el que vuelve en `vistazo` al abrirlo. De dos con el mismo `id`, cuenta el primero;
+- `campos`: qué campos lo abren, por su índice en los `fields` del último `status` del mismo plugin para el mismo panel
+  (el orden en que los mandó, no el del pie). Uno que no existe se ignora;
+- `rotulo`, `titulo` y `sub`;
+- `medidor`: de 0 a 1, o `null`;
+- `cifras`: cada una con `nombre` y `valor`;
+- `renglones`: cada uno con `texto`, `der` (lo que va a su derecha) y `button` (o `null`). Con botón, tocarlo llega
+  como `clicked` con `layer: "vistazo"`;
+- `pista`, y `avance`: con él, la app pone debajo el plan o el tablero de la pestaña.
+
+Se pueden omitir `campos`, `sub`, `medidor`, `cifras`, `renglones`, `pista`, `avance`, `der` y `button`.
+
+```json
+{"t":"vistazos","pane":"4127-3","vistazos":[{"id":"ctx","campos":[0],"rotulo":"Contexto","titulo":"47 % usado","sub":"kiosko-api · claude","medidor":0.47,"cifras":[{"nombre":"libre","valor":"106 k"}],"renglones":[{"texto":"Abrir el panel del agente","der":"⌘J","button":"agent-panel"}],"pista":"","avance":true},{"id":"modelo","campos":[1],"rotulo":"Modelo","titulo":"Opus 5.5","pista":"Una sesión de Claude Code en la terminal."}]}
+{"t":"vistazos","pane":"4127-3","vistazos":[]}
 ```
 
 ## Valores

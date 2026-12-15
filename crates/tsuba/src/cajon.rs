@@ -35,6 +35,7 @@ use crate::finder::plain;
 use crate::frame::contains;
 use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width, urgent};
+use crate::idioma::t;
 use crate::input::shortcut;
 use crate::layers::Layer;
 use crate::layout::Rect;
@@ -1281,6 +1282,19 @@ impl App {
         (cortar(&nombre_wt(&worktrees[w]), advance, room), valor)
     }
 
+    /// Lo que dice a la derecha el worktree `w` de `id` con `cambios`, sin ser el de «aquí», en `lang` (`dice_de_wt`):
+    /// el vistazo de la rama dice lo que el cajón.
+    pub(crate) fn dice_wt(
+        &self,
+        id: &ProyectoId,
+        worktrees: &[Worktree],
+        w: usize,
+        cambios: Option<u32>,
+        lang: &str,
+    ) -> Option<String> {
+        dice_de_wt(self.estado_wt(id, worktrees, w), cambios, lang)
+    }
+
     /// El estado más urgente de los agentes de las pestañas de `id` que están en el worktree `w` (`urgent`).
     fn estado_wt(&self, id: &ProyectoId, worktrees: &[Worktree], w: usize) -> Option<RunState> {
         urgent(
@@ -1384,6 +1398,26 @@ fn valor_wt(aqui: bool, estado: Option<RunState>, cambios: Option<u32>) -> Optio
         return Some(valor_estado(s, false));
     }
     cambios_texto(cambios).map(Valor::tenue)
+}
+
+/// Lo que dice `valor_wt` de un worktree que no es el de «aquí», en `lang`: el estado de sus agentes o cuántos
+/// cambios tiene. En español es lo mismo que el cajón, que todavía no se traduce.
+fn dice_de_wt(estado: Option<RunState>, cambios: Option<u32>, lang: &str) -> Option<String> {
+    if let Some(estado) = estado {
+        let clave = match estado {
+            RunState::Working => "trabajando",
+            RunState::Blocked => "wt-pide-permiso",
+            RunState::Done => "wt-termino",
+            RunState::Error => "wt-fallo",
+            RunState::Idle => "wt-en-espera",
+        };
+        return Some(t(lang, clave).to_owned());
+    }
+    Some(match cambios? {
+        0 => t(lang, "limpio").to_owned(),
+        1 => t(lang, "un-cambio").to_owned(),
+        n => t(lang, "n-cambios").replace("{n}", &n.to_string()),
+    })
 }
 
 /// El valor `v` en su letra de 10.5; sobre la pastilla, en `look::valor_en_pastilla`. El punto de «trabajando»
@@ -3517,6 +3551,36 @@ mod tests {
         let vista = ventana(&altos, en, room);
         assert!(vista.contains(&en), "{vista:?} sin {en}");
         assert!(altos[vista].iter().sum::<f32>() <= room);
+    }
+
+    #[test]
+    fn the_glance_says_what_the_drawer_says() {
+        // En español, lo mismo que el cajón; en inglés, traducido.
+        let estados = [
+            None,
+            Some(RunState::Working),
+            Some(RunState::Blocked),
+            Some(RunState::Done),
+            Some(RunState::Error),
+            Some(RunState::Idle),
+        ];
+        for estado in estados {
+            for cambios in [None, Some(0), Some(1), Some(3)] {
+                assert_eq!(
+                    dice_de_wt(estado, cambios, "es"),
+                    valor_wt(false, estado, cambios).map(|v| v.texto),
+                    "{estado:?} {cambios:?}"
+                );
+            }
+        }
+        let en = |estado, cambios| dice_de_wt(estado, cambios, "en");
+        assert_eq!(
+            en(Some(RunState::Blocked), Some(3)).as_deref(),
+            Some("asks permission")
+        );
+        assert_eq!(en(None, Some(0)).as_deref(), Some("clean"));
+        assert_eq!(en(None, Some(3)).as_deref(), Some("3 changes"));
+        assert_eq!(en(None, None), None);
     }
 
     #[test]

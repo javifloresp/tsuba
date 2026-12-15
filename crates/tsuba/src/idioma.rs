@@ -766,6 +766,54 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Estos son los muros de Esparta.",
         "These are the walls of Sparta.",
     ),
+    // Los vistazos de la app (`vistazo.rs`): la carpeta, la rama, la cuenta y el avance bajo el contexto. `{nombre}` es
+    // el de un proyecto y `{total}`, cuántas tareas tiene su plan.
+    ("vistazo-proyecto", "Panel del proyecto", "Project panel"),
+    ("vistazo-carpeta", "Carpeta", "Folder"),
+    ("una-pestana", "1 pestaña", "1 tab"),
+    ("n-pestanas", "{n} pestañas", "{n} tabs"),
+    ("abrir-en-finder", "Abrir en Finder", "Open in Finder"),
+    ("abrir-la-carpeta", "Abrir la carpeta", "Open the folder"),
+    (
+        "comandos-del-proyecto",
+        "Comandos del proyecto",
+        "Project commands",
+    ),
+    (
+        "agentes-del-proyecto",
+        "Agentes en este proyecto",
+        "Agents in this project",
+    ),
+    (
+        "vistazo-worktrees",
+        "Worktrees del proyecto",
+        "Project worktrees",
+    ),
+    ("nuevo-worktree", "+ nuevo worktree", "+ new worktree"),
+    (
+        "ver-en-el-cajon",
+        "Ver los {n} en el cajón",
+        "See all {n} in the drawer",
+    ),
+    (
+        "vistazo-cuenta",
+        "Cuenta de este proyecto",
+        "This project's account",
+    ),
+    (
+        "vive-en-este-lado",
+        "{nombre} vive en este lado",
+        "{nombre} lives on this side",
+    ),
+    ("tarea-de", "{n} de {total}", "{n} of {total}"),
+    // Lo que dice un worktree en el vistazo de la rama, como el cajón (`cajon::dice_de_wt`).
+    ("wt-pide-permiso", "pide permiso", "asks permission"),
+    ("wt-termino", "terminó", "finished"),
+    ("wt-fallo", "falló", "failed"),
+    ("wt-en-espera", "en espera", "idle"),
+    ("abrir-el-plan", "Abrir el plan", "Open the plan"),
+    ("abrir-el-tablero", "Abrir el tablero", "Open the board"),
+    ("tareas", "tareas", "tasks"),
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,

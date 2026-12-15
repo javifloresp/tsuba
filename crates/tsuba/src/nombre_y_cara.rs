@@ -586,7 +586,7 @@ fn pista(lang: &str) -> &'static str {
 
 /// El nombre del lado `id` en la hoja: el suyo o, con `None` o uno que ya no está, el del de por omisión, que vacío es
 /// el del catálogo.
-fn nombre_lado(id: Option<&LadoId>, lados: &Lados, lang: &str) -> String {
+pub(crate) fn nombre_lado(id: Option<&LadoId>, lados: &Lados, lang: &str) -> String {
     match id.and_then(|id| lados.buscar(id)) {
         Some(lado) => lado.nombre.clone(),
         None if lados.omision.nombre.is_empty() => t(lang, "lado-omision").to_owned(),

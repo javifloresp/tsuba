@@ -5,6 +5,7 @@
 //! (`Activate`, `Deactivate`, `Resize` y el foco) lo decide `sync` comparando lo que se ve con lo que ya se mandó.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -70,6 +71,7 @@ use crate::tab_life::Arrastre;
 use crate::tabs::{Tab, Title};
 use crate::tema::{Tema, opacidad_efectiva};
 use crate::temas;
+use crate::vistazo::{Ir, Mira};
 
 /// Medio periodo del parpadeo del cursor.
 const BLINK: Duration = Duration::from_millis(600);
@@ -368,6 +370,14 @@ pub enum Message {
     /// Un clic en un botón de una capa de plugin: el plugin, el id de la capa y el del botón. Va al plugin como
     /// `ToPlugin::Clicked` (`sheet_spec`).
     PluginClick(String, LayerId, ButtonId),
+    /// Abre el vistazo de esa pieza del pie; si ya estaba abierto, lo cierra; si había otro, lo cambia
+    /// (`App::mirar`).
+    Mirar(Mira),
+    /// Un renglón con botón del vistazo de un plugin: el plugin y el botón. Va al plugin como `ToPlugin::Clicked` con
+    /// `layer: "vistazo"`, y el vistazo se cierra.
+    VistazoClic(String, ButtonId),
+    /// Un renglón del vistazo que lleva a otro lugar de la app (`App::vistazo_ir`).
+    VistazoIr(Ir),
     /// Un clic en el evento del pie: el botón que trae su campo. Va al plugin que mandó esos campos como
     /// `ToPlugin::Clicked` con `layer: "footer"` (`App::footer_click`).
     FooterClick(ButtonId),
@@ -796,6 +806,9 @@ pub struct App {
     pub(crate) relevo_elegido: HashMap<String, String>,
     /// Cómo se abre una URL que pide un plugin (`plugins::system_open`); las pruebas ponen el suyo.
     pub(crate) opener: fn(&str),
+    /// Cómo se abre una carpeta con el sistema (`plugins::abrir_con_el_sistema`). En las pruebas no lanza nada; la que lo
+    /// mira pone el suyo.
+    pub(crate) abre_carpeta: fn(OsString),
     /// El proyecto cuyo resumen se asoma junto a su cara en el riel (`panel_proyecto.rs`).
     pub(crate) asomado: Option<ProyectoId>,
     /// Lo que se leyó de cada proyecto que se asomó o se fijó, y si hay una lectura en vuelo.
@@ -830,6 +843,10 @@ pub struct App {
     /// Lo que se le mandó a cada panel, para las pruebas: ahí los paneles no tienen PTY.
     #[cfg(test)]
     pub(crate) sent: std::cell::RefCell<Vec<(PaneId, Cmd)>>,
+    /// Dónde están las piezas del pie que abren un vistazo, antes que las de `status::sitios`: las pruebas anclan aquí
+    /// el vistazo de una pieza que el pie todavía no dibuja.
+    #[cfg(test)]
+    pub(crate) sitios_de_prueba: Vec<(Mira, Rect)>,
     #[cfg(feature = "medir")]
     pub(crate) bench: Option<crate::medir::Bench>,
 }
@@ -1029,6 +1046,11 @@ impl App {
             agentes_mov: crate::agentes_vista::AgentesMov::default(),
             relevo_elegido: HashMap::new(),
             opener: crate::plugins::system_open,
+            abre_carpeta: if cfg!(test) {
+                |_| {}
+            } else {
+                crate::plugins::abrir_con_el_sistema
+            },
             asomado: None,
             paneles: HashMap::new(),
             paneles_pedido: 0,
@@ -1051,6 +1073,8 @@ impl App {
             tema_fallido: None,
             #[cfg(test)]
             sent: Default::default(),
+            #[cfg(test)]
+            sitios_de_prueba: Vec::new(),
             #[cfg(feature = "medir")]
             bench: crate::medir::Bench::from_env(),
         };
@@ -1126,6 +1150,11 @@ impl App {
             | Message::PluginOff(name, _) => Some(name.clone()),
             _ => None,
         };
+        // Los campos de un plugin llegan antes que los vistazos que los acompañan (`vistazo_sin_lugar`).
+        let campos_de = match &message {
+            Message::Plugin(name, FromPlugin::Status { .. }) => Some(name.clone()),
+            _ => None,
+        };
         let task = self.handle(message);
         let panel = self.leer_panel_nuevo(before.as_ref());
         self.layer_left(before, by.as_deref());
@@ -1136,6 +1165,9 @@ impl App {
         self.tick_aviso();
         let scroll = self.tick_layers();
         let pagina = self.acomodar_pagina();
+        // El pie pudo cambiar (campos, aviso, pastilla, rama, lado, página, ventana): un vistazo cuya pieza se fue, o que
+        // ya no tiene qué mostrar, no se queda arriba sin pintarse.
+        self.vistazo_sin_lugar(campos_de.as_deref());
         let read = self.track_branch();
         let caras = self.pedir_caras();
         let avisos = self.mover_avisos();
@@ -1416,6 +1448,9 @@ impl App {
                 return self.plugin_click(name, layer, button);
             }
             Message::FooterClick(button) => _ = self.footer_click(&button),
+            Message::Mirar(m) => return self.mirar(m),
+            Message::VistazoClic(plugin, button) => self.vistazo_clic(&plugin, button),
+            Message::VistazoIr(ir) => return self.vistazo_ir(ir),
             Message::SheetScrolled(name, layer, y) => self.sheet_scrolled(name, layer, y),
             Message::PartidaMenu(name, layer, menu) => self.partida_menu(name, layer, menu),
             // El instante ya lo guardó `update`: la vista cuenta con él.
@@ -1727,6 +1762,10 @@ impl App {
             }
             self.focused = focus;
             self.cursor_on = true;
+            // Lo que muestra un vistazo es del panel con foco: con otro, ya no es suyo.
+            if matches!(self.layers.top(), Some(Layer::Vistazo(_))) {
+                self.layers.close(self.now);
+            }
         }
     }
 

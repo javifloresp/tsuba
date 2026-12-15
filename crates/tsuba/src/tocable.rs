@@ -558,6 +558,8 @@ pub(crate) struct Tocable<'a> {
     elegido: bool,
     on_press: Option<Message>,
     inerte: bool,
+    /// Si inerte suelta el foco en vez de fundirse con él (`Tocable::suelta_el_foco`).
+    suelta_el_foco: bool,
     width: Length,
     height: Length,
     radio: f32,
@@ -1006,6 +1008,7 @@ impl<'a> Tocable<'a> {
             elegido: false,
             on_press: None,
             inerte: false,
+            suelta_el_foco: false,
             width: Length::Shrink,
             height: Length::Shrink,
             radio: 0.0,
@@ -1041,6 +1044,13 @@ impl<'a> Tocable<'a> {
     /// No responde: su hoja se va o aún no recibe. Lo que traía (encendido, presionado) vuelve a reposo a su tiempo.
     pub(crate) fn inerte(mut self, si: bool) -> Self {
         self.inerte = si;
+        self
+    }
+
+    /// Inerte, pierde el foco del teclado en su primer evento, en vez de conservarlo (con su anillo) mientras su hoja se
+    /// funde: para la que se va mientras otra con el mismo `foco_id` llega (el vistazo).
+    pub(crate) fn suelta_el_foco(mut self, si: bool) -> Self {
+        self.suelta_el_foco = si;
         self
     }
 
@@ -1202,6 +1212,7 @@ impl Widget<Message, Theme, Renderer> for Tocable<'_> {
                 | Event::Touch(touch::Event::FingerPressed { .. })
         ) || self.on_press.is_none()
             || pulso.inerte && !self.inerte
+            || self.inerte && self.suelta_el_foco
         {
             pulso.desenfoca(shell);
         }

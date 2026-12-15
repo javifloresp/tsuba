@@ -17,12 +17,15 @@ use crate::grid::{GridView, PaneId};
 use crate::header::{self, Gone, Growth, HeaderState, Layout};
 use crate::idioma::t;
 use crate::keys::mods;
+use crate::layers::Layer;
 use crate::layout::{Dir, Rect};
 use crate::look;
 use crate::paths::Direccion;
+use crate::proyecto::ProyectoId;
 use crate::rail;
 use crate::status::{self, NoticeKind, Pie};
 use crate::tabs::{Tab, folder_name, tab_label};
+use crate::vistazo::Mira;
 
 /// El título de la ventana principal.
 pub const TITULO: &str = "Tsuba";
@@ -259,13 +262,31 @@ impl App {
 
     /// Lo que se ve en la barra de abajo: lo del panel con foco.
     pub(crate) fn pie(&self) -> Pie<'_> {
+        let fields = self.footer_fields();
         Pie {
             carpeta: self
                 .tabs
                 .get(self.active)
                 .and_then(|tab| folder_name(carpeta(self, tab)?, self.home.as_deref())),
             rama: self.branch.name(),
-            fields: self.footer_fields(),
+            rama_abre: self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.proyecto != ProyectoId::Sueltas),
+            fields,
+            miras: (0..fields.len())
+                .map(|i| {
+                    let (plugin, v) = self.vistazo_del_campo(i)?;
+                    Some(Mira::Plugin {
+                        plugin: plugin.to_owned(),
+                        id: v.id.clone(),
+                    })
+                })
+                .collect(),
+            abierta: match self.layers.top() {
+                Some(Layer::Vistazo(m)) => Some(m),
+                _ => None,
+            },
             plan: self.plan_en_la_barra(),
             taisho: self
                 .taisho_en_la_barra()

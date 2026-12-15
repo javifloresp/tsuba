@@ -1,17 +1,20 @@
 //! El estado de cada panel: qué agente corre, en qué anda y cuánto lleva usado. Puro: recibe los mensajes de la app,
 //! lo que se leyó del rollout de Codex y las capturas de la línea de estado de Claude Code, y devuelve las fichas
-//! (`Badge`) y los campos del pie (`Status`) que cambiaron. No toca el disco.
+//! (`Badge`), los campos del pie (`Status`) y sus vistazos (`Vistazos`) que cambiaron. No toca el disco.
 
 use std::collections::BTreeMap;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone};
+use tsuba_plugin::{BlockedKind, Field, FromPlugin, PaneRef, RunState, ToPlugin, Tone, Vistazo};
 
 use crate::codex::{CodexEvent, CodexUsage};
+use crate::consumo::Range;
+use crate::hoy::Gasto;
 use crate::idioma::t;
 use crate::lineas::{self, Capture};
+use crate::vistazos::{self, Datos};
 
 /// El botón del `Event` del pie: su clic llega como `Clicked { layer: "footer", button: PANEL }` y abre el panel del
 /// agente (Task 9), igual que el atajo del mismo nombre (⌘J).
@@ -75,10 +78,15 @@ pub struct PaneState {
     capture: Option<Capture>,
     /// El uso que dijo el rollout de Codex.
     codex_usage: CodexUsage,
+    /// Lo que gastaron los agentes hoy y en la semana, leído la última vez que se abrió el vistazo del gasto, y cuándo
+    /// se leyó: pasada la medianoche ya no es de hoy.
+    gasto: Option<(Gasto, SystemTime)>,
     /// La ficha que ya se mandó.
     shown: Option<RunState>,
     /// Los campos del pie que ya se mandaron.
     shown_fields: Vec<Field>,
+    /// Los vistazos de esos campos que ya se mandaron.
+    shown_vistazos: Vec<Vistazo>,
     /// Cuándo olvidó a su agente por última vez: una captura escrita antes es de ese agente y llegó tarde (M7.1).
     forgot: SystemTime,
     /// El permiso que espera en el panel del agente.
@@ -105,8 +113,10 @@ impl PaneState {
             notice: None,
             capture: None,
             codex_usage: CodexUsage::default(),
+            gasto: None,
             shown: None,
             shown_fields: Vec::new(),
+            shown_vistazos: Vec::new(),
             forgot: SystemTime::UNIX_EPOCH,
             waiting: None,
             question: None,
@@ -153,6 +163,7 @@ impl PaneState {
         self.notice = None;
         self.capture = None;
         self.codex_usage = CodexUsage::default();
+        self.gasto = None;
     }
 
     /// Los campos del pie: el uso del agente y su estado. Sin agente, ninguno.
@@ -181,6 +192,55 @@ impl PaneState {
         }
         out.extend(self.event(lang));
         out
+    }
+
+    /// Los vistazos de las piezas del uso en `fields`, los campos que dio `fields`. Sin agente, ninguno.
+    fn vistazos(
+        &self,
+        fields: &[Field],
+        limits: Option<&Capture>,
+        now: SystemTime,
+        lang: &str,
+    ) -> Vec<Vistazo> {
+        let de_la_cuenta;
+        // Lo que se leyó otro día no es de hoy ni de esta semana: no sale.
+        let gasto = self
+            .gasto
+            .as_ref()
+            .filter(|(_, leido)| *leido >= Range::Today.start(now))
+            .map(|(g, _)| g);
+        let d = match (self.agent, &self.capture) {
+            (Some(Agent::Claude), Some(c)) => {
+                de_la_cuenta = lineas::limits(c, limits);
+                Datos {
+                    agente: "Claude Code",
+                    model: &c.model,
+                    model_id: &c.model_id,
+                    ctx: c.ctx_used,
+                    ctx_size: c.ctx_size,
+                    cost: c.cost_usd,
+                    duration: c.duration,
+                    limits: &de_la_cuenta,
+                    gasto,
+                }
+            }
+            (Some(Agent::Codex), _) => {
+                let u = &self.codex_usage;
+                Datos {
+                    agente: "Codex",
+                    model: &u.model,
+                    model_id: "",
+                    ctx: u.ctx,
+                    ctx_size: None,
+                    cost: None,
+                    duration: None,
+                    limits: &u.limits,
+                    gasto,
+                }
+            }
+            _ => return Vec::new(),
+        };
+        vistazos::vistazos(fields, &d, now, lang)
     }
 
     /// Su estado, qué espera y desde cuándo. Un permiso que espera en el panel del agente gana a una pregunta que
@@ -399,6 +459,15 @@ impl Panes {
                 }
                 pane
             }
+            // Se abrió el vistazo del gasto y se relee (`main::pide_al_consumo`): lo leído la vez anterior se va, y
+            // mientras llega lo nuevo el vistazo dice solo lo de la sesión.
+            ToPlugin::Vistazo { pane, id, .. } if id == vistazos::GASTO => {
+                let Some(p) = self.each.get_mut(pane) else {
+                    return Vec::new();
+                };
+                p.gasto = None;
+                pane
+            }
             // Ruling R10: el shell terminó el comando que corría el agente (los comandos del agente no mandan OSC
             // 133). Si no, un agente que muere sin limpiar su OSC 7501 dejaría la ficha en `working`.
             ToPlugin::CommandEnd { pane, .. } => {
@@ -413,6 +482,7 @@ impl Panes {
             | ToPlugin::ProjectOpened { .. }
             | ToPlugin::SettingsOpened { .. }
             | ToPlugin::Typed { .. }
+            | ToPlugin::Vistazo { .. }
             | ToPlugin::Bye => return Vec::new(),
         };
         self.refresh(pane, now)
@@ -623,6 +693,23 @@ impl Panes {
         self.refresh(pane, now)
     }
 
+    /// El gasto de hoy y la semana para el vistazo del gasto del panel, leído en `leido`: se queda hasta que su agente
+    /// se va, se vuelve a abrir el vistazo o empieza otro día. Devuelve los vistazos si cambiaron. No crea paneles, y
+    /// uno que llega cuando su agente ya se fue no se guarda.
+    pub fn poner_gasto(
+        &mut self,
+        pane: &str,
+        g: Gasto,
+        leido: SystemTime,
+        now: SystemTime,
+    ) -> Vec<FromPlugin> {
+        let Some(p) = self.each.get_mut(pane).filter(|p| p.agent.is_some()) else {
+            return Vec::new();
+        };
+        p.gasto = Some((g, leido));
+        self.refresh(pane, now)
+    }
+
     /// Lo que el aviso necesita de un panel con agente y estado. Sin uno de los dos, nada.
     pub fn vista(&self, pane: &str) -> Option<Vista<'_>> {
         let p = self.each.get(pane)?;
@@ -647,21 +734,30 @@ impl Panes {
         out
     }
 
-    /// Los campos del pie del panel, si no son los que ya se mandaron. Una lista vacía los quita.
+    /// Los campos del pie del panel y sus vistazos, los que no son los que ya se mandaron. Una lista vacía los quita.
     fn status(&mut self, pane: &str, now: SystemTime) -> Vec<FromPlugin> {
         let Panes { each, limits, lang } = self;
         let Some(p) = each.get_mut(pane) else {
             return Vec::new();
         };
         let fields = p.fields(limits.as_ref(), now, lang);
-        if fields == p.shown_fields {
-            return Vec::new();
+        let vistazos = p.vistazos(&fields, limits.as_ref(), now, lang);
+        let mut out = Vec::new();
+        if fields != p.shown_fields {
+            p.shown_fields.clone_from(&fields);
+            out.push(FromPlugin::Status {
+                pane: pane.to_owned(),
+                fields,
+            });
         }
-        p.shown_fields.clone_from(&fields);
-        vec![FromPlugin::Status {
-            pane: pane.to_owned(),
-            fields,
-        }]
+        if vistazos != p.shown_vistazos {
+            p.shown_vistazos.clone_from(&vistazos);
+            out.push(FromPlugin::Vistazos {
+                pane: pane.to_owned(),
+                vistazos,
+            });
+        }
+        out
     }
 
     /// La ficha del panel, si no es la que ya se mandó.
@@ -910,8 +1006,11 @@ mod tests {
             session: session.into(),
             pane: Some(pane.into()),
             model: "Opus 5.5".into(),
+            model_id: String::new(),
             ctx_used: Some(0.4),
+            ctx_size: None,
             cost_usd: Some(1.0),
+            duration: None,
             five_hour: Some(Limit {
                 used: five_hour,
                 window_minutes: 300,
@@ -964,6 +1063,203 @@ mod tests {
         old.cost_usd = Some(2.0);
         let out = panes.capture(old, at(30));
         assert_eq!(ring(&out, "a"), Some(0.2));
+    }
+
+    /// Qué mandó, sin las fichas: `status` y `vistazos` con sus ids.
+    fn sent(out: &[FromPlugin]) -> Vec<String> {
+        out.iter()
+            .filter_map(|m| match m {
+                FromPlugin::Status { pane, .. } => Some(format!("status {pane}")),
+                FromPlugin::Vistazos { pane, vistazos } => {
+                    let ids: Vec<&str> = vistazos.iter().map(|v| v.id.as_str()).collect();
+                    Some(format!("vistazos {pane} [{}]", ids.join(" ")))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn glances_are_sent_only_when_they_change() {
+        let mut panes = opened(Some("/r"));
+        let c = capture("s", P, 10.0, at(1));
+        let out = panes.capture(c.clone(), at(1));
+        assert_eq!(
+            sent(&out),
+            [
+                format!("status {P}"),
+                format!("vistazos {P} [ctx modelo limites gasto]")
+            ]
+        );
+        // Lo mismo otra vez: nada.
+        assert_eq!(sent(&panes.capture(c.clone(), at(1))), Vec::<String>::new());
+        // Solo cambia lo que dice un vistazo (el tiempo de la sesión), no el pie: solo los vistazos.
+        let mut later = c.clone();
+        later.duration = Some(Duration::from_secs(600));
+        later.at = at(2);
+        let out = panes.capture(later, at(2));
+        assert_eq!(
+            sent(&out),
+            [format!("vistazos {P} [ctx modelo limites gasto]")]
+        );
+        let Some(FromPlugin::Vistazos { vistazos, .. }) = out.last() else {
+            panic!("{out:?}");
+        };
+        let modelo = vistazos.iter().find(|v| v.id == "modelo").unwrap();
+        assert!(
+            modelo.cifras.iter().any(|c| c.valor == "10 min"),
+            "{modelo:?}"
+        );
+        // Sin agente: el pie y los vistazos se vacían, una sola vez.
+        let end = ToPlugin::CommandEnd {
+            pane: P.into(),
+            exit: Some(0),
+        };
+        let out = panes.apply(&end, at(3));
+        assert_eq!(
+            sent(&out),
+            [format!("status {P}"), format!("vistazos {P} []")]
+        );
+        assert_eq!(sent(&panes.apply(&end, at(4))), Vec::<String>::new());
+        // Un panel que nunca tuvo agente no los manda.
+        let mut quieto = opened(Some("/r"));
+        let out = quieto.apply(&foreground(Some("vim")), at(1));
+        assert_eq!(sent(&out), Vec::<String>::new());
+    }
+
+    /// Las cifras del vistazo del gasto de `pane` en lo que se mandó.
+    fn cifras(out: &[FromPlugin], pane: &str) -> Vec<(String, String)> {
+        let vistazos = out
+            .iter()
+            .find_map(|m| match m {
+                FromPlugin::Vistazos { pane: p, vistazos } if p == pane => Some(vistazos),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{out:?}"));
+        let gasto = vistazos.iter().find(|v| v.id == "gasto").unwrap();
+        gasto
+            .cifras
+            .iter()
+            .map(|c| (c.nombre.clone(), c.valor.clone()))
+            .collect()
+    }
+
+    /// Lo de hoy, la semana y el proyecto que lee el vistazo del gasto.
+    fn gasto_leido() -> crate::hoy::Gasto {
+        crate::hoy::Gasto {
+            hoy: Some(7.0),
+            semana: Some(10.0),
+            proyecto_hoy: Some(2.0),
+        }
+    }
+
+    #[test]
+    fn the_spend_goes_to_its_pane() {
+        use crate::hoy::Gasto;
+
+        let mut panes = Panes::default();
+        for pane in ["p1", "p2"] {
+            let _ = panes.apply(
+                &ToPlugin::PaneOpened {
+                    pane: pane.into(),
+                    cwd: None,
+                },
+                at(0),
+            );
+            let _ = panes.capture(capture(&format!("s-{pane}"), pane, 10.0, at(1)), at(1));
+        }
+        let par = |nombre: &str, valor: &str| (nombre.to_owned(), valor.to_owned());
+        let g = gasto_leido();
+        let out = panes.poner_gasto("p1", g.clone(), at(2), at(2));
+        // Solo los vistazos de p1: el pie no cambia y p2 tampoco.
+        assert_eq!(sent(&out), ["vistazos p1 [ctx modelo limites gasto]"]);
+        assert_eq!(
+            cifras(&out, "p1"),
+            [
+                par("hoy", "$7.00"),
+                par("esta semana", "$10.00"),
+                par("este proyecto, hoy", "$2.00"),
+            ]
+        );
+        // El mismo otra vez: nada.
+        assert!(panes.poner_gasto("p1", g.clone(), at(2), at(2)).is_empty());
+        // Sin lo del proyecto, esa cifra no sale.
+        let sin = Gasto {
+            proyecto_hoy: None,
+            ..g.clone()
+        };
+        let out = panes.poner_gasto("p1", sin, at(2), at(2));
+        assert_eq!(
+            cifras(&out, "p1"),
+            [par("hoy", "$7.00"), par("esta semana", "$10.00")]
+        );
+        // Un panel que la app no abrió no nace.
+        assert!(panes.poner_gasto("p3", g.clone(), at(2), at(2)).is_empty());
+        assert!(!panes.knows("p3"));
+        // El gasto es del agente: cuando se va, se va con él, y uno que llega después no se guarda.
+        let _ = panes.poner_gasto("p2", g.clone(), at(2), at(2));
+        let end = ToPlugin::CommandEnd {
+            pane: "p2".into(),
+            exit: Some(0),
+        };
+        let _ = panes.apply(&end, at(3));
+        assert!(panes.poner_gasto("p2", g, at(3), at(3)).is_empty());
+        let out = panes.capture(capture("s-p2", "p2", 10.0, at(4)), at(4));
+        assert_eq!(cifras(&out, "p2"), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn yesterdays_spend_is_not_today() {
+        use crate::consumo::Range;
+
+        let ninguna = Vec::<(String, String)>::new();
+        // Un día de verdad, en la zona del sistema: lo de ayer se leyó a las 23:00 y hoy es la 1:00.
+        let medianoche = Range::Today.start(SystemTime::now());
+        let hora = Duration::from_secs(3600);
+        let (ayer, hoy, luego) = (medianoche - hora, medianoche + hora, medianoche + 2 * hora);
+        let mut panes = opened(Some("/r"));
+        let _ = panes.capture(capture("s", P, 10.0, ayer), ayer);
+        let out = panes.poner_gasto(P, gasto_leido(), ayer, ayer);
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Pasada la medianoche, «hoy» ya no es ese: la primera captura de hoy lo quita.
+        let out = panes.capture(capture("s", P, 10.0, hoy), hoy);
+        assert_eq!(cifras(&out, P), ninguna);
+        // Tampoco sale uno leído ayer que llega hoy.
+        assert!(panes.poner_gasto(P, gasto_leido(), ayer, hoy).is_empty());
+        // Uno leído hoy se queda todo el día.
+        let _ = panes.poner_gasto(P, gasto_leido(), hoy, hoy);
+        let out = panes.capture(capture("s", P, 20.0, luego), luego);
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+    }
+
+    #[test]
+    fn reopening_the_spend_glance_forgets_the_old_figures() {
+        let ninguna = Vec::<(String, String)>::new();
+        let abre = |id: &str| ToPlugin::Vistazo {
+            pane: P.into(),
+            id: id.into(),
+            dirs: vec![PathBuf::from("/Users/ana/kiosko-api")],
+        };
+        let mut panes = opened(Some("/r"));
+        let _ = panes.capture(capture("s", P, 10.0, at(1)), at(1));
+        let out = panes.poner_gasto(P, gasto_leido(), at(2), at(2));
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Otro vistazo no lo toca.
+        assert!(panes.apply(&abre("ctx"), at(3)).is_empty());
+        // Al reabrir el del gasto, lo leído antes se va mientras se relee: queda solo lo de la sesión.
+        let out = panes.apply(&abre("gasto"), at(4));
+        assert_eq!(cifras(&out, P), ninguna);
+        // Hasta que llega lo nuevo.
+        let out = panes.poner_gasto(P, gasto_leido(), at(5), at(5));
+        assert_eq!(cifras(&out, P).len(), 3, "{out:?}");
+        // Un panel que la app no abrió no nace.
+        let otro = ToPlugin::Vistazo {
+            pane: "p9".into(),
+            id: "gasto".into(),
+            dirs: Vec::new(),
+        };
+        assert!(panes.apply(&otro, at(6)).is_empty());
+        assert!(!panes.knows("p9"));
     }
 
     #[test]
@@ -1650,6 +1946,54 @@ mod tests {
                     keep: 2,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn codex_glances_have_no_spend() {
+        // Codex no da costo ni id del modelo ni tamaño de la ventana: su vistazo del modelo se presenta como Codex, y no
+        // hay vistazo del gasto aunque se haya leído uno.
+        let mut panes = opened(Some("/r"));
+        let _ = panes.apply(&foreground(Some("codex")), at(1));
+        let _ = panes.poner_gasto(P, gasto_leido(), at(1), at(1));
+        let out = panes.codex(
+            P,
+            &[
+                CodexEvent::Model("gpt-5-codex".into()),
+                CodexEvent::TokenCount {
+                    input: 9000,
+                    output: 100,
+                    last_input: 60_000,
+                    last_output: 8_000,
+                    context_window: Some(272_000),
+                    limits: vec![Limit {
+                        used: 3.0,
+                        window_minutes: 300,
+                        resets_at: None,
+                    }],
+                },
+            ],
+            at(2),
+        );
+        assert_eq!(
+            sent(&out),
+            [
+                format!("status {P}"),
+                format!("vistazos {P} [ctx modelo limites]")
+            ]
+        );
+        let Some(FromPlugin::Vistazos { vistazos, .. }) = out.last() else {
+            panic!("{out:?}");
+        };
+        let modelo = vistazos.iter().find(|v| v.id == "modelo").unwrap();
+        assert_eq!(
+            (modelo.titulo.as_str(), modelo.pista.as_str()),
+            ("gpt-5-codex", "Una sesión de Codex en la terminal.")
+        );
+        assert_eq!(
+            modelo.cifras,
+            Vec::new(),
+            "sin id, ventana ni tiempo de la sesión"
         );
     }
 }

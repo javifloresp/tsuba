@@ -399,7 +399,7 @@ fn limpio(s: &str) -> String {
 
 /// `texto`, limpio, en renglones de `room` px, partido entre palabras; una palabra que no cabe sola se parte entre
 /// clusters.
-fn renglones(texto: &str, advance: f32, room: f32) -> Vec<String> {
+pub(crate) fn renglones(texto: &str, advance: f32, room: f32) -> Vec<String> {
     let cabe = |celdas: usize| text_width(celdas, advance) <= room;
     let mut r: Vec<String> = Vec::new();
     for palabra in limpio(texto).split_whitespace() {
