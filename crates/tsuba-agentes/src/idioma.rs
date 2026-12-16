@@ -206,6 +206,16 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("linea", "Línea de estado", "Status line"),
     ("linea-tsuba", "la lee Tsuba", "read by Tsuba"),
     ("linea-claude", "la de Claude Code", "Claude Code's own"),
+    (
+        "sin-cargar",
+        "no cargó lo de Tsuba",
+        "didn't load Tsuba",
+    ),
+    (
+        "sin-cargar-nota",
+        "corre claude update, o abre el panel de nuevo",
+        "run claude update, or open the pane again",
+    ),
     ("raccoon-pregunta", "también pregunta", "asks too"),
     (
         "raccoon-nota",

@@ -5,9 +5,14 @@
 //! Lo de antes se lee cada vez que la sección se muestra o se vuelve a su ventana, y otra vez en el clic: se quita lo
 //! que hay en ese momento. Todo corre en el hilo de los ajustes del plugin (main.rs), nunca en el de la app. Nada del
 //! archivo ni de las reglas va a un registro.
+//!
+//! Si una sesión de un panel no cargó el plugin (`sin_cargar`: sin la marca de `inicio`, o un Claude Code más viejo que
+//! `CLAUDE_MINIMO`), un renglón en ámbar lo dice. Las capturas son las que ya leyó el hilo de la línea de estado; aquí
+//! solo se miran las marcas.
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, Tone};
@@ -16,6 +21,7 @@ use crate::ajustes::con_casa;
 use crate::antes::{self, Antes};
 use crate::idioma;
 use crate::instalar;
+use crate::lineas::{self, Capture};
 use crate::permisos::{Concedidas, GUARD, raccoon_asks};
 use crate::transcripcion::cut;
 
@@ -25,7 +31,7 @@ pub const QUITAR_ANTES: &str = "quitar-antes";
 
 /// Lo que la ventana de ajustes enseña sin cortar aun en una pantalla chica, de 900 × 620 (`permissions_fit_at_620`,
 /// en la app): las letras de un renglón de la caja de código, sus renglones (con más, la sección con lo de antes entero
-/// y la nota de Raccoon pasa de la pantalla), y las reglas «Siempre».
+/// y la nota de Raccoon pasa de la pantalla), y las reglas «Siempre» (una menos con el renglón de `sin_cargar`).
 const LETRAS: usize = 49;
 const RENGLONES: usize = 9;
 const SIEMPRE: usize = 4;
@@ -47,6 +53,37 @@ pub struct Hay {
     pub quitado: Vec<String>,
     /// Lo que se copió entero a los respaldos pero sigue a medias donde estaba (con `~`).
     pub a_medias: Vec<String>,
+    /// La versión de Claude Code de una sesión de un panel que no cargó el plugin (`sin_cargar`).
+    pub sin_cargar: Option<String>,
+}
+
+/// La versión de Claude Code de una sesión que corrió en un panel desde que arrancó el plugin y no tiene marca de
+/// inicio, o cuya versión es menor que CLAUDE_MINIMO. La más reciente.
+///
+/// La marca es un archivo de `inicios` con el nombre de la sesión (`inicio::marcar`); un enlace no cuenta. Una versión
+/// que no se entiende no es vieja; sin versión ni marca se dice igual, vacía. Lee el disco: solo en el hilo de los
+/// ajustes.
+pub fn sin_cargar(capturas: &[Capture], inicios: &Path, desde: SystemTime) -> Option<String> {
+    let marcada =
+        |session: &str| fs::symlink_metadata(inicios.join(session)).is_ok_and(|m| m.is_file());
+    capturas
+        .iter()
+        .filter(|c| c.pane.is_some() && c.at >= desde)
+        .filter_map(|c| Some((c, lineas::file_name(&c.session)?)))
+        .filter(|(c, session)| {
+            let vieja = version(&c.version).is_some_and(|v| v < tsuba_plugin::CLAUDE_MINIMO);
+            vieja || !marcada(session)
+        })
+        .max_by_key(|(c, _)| c.at)
+        .map(|(c, _)| c.version.clone())
+}
+
+/// `2.1.347` (o `2.1.347-beta`) como números; otra cosa, `None`.
+fn version(texto: &str) -> Option<(u32, u32, u32)> {
+    let numeros = texto.split(['-', '+']).next()?;
+    let mut partes = numeros.split('.').map(|p| p.parse::<u32>().ok());
+    let v = (partes.next()??, partes.next()??, partes.next()??);
+    partes.next().is_none().then_some(v)
 }
 
 /// De dónde lee y a dónde escribe la sección.
@@ -70,6 +107,11 @@ pub struct Permisos {
     pub a_medias: Vec<PathBuf>,
     /// Lo que debe pasar entre un cambio y el clic siguiente para que cuente (K4), y lo que dura el aviso de un clic.
     pub guarda: Duration,
+    /// La carpeta de las marcas de `inicio` (`<estado>/agentes/inicios`); sin ella no se dice qué sesión no cargó el
+    /// plugin.
+    pub inicios: Option<PathBuf>,
+    /// Cuándo arrancó el plugin: las capturas de antes son de otro arranque.
+    pub desde: SystemTime,
 }
 
 /// Los avisos de un clic, como claves del catálogo.
@@ -96,16 +138,20 @@ impl Permisos {
             quitado: Vec::new(),
             a_medias: Vec::new(),
             guarda: GUARD,
+            inicios: None,
+            desde: SystemTime::now(),
         }
     }
 
     /// La sección con lo que hay en `ahora`; con `clic`, después de hacer lo suyo. `None`: ese clic no cuenta, porque
-    /// es el segundo de un doble clic (K4).
+    /// es el segundo de un doble clic (K4). `capturas` son las de la línea de estado que ya se leyeron, para
+    /// `sin_cargar`.
     pub fn seccion(
         &mut self,
         clic: Option<&(ButtonId, Instant)>,
         ahora: Instant,
         concedidas: &Concedidas,
+        capturas: &[Capture],
         lang: &str,
     ) -> Option<FromPlugin> {
         let (cambio, aviso) = match clic {
@@ -126,7 +172,8 @@ impl Permisos {
                 (false, reciente.map(|(a, _)| a))
             }
         };
-        let d = dossier_permisos(&self.hay(), aviso, concedidas, self.home.as_deref(), lang);
+        let hay = self.hay(capturas);
+        let d = dossier_permisos(&hay, aviso, concedidas, self.home.as_deref(), lang);
         if cambio {
             self.cambio = Some(Instant::now());
         }
@@ -170,7 +217,7 @@ impl Permisos {
         }
     }
 
-    fn hay(&self) -> Hay {
+    fn hay(&self, capturas: &[Capture]) -> Hay {
         let home = self.home.as_deref();
         let antes = antes::leer(&self.settings, &self.claude, home);
         let text = instalar::resolve(&self.settings).ok().and_then(|(_, t)| t);
@@ -198,6 +245,10 @@ impl Permisos {
             respaldos: format!("{}/", con_casa(&self.respaldos, home)),
             quitado: quitado.collect(),
             a_medias: self.a_medias.iter().map(|p| con_casa(p, home)).collect(),
+            sin_cargar: self
+                .inicios
+                .as_deref()
+                .and_then(|i| sin_cargar(capturas, i, self.desde)),
         }
     }
 }
@@ -257,6 +308,18 @@ pub fn dossier_permisos(
         };
         rows.push((t("linea"), t(linea)));
     }
+    // Una sesión de un panel no cargó el plugin. Sin el plugin en esta build ningún panel lo carga: lo dice el aviso.
+    // Mientras quede lo de antes, esa sesión tiene lo de antes, y con la caja no cabe: se dice cuando se quite.
+    let sin_cargar = hay.sin_cargar.as_deref().filter(|_| hay.plugin && !queda);
+    if let Some(v) = sin_cargar {
+        let claude = if v.is_empty() {
+            "Claude Code".to_owned()
+        } else {
+            format!("Claude Code {v}")
+        };
+        notes.push((rows.len(), t("sin-cargar-nota"), Tone::Amber));
+        rows.push((claude, t("sin-cargar")));
+    }
     if hay.raccoon {
         // Que Claude Code espere a los dos hooks no está verificado (B.4): la nota no lo afirma.
         let (valor, nota) = if contesta {
@@ -292,7 +355,9 @@ pub fn dossier_permisos(
         // Con la caja de lo que se quitó no caben.
         if n > 0 && code.is_empty() {
             rows.push((t("siempre-titulo"), String::new()));
-            let caben = if n > SIEMPRE { SIEMPRE - 1 } else { n };
+            // Con el renglón de la sesión que no cargó el plugin, y su nota, cabe una menos.
+            let siempre = SIEMPRE - usize::from(sin_cargar.is_some());
+            let caben = if n > siempre { siempre - 1 } else { n };
             rows.extend(reglas.take(caben).map(|(regla, de)| {
                 // Un renglón sin valor se dibuja como título.
                 let de = if de.is_empty() { "—" } else { de };
@@ -470,6 +535,7 @@ mod tests {
 
     use super::*;
     use crate::antes::Llama;
+    use crate::inicio::INICIOS;
     use crate::instalar::{line_command, plan_install, plan_uninstall};
     use crate::transcripcion::tests::scratch;
 
@@ -566,7 +632,9 @@ mod tests {
 
         /// Sin clic, leída en `ahora`.
         fn leida(&mut self, ahora: Instant, lang: &str) -> Dossier {
-            let seccion = self.p.seccion(None, ahora, &Concedidas::default(), lang);
+            let seccion = self
+                .p
+                .seccion(None, ahora, &Concedidas::default(), &[], lang);
             match seccion {
                 Some(FromPlugin::SettingsSection { dossier, .. }) => *dossier,
                 otra => panic!("{otra:?}"),
@@ -581,7 +649,7 @@ mod tests {
             let clic = clic.map(|(b, at)| (b.to_owned(), at));
             match self
                 .p
-                .seccion(clic.as_ref(), Instant::now(), concedidas, "es")?
+                .seccion(clic.as_ref(), Instant::now(), concedidas, &[], "es")?
             {
                 FromPlugin::SettingsSection { dossier, .. } => Some(*dossier),
                 other => panic!("{other:?}"),
@@ -896,6 +964,169 @@ mod tests {
         assert_eq!(vivo(&casa.clic(QUITAR_ANTES)), CONTESTA);
     }
 
+    /// Una captura de la línea de estado de `session`, con `version`, de `pane`, escrita en `at`.
+    fn captura(session: &str, version: &str, pane: Option<&str>, at: SystemTime) -> Capture {
+        let json = format!(r#"{{"session_id":"{session}","version":"{version}"}}"#);
+        let mut c = crate::lineas::parse(json.as_bytes()).unwrap();
+        c.pane = pane.map(str::to_owned);
+        c.at = at;
+        c
+    }
+
+    #[test]
+    fn a_session_without_its_mark_is_named() {
+        let dir = scratch("sin-cargar");
+        let inicios = dir.join(INICIOS);
+        fs::create_dir_all(&inicios).unwrap();
+        let marca = |s: &str| fs::write(inicios.join(s), "").unwrap();
+        let desde = SystemTime::now() - Duration::from_secs(60);
+        let luego = desde + Duration::from_secs(10);
+        let antes = desde - Duration::from_secs(10);
+        let panel = Some("4127-1");
+        let una = |c: Capture| sin_cargar(&[c], &inicios, desde);
+
+        // En un panel, después del arranque y sin marca: se nombra su versión.
+        assert_eq!(
+            una(captura("s-1", "2.1.347", panel, luego)),
+            Some("2.1.347".into())
+        );
+        // Con su marca, cargó.
+        marca("s-1");
+        assert_eq!(una(captura("s-1", "2.1.347", panel, luego)), None);
+        // Una de antes del arranque es de otro arranque.
+        assert_eq!(una(captura("s-2", "2.1.347", panel, antes)), None);
+        // Más vieja que CLAUDE_MINIMO, aunque tenga marca.
+        marca("s-3");
+        assert_eq!(
+            una(captura("s-3", "2.1.200", panel, luego)),
+            Some("2.1.200".into())
+        );
+        // Justo la mínima, con marca, sí.
+        marca("s-4");
+        assert_eq!(una(captura("s-4", "2.1.280", panel, luego)), None);
+        // Fuera de un panel no cuenta.
+        assert_eq!(una(captura("s-5", "2.1.347", None, luego)), None);
+        // Sin versión y sin marca: se dice, sin número.
+        assert_eq!(una(captura("s-6", "", panel, luego)), Some(String::new()));
+        // Una versión que no se entiende no es vieja.
+        marca("s-7");
+        assert_eq!(una(captura("s-7", "nueva", panel, luego)), None);
+        // Un enlace en lugar de la marca no es la marca.
+        std::os::unix::fs::symlink(inicios.join("s-1"), inicios.join("s-8")).unwrap();
+        assert_eq!(
+            una(captura("s-8", "2.1.347", panel, luego)),
+            Some("2.1.347".into())
+        );
+        // Con varias, la más reciente; sin ninguna, nada.
+        let varias = [
+            captura("s-9", "2.1.100", panel, luego + Duration::from_secs(5)),
+            captura("s-1", "2.1.347", panel, luego + Duration::from_secs(9)),
+            captura("s-10", "2.1.300", panel, luego + Duration::from_secs(1)),
+        ];
+        assert_eq!(sin_cargar(&varias, &inicios, desde), Some("2.1.100".into()));
+        assert_eq!(sin_cargar(&[], &inicios, desde), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sheet_says_it_in_amber() {
+        let mut casa = casa_sin("dice-sin-cargar");
+        let reglas = Concedidas::default();
+        // Sin sesiones, ni el renglón ni su nota.
+        let d = casa.con(None, &reglas).unwrap();
+        assert!(d.notes.is_empty(), "{:?}", d.notes);
+        assert!(
+            !renglones(&d)
+                .iter()
+                .any(|(e, _)| e.starts_with("Claude Code"))
+        );
+
+        // Una sesión de un panel sin la marca de `inicio`.
+        let inicios = casa.dir.join("estado").join(INICIOS);
+        casa.p.inicios = Some(inicios.clone());
+        casa.p.desde = SystemTime::now() - Duration::from_secs(60);
+        let sesiones = [captura("s-1", "2.1.347", Some("4127-1"), SystemTime::now())];
+        let leida = |casa: &mut Casa, lang| {
+            let s = casa
+                .p
+                .seccion(None, Instant::now(), &reglas, &sesiones, lang);
+            match s {
+                Some(FromPlugin::SettingsSection { dossier, .. }) => *dossier,
+                otra => panic!("{otra:?}"),
+            }
+        };
+        for (lang, valor, nota, contesta) in [
+            (
+                "es",
+                "no cargó lo de Tsuba",
+                "corre claude update, o abre el panel de nuevo",
+                CONTESTA,
+            ),
+            (
+                "en",
+                "didn't load Tsuba",
+                "run claude update, or open the pane again",
+                ("許 · Tsuba answers in its panes", &Tone::Green),
+            ),
+        ] {
+            let d = leida(&mut casa, lang);
+            let filas = renglones(&d);
+            let i = filas
+                .iter()
+                .position(|r| *r == ("Claude Code 2.1.347", valor))
+                .unwrap_or_else(|| panic!("{lang}: {filas:?}"));
+            assert_eq!(d.notes, [(i, nota.to_owned(), Tone::Amber)], "{lang}");
+            // Lo demás sigue igual: la hoja contesta en sus paneles.
+            assert_eq!(vivo(&d), contesta);
+        }
+        // Con su marca, se va.
+        fs::create_dir_all(&inicios).unwrap();
+        fs::write(inicios.join("s-1"), "").unwrap();
+        let d = leida(&mut casa, "es");
+        assert!(d.notes.is_empty(), "{:?}", d.notes);
+        assert!(
+            !renglones(&d)
+                .iter()
+                .any(|(e, _)| e.starts_with("Claude Code"))
+        );
+        // Sin versión, solo «Claude Code».
+        let hay = Hay {
+            sin_cargar: Some(String::new()),
+            ..casa.p.hay(&[])
+        };
+        let d = dossier_permisos(&hay, None, &reglas, None, "es");
+        assert!(
+            renglones(&d).contains(&("Claude Code", "no cargó lo de Tsuba")),
+            "{:?}",
+            d.rows
+        );
+        // Sin el plugin en esta build, los paneles no lo cargan: lo dice el aviso de arriba, no este renglón.
+        let hay = Hay {
+            plugin: false,
+            sin_cargar: Some("2.1.347".into()),
+            ..casa.p.hay(&[])
+        };
+        let d = dossier_permisos(&hay, None, &reglas, None, "es");
+        assert!(
+            !renglones(&d)
+                .iter()
+                .any(|(e, _)| e.starts_with("Claude Code"))
+        );
+        // Con lo de antes, esa sesión lo tiene, y la caja no deja lugar: se dirá cuando se quite.
+        casa.instalado();
+        let hay = Hay {
+            sin_cargar: Some("2.1.347".into()),
+            ..casa.p.hay(&[])
+        };
+        let d = dossier_permisos(&hay, None, &reglas, None, "es");
+        assert_eq!(vivo(&d), QUEDA);
+        assert!(
+            !renglones(&d)
+                .iter()
+                .any(|(e, _)| e.starts_with("Claude Code"))
+        );
+    }
+
     #[test]
     fn a_status_line_they_changed_is_told() {
         let mut casa = casa("linea-suya", Some(AJENO));
@@ -1072,6 +1303,7 @@ mod tests {
             respaldos: "~/.local/state/tsuba/agentes/respaldos/".into(),
             quitado: Vec::new(),
             a_medias: Vec::new(),
+            sin_cargar: None,
         };
         // Quitado el hook, se queda una línea que alguien editó.
         let mut editada: Value = serde_json::from_str(&instalado).unwrap();
@@ -1103,6 +1335,14 @@ mod tests {
         };
         let casos = [
             (hay(nada()), None),
+            // La más alta: con las reglas «Siempre» y una sesión que no cargó el plugin.
+            (
+                Hay {
+                    sin_cargar: Some("2.1.347".into()),
+                    ..hay(nada())
+                },
+                None,
+            ),
             (hay(todo()), None),
             (hay(todo()), Some(NO_PUDE)),
             (

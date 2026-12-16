@@ -2218,6 +2218,13 @@ pub(crate) mod tests {
             let titulos = dossier.rows.iter().filter(|(_, v)| v.is_empty());
             let titulos: Vec<_> = titulos.map(|(t, _)| t.clone()).collect();
             let ultimo = dossier.rows.last().map(|(e, v)| format!("{e} {v}"));
+            // Los valores de los renglones y sus notas.
+            let valores = dossier.rows.iter().map(|(_, v)| v.clone());
+            let de_renglones = dossier.notes.iter().map(|(_, n, _)| n.clone());
+            let enteros: Vec<_> = valores
+                .chain(de_renglones)
+                .filter(|t| !t.is_empty())
+                .collect();
             let mut app = app();
             let _ = abierta(&mut app);
             app.ajustes.elegida = agentes;
@@ -2239,6 +2246,10 @@ pub(crate) mod tests {
             for n in &notas {
                 let nota = donde(&ts, n);
                 assert!(nota.x + nota.width <= CHICA.width - 48.0, "{n}: {nota:?}");
+            }
+            // Los valores de los renglones y sus notas, enteros: sin cortar.
+            for texto in &enteros {
+                donde(&ts, texto);
             }
             // El aviso cabe en su renglón.
             let vivo = donde(&ts, &vivo.to_uppercase());
@@ -2368,7 +2379,8 @@ pub(crate) mod tests {
 
     /// `TSUBA_AJUSTES_ANTES=<carpeta> cargo test -p tsuba paints_the_old_setup -- --ignored`: la sección Agentes en una
     /// pantalla chica, con lo de antes (`antes.png`), después de quitarlo (`quitado.png`), tras un clic que no pudo con
-    /// todo (`a-medias.png`) y con la copia que se queda (`se-queda.png`), para verla a ojo.
+    /// todo (`a-medias.png`), con la copia que se queda (`se-queda.png`) y con una sesión que no cargó el plugin
+    /// (`sin-cargar.png`), para verla a ojo.
     #[test]
     #[ignore = "escribe dos PNG para verlos a ojo"]
     fn paints_the_old_setup() {
@@ -2387,6 +2399,9 @@ pub(crate) mod tests {
                     && d.code
                         .iter()
                         .any(|(l, _)| l.contains("se queda: la llama un hook"))
+            }),
+            ("sin-cargar.png", |d| {
+                d.rows.iter().any(|(e, _)| e.starts_with("Claude Code "))
             }),
         ];
         for (nombre, cual) in casos {

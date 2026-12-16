@@ -783,9 +783,9 @@ fn pide_al_consumo(msg: &ToPlugin) -> Option<Ask> {
 enum Pedido {
     /// Una sección, por su id.
     Seccion(String),
-    /// La de los permisos, con las reglas «Siempre» de ahora; con un clic en uno de sus botones y cuándo fue, después
-    /// de hacer lo suyo.
-    Permisos(Concedidas, Option<(ButtonId, Instant)>),
+    /// La de los permisos, con las reglas «Siempre» de ahora y la captura más nueva de cada panel abierto (para
+    /// `ajustes_permisos::sin_cargar`); con un clic en uno de sus botones y cuándo fue, después de hacer lo suyo.
+    Permisos(Concedidas, Vec<Capture>, Option<(ButtonId, Instant)>),
 }
 
 /// El plugin: lee mensajes de `input` hasta `bye` o el fin del stdin (Ruling R12: el menú Salir de la Mac cierra la
@@ -840,6 +840,8 @@ fn run(
     let mut asks = Asks::default();
     let mut preguntas = Preguntas::default();
     let mut relaunches = Relaunches::default();
+    // La captura más nueva de cada panel, de las que leyó `watch_lineas` desde el arranque.
+    let mut ultimas: BTreeMap<PaneRef, Capture> = BTreeMap::new();
     let mut watched = Vec::new();
     let mut read = Vec::new();
     let mut avances = Avances::default();
@@ -881,10 +883,13 @@ fn run(
                     let (ask, asks) = mpsc::channel();
                     let (rutas, cuentas) = (rutas.clone(), state_dir.join(cuentas::DIR));
                     let respaldos = state_dir.join(instalar::BACKUPS);
+                    let inicios = state_dir.join(inicio::INICIOS);
                     thread::spawn(move || {
                         // Busca `paneles/` junto a este binario: en este hilo, no en el del plugin.
-                        let permisos = rutas.claude.clone().map(|claude| {
-                            Permisos::nueva(
+                        let permisos = rutas.claude.clone().map(|claude| Permisos {
+                            inicios: Some(inicios),
+                            desde: started,
+                            ..Permisos::nueva(
                                 claude,
                                 rutas.me.as_deref(),
                                 rutas.home.clone(),
@@ -967,6 +972,9 @@ fn run(
                 if let (ToPlugin::PaneOpened { pane, .. }, Some(opened)) = (&msg, &opened) {
                     let _ = opened.send(pane.clone());
                 }
+                if let ToPlugin::PaneClosed { pane } = &msg {
+                    ultimas.remove(pane);
+                }
                 let open = panel.open_pane().map(str::to_owned);
                 let mut out = panes.apply(&msg, now);
                 out.extend(panel.apply(&msg, &panes));
@@ -986,7 +994,13 @@ fn run(
                         let _ = ask.send(pedido);
                     }
                 }
-                let de_permisos = |clic| Pedido::Permisos(asks.concedidas().clone(), clic);
+                let de_permisos = |clic| {
+                    // Las de los paneles que siguen abiertos: la de uno que se cerró ya no se puede arreglar ahí.
+                    let abiertos = ultimas
+                        .values()
+                        .filter(|c| c.pane.as_deref().is_some_and(|p| panes.knows(p)));
+                    Pedido::Permisos(asks.concedidas().clone(), abiertos.cloned().collect(), clic)
+                };
                 let pedido = match &msg {
                     ToPlugin::SettingsOpened { id } if id == ajustes_permisos::ID => {
                         Some(de_permisos(None))
@@ -1089,6 +1103,12 @@ fn run(
                         let _ = retry.send(c.session.clone());
                     }
                     out.extend(relaunches.capture(&c));
+                    // La más nueva de cada panel, para Ajustes → Agentes.
+                    if let Some(pane) = &c.pane
+                        && ultimas.get(pane).is_none_or(|u| u.at <= c.at)
+                    {
+                        ultimas.insert(pane.clone(), c.clone());
+                    }
                     out.extend(panes.capture(c, now));
                 }
                 out
@@ -1301,9 +1321,9 @@ fn read_settings(
         for pedido in pedidos {
             let section = match &pedido {
                 Pedido::Seccion(id) => rutas.seccion(id, cuentas, lang),
-                Pedido::Permisos(concedidas, clic) => permisos
-                    .as_mut()
-                    .and_then(|p| p.seccion(clic.as_ref(), Instant::now(), concedidas, lang)),
+                Pedido::Permisos(concedidas, capturas, clic) => permisos.as_mut().and_then(|p| {
+                    p.seccion(clic.as_ref(), Instant::now(), concedidas, capturas, lang)
+                }),
             };
             if let Some(section) = section
                 && tx.send(Input::Section(section)).is_err()
@@ -2567,6 +2587,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -2631,6 +2652,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         // Dos del panel, de antes del arranque (la más nueva gana), y una de otro panel que no se abre.
@@ -2761,6 +2783,7 @@ mod tests {
             transcript: Some(transcript.clone()),
             cwd: Some("/r".into()),
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -2868,6 +2891,7 @@ mod tests {
                 config: Some(
                     "/Users/ana/.local/share/tsuba/lados/trabajo/claude/.claude.json".into(),
                 ),
+                version: String::new(),
                 at: SystemTime::now(),
             },
             &state.join(lineas::DIR),
@@ -3095,6 +3119,7 @@ mod tests {
             transcript: None,
             cwd: Some("/Users/ana/kiosko-api".into()),
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -3419,12 +3444,19 @@ mod tests {
         permisos.guarda = Duration::from_secs(60);
         let (ask, asks) = mpsc::channel();
         let nada = Concedidas::default();
-        let clic = |at| Pedido::Permisos(nada.clone(), Some((QUITAR_ANTES.to_owned(), at)));
+        let clic = |at| {
+            Pedido::Permisos(
+                nada.clone(),
+                Vec::new(),
+                Some((QUITAR_ANTES.to_owned(), at)),
+            )
+        };
         let ahora = Instant::now();
         ask.send(clic(ahora)).unwrap();
         // Un segundo después: fuera de la guarda de siempre (400 ms), dentro de esta.
         ask.send(clic(ahora + Duration::from_secs(1))).unwrap();
-        ask.send(Pedido::Permisos(nada.clone(), None)).unwrap();
+        ask.send(Pedido::Permisos(nada.clone(), Vec::new(), None))
+            .unwrap();
         drop(ask);
         let (tx, rx) = mpsc::channel();
         read_settings(
@@ -3450,6 +3482,93 @@ mod tests {
         // El primer clic quitó; el segundo no contestó; abrirla dice que ya no hay nada.
         assert_eq!(botones, ["", ""]);
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sheet_names_an_open_pane_that_did_not_load_the_plugin() {
+        // Las capturas son las que ya leyó el hilo de la línea de estado: la hoja no vuelve a leer su carpeta. Una sesión
+        // de un panel abierto sin la marca de `inicio` sale en ámbar; con la marca, o cerrado el panel, ya no.
+        let dir = crate::transcripcion::tests::scratch("ajustes-sin-cargar");
+        let me = dir.join("Tsuba.app/Contents/MacOS/tsuba-agentes");
+        let plugin = dir.join("Tsuba.app/Contents/Resources/paneles/tsuba/.claude-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("plugin.json"), r#"{"name":"tsuba"}"#).unwrap();
+        fs::create_dir_all(dir.join("claude")).unwrap();
+        let rutas = Rutas {
+            claude: Some(dir.join("claude")),
+            home: Some(dir.clone()),
+            me: Some(me),
+            ..Rutas::default()
+        };
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let hilo =
+            thread::spawn(move || run(BufReader::new(input), Lines(out), None, None, None, rutas));
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let estado = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: estado.clone(),
+            lang: "es-MX".into(),
+        });
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        let pane = "4127-1".to_owned();
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: None,
+        });
+        let json =
+            r#"{"session_id":"s-1","version":"2.1.347","model":{"display_name":"Opus 5.5"}}"#;
+        let mut captura = lineas::parse(json.as_bytes()).unwrap();
+        captura.pane = Some(pane.clone());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+        // El pie del panel dice el modelo: el bucle ya tiene la captura.
+        loop {
+            let m = heard.next(PLAZO).expect("el modelo en el pie");
+            if matches!(&m, FromPlugin::Status { pane: p, fields } if *p == pane
+                && fields.iter().any(|f| matches!(f, tsuba_plugin::Field::Text { text, .. } if text == "Opus 5.5")))
+            {
+                break;
+            }
+        }
+        let mut renglon = |send: &mut dyn FnMut(ToPlugin)| {
+            send(ToPlugin::SettingsOpened {
+                id: ajustes_permisos::ID.into(),
+            });
+            loop {
+                match heard.next(PLAZO) {
+                    Some(FromPlugin::SettingsSection { dossier, .. }) => {
+                        let r = dossier
+                            .rows
+                            .iter()
+                            .find(|(e, _)| e.starts_with("Claude Code"));
+                        break r.map(|(e, v)| format!("{e} · {v}"));
+                    }
+                    Some(_) => {}
+                    None => panic!("sin la sección"),
+                }
+            }
+        };
+        assert_eq!(
+            renglon(&mut send).as_deref(),
+            Some("Claude Code 2.1.347 · no cargó lo de Tsuba")
+        );
+        // Con su marca, cargó.
+        let inicios = estado.join(inicio::INICIOS);
+        fs::create_dir_all(&inicios).unwrap();
+        fs::write(inicios.join("s-1"), "").unwrap();
+        assert_eq!(renglon(&mut send), None);
+        // Sin la marca otra vez, pero con el panel cerrado: ahí ya no hay nada que arreglar.
+        fs::remove_file(inicios.join("s-1")).unwrap();
+        send(ToPlugin::PaneClosed { pane: pane.clone() });
+        assert_eq!(renglon(&mut send), None);
+        send(ToPlugin::Bye);
+        hilo.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

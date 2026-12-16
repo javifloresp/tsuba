@@ -1063,6 +1063,7 @@ mod tests {
             transcript: Some(transcript.to_path_buf()),
             cwd: Some("/r/notas".into()),
             config: None,
+            version: String::new(),
             at,
         }
     }

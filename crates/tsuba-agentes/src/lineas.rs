@@ -83,14 +83,17 @@ pub struct Capture {
     pub cwd: Option<PathBuf>,
     /// El `.claude.json` de la sesión (`wrap` lo recibe): su carpeta dice el lado, y la transcripción no.
     pub config: Option<PathBuf>,
+    /// La versión de Claude Code (`version`), como `2.1.347`; vacía si no la trae. Ajustes → Agentes la nombra si esa
+    /// sesión no cargó el plugin (`ajustes_permisos::sin_cargar`).
+    pub version: String,
     pub at: SystemTime,
 }
 
 /// La captura del JSON que Claude Code manda a la línea de estado. Solo se leen las claves documentadas
 /// (investigacion-fuentes.md, tema 2): `session_id`, `model.{display_name,id}`, `context_window.{used_percentage,
 /// total_input_tokens, context_window_size}`, `cost.{total_cost_usd,total_duration_ms}`,
-/// `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`, `transcript_path` y `workspace.current_dir` o
-/// `cwd`. Sin `session_id` no hay captura; una clave que falta o trae otro tipo solo pierde ese dato.
+/// `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`, `transcript_path`, `workspace.current_dir` o
+/// `cwd`, y `version`. Sin `session_id` no hay captura; una clave que falta o trae otro tipo solo pierde ese dato.
 pub fn parse(stdin: &[u8]) -> Option<Capture> {
     if stdin.len() > MAX_STDIN {
         return None;
@@ -150,6 +153,7 @@ pub fn parse(stdin: &[u8]) -> Option<Capture> {
             .or_else(|| text("/cwd"))
             .map(PathBuf::from),
         config: None,
+        version: text("/version").unwrap_or_default().to_owned(),
         at: SystemTime::now(),
     })
 }
@@ -212,6 +216,7 @@ pub fn load(bytes: &[u8], at: SystemTime) -> Option<Capture> {
         transcript: s.transcript,
         cwd: s.cwd,
         config: s.config,
+        version: s.version,
         at,
     })
 }
@@ -719,6 +724,9 @@ struct Saved {
     /// Las capturas de antes no lo traen.
     #[serde(default)]
     config: Option<PathBuf>,
+    /// Ni la versión.
+    #[serde(default)]
+    version: String,
 }
 
 /// `resets_at` en segundos desde 1970, como lo da Claude Code.
@@ -754,6 +762,7 @@ impl From<&Capture> for Saved {
             transcript: c.transcript.clone(),
             cwd: c.cwd.clone(),
             config: c.config.clone(),
+            version: c.version.clone(),
         }
     }
 }
@@ -906,6 +915,34 @@ mod tests {
             (c.model_id.as_str(), c.ctx_size, c.duration),
             ("", None, None)
         );
+    }
+
+    #[test]
+    fn parse_reads_the_version() {
+        let c = parse(br#"{"session_id":"s-1","version":"2.1.347"}"#).unwrap();
+        assert_eq!(c.version, "2.1.347");
+        // Se guarda y se vuelve a leer.
+        let dir = scratch("version");
+        assert!(save(&c, &dir).unwrap());
+        let back = load(&fs::read(dir.join("s-1.json")).unwrap(), c.at).unwrap();
+        assert_eq!(back.version, "2.1.347");
+        assert_eq!(back, c);
+        // La del stdin de siempre.
+        let c = parse(stdin("s-2", "Opus 5.5", 1.0).as_bytes()).unwrap();
+        assert_eq!(c.version, "2.1.341");
+        // Sin la clave, o con otro tipo, no se sabe.
+        for json in [
+            &br#"{"session_id":"s-3"}"#[..],
+            br#"{"session_id":"s-3","version":2.1}"#,
+            br#"{"session_id":"s-3","version":""}"#,
+        ] {
+            assert_eq!(parse(json).unwrap().version, "");
+        }
+        // Una guardada sin la clave, de antes.
+        let old = br#"{"session":"s-4","pane":null,"model":"Opus","ctx_used":null,"cost_usd":null,"five_hour":null,"seven_day":null,"transcript":null,"cwd":null}"#;
+        let c = load(old, SystemTime::now()).expect("la captura de antes");
+        assert_eq!(c.version, "");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1094,6 +1131,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: viernes(),
         }
     }
