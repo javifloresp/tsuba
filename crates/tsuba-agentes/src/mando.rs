@@ -41,7 +41,7 @@ const OFRECE: Duration = Duration::from_secs(1);
 /// `--vigila` no puede avisar del contexto.
 const A_CIEGAS: &str =
     "No sé cuánto contexto usa esta sesión, así que --vigila no te avisará cuando quede poco.
-La persona lo arregla con `tsuba-agentes instalar`.";
+La persona lo arregla si abre Claude Code con `claude` en un panel de Tsuba.";
 
 /// Quién dirige y qué planes lleva. Las horas son segundos desde la época.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

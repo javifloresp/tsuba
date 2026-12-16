@@ -473,6 +473,12 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Tsuba: no pude correr {f}: {err}",
         "Tsuba: could not run {f}: {err}",
     ),
+    // El panel del agente de Claude Code, cuando no se sabe dónde está su transcripción.
+    (
+        "sin-transcripcion",
+        "Claude Code no ha dicho dónde guarda su transcripción: abre Claude Code con `claude` en un panel de Tsuba.",
+        "Claude Code hasn't said where it keeps its transcript: open Claude Code with `claude` in a Tsuba pane.",
+    ),
     // Lo que lee Claude al empezar cada sesión en un panel (`inicio`, el `SessionStart` del plugin): `{version}` es la
     // de Tsuba, y debajo del segundo van sus novedades.
     (
@@ -547,6 +553,16 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Nothing is left from the old setup: nothing to remove.",
     ),
     (
+        "desinstalar-nada-mio",
+        "No queda nada que yo pueda quitar.",
+        "Nothing is left that I can remove.",
+    ),
+    (
+        "no-cambie-settings",
+        "No cambié settings.json.",
+        "I didn't change settings.json.",
+    ),
+    (
         "desinstalar-mueve",
         "A los respaldos de Tsuba ({dir}), sin borrar nada:",
         "To Tsuba's backups ({dir}), nothing deleted:",
@@ -596,8 +612,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     // Lo que no deja leer o cambiar settings.json.
     (
         "enlace-roto",
-        "{f} es un enlace a {dir}, que no existe. No cambié nada: crea ese archivo o corrige el enlace.",
-        "{f} is a link to {dir}, which doesn't exist. Nothing changed: create that file or fix the link.",
+        "{f} es un enlace a {dir}, que no existe: no lo toco. Crea ese archivo o corrige el enlace.",
+        "{f} is a link to {dir}, which doesn't exist: I'm not touching it. Create that file or fix the link.",
     ),
     ("no-puedo-leer", "No puedo leer {f}: {err}", "Can't read {f}: {err}"),
     (
@@ -616,6 +632,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "json-sin-tocar",
         "no pude hacer el cambio sin tocar lo demás del archivo",
         "couldn't make the change without touching the rest of the file",
+    ),
+    (
+        "copia-distinta",
+        "la copia en los respaldos no quedó igual al original",
+        "the copy in the backups didn't match the original",
     ),
     (
         "archivo-cambio",
@@ -822,8 +843,7 @@ mod tests {
             .con("dir", "/y/{f}");
         assert_eq!(
             roto.texto("es"),
-            "/x/settings.json es un enlace a /y/{f}, que no existe. No cambié nada: crea ese archivo o corrige el \
-             enlace."
+            "/x/settings.json es un enlace a /y/{f}, que no existe: no lo toco. Crea ese archivo o corrige el enlace."
         );
         assert!(
             roto.texto("en")

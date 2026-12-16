@@ -363,16 +363,129 @@ fn a_bad_file_is_never_touched() {
     let file = settings(&dir);
     let bad = "{\n  \"model\": \"opus\",\n  \"x\": tru\n}\n";
     fs::write(&file, bad).unwrap();
-    for (lang, dice, no) in [
-        ("es_MX.UTF-8", "línea 3", "Aplicar"),
-        ("en_US.UTF-8", "line 3", "línea"),
+    for (lang, dice, cual, no) in [
+        (
+            "es_MX.UTF-8",
+            "línea 3",
+            "No cambié settings.json.",
+            "Aplicar",
+        ),
+        (
+            "en_US.UTF-8",
+            "line 3",
+            "I didn't change settings.json.",
+            "línea",
+        ),
     ] {
         let out = run_in(&dir, "desinstalar", Some("s\ny\n"), lang);
         assert!(!out.status.success());
         assert!(text(&out).contains(dice), "{}", text(&out));
+        assert!(text(&out).contains(cual), "{}", text(&out));
         assert!(!text(&out).contains(no), "{}", text(&out));
         assert!(!text(&out).contains("[y/N]"), "{}", text(&out));
         assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+        assert!(backups(&dir).is_empty());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tsuba_line_with_your_keys_is_not_nothing() {
+    // (A) La línea de Tsuba sin original, con una clave de la persona: no hay plan que la quite, pero tampoco se puede
+    // decir que no quedó nada.
+    let dir = scratch("linea-con-claves");
+    let file = settings(&dir);
+    let linea = r#"{
+  "statusLine": {
+    "type": "command",
+    "command": "/Applications/Tsuba.app/Contents/MacOS/tsuba-agentes linea",
+    "padding": 2
+  }
+}
+"#;
+    fs::write(&file, linea).unwrap();
+    for (lang, nota, dice, no) in [
+        (
+            "es_MX.UTF-8",
+            "claves que Tsuba no puso",
+            "No queda nada que yo pueda quitar.",
+            "No quedó nada de antes",
+        ),
+        (
+            "en_US.UTF-8",
+            "keys Tsuba didn't put there",
+            "Nothing is left that I can remove.",
+            "Nothing is left from the old setup",
+        ),
+    ] {
+        let out = run_in(&dir, "desinstalar", Some("s\ny\n"), lang);
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        assert!(said.contains(nota) && said.contains(dice), "{said}");
+        assert!(!said.contains(no), "{said}");
+        assert!(!said.contains("[s/N]") && !said.contains("[y/N]"), "{said}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), linea);
+        assert!(backups(&dir).is_empty());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copy_another_hook_calls_is_not_nothing() {
+    // (B) Un hook que Tsuba no reconoce llama a la copia de `~/.local/bin`: se queda, y se dice por qué.
+    let dir = scratch("copia-queda");
+    let file = settings(&dir);
+    let ajeno = r#"{
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/mi-linea.sh"
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/tsuba-agentes otra-cosa"
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+    fs::write(&file, ajeno).unwrap();
+    let copia = dir.join("home/.local/bin/tsuba-agentes");
+    fs::create_dir_all(copia.parent().unwrap()).unwrap();
+    fs::write(&copia, "#!/bin/sh\n").unwrap();
+    for (lang, queda, dice, no) in [
+        (
+            "es_MX.UTF-8",
+            "se queda: la llama un hook Stop",
+            "No queda nada que yo pueda quitar.",
+            "No quedó nada de antes",
+        ),
+        (
+            "en_US.UTF-8",
+            "stays: a Stop hook calls it",
+            "Nothing is left that I can remove.",
+            "Nothing is left from the old setup",
+        ),
+    ] {
+        let out = run_in(&dir, "desinstalar", Some("s\ny\n"), lang);
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        assert!(said.contains(queda) && said.contains(dice), "{said}");
+        assert!(said.contains(&copia.display().to_string()), "{said}");
+        assert!(!said.contains(no), "{said}");
+        // Que la línea de la persona no sea la de Tsuba es lo de siempre: no se dice.
+        assert!(
+            !said.contains("Tsuba left") && !said.contains("dejó Tsuba"),
+            "{said}"
+        );
+        assert!(!said.contains("[s/N]") && !said.contains("[y/N]"), "{said}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), ajeno);
+        assert!(copia.exists());
         assert!(backups(&dir).is_empty());
     }
     let _ = fs::remove_dir_all(&dir);

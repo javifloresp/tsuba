@@ -318,9 +318,7 @@ fn mueve_con(
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             copia(de, a)?;
             if !igual(de, a)? {
-                return Err(io::Error::other(
-                    "la copia en los respaldos no quedó igual al original",
-                ));
+                return Err(io::Error::other(Dicho::new("copia-distinta")));
             }
             let quitado = if fs::symlink_metadata(de)?.is_dir() {
                 fs::remove_dir_all(de)

@@ -32,6 +32,7 @@ use tsuba_plugin::{
 
 use crate::codex::CodexEvent;
 use crate::estado::{Agent, PANEL, Panes, clock};
+use crate::idioma;
 use crate::transcripcion::{Detail, KEEP_TURNS, MAX_TEXT, Step, Turn, cut};
 
 /// El id de la capa.
@@ -56,7 +57,6 @@ const CHIP: &str = "filtro:";
 
 const NO_FOCUS: &str = "Ningún panel tiene el foco.";
 const NO_AGENT: &str = "Este panel no corre Claude Code ni Codex.";
-const NO_TRANSCRIPT: &str = "Claude Code no ha dicho dónde guarda su transcripción: instala la línea de estado con «tsuba-agentes instalar».";
 const READING: &str = "Leyendo la transcripción…";
 
 /// Qué pasos muestra la lista.
@@ -620,7 +620,11 @@ impl Panel {
             None => return note_sheet(dir.clone().unwrap_or_default(), NO_AGENT, tail),
             Some(Agent::Claude) => {
                 let Some(path) = panes.transcript(pane) else {
-                    return note_sheet(title("claude"), NO_TRANSCRIPT, tail);
+                    return note_sheet(
+                        title("claude"),
+                        idioma::t(panes.lang, "sin-transcripcion"),
+                        tail,
+                    );
                 };
                 match self.claude.get(pane) {
                     Some((read, turns)) if read == path => ("claude", turns.as_slice()),
@@ -1438,11 +1442,17 @@ mod tests {
         );
         let s = layer(panel.refresh(&panes, now()));
         assert_eq!(s.title, "claude · notas");
+        let dice = |s: &Sheet, que: &str| matches!(&s.rows[..], [Row::Note { text, .. }] if text.contains(que));
         assert!(
-            matches!(&s.rows[..], [Row::Note { text, .. }] if text.contains("tsuba-agentes instalar")),
+            dice(&s, "con `claude` en un panel de Tsuba"),
             "{:?}",
             s.rows
         );
+        // En el idioma de la app.
+        panes.lang = "en";
+        let s = layer(panel.refresh(&panes, now()));
+        assert!(dice(&s, "with `claude` in a Tsuba pane"), "{:?}", s.rows);
+        panes.lang = "es";
         // Sin panel con foco.
         let mut panel = Panel::default();
         let _ = panel.apply(

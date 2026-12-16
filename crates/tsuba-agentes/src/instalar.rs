@@ -401,7 +401,7 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, Dicho> {
 }
 
 /// La nota de una línea de estado que no es la de Tsuba, como clave del catálogo.
-const NOT_OURS: &str = "linea-ajena";
+pub const NOT_OURS: &str = "linea-ajena";
 
 #[cfg(test)]
 fn moved(what: &str, path: &str) -> String {
@@ -411,8 +411,8 @@ fn moved(what: &str, path: &str) -> String {
     )
 }
 
-/// El cambio, renglón por renglón y en `lang`, para leerlo antes de contestar «s»: solo las claves que cambian. Una nota
-/// que es una clave del catálogo se dice en `lang`; las de `plan_install` (solo en pruebas), tal cual.
+/// El cambio, renglón por renglón y en `lang`, para leerlo antes de contestar «s»: solo las claves que cambian. Una
+/// nota que es una clave del catálogo se dice en `lang`; las de `plan_install` (solo en pruebas), tal cual.
 pub fn show(plan: &Plan, lang: &str) -> String {
     let t = |clave| idioma::t(lang, clave);
     let mut out = String::new();

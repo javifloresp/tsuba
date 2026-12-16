@@ -247,7 +247,7 @@ fn the_watch_tells_what_it_saw() {
 #[test]
 fn without_a_status_line_it_says_the_watch_is_blind() {
     const AVISO: &str = "No sé cuánto contexto usa esta sesión, así que --vigila no te avisará cuando quede poco.\n\
-        La persona lo arregla con `tsuba-agentes instalar`.\n";
+        La persona lo arregla si abre Claude Code con `claude` en un panel de Tsuba.\n";
     let casa = Casa::new("a-ciegas");
     let guarda = || casa.taisho("ana", &["--mando", "kiosko"], CONTRATO);
     let toma = |yo: &str| casa.taisho(yo, &["--mando", "kiosko", "--tomar", "--sin-relevo"], "");

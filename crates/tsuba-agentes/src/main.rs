@@ -486,8 +486,8 @@ fn instalar() -> i32 {
 /// `tsuba-agentes desinstalar`: «Quitar lo de antes» en la terminal, con `antes::leer` y `antes::quitar`, los mismos
 /// del botón de los ajustes. Muestra lo que quedó de antes (el cambio en `settings.json`, los skills y la copia de
 /// `~/.local/bin`), pregunta «¿Aplicar? [s/N]» y solo con «s» (o «y», en inglés) lo quita: el `settings.json` con su
-/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado. Un `settings.json` que no se puede leer o planear no se toca: lo
-/// dice, y sale con 1 aunque quite lo demás. Todo en el idioma de `LANG`.
+/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado. Un `settings.json` que no se puede leer o
+/// planear no se toca: lo dice, y sale con 1 aunque quite lo demás. Todo en el idioma de `LANG`.
 fn desinstalar() -> i32 {
     let lang = lang_env();
     let t = |clave| idioma::t(lang, clave);
@@ -501,12 +501,17 @@ fn desinstalar() -> i32 {
     let settings = claude.join("settings.json");
     println!("{}", settings.display());
     // Lo que no deja leer o planear el archivo: `antes::leer` lo deja fuera, y aquí se dice por qué.
-    let falla = match instalar::resolve(&settings) {
-        Err(dicho) => Some(dicho.texto(lang)),
-        Ok((path, Some(text))) => instalar::plan_uninstall(&text, Path::new(""))
-            .err()
-            .map(|d| format!("{}: {}. {}", path.display(), d.texto(lang), t("no-cambie"))),
-        Ok((_, None)) => None,
+    let (falla, plan) = match instalar::resolve(&settings) {
+        Err(dicho) => (Some(dicho.texto(lang)), None),
+        Ok((path, Some(text))) => match instalar::plan_uninstall(&text, Path::new("")) {
+            Ok(plan) => (None, Some(plan)),
+            Err(d) => {
+                let dice = d.texto(lang);
+                let falla = format!("{}: {dice}. {}", path.display(), t("no-cambie-settings"));
+                (Some(falla), None)
+            }
+        },
+        Ok((_, None)) => (None, None),
     };
     if let Some(falla) = &falla {
         eprintln!("{falla}");
@@ -518,11 +523,23 @@ fn desinstalar() -> i32 {
         dice.trim_start_matches("// ").to_owned()
     });
     if antes.nada() {
+        // Sin nada que quitar, que la línea de estado no sea la de Tsuba no dice nada: es lo de siempre.
+        let notas = plan.iter().flat_map(|p| &p.notes);
+        let notas: Vec<&str> = notas
+            .map(String::as_str)
+            .filter(|n| *n != instalar::NOT_OURS)
+            .collect();
+        for nota in &notas {
+            println!("  · {}", idioma::t(lang, nota));
+        }
         if let Some(queda) = &queda {
             println!("{queda}");
         }
-        if falla.is_none() {
+        // Algo de Tsuba se queda, aunque no sea mío quitarlo: no se puede decir que no quedó nada.
+        if notas.is_empty() && queda.is_none() && falla.is_none() {
             println!("{}", t("desinstalar-nada"));
+        } else if falla.is_none() {
+            println!("{}", t("desinstalar-nada-mio"));
         }
         return code;
     }
