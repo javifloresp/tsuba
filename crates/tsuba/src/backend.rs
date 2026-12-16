@@ -1119,6 +1119,7 @@ pub(crate) mod tests {
                 "CLAUDE_CODE_PLUGIN_DIRS" => Some("/Users/ana/mis-plugins".into()),
                 _ => None,
             },
+            None,
         );
         let want = "/Users/ana/tsuba/target/debug/tsuba-agentes\n\
                     /Users/ana/tsuba/paneles/tsuba\n\
