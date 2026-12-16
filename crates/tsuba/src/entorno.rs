@@ -556,8 +556,7 @@ print -r -- "path=$PATH"
         // frente, sin repetir (`typeset -U path`); tiene compinit, su historial, sus plugins de Claude y un hook que
         // vuelve a poner una carpeta suya delante antes de cada prompt (como mise o direnv). Su prompt enseña la
         // primera carpeta del `path`.
-        // Su `.zshenv` guarda su `$0`, que debe ser el de fuera de Tsuba (el de la shell, no el del archivo).
-        archivo(&home.join(".zshenv"), "export A=1 CERO=$0\n");
+        archivo(&home.join(".zshenv"), "export A=1\n");
         archivo(&home.join(".zprofile"), "path=(~/fake/bin $path)\n");
         archivo(
             &home.join(".zshrc"),
@@ -632,11 +631,11 @@ print -r -- "path=$PATH"
             &home,
             &entorno,
             false,
-            r#"print -r -- "A=$A cero=$CERO zdotdir=${ZDOTDIR-sin} hook=${+functions[_tsuba_al_frente]}""#,
+            r#"print -r -- "A=$A zdotdir=${ZDOTDIR-sin} hook=${+functions[_tsuba_al_frente]}""#,
         )
         .unwrap()
         .0;
-        assert_eq!(salida.trim(), "A=1 cero=/bin/zsh zdotdir=sin hook=0");
+        assert_eq!(salida.trim(), "A=1 zdotdir=sin hook=0");
     }
 
     #[test]
@@ -720,5 +719,68 @@ print -r -- "path=$PATH"
         assert_eq!(ver("dirs"), format!("{}/mis-plugins", home.display()));
         assert!(!ver("path").contains("a:b"), "{}", ver("path"));
         assert!(!ver("path").contains("Tsuba.app"), "{}", ver("path"));
+    }
+
+    #[test]
+    fn what_the_person_zshenv_loads_sees_its_own_folder() {
+        // Un plugin que su `.zshenv` carga se busca a sí mismo con `${0:A:h}`, y sus funciones ven su nombre en `$0`:
+        // igual que fuera de Tsuba.
+        let t = Temporal::new("cero");
+        let (agentes, paneles) = tsuba_falsa(&t.0.join("Tsuba.app"));
+        let home = t.0.join("casa");
+        archivo(
+            &home.join(".zshenv"),
+            "source ~/.zsh/mi-plugin/mi-plugin.zsh\nf() { export F0=$0 }\nf\n",
+        );
+        archivo(
+            &home.join(".zsh/mi-plugin/mi-plugin.zsh"),
+            "export MI_PLUGIN=${0:A:h}\n",
+        );
+        let entorno = del_panel(&agentes, &paneles, &[]);
+        let lineas = "print -r -- \"plugin=$MI_PLUGIN\"\nprint -r -- \"f0=$F0\"\n";
+        let Some((salida, _)) = zsh(&home, &entorno, true, lineas) else {
+            return;
+        };
+        let suya = home.join(".zsh/mi-plugin").canonicalize().unwrap();
+        assert_eq!(
+            valor(&salida, "plugin"),
+            Some(suya.to_str().unwrap()),
+            "{salida}"
+        );
+        assert_eq!(valor(&salida, "f0"), Some("f"), "{salida}");
+    }
+
+    #[test]
+    fn a_fatal_error_in_the_person_zshenv_keeps_tsuba_s_hook() {
+        // Un `${X?…}` en su `.zshenv` corta el arranque, como fuera de Tsuba: ni el resto de ese archivo, ni su
+        // `.zprofile`, ni su `.zshrc`. Pero el hook de Tsuba ya quedó puesto y no queda nada de Tsuba suelto.
+        let t = Temporal::new("fatal");
+        let (agentes, paneles) = tsuba_falsa(&t.0.join("Tsuba.app"));
+        let home = t.0.join("casa");
+        archivo(
+            &home.join(".zshenv"),
+            "export A=1\n: ${NADA?falta}\nexport B=1\n",
+        );
+        archivo(&home.join(".zprofile"), "export PROF=1\n");
+        archivo(&home.join(".zshrc"), "export RC=1\n");
+        let entorno = del_panel(&agentes, &paneles, &[]);
+        let tsuba_bin = agentes.parent().unwrap().display().to_string();
+        let lineas = r#"print -r -- "cargado=${A-}${B-}${PROF-}${RC-}"
+print -r -- "zdotdir=${ZDOTDIR-sin}"
+print -r -- "hooks=${(M)precmd_functions:#_tsuba_al_frente}/${(M)preexec_functions:#_tsuba_al_frente}"
+print -r -- "claude=$(command -v claude)"
+print -r -- "variables=${(k)parameters[(I)*tsuba*]}"
+print -r -- "funciones=${(k)functions[(I)*tsuba*]}"
+"#;
+        let Some((salida, _)) = zsh(&home, &entorno, true, lineas) else {
+            return;
+        };
+        let ver = |clave| valor(&salida, clave).unwrap_or_else(|| panic!("{clave}: {salida}"));
+        assert_eq!(ver("cargado"), "1", "solo lo de antes del error");
+        assert_eq!(ver("zdotdir"), "sin");
+        assert_eq!(ver("hooks"), "_tsuba_al_frente/_tsuba_al_frente");
+        assert_eq!(ver("claude"), format!("{tsuba_bin}/claude"));
+        assert_eq!(ver("variables"), "");
+        assert_eq!(ver("funciones"), "_tsuba_al_frente");
     }
 }
