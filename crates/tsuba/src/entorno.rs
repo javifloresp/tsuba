@@ -52,13 +52,22 @@ impl Entorno {
 
     /// Lo calcula al arrancar la app (lee el disco una vez).
     pub(crate) fn de_la_app() -> Entorno {
-        let agentes = crate::plugins::find(Path::new("tsuba-agentes"));
-        let paneles = std::env::current_exe()
+        std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().and_then(tsuba_plugin::paneles));
-        Entorno::de(agentes.as_deref(), paneles.as_deref(), &|k| {
-            std::env::var_os(k)
-        })
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .map(|bin| Entorno::junto_a(&bin, &|k| std::env::var_os(k)))
+            .unwrap_or_default()
+    }
+
+    /// El de una app cuyo binario está en `bin`: solo cuenta el `tsuba-agentes` de al lado, nunca uno del `PATH` (una
+    /// copia vieja en `~/.local/bin` pondría esa carpeta, y su `claude`, al frente). Lee el disco.
+    fn junto_a(bin: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Entorno {
+        let agentes = Some(bin.join("tsuba-agentes")).filter(|p| crate::plugins::runnable(p));
+        Entorno::de(
+            agentes.as_deref(),
+            tsuba_plugin::paneles(bin).as_deref(),
+            env,
+        )
     }
 }
 
@@ -90,6 +99,47 @@ mod tests {
 
     fn par(k: &str, v: &str) -> (String, String) {
         (k.to_owned(), v.to_owned())
+    }
+
+    #[test]
+    fn only_the_tsuba_agentes_beside_the_app_counts() {
+        // Una build con `paneles/` y, en el PATH de la app, un `tsuba-agentes` viejo (como el de `~/.local/bin`).
+        let t = std::env::temp_dir().join(format!("tsuba-entorno-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let release = t.join("repo").join("target").join("release");
+        let plugin = t
+            .join("repo")
+            .join("paneles")
+            .join("tsuba")
+            .join(".claude-plugin");
+        let viejo = t.join("home").join(".local").join("bin");
+        for dir in [&release, &plugin, &viejo] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(plugin.join("plugin.json"), r#"{"name":"tsuba"}"#).unwrap();
+        let ejecutable = |p: &Path| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        ejecutable(&viejo.join("tsuba-agentes"));
+        let path = std::env::join_paths([&viejo, Path::new("/usr/bin")]).unwrap();
+        let env = move |k: &str| (k == "PATH").then(|| path.clone());
+
+        // Sin el de al lado: nada, ni PATH ni plugin, aunque el PATH tenga otro.
+        assert_eq!(Entorno::junto_a(&release, &env), Entorno::default());
+
+        // Con el de al lado: ese.
+        let agentes = release.join("tsuba-agentes");
+        ejecutable(&agentes);
+        let vars = Entorno::junto_a(&release, &env).vars;
+        assert_eq!(
+            vars[0],
+            par("TSUBA_AGENTES", &agentes.display().to_string())
+        );
+        assert_eq!(vars[1], par("TSUBA_BIN", &release.display().to_string()));
+        assert_eq!(vars.len(), 5);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

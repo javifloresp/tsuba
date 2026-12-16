@@ -847,7 +847,7 @@ pub(crate) fn find(command: &Path) -> Option<PathBuf> {
         .find(|p| runnable(p))
 }
 
-fn runnable(path: &Path) -> bool {
+pub(crate) fn runnable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
