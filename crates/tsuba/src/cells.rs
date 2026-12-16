@@ -216,13 +216,14 @@ fn background(cells: &[Cell], i: usize, pal: &Palette, bg_alpha: f32) -> Option<
     colors(owner, pal).1.map(|bg| (bg, alpha))
 }
 
-/// Si el carácter es un pedazo de fondo y no una letra: los bloques (U+2580 a U+259F) y los remates de Powerline
-/// (U+E0B0 a U+E0BF). Van pegados a celdas con fondo del mismo color, y opacos se notaba dónde empezaba cada uno.
+/// Si el carácter es un pedazo de fondo y no una letra: los bloques (U+2580 a U+259F) y los remates de Powerline,
+/// los clásicos y los extra de Nerd Font (U+E0B0 a U+E0D7: flamas, pixeles, hielo, panal…). Van pegados a celdas
+/// con fondo del mismo color, y opacos se notaba dónde empezaba cada uno.
 fn is_surface(cell: &Cell) -> bool {
     cell.text
         .chars()
         .next()
-        .is_some_and(|c| matches!(c, '\u{2580}'..='\u{259f}' | '\u{e0b0}'..='\u{e0bf}'))
+        .is_some_and(|c| matches!(c, '\u{2580}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}'))
 }
 
 /// Si la celda tiene algo que dibujar: lo vacío y los espacios no van al atlas.
@@ -417,12 +418,14 @@ mod tests {
     #[test]
     fn blocks_and_powerline_go_like_backgrounds() {
         // «█» junto a un espacio con fondo, o el remate de una píldora junto a su cuerpo: un solo tono.
-        for c in ["█", "▀", "▟", "\u{e0b4}", "\u{e0b6}"] {
+        for c in [
+            "█", "▀", "▟", "\u{e0b4}", "\u{e0b6}", "\u{e0c0}", "\u{e0c2}", "\u{e0d4}",
+        ] {
             let q = row_at(&[cell(c)], 0.55);
             assert_eq!(q.glyphs[0].color, rgba(HUESO.fg, 0.55), "{c}");
         }
-        // Las líneas de las cajas son letra.
-        for c in ["│", "─", "╭"] {
+        // Las líneas de las cajas son letra, y el ícono de rama de Powerline también.
+        for c in ["│", "─", "╭", "\u{e0a0}"] {
             let q = row_at(&[cell(c)], 0.55);
             assert_eq!(q.glyphs[0].color, rgba(HUESO.fg, 1.0), "{c}");
         }
