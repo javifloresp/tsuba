@@ -79,17 +79,22 @@ No hay nada que copiar ni instalar. En los paneles de Tsuba, Claude Code (2.1.28
 que viene dentro de la app, solo en esa sesión: los permisos y las preguntas se contestan en el panel del agente, la
 tarjeta de un plan dice qué hacen sus agentes, y trae tres skills que Claude ofrece cuando vienen al caso:
 `tsuba:avance` (dice en qué va un plan), `tsuba:taisho` (dirige varios planes y pasa el mando cuando le queda poco
-contexto) y `tsuba:pagina` (abre un boceto en el explorador de la pestaña y lo revisa antes de avisarte). Lo explica
-[`docs/plugins.md`](docs/plugins.md).
+contexto) y `tsuba:pagina` (abre un boceto en el explorador de la pestaña y lo revisa antes de avisarte). Con
+`tsuba:pagina` ve lo que él abrió y lo de esta Mac (archivos y `localhost`), y deja de ver una página en cuanto escribes
+en un sitio de fuera o vas a otro. Entrar sin teclear (un código QR, una llave de acceso) en un sitio que él abrió no se
+nota. Lo explica [`docs/plugins.md`](docs/plugins.md).
 
-En esos paneles, `claude` es uno mínimo de Tsuba que corre el tuyo con la línea de estado de Tsuba encima de la tuya: ves
-la tuya igual y Tsuba lee de ahí el contexto, el costo y el consumo. Con zsh, la carpeta de Tsuba queda al frente del
+En esos paneles, `claude` es uno mínimo de Tsuba que corre el tuyo con la línea de estado de Tsuba encima de la tuya:
+ves la tuya igual y Tsuba lee de ahí el contexto, el costo y el consumo. Con zsh, la carpeta de Tsuba queda al frente del
 `PATH` aunque tus archivos pongan otras delante; con otras shells, el `claude` de Tsuba gana solo si tus archivos no
 ponen otro delante. Fuera de Tsuba nada cambia: Tsuba no escribe en la configuración global de Claude Code, salvo
 «Quitar lo de antes» cuando lo pides.
 
-- Llamar a `claude` con su ruta completa o con un alias se salta el mínimo: hay permisos y skills, pero no línea de
-  estado.
+- Llamar a `claude` con su ruta completa o con un alias se salta el mínimo: hay permisos y skills, y tu línea de estado
+  se ve, pero no la de Tsuba: el pie no muestra contexto ni costo, y `--vigila` del taisho no avisa cuando queda poco
+  contexto.
+- En una zsh dentro de la del panel (`exec zsh`, tmux, screen), lo de Tsuba deja de ir al frente del `PATH`: si tus
+  archivos ponen otro `claude` delante, pasa lo mismo.
 - Los paneles que ya estaban abiertos al actualizar Tsuba no tienen nada de esto: abre uno nuevo.
 - Si instalaste una versión de antes (la línea de estado envuelta, los hooks, los skills `tsuba-*` o la copia de
   `tsuba-agentes` en `~/.local/bin`), Ajustes → Agentes lo muestra con «Quitar lo de antes»: lo deja en los respaldos de

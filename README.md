@@ -79,8 +79,10 @@ There is nothing to copy or install. In Tsuba's panes, Claude Code (2.1.280 or l
 ships inside the app, for that session only: permissions and questions are answered in the agent panel, a plan's card
 shows what its agents are doing, and it brings three skills Claude offers when they fit: `tsuba:avance` (reports where a
 plan stands), `tsuba:taisho` (leads several plans and hands over when it runs low on context) and `tsuba:pagina` (opens
-a mockup in the tab's browser and checks it before telling you). See [`docs/plugins.md`](docs/plugins.md) (in
-Spanish).
+a mockup in the tab's browser and checks it before telling you). With `tsuba:pagina` it sees what it opened and what is
+on this Mac (files and `localhost`), and stops seeing a page once you type in a site from outside or go to another one.
+Signing in without typing (a QR code, a passkey) on a site it opened is not noticed. See
+[`docs/plugins.md`](docs/plugins.md) (in Spanish).
 
 In those panes, `claude` is a minimal one from Tsuba that runs yours with Tsuba's status line on top of your own: you
 still see yours, and Tsuba reads context, cost and usage from it. With zsh, Tsuba's folder stays at the front of `PATH`
@@ -88,8 +90,11 @@ even if your files put others ahead; with other shells, Tsuba's `claude` wins on
 ahead. Outside Tsuba nothing changes: Tsuba does not write to Claude Code's global settings, except “Remove the old
 setup” when you ask for it.
 
-- Calling `claude` by its full path or through an alias skips the minimal one: permissions and skills still work, the
-  status line does not.
+- Calling `claude` by its full path or through an alias skips the minimal one: permissions and skills still work and
+  you see your own status line, but not Tsuba's: the footer shows no context or cost, and the taisho's `--vigila` does
+  not warn when context runs low.
+- In a zsh inside the pane's one (`exec zsh`, tmux, screen), Tsuba's folder no longer stays at the front of `PATH`: if
+  your files put another `claude` ahead, the same happens.
 - Panes that were already open when you updated Tsuba have none of this: open a new one.
 - If you installed an earlier version (the wrapped status line, the hooks, the `tsuba-*` skills or the copy of
   `tsuba-agentes` in `~/.local/bin`), Settings → Agents shows it under “Remove the old setup”: it goes to Tsuba's

@@ -280,6 +280,22 @@ fn the_package_carries_the_plugin_and_claude() {
             .any(|l| l.trim() == r#"cp -R paneles "$app/Contents/Resources/""#),
         "sin paneles:\n{script}"
     );
+    // En su lugar: después de ver que paneles/ es la de git, y antes de firmar (la firma la sella).
+    let renglon = |que: &str| {
+        script
+            .lines()
+            .position(|l| l.trim_start().starts_with(que))
+            .unwrap_or_else(|| panic!("sin «{que}»:\n{script}"))
+    };
+    let (revisa, copia) = (
+        renglon("sucio=$(git status --porcelain --ignored -- paneles)"),
+        renglon("cp -R paneles"),
+    );
+    assert!(revisa < copia, "paneles/ se copia antes de revisarla");
+    assert!(
+        copia < renglon("codesign --force"),
+        "paneles/ se copia después de firmar"
+    );
 }
 
 #[test]

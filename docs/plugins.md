@@ -64,8 +64,8 @@ cada panel:
   `tsuba-agentes linea`, `pide`, `pregunta`, `contestada`, `dentro`, `inicio`, `avance`, `taisho` y `pagina` la usan si
   es una ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
-  siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
-  `hello`.
+  siempre `tsuba`, nunca `tsuba-dev`: es el binario que va dentro de la app, el de la Tsuba de diario. Como plugin, usa
+  la del `hello`.
 - **`TSUBA_AVISOS_ESPERAR`** también la lleva cada panel: el `[avisos] esperar` que usa la app, en segundos. Los hooks
   `pide` y `pregunta` esperan eso y 10 s más; sin ella, leen el de `tsuba.toml`.
 - **Lo de Tsuba en cada panel.** La app calcula al arrancar dónde está `tsuba-agentes` y la carpeta `paneles/` de su
@@ -763,9 +763,9 @@ dibuja nada.
 **Los límites de Claude por cuenta.** `tsuba-agentes linea`, la línea de estado que el `claude` de los paneles le pone a
 Claude Code encima de la de la persona, anota los límites de 5 h y 7 d de la cuenta con la que Claude Code tiene sesión
 (`oauthAccount.accountUuid` de su `.claude.json`: `$CLAUDE_CONFIG_DIR/.claude.json`, o `~/.claude.json`). Lo hace en
-cada corrida, antes de correr la línea original, así que sirve aunque la app esté cerrada. Lo lee Kandy, junto con el `claude-limits-<accountUuid>.json`
-de Raccoon, y se queda con lo más nuevo de cada cuenta. **La ruta y la forma son un contrato con Kandy: no cambian sin
-avisarle.**
+cada corrida, antes de correr la línea original, así que sirve aunque la app esté cerrada. Lo lee Kandy, junto con el
+`claude-limits-<accountUuid>.json` de Raccoon, y se queda con lo más nuevo de cada cuenta. **La ruta y la forma son un
+contrato con Kandy: no cambian sin avisarle.**
 
 - **Ruta:** `<carpeta de estado>/agentes/cuentas/<accountUuid>.json`. La carpeta de estado es la del panel donde corre
   Claude Code: `TSUBA_STATE_DIR` si es una ruta absoluta; si no, `$XDG_STATE_HOME/tsuba` si esa variable es una ruta
@@ -800,8 +800,7 @@ avisarle.**
 
 **El avance de un plan.** `tsuba-agentes avance` guarda en qué va el plan que corre un agente, y el plugin lo vuelve la
 tarjeta de `plan_card`. El skill `tsuba:avance` del plugin (`paneles/tsuba/skills/avance`) le dice a un agente cuándo
-usarlo. Con el plan entero por el
-stdin, lo guarda o lo reemplaza:
+usarlo. Con el plan entero por el stdin, lo guarda o lo reemplaza:
 
 ```sh
 tsuba-agentes avance --plan 2026-12-11-github <<'FIN'
@@ -829,9 +828,10 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
   cuando deja `pending` y su `finished` al pasar a `approved`. Las horas que trae el contrato se respetan; las que no
   trae, y el `sha`, son las que esa tarea ya tenía. Lo que no se sabe no se inventa: una tarea que se aprueba sin haber
   empezado no dice cuánto tardó. Al cambiar una tarea, la `note` que no se repite se quita.
-- **En qué panel sale:** solo en el del agente que lleva el plan. Es el de la `session`, que el plugin conoce por la línea
-  de estado de Tsuba (la que pone el `claude` de los paneles); si no la conoce o ya no está abierta, el primero que corra un agente en
-  la carpeta `worktree`. Al pasar un mando, sus planes son de la sesión que lo tomó, aunque el archivo diga la de antes.
+- **En qué panel sale:** solo en el del agente que lleva el plan. Es el de la `session`, que el plugin conoce por la
+  línea de estado de Tsuba (la que pone el `claude` de los paneles); si no la conoce o ya no está abierta, el primero
+  que corra un agente en la carpeta `worktree`. Al pasar un mando, sus planes son de la sesión que lo tomó, aunque el
+  archivo diga la de antes.
 - **Al instante:** después de escribir, el comando se conecta a `agentes/avance.sock` (0600) y el plugin relee la
   carpeta. Por el socket no viaja nada. Si nadie contesta en 200 ms, sigue: el plugin también revisa cada 2 s.
 - **Los de Raccoon:** el plugin lee además `~/.local/state/raccoon/progress/` y su `archivo/`, y nunca escribe ahí.

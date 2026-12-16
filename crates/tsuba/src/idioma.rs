@@ -291,8 +291,10 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ),
     (
         "agente-otra-version",
-        "No entendí el pedido: el comando es de otra versión de Tsuba. Usa el de la app: \"$TSUBA_AGENTES\".",
-        "The request was not understood: the command is from another version of Tsuba. Use the app's: \"$TSUBA_AGENTES\".",
+        "No entendí el pedido: el comando es de otra versión de Tsuba. Usa el de la app, «{ruta}», o quita lo de antes \
+         en Ajustes → Agentes.",
+        "The request was not understood: the command is from another version of Tsuba. Use the app's, “{ruta}”, or \
+         remove the old setup in Settings → Agents.",
     ),
     // El explorador (`pagina.rs`).
     ("pagina", "Explorador", "Browser"),

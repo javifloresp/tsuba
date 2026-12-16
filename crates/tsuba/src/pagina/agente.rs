@@ -77,7 +77,7 @@ pub fn pedidos() -> impl iced::futures::Stream<Item = Message> {
         let sock = crate::config::state_dir().join(SOCK);
         let hilo = std::thread::Builder::new().name("tsuba: pagina.sock".into());
         let escucha = hilo.spawn(move || match bind(&sock) {
-            Ok(oye) => escuchar(&oye, &tx),
+            Ok(oye) => escuchar(&oye, &tx, &de_la_app()),
             Err(err) => eprintln!(
                 "tsuba: los agentes no pueden abrir páginas: {}: {err}",
                 sock.display()
@@ -95,21 +95,36 @@ pub fn pedidos() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-fn escuchar(oye: &UnixListener, tx: &UnboundedSender<(Pedido, Contesta)>) {
+/// El `tsuba-agentes` de esta app, el de al lado de su binario (como `Entorno::de_la_app`), para nombrarlo cuando llega un
+/// pedido de otra versión. `current_exe` lee el disco: se llama en el hilo del socket, no en el de la interfaz.
+fn de_la_app() -> Arc<str> {
+    std::env::current_exe()
+        .map(|exe| exe.with_file_name("tsuba-agentes").display().to_string())
+        .unwrap_or_else(|_| "tsuba-agentes".to_owned())
+        .into()
+}
+
+fn escuchar(oye: &UnixListener, tx: &UnboundedSender<(Pedido, Contesta)>, agentes: &Arc<str>) {
     for conexion in oye.incoming() {
         let Ok(conexion) = conexion else {
             // Sin descriptores libres, por ejemplo: no da vueltas en vano.
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let tx = tx.clone();
-        std::thread::spawn(move || atender(conexion, &tx, CONTESTA));
+        let (tx, agentes) = (tx.clone(), Arc::clone(agentes));
+        std::thread::spawn(move || atender(conexion, &tx, CONTESTA, &agentes));
     }
 }
 
 /// Un pedido, en su hilo: aunque la app o la página no contesten, aquí se contesta a tiempo. Uno que no cabe o que llega a
-/// medias también: el comando no se queda esperando.
-fn atender(mut conexion: UnixStream, tx: &UnboundedSender<(Pedido, Contesta)>, espera: Duration) {
+/// medias también: el comando no se queda esperando. `agentes` es el `tsuba-agentes` de la app, para el pedido de otra
+/// versión.
+fn atender(
+    mut conexion: UnixStream,
+    tx: &UnboundedSender<(Pedido, Contesta)>,
+    espera: Duration,
+    agentes: &str,
+) {
     let linea = read_line(&mut conexion, MAX_PEDIDO, Instant::now() + PIDE);
     let lang = crate::idioma::del_sistema();
     let no = |clave| Respuesta::No {
@@ -124,7 +139,9 @@ fn atender(mut conexion: UnixStream, tx: &UnboundedSender<(Pedido, Contesta)>, e
             rx.recv_timeout(espera)
                 .unwrap_or_else(|_| no("agente-no-contesta"))
         }
-        Some(Err(_)) => no("agente-otra-version"),
+        Some(Err(_)) => Respuesta::No {
+            por: otra_version(lang, agentes),
+        },
     };
     let mut linea = serde_json::to_vec(&respuesta).unwrap_or_default();
     linea.push(b'\n');
@@ -133,6 +150,11 @@ fn atender(mut conexion: UnixStream, tx: &UnboundedSender<(Pedido, Contesta)>, e
     if roto {
         tirar_lo_que_falta(&mut conexion);
     }
+}
+
+/// Lo que se le contesta a un `tsuba-agentes` de otra versión: el de la app es `agentes`.
+fn otra_version(lang: &str, agentes: &str) -> String {
+    t(lang, "agente-otra-version").replace("{ruta}", agentes)
 }
 
 /// Lee sin guardar lo que el comando siga mandando, hasta que termine o pase `PIDE`. Si la app cerrara con eso sin leer, el

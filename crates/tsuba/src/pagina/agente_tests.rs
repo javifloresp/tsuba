@@ -618,7 +618,9 @@ fn the_socket_always_answers() {
     let pregunta = |linea: &str, app_contesta: bool| -> Respuesta {
         let (mut yo, conexion) = UnixStream::pair().unwrap();
         let (tx, mut rx) = unbounded();
-        let hilo = std::thread::spawn(move || atender(conexion, &tx, Duration::from_millis(200)));
+        let hilo = std::thread::spawn(move || {
+            atender(conexion, &tx, Duration::from_millis(200), AGENTES);
+        });
         writeln!(yo, "{linea}").unwrap();
         if app_contesta {
             let (_, contesta) = loop {
@@ -642,9 +644,31 @@ fn the_socket_always_answers() {
         matches!(pregunta(bien, false), Respuesta::No { .. }),
         "la app no contestó"
     );
+    // Uno de otra versión: se le dice cuál es el de la app.
+    let otra = pregunta("{}", false);
     assert!(
-        matches!(pregunta("{}", false), Respuesta::No { .. }),
-        "no se entiende"
+        matches!(&otra, Respuesta::No { por } if por.contains(AGENTES)),
+        "no se entiende: {otra:?}"
+    );
+}
+
+/// El `tsuba-agentes` de la app, en las pruebas del socket.
+const AGENTES: &str = "/Applications/Tsuba.app/Contents/MacOS/tsuba-agentes";
+
+/// A un comando de otra versión se le dice cuál es el de la app y que puede quitar lo de antes, en los dos idiomas.
+#[test]
+fn another_version_is_told_the_app_s_command() {
+    let es = otra_version("es", AGENTES);
+    assert!(es.contains(&format!("«{AGENTES}»")), "{es}");
+    assert!(
+        es.contains("Ajustes → Agentes") && !es.contains("~/.local/bin"),
+        "{es}"
+    );
+    let en = otra_version("en", AGENTES);
+    assert!(en.contains(&format!("“{AGENTES}”")), "{en}");
+    assert!(
+        en.contains("Settings → Agents") && !en.contains("~/.local/bin"),
+        "{en}"
     );
 }
 
@@ -664,7 +688,8 @@ fn the_socket_answers_a_broken_request_at_once() {
         let _ = std::fs::remove_file(&sock);
         let (tx, _rx) = unbounded();
         let empieza = Instant::now();
-        let hilo = std::thread::spawn(move || atender(conexion, &tx, Duration::from_secs(5)));
+        let hilo =
+            std::thread::spawn(move || atender(conexion, &tx, Duration::from_secs(5), AGENTES));
         let _ = yo.write_all(manda);
         if cierra {
             let _ = yo.shutdown(Shutdown::Write);
