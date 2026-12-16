@@ -1188,9 +1188,12 @@ pub(crate) mod tests {
             if !antes {
                 std::fs::remove_dir_all(paneles.join("zsh")).unwrap();
             }
+            // Un `tsuba-sesion` por vuelta: el de la vuelta anterior todavía puede tener vivo su panel 900 (nadie lo
+            // cierra), y otro `Spawn` con ese id fallaría con «ya hay un panel 900».
+            let sesion = Fixture::new();
             for (name, result) in [
                 ("local", Err(ConnectError::NoBinary)),
-                ("remoto", Ok(t.session())),
+                ("remoto", Ok(sesion.session())),
             ] {
                 let mut app = connected(result);
                 app.entorno = entorno.clone();
