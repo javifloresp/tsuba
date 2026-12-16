@@ -17,7 +17,8 @@
 //! plugin la lee (dentro.rs).
 //! `tsuba-agentes inicio` es el hook del inicio de cada sesión: le presenta Tsuba a Claude (inicio.rs). Los hooks que
 //! llama el plugin `tsuba` llevan `--plugin`, y ceden mientras quede una instalación de antes (`ceder`).
-//! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
+//! `desinstalar` quita lo que dejó fuera de sus paneles un Tsuba de antes, como «Quitar lo de antes» en los ajustes
+//! (antes.rs); `instalar` ya no hace falta y solo lo dice. Lo que dicen los dos y el uso van en el idioma de `LANG`.
 //! `tsuba-agentes claude` es lo que hace el `claude` mínimo de los paneles: le pone la línea de estado de Tsuba al
 //! `claude` de verdad (claude.rs).
 
@@ -79,23 +80,6 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | contestada | dentro | inicio | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
-  sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
-  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
-    corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
-  claude: el `claude` de los paneles de Tsuba; corre el de verdad con la línea de estado de Tsuba
-  pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
-  pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
-  contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
-  dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
-  inicio: el hook del inicio de cada sesión; le presenta Tsuba a Claude y sus novedades
-  los hooks con --plugin los llama el plugin de Tsuba; si queda la instalación de antes, la dejan contestar
-  avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
-  taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
-  pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
-  instalar: envuelve la línea de estado y agrega los hooks de permisos y preguntas; muestra el cambio y pregunta
-  desinstalar: devuelve la línea de estado y quita esos hooks; muestra el cambio y pregunta";
-
 fn main() {
     let mut args = env::args_os().skip(1);
     match args.next() {
@@ -110,10 +94,10 @@ fn main() {
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
-        Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
-        Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
+        Some(cmd) if cmd == "instalar" => std::process::exit(instalar()),
+        Some(cmd) if cmd == "desinstalar" => std::process::exit(desinstalar()),
         Some(_) => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", idioma::t(lang_env(), "uso-comandos"));
             std::process::exit(2);
         }
     }
@@ -487,75 +471,118 @@ fn pagina(args: impl Iterator<Item = OsString>) -> i32 {
     )
 }
 
-/// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»
-/// guarda una copia en `agentes/respaldos/` y escribe. Lo único de Tsuba que toca `settings.json`.
-fn settings(install: bool) -> i32 {
-    let Some(path) = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME")) else {
-        eprintln!("No sé dónde está settings.json: no hay CLAUDE_CONFIG_DIR ni HOME.");
+/// El idioma de la línea de comandos: el de `LANG`.
+fn lang_env() -> &'static str {
+    idioma::del_hello(&env::var("LANG").unwrap_or_default())
+}
+
+/// `tsuba-agentes instalar`: ya no hace falta, porque el plugin `tsuba` entra por el entorno de cada panel. Lo dice y
+/// no toca nada.
+fn instalar() -> i32 {
+    println!("{}", idioma::t(lang_env(), "instalar-ya-no"));
+    0
+}
+
+/// `tsuba-agentes desinstalar`: «Quitar lo de antes» en la terminal, con `antes::leer` y `antes::quitar`, los mismos
+/// del botón de los ajustes. Muestra lo que quedó de antes (el cambio en `settings.json`, los skills y la copia de
+/// `~/.local/bin`), pregunta «¿Aplicar? [s/N]» y solo con «s» (o «y», en inglés) lo quita: el `settings.json` con su
+/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado. Un `settings.json` que no se puede leer o planear no se toca: lo
+/// dice, y sale con 1 aunque quite lo demás. Todo en el idioma de `LANG`.
+fn desinstalar() -> i32 {
+    let lang = lang_env();
+    let t = |clave| idioma::t(lang, clave);
+    let Some(claude) = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME")) else {
+        eprintln!("{}", t("sin-carpeta-claude"));
         return 1;
     };
-    let (path, old) = match instalar::resolve(&path) {
-        Ok(found) => found,
-        Err(err) => {
-            eprintln!("{err}");
-            return 1;
-        }
+    let home = env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let settings = claude.join("settings.json");
+    println!("{}", settings.display());
+    // Lo que no deja leer o planear el archivo: `antes::leer` lo deja fuera, y aquí se dice por qué.
+    let falla = match instalar::resolve(&settings) {
+        Err(dicho) => Some(dicho.texto(lang)),
+        Ok((path, Some(text))) => instalar::plan_uninstall(&text, Path::new(""))
+            .err()
+            .map(|d| format!("{}: {}. {}", path.display(), d.texto(lang), t("no-cambie"))),
+        Ok((_, None)) => None,
     };
-    // M8.1: la ruta tal como se corrió, sin resolver enlaces: uno estable como ~/.local/bin/tsuba-agentes sobrevive a que
-    // el binario de verdad se mueva. Solo se completa si es relativa.
-    let me = match env::current_exe().and_then(std::path::absolute) {
-        Ok(me) => me,
-        Err(err) => {
-            eprintln!("No sé dónde está este tsuba-agentes: {err}");
-            return 1;
-        }
-    };
-    println!("{}", path.display());
-    let plan = match &old {
-        _ if install => instalar::plan_install(old.as_deref(), &me),
-        Some(text) => instalar::plan_uninstall(text, &me),
-        None => {
-            println!("No existe: no hay nada que quitar.");
-            return 0;
-        }
-    };
-    let mut plan = match plan {
-        Ok(plan) => plan,
-        Err(err) => {
-            eprintln!("{}: {err}. No cambié nada.", path.display());
-            return 1;
-        }
-    };
-    if install && let Some(warning) = instalar::fragile(&me) {
-        plan.notes.push(warning);
+    if let Some(falla) = &falla {
+        eprintln!("{falla}");
     }
-    print!("{}", instalar::show(&plan));
-    // «Ya está»: sin pregunta y sin copia.
-    if plan.after == plan.before {
-        return 0;
+    let code = i32::from(falla.is_some());
+    let antes = antes::leer(&settings, &claude, home.as_deref());
+    let queda = antes.copia_queda.as_ref().map(|(copia, quien)| {
+        let dice = quien.dicho(&copia.display().to_string()).texto(lang);
+        dice.trim_start_matches("// ").to_owned()
+    });
+    if antes.nada() {
+        if let Some(queda) = &queda {
+            println!("{queda}");
+        }
+        if falla.is_none() {
+            println!("{}", t("desinstalar-nada"));
+        }
+        return code;
     }
-    print!("\n¿Aplicar? [s/N] ");
+    if let Some(plan) = &antes.settings {
+        print!("{}", instalar::show(plan, lang));
+    }
+    let respaldos =
+        state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")).join(instalar::BACKUPS);
+    let mueve: Vec<&PathBuf> = antes.skills.iter().chain(&antes.copia).collect();
+    if !mueve.is_empty() {
+        let a = idioma::Dicho::new("desinstalar-mueve").con("dir", respaldos.display().to_string());
+        println!("\n{}", a.texto(lang));
+        for de in mueve {
+            println!("  {}", de.display());
+        }
+    }
+    if let Some(queda) = &queda {
+        println!("\n{queda}");
+    }
+    print!("\n{} ", t("aplicar"));
     let _ = io::stdout().flush();
     let mut answer = String::new();
     let _ = io::stdin().lock().read_line(&mut answer);
     if !answer.ends_with('\n') {
         println!();
     }
-    if !matches!(answer.trim().to_lowercase().as_str(), "s" | "sí" | "si") {
-        println!("No cambié nada.");
-        return 0;
+    if !matches!(
+        answer.trim().to_lowercase().as_str(),
+        "s" | "sí" | "si" | "y" | "yes"
+    ) {
+        println!("{}", t("no-cambie"));
+        return code;
     }
-    let backups =
-        state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")).join(instalar::BACKUPS);
-    match instalar::apply(&path, old.as_deref(), &plan.text, &backups) {
-        Ok(Some(backup)) => println!("Listo. La copia de antes está en {}.", backup.display()),
-        Ok(None) => println!("Listo."),
-        Err(err) => {
-            eprintln!("No cambié nada: {err}");
-            return 1;
+    let antes::Quitado {
+        hechos,
+        a_medias,
+        error,
+    } = antes::quitar(&antes, &settings, &respaldos);
+    if hechos.is_empty() && error.is_none() {
+        // Alguien lo quitó entre leer y contestar.
+        println!("{}", t("desinstalar-nada"));
+    } else if !hechos.is_empty() {
+        println!("{}", t("desinstalar-listo"));
+        for fue in &hechos {
+            println!("  {}", fue.display());
         }
     }
-    0
+    for sigue in &a_medias {
+        let dice = idioma::Dicho::new("desinstalar-a-medias").con("f", sigue.display().to_string());
+        eprintln!("{}", dice.texto(lang));
+    }
+    match error {
+        Some(err) => {
+            let dice =
+                idioma::Dicho::new("desinstalar-no-pude").con("err", idioma::error(lang, &err));
+            eprintln!("{}", dice.texto(lang));
+            1
+        }
+        None => code,
+    }
 }
 
 /// El `settings.json` de Claude Code: `$CLAUDE_CONFIG_DIR/settings.json` si la variable está (Claude Code la respeta;

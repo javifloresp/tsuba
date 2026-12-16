@@ -13,7 +13,7 @@ use serde_json::Value;
 use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, Tone};
 
 use crate::ajustes::con_casa;
-use crate::antes::{self, Antes, Llama};
+use crate::antes::{self, Antes};
 use crate::idioma;
 use crate::instalar;
 use crate::permisos::{Concedidas, GUARD, raccoon_asks};
@@ -354,12 +354,7 @@ fn caja(
         }));
     }
     if let Some((copia, quien)) = &hay.antes.copia_queda {
-        let queda = match quien {
-            Llama::Linea => t("antes-copia-linea"),
-            Llama::Hook(evento) => t("antes-copia-hook").replace("{e}", evento),
-            Llama::Ilegible => t("antes-copia-ilegible"),
-        };
-        let queda = queda.replace("{f}", &con_casa(copia, home));
+        let queda = quien.dicho(&con_casa(copia, home)).texto(lang);
         code.push((cut(queda, 2 * LETRAS), Tone::Dim));
     }
     let ocupan: usize = code
@@ -474,6 +469,7 @@ mod tests {
     use tsuba_plugin::encode;
 
     use super::*;
+    use crate::antes::Llama;
     use crate::instalar::{line_command, plan_install, plan_uninstall};
     use crate::transcripcion::tests::scratch;
 

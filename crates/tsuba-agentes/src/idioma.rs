@@ -1,13 +1,18 @@
 //! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
 //! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
-//! (⌘⇧U), lo que hacen los agentes de un plan, lo que dice el `claude` mínimo y lo que lee Claude al empezar
-//! (`inicio`). Los demás textos del plugin todavía van solo en español.
+//! (⌘⇧U), lo que hacen los agentes de un plan, lo que dice el `claude` mínimo, lo que lee Claude al empezar
+//! (`inicio`) y la línea de comandos (el uso, `instalar` y `desinstalar`, con lo que dicen de `settings.json`). Los
+//! demás textos del plugin todavía van solo en español.
+
+use std::fmt;
+use std::io;
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
 /// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo);
-/// `{agente}`, su nombre («Claude Code»); `{version}`, la de Tsuba; `{e}`, un evento de los hooks de Claude Code.
+/// `{agente}`, su nombre («Claude Code»); `{version}`, la de Tsuba; `{e}`, un evento de los hooks de Claude Code;
+/// `{col}`, una columna; `{s}`, un renglón de un archivo; `{k}`, una clave del JSON; `{err}`, el error del sistema.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -488,6 +493,135 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "Novedades de Tsuba {version} (no las anuncies; úsalas si vienen al caso):",
         "What's new in Tsuba {version} (do not announce it; use it if it comes up):",
     ),
+    // La línea de comandos. El uso, cuando no entiende lo que se le pide.
+    (
+        "uso-comandos",
+        "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | contestada | dentro | inicio | \
+         avance --plan <id> | taisho --mando <id> | pagina <qué> | desinstalar]
+  sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
+  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
+    corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
+  claude: el `claude` de los paneles de Tsuba; corre el de verdad con la línea de estado de Tsuba
+  pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
+  pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
+  contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
+  dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
+  inicio: el hook del inicio de cada sesión; le presenta Tsuba a Claude y sus novedades
+  los hooks con --plugin los llama el plugin de Tsuba; si queda la instalación de antes, la dejan contestar
+  avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
+  taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
+  pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
+  desinstalar: quita lo de antes fuera de Tsuba (la línea de estado envuelta, los hooks, los skills y la copia de
+    ~/.local/bin), como «Quitar lo de antes» en los ajustes; muestra lo que quita y pregunta",
+        "usage: tsuba-agentes [linea -- '<command>' | claude <args…> | pide | pregunta | contestada | dentro | inicio \
+         | avance --plan <id> | taisho --mando <id> | pagina <what> | desinstalar]
+  with no arguments it runs as Tsuba's «agentes» plugin (the app starts it)
+  linea: wraps Claude Code's status line; saves its usage and runs the command with the same stdin; with no command,
+    runs the line Claude Code would have without Tsuba (the project's or the one in Claude's folder)
+  claude: the `claude` of Tsuba's panes; runs the real one with Tsuba's status line
+  pide: Claude Code's permission hook; inside Tsuba the request is answered in the agent panel
+  pregunta: the hook for Claude Code's questions and plans; inside Tsuba they're answered in the notice
+  contestada: the hook that says one of those questions was already answered in the terminal
+  dentro: the hook for what agents do inside; only inside Tsuba
+  inicio: the hook at the start of each session; introduces Tsuba and what's new to Claude
+  hooks with --plugin are called by Tsuba's plugin; while the old setup is there, they let it answer
+  avance: says how a plan is going; `tsuba-agentes avance` alone explains how
+  taisho: says who leads some plans and hands over command; `tsuba-agentes taisho` alone explains how
+  pagina: opens a file or an address in your tab's browser; `tsuba-agentes pagina` alone explains how
+  desinstalar: removes the old setup outside Tsuba (the wrapped status line, the hooks, the skills and the copy in
+    ~/.local/bin), like “Remove the old setup” in Settings; shows what it removes and asks",
+    ),
+    (
+        "instalar-ya-no",
+        "Ya no hace falta: Tsuba se carga sola en sus paneles.",
+        "No longer needed: Tsuba loads itself in its panes.",
+    ),
+    (
+        "sin-carpeta-claude",
+        "No sé dónde está la carpeta de Claude: no hay CLAUDE_CONFIG_DIR ni HOME.",
+        "I don't know where Claude's folder is: there's no CLAUDE_CONFIG_DIR or HOME.",
+    ),
+    (
+        "desinstalar-nada",
+        "No quedó nada de antes: no hay nada que quitar.",
+        "Nothing is left from the old setup: nothing to remove.",
+    ),
+    (
+        "desinstalar-mueve",
+        "A los respaldos de Tsuba ({dir}), sin borrar nada:",
+        "To Tsuba's backups ({dir}), nothing deleted:",
+    ),
+    ("aplicar", "¿Aplicar? [s/N]", "Apply? [y/N]"),
+    ("no-cambie", "No cambié nada.", "Nothing changed."),
+    (
+        "desinstalar-listo",
+        "Listo. Lo de antes quedó en los respaldos:",
+        "Done. The old setup is in the backups:",
+    ),
+    (
+        "desinstalar-a-medias",
+        "Quedó a medias en su lugar: {f}",
+        "Partly left in place: {f}",
+    ),
+    (
+        "desinstalar-no-pude",
+        "No pude quitarlo todo: {err}",
+        "Couldn't remove it all: {err}",
+    ),
+    // El cambio en settings.json, renglón por renglón.
+    (
+        "cambia-esto",
+        "Cambia esto; lo demás queda igual:",
+        "This changes; everything else stays the same:",
+    ),
+    ("cambio-antes", "antes:", "before:"),
+    ("cambio-despues", "después:", "after:"),
+    ("se-agrega-final", "se agrega al final:", "added at the end:"),
+    ("se-agrega", "se agrega:", "added:"),
+    ("se-quita", "se quita:", "removed:"),
+    ("nada-que-cambiar", "No hay nada que cambiar.", "Nothing to change."),
+    (
+        "linea-con-claves",
+        "La línea de estado es la de Tsuba, pero tiene claves que Tsuba no puso: no la quito. Bórrala a mano si ya no \
+         la quieres.",
+        "The status line is Tsuba's, but it has keys Tsuba didn't put there: I'm leaving it. Delete it by hand if you \
+         don't want it anymore.",
+    ),
+    (
+        "linea-ajena",
+        "La línea de estado no es la que dejó Tsuba (cambió después de instalar, o nunca se instaló): no la toco.",
+        "The status line isn't the one Tsuba left (it changed after installing, or was never installed): I'm not \
+         touching it.",
+    ),
+    // Lo que no deja leer o cambiar settings.json.
+    (
+        "enlace-roto",
+        "{f} es un enlace a {dir}, que no existe. No cambié nada: crea ese archivo o corrige el enlace.",
+        "{f} is a link to {dir}, which doesn't exist. Nothing changed: create that file or fix the link.",
+    ),
+    ("no-puedo-leer", "No puedo leer {f}: {err}", "Can't read {f}: {err}"),
+    (
+        "json-invalido",
+        "el JSON no es válido en la línea {n}, columna {col} («{s}»)",
+        "the JSON isn't valid at line {n}, column {col} (“{s}”)",
+    ),
+    ("json-no-objeto", "no es un objeto JSON", "it isn't a JSON object"),
+    ("json-ilegible", "no pude leer el JSON", "couldn't read the JSON"),
+    (
+        "json-sin-clave",
+        "no encontré `{k}` en el JSON",
+        "couldn't find `{k}` in the JSON",
+    ),
+    (
+        "json-sin-tocar",
+        "no pude hacer el cambio sin tocar lo demás del archivo",
+        "couldn't make the change without touching the rest of the file",
+    ),
+    (
+        "archivo-cambio",
+        "el archivo cambió mientras preguntaba; corre el comando otra vez",
+        "the file changed while I was asking; run the command again",
+    ),
 ];
 
 /// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.
@@ -542,11 +676,78 @@ pub const MESES_CORTOS: [&str; 12] = [
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,
 /// pero no tumba nada: sale la clave cruda, que se ve en la interfaz (R-32).
-pub fn t(lang: &str, clave: &'static str) -> &'static str {
+pub fn t<'a>(lang: &str, clave: &'a str) -> &'a str {
     match CATALOGO.iter().find(|(k, _, _)| *k == clave) {
         Some((_, es, _)) if lang == "es" => es,
         Some((_, _, en)) => en,
         None => clave,
+    }
+}
+
+/// Algo que se le dirá a la persona cuando se sepa en qué idioma: la clave de su texto en el catálogo y lo que va
+/// entre sus llaves. Como error (`Display`) sale en inglés; quien se lo enseña a la persona usa `texto`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dicho {
+    pub clave: &'static str,
+    pub con: Vec<(&'static str, String)>,
+}
+
+impl Dicho {
+    pub fn new(clave: &'static str) -> Dicho {
+        Dicho {
+            clave,
+            con: Vec::new(),
+        }
+    }
+
+    /// Con `valor` en lugar de `{llave}`.
+    pub fn con(mut self, llave: &'static str, valor: impl Into<String>) -> Dicho {
+        self.con.push((llave, valor.into()));
+        self
+    }
+
+    /// El texto en `lang`, con cada `{llave}` cambiada por su valor de una sola pasada: lo que traiga un valor (un
+    /// renglón del archivo con llaves) no se vuelve a cambiar.
+    pub fn texto(&self, lang: &str) -> String {
+        let mut resto = t(lang, self.clave);
+        let mut out = String::new();
+        while let Some(abre) = resto.find('{') {
+            out.push_str(&resto[..abre]);
+            let tras = &resto[abre + 1..];
+            let valor = tras.find('}').and_then(|cierra| {
+                let llave = &tras[..cierra];
+                let (_, v) = self.con.iter().find(|(k, _)| *k == llave)?;
+                Some((v, cierra))
+            });
+            match valor {
+                Some((v, cierra)) => {
+                    out.push_str(v);
+                    resto = &tras[cierra + 1..];
+                }
+                None => {
+                    out.push('{');
+                    resto = tras;
+                }
+            }
+        }
+        out.push_str(resto);
+        out
+    }
+}
+
+impl fmt::Display for Dicho {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.texto("en"))
+    }
+}
+
+impl std::error::Error for Dicho {}
+
+/// Lo que dice `err` en `lang`: su `Dicho`, si lo trae, o lo que dice el sistema.
+pub fn error(lang: &str, err: &io::Error) -> String {
+    match err.get_ref().and_then(|e| e.downcast_ref::<Dicho>()) {
+        Some(dicho) => dicho.texto(lang),
+        None => err.to_string(),
     }
 }
 
@@ -612,6 +813,33 @@ mod tests {
         assert_eq!(del_hello("en"), "en");
         assert_eq!(del_hello("fr"), "en");
         assert_eq!(t("fr", "releer"), "Read again");
+    }
+
+    #[test]
+    fn what_is_said_waits_for_the_language() {
+        let roto = Dicho::new("enlace-roto")
+            .con("f", "/x/settings.json")
+            .con("dir", "/y/{f}");
+        assert_eq!(
+            roto.texto("es"),
+            "/x/settings.json es un enlace a /y/{f}, que no existe. No cambié nada: crea ese archivo o corrige el \
+             enlace."
+        );
+        assert!(
+            roto.texto("en")
+                .starts_with("/x/settings.json is a link to /y/{f}, which")
+        );
+        // Como error, en inglés; dentro de un `io::Error`, en el idioma de quien lo lee.
+        assert_eq!(roto.to_string(), roto.texto("en"));
+        let err = io::Error::other(roto.clone());
+        assert_eq!(error("es", &err), roto.texto("es"));
+        let sistema = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(error("es", &sistema), sistema.to_string());
+        // Una llave sin valor se queda como está.
+        assert_eq!(
+            Dicho::new("no-puedo-leer").texto("en"),
+            "Can't read {f}: {err}"
+        );
     }
 
     #[test]

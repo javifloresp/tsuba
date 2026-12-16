@@ -3,8 +3,8 @@
 //! `~/.local/bin`, la copia de `tsuba-agentes` que pedía el README.
 //!
 //! `leer` solo lee. `quitar` es lo único de Tsuba que escribe en la carpeta de Claude, y solo con el sí de la persona
-//! (el clic en «Quitar lo de antes»): quita lo de Tsuba del `settings.json` con su respaldo (`instalar::apply`) y mueve
-//! los skills y la copia a los respaldos de Tsuba. Nada se borra.
+//! (el clic en «Quitar lo de antes», o la «s» de `tsuba-agentes desinstalar`): quita lo de Tsuba del `settings.json`
+//! con su respaldo (`instalar::apply`) y mueve los skills y la copia a los respaldos de Tsuba. Nada se borra.
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::idioma::Dicho;
 use crate::instalar::{self, Plan};
 
 /// Los skills que dejaba el README en `<claude>/skills`, por el nombre de su carpeta y el `name:` de su `SKILL.md`.
@@ -43,6 +44,19 @@ pub enum Llama {
     Hook(String),
     /// No se puede leer, o nombra a `tsuba-agentes` y no se puede planear: no se sabe que no.
     Ilegible,
+}
+
+impl Llama {
+    /// Lo que se dice de la copia `copia` (como se enseña: con `~` en la caja de los ajustes) que se queda porque esto
+    /// la llama.
+    pub fn dicho(&self, copia: &str) -> Dicho {
+        let dicho = match self {
+            Llama::Linea => Dicho::new("antes-copia-linea"),
+            Llama::Hook(evento) => Dicho::new("antes-copia-hook").con("e", evento.clone()),
+            Llama::Ilegible => Dicho::new("antes-copia-ilegible"),
+        };
+        dicho.con("f", copia)
+    }
 }
 
 impl Antes {
@@ -91,10 +105,10 @@ pub fn leer(settings: &Path, claude: &Path, home: Option<&Path>) -> Antes {
 struct Leido {
     path: PathBuf,
     text: Option<String>,
-    plan: Result<Option<Plan>, String>,
+    plan: Result<Option<Plan>, Dicho>,
 }
 
-fn leido(settings: &Path) -> Result<Leido, String> {
+fn leido(settings: &Path) -> Result<Leido, Dicho> {
     let (path, text) = instalar::resolve(settings)?;
     let plan = match &text {
         None => Ok(None),
@@ -120,7 +134,7 @@ fn es_la_copia(p: &Path) -> bool {
 /// `command` de un hook que la nombran (con su ruta entera, con `~`, con `$HOME`, o `tsuba-agentes` a secas, que la
 /// shell busca en el `PATH`). Lo demás del archivo no la llama: una regla de `permissions` con la ruta no cuenta. Si
 /// no se puede leer, o nombra a `tsuba-agentes` y no se puede planear, no se sabe que no: `Ilegible`.
-fn la_llama(leido: &Result<Leido, String>, copia: &Path) -> Option<Llama> {
+fn la_llama(leido: &Result<Leido, Dicho>, copia: &Path) -> Option<Llama> {
     let Ok(leido) = leido else {
         return Some(Llama::Ilegible);
     };
