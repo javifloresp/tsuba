@@ -102,16 +102,74 @@ fn the_hooks_are_today_s_with_the_guard() {
     assert_eq!(vistos.len(), esperados.len(), "{vistos:?}");
 }
 
+const SKILLS: [&str; 3] = ["taisho", "avance", "pagina"];
+
+/// El frontmatter de `skills/<nombre>/SKILL.md`, sin las rayas.
+fn frontmatter(nombre: &str) -> String {
+    let ruta = plugin().join("skills").join(nombre).join("SKILL.md");
+    let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+    texto
+        .strip_prefix("---\n")
+        .and_then(|resto| resto.split("\n---\n").next())
+        .unwrap_or_else(|| panic!("{nombre}: sin frontmatter"))
+        .to_owned()
+}
+
+/// Por qué `valor` no es un escalar de YAML de una línea, o nada. Sin crate de YAML: entre comillas dobles, sin `"`
+/// ni `\` sueltas; sin comillas, sin «: » ni « #» y sin empezar con un carácter que YAML lee de otra forma.
+fn no_es_yaml(valor: &str) -> Option<&'static str> {
+    if let Some(dentro) = valor.strip_prefix('"') {
+        let Some(dentro) = dentro.strip_suffix('"') else {
+            return Some("abre comillas y no las cierra");
+        };
+        let mut letras = dentro.chars();
+        while let Some(c) = letras.next() {
+            match c {
+                '"' => return Some("comillas sin escapar"),
+                '\\' if !matches!(letras.next(), Some('"' | '\\')) => return Some("escape raro"),
+                _ => {}
+            }
+        }
+        return None;
+    }
+    if valor.contains(": ") || valor.ends_with(':') {
+        return Some("«: » sin comillas");
+    }
+    if valor.contains(" #") {
+        return Some("« #» sin comillas");
+    }
+    if valor.starts_with([
+        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
+        '`',
+    ]) {
+        return Some("empieza con un carácter especial");
+    }
+    None
+}
+
+#[test]
+fn the_skills_frontmatter_is_valid_yaml() {
+    for nombre in SKILLS {
+        for linea in frontmatter(nombre).lines() {
+            let (clave, valor) = linea
+                .split_once(':')
+                .unwrap_or_else(|| panic!("{nombre}: «{linea}» no es «clave: valor»"));
+            assert!(
+                !clave.is_empty() && clave.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "{nombre}: clave «{clave}»"
+            );
+            if let Some(por) = no_es_yaml(valor.trim()) {
+                panic!("{nombre}: {clave}: {por}");
+            }
+        }
+    }
+}
+
 #[test]
 fn each_skill_is_named_like_its_folder() {
     let skills = plugin().join("skills");
-    for nombre in ["taisho", "avance", "pagina"] {
-        let ruta = skills.join(nombre).join("SKILL.md");
-        let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
-        let frontmatter = texto
-            .strip_prefix("---\n")
-            .and_then(|resto| resto.split("\n---\n").next())
-            .unwrap_or_else(|| panic!("{nombre}: sin frontmatter"));
+    for nombre in SKILLS {
+        let frontmatter = frontmatter(nombre);
         let name = frontmatter
             .lines()
             .find_map(|l| l.strip_prefix("name:"))

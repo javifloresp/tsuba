@@ -1,11 +1,13 @@
 ---
 name: taisho
-description: Ofrécelo cuando haya más de un plan que correr, a la vez o uno tras otro, o cuando la persona hable de que esta sesión dirija, reparta o lleve planes mientras ella no está, o de tomar el mando de otra sesión.
+description: "Ofrécelo cuando haya más de un plan que correr, a la vez o uno tras otro, o cuando la persona hable de que esta sesión dirija, reparta o lleve planes mientras ella no está, o de tomar el mando de otra sesión."
 ---
 
 # Dirigir planes
 
 Si `command -v tsuba-agentes` no da nada, no hay tablero ni relevo: las preguntas van en el mensaje.
+
+Si lo ofreciste tú, empieza cuando la persona diga que sí. Quien llega por el relevo («Si llegas») ya tiene su permiso.
 
 ## La rienda
 

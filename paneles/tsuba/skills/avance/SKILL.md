@@ -1,6 +1,6 @@
 ---
 name: avance
-description: Ofrécelo cuando vayas a correr un plan de varias tareas, con subagentes o en esta sesión: así la persona ve en Tsuba en qué va sin preguntar. Ofrecerlo es decirle que lo verá ahí, sin pedirle permiso ni esperar su respuesta. Con más de un plan, o si te piden dirigirlos, va tsuba:taisho.
+description: "Ofrécelo cuando vayas a correr un plan de varias tareas, con subagentes o en esta sesión: así la persona ve en Tsuba en qué va sin preguntar. Ofrecerlo es decirle que lo verá ahí, sin pedirle permiso ni esperar su respuesta. Con más de un plan, ofrécele tsuba:taisho, y úsalo si te pidió que los dirijas."
 ---
 
 # Avisar en qué va un plan
@@ -10,8 +10,8 @@ solo en la pestaña de la sesión que dirige el plan. Para eso, avisa cada cambi
 
 - **Comprueba que el comando existe** con `command -v tsuba-agentes`. Si no está, trabaja sin avisar.
 - **Avisa quien dirige el plan, no sus subagentes.** La tarjeta sale en la pestaña de la sesión que corre el comando.
-- **Con más de un plan,** o si la persona te pidió dirigirlos, usa el skill `tsuba:taisho`: cada uno se avisa
-  como aquí, con su propio id.
+- **Con más de un plan,** ofrécele a la persona el skill `tsuba:taisho`, y úsalo si te pidió dirigirlos. Si no lo
+  quiere, cada plan se avisa como aquí, con su propio id.
 
 ## Al empezar
 

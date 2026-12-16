@@ -1,6 +1,6 @@
 ---
 name: pagina
-description: Ofrécelo cuando hagas o cambies un boceto, un HTML o algo que se vea en un servidor local: para enseñárselo a la persona a un lado de su terminal, o para ver tú cómo quedó antes de decir que está listo.
+description: "Ofrécelo cuando hagas o cambies un boceto, un HTML o algo que se vea en un servidor local: para enseñárselo a la persona a un lado de su terminal, o para ver tú cómo quedó antes de decir que está listo. No da clics ni escribe en la página."
 ---
 
 # Enseñar una página y revisarla
