@@ -1,6 +1,6 @@
 ---
 name: avance
-description: "Ofrécelo cuando vayas a correr un plan de varias tareas, con subagentes o en esta sesión: así la persona ve en Tsuba en qué va sin preguntar. Ofrecerlo es decirle que lo verá ahí, sin pedirle permiso ni esperar su respuesta. Con más de un plan, ofrécele tsuba:taisho, y úsalo si te pidió que los dirijas."
+description: "Ofrécelo cuando vayas a correr un plan de varias tareas, con subagentes o en esta sesión: así la persona ve en Tsuba en qué va sin preguntar. Ofrecer este skill es decirle que lo verá ahí, sin pedirle permiso ni esperar su respuesta. Con más de un plan, ofrécele tsuba:taisho, y úsalo si te pidió que los dirijas."
 ---
 
 # Avisar en qué va un plan
