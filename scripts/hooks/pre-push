@@ -1,0 +1,34 @@
+#!/bin/sh
+# Solo para este repo: se activa con `git config core.hooksPath scripts/hooks`. Antes de subir revisa cada commit que
+# el remoto todavía no tiene, venga de donde venga (rebase, cherry-pick, un commit con --no-verify): cambios, nombres,
+# autores y mensajes. También el nombre de cada rama o etiqueta y, si es anotada, quién la hizo y su mensaje.
+set -u
+revisar="$(git rev-parse --show-toplevel)/scripts/no-publicar.sh"
+nombres=$(mktemp)
+trap 'rm -f "$nombres"' EXIT
+estado=0
+# Cada renglón de la entrada: <ref local> <sha local> <ref remota> <sha remoto>. El script no lee la entrada: va con
+# /dev/null para no comerse los renglones que siguen.
+while read -r ref_local sha_local ref_remota sha_remoto; do
+    # Puros ceros en el sha local: se borra en el remoto, no se publica nada.
+    case $sha_local in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    # Rama nueva (puros ceros en el remoto) o un sha remoto que aquí no existe: lo que no está en ningún remoto.
+    nuevo=si
+    case $sha_remoto in
+        *[!0]*) git cat-file -e "$sha_remoto^{commit}" 2> /dev/null && nuevo= ;;
+    esac
+    if [ -n "$nuevo" ]; then
+        "$revisar" "$sha_local" --not --remotes < /dev/null || estado=1
+    else
+        "$revisar" "$sha_remoto..$sha_local" < /dev/null || estado=1
+    fi
+    printf '%s\n%s\n' "$ref_local" "$ref_remota" > "$nombres"
+    if [ "$(git cat-file -t "$sha_local" 2> /dev/null)" = tag ]; then
+        git cat-file tag "$sha_local" >> "$nombres"
+    fi
+    "$revisar" --mensaje "$nombres" "el nombre $ref_local, $ref_remota o su etiqueta anotada" < /dev/null || estado=1
+done
+exit "$estado"
