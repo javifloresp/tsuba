@@ -1,13 +1,14 @@
 //! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
 //! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
-//! (⌘⇧U), lo que hacen los agentes de un plan y lo que dice el `claude` mínimo. Los demás textos del plugin todavía van
+//! (⌘⇧U), lo que hacen los agentes de un plan, lo que dice el `claude` mínimo y lo que lee Claude al empezar
+//! (`inicio`). Los demás textos del plugin todavía van
 //! solo en español.
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
 /// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo);
-/// `{agente}`, su nombre («Claude Code»).
+/// `{agente}`, su nombre («Claude Code»); `{version}`, la de Tsuba.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -470,6 +471,26 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "claude-no-corre",
         "Tsuba: no pude correr {f}: {err}",
         "Tsuba: could not run {f}: {err}",
+    ),
+    // Lo que lee Claude al empezar cada sesión en un panel (`inicio`, el `SessionStart` del plugin): `{version}` es la
+    // de Tsuba, y debajo del segundo van sus novedades.
+    (
+        "inicio-contexto",
+        "Esta sesión corre en un panel de Tsuba, la terminal donde la persona trabaja con sus agentes. Tus permisos y \
+         tus preguntas también puede contestarlos en Tsuba. Tsuba trae tres skills; ofrécelos cuando vengan al caso, \
+         sin insistir: tsuba:avance, al correr un plan de varias tareas, para que la persona vea en qué va; \
+         tsuba:taisho, cuando haya más de un plan que correr o te pida dirigirlos; tsuba:pagina, para enseñarle un \
+         boceto, un HTML o un servidor local a un lado de su terminal.",
+        "This session runs in a Tsuba pane, the terminal where the person works with their agents. They can also \
+         answer your permission requests and your questions in Tsuba. Tsuba has three skills; offer them when they \
+         fit, without insisting: tsuba:avance, when you run a plan with several tasks, so the person sees how it is \
+         going; tsuba:taisho, when there is more than one plan to run or they ask you to lead them; tsuba:pagina, to \
+         show them a sketch, an HTML file or a local server beside their terminal.",
+    ),
+    (
+        "inicio-novedades",
+        "Novedades de Tsuba {version} (no las anuncies; úsalas si vienen al caso):",
+        "What's new in Tsuba {version} (do not announce it; use it if it comes up):",
     ),
 ];
 

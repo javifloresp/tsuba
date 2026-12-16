@@ -15,6 +15,8 @@
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
 //! `tsuba-agentes dentro` es el hook de lo que hacen por dentro los agentes: guarda la sesión y sus subagentes, y el
 //! plugin la lee (dentro.rs).
+//! `tsuba-agentes inicio` es el hook del inicio de cada sesión: le presenta Tsuba a Claude (inicio.rs). Los hooks que
+//! llama el plugin `tsuba` llevan `--plugin`, y ceden mientras quede una instalación de antes (`ceder`).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
 //! `tsuba-agentes claude` es lo que hace el `claude` mínimo de los paneles: le pone la línea de estado de Tsuba al
 //! `claude` de verdad (claude.rs).
@@ -33,6 +35,7 @@ mod dentro;
 mod estado;
 mod hoy;
 mod idioma;
+mod inicio;
 mod instalar;
 mod lineas;
 mod mando;
@@ -75,7 +78,7 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | contestada | dentro | inicio | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
     corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
@@ -84,6 +87,8 @@ const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | claude <args…>
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
   dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
+  inicio: el hook del inicio de cada sesión; le presenta Tsuba a Claude y sus novedades
+  los hooks con --plugin los llama el plugin de Tsuba; si queda la instalación de antes, la dejan contestar
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
@@ -96,10 +101,11 @@ fn main() {
         None => plugin(),
         Some(cmd) if cmd == "linea" => linea(args),
         Some(cmd) if cmd == "claude" => claude_minimo(args.collect()),
-        Some(cmd) if cmd == "pide" => pide(),
-        Some(cmd) if cmd == "pregunta" => pregunta(),
-        Some(cmd) if cmd == "contestada" => contestada(),
-        Some(cmd) if cmd == "dentro" => dentro(),
+        Some(cmd) if cmd == "pide" => pide(con_plugin(args)),
+        Some(cmd) if cmd == "pregunta" => pregunta(con_plugin(args)),
+        Some(cmd) if cmd == "contestada" => contestada(con_plugin(args)),
+        Some(cmd) if cmd == "dentro" => dentro(con_plugin(args)),
+        Some(cmd) if cmd == "inicio" => inicio(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
@@ -223,10 +229,51 @@ fn claude_minimo(args: Vec<OsString>) -> ! {
     std::process::exit(126)
 }
 
+/// Si los argumentos de un hook traen `--plugin`: lo llama el plugin `tsuba` (`paneles/tsuba/hooks/hooks.json`), no
+/// una instalación de antes. Lo demás se ignora, como siempre.
+fn con_plugin(mut args: impl Iterator<Item = OsString>) -> bool {
+    args.any(|a| a == "--plugin")
+}
+
+/// Con `--plugin`, mientras quede lo de antes: si el `settings.json` de la carpeta de Claude (`CLAUDE_CONFIG_DIR` o
+/// `~/.claude`) ya trae el hook `sub` de Tsuba (`instalar::de_antes`), Claude Code también corre ese, y contesta él.
+/// Entonces este se traga el stdin y sale con 0 sin hablar con la app: un permiso sale una vez, no dos. Solo lee.
+fn ceder(plugin: bool, sub: &str) {
+    if !plugin {
+        return;
+    }
+    let settings = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"))
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    if settings.is_some_and(|s| instalar::de_antes(&s, sub)) {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        std::process::exit(0);
+    }
+}
+
+/// `tsuba-agentes inicio`: el hook `SessionStart` del plugin (inicio.rs). Imprime el contexto en el idioma de `LANG`
+/// y marca la sesión en la carpeta de estado del panel. Sale siempre con 0; un error al marcar o un pánico se callan,
+/// como en `pide`, y el contexto sale igual.
+fn inicio() -> ! {
+    let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let salida =
+        panic::catch_unwind(|| inicio::inicio(io::stdin().lock(), &pane_state_dir(), lang));
+    panic::set_hook(hook);
+    let salida = salida.unwrap_or_else(|_| inicio::salida(lang, env!("CARGO_PKG_VERSION")));
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(salida.as_bytes());
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+    std::process::exit(0)
+}
+
 /// `tsuba-agentes pide`: el hook `PermissionRequest` (permisos.rs). Sale siempre con 0; imprime la decisión si el
 /// permiso se contestó en Tsuba, y si no, nada: la pregunta es de la terminal. Un pánico se atrapa y se calla, como en
 /// `linea`: una salida rota confundiría a Claude Code.
-fn pide() -> ! {
+fn pide(plugin: bool) -> ! {
+    ceder(plugin, "pide");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let decision = panic::catch_unwind(|| {
@@ -249,7 +296,8 @@ fn pide() -> ! {
 /// `tsuba-agentes pregunta`: el hook `PreToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Como `pide`:
 /// sale siempre con 0, imprime la salida si la pregunta se contestó en Tsuba y, si no, nada; un pánico se atrapa y se
 /// calla. La razón de «Seguir planeando» va en el idioma de `LANG`.
-fn pregunta() -> ! {
+fn pregunta(plugin: bool) -> ! {
+    ceder(plugin, "pregunta");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let salida = panic::catch_unwind(|| {
@@ -273,7 +321,8 @@ fn pregunta() -> ! {
 /// `tsuba-agentes contestada`: el hook `PostToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Le dice al
 /// plugin que la pregunta de su panel ya se contestó, y no espera nada. Como `pregunta`: sale siempre con 0, no imprime
 /// nada, y un pánico se atrapa y se calla.
-fn contestada() -> ! {
+fn contestada(plugin: bool) -> ! {
+    ceder(plugin, "contestada");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let _ = panic::catch_unwind(|| {
@@ -290,7 +339,8 @@ fn contestada() -> ! {
 /// `tsuba-agentes dentro`: el hook `PreToolUse`, `PostToolUse`, `SubagentStart` y `SubagentStop` de lo que hacen los
 /// agentes por dentro (dentro.rs). Guarda la sesión y avisa al plugin. Como `contestada`: sale siempre con 0, no
 /// imprime nada, y un pánico se atrapa y se calla.
-fn dentro() -> ! {
+fn dentro(plugin: bool) -> ! {
+    ceder(plugin, "dentro");
     let pane = env::var("TSUBA_PANE").ok().filter(|p| !p.is_empty());
     let state_dir = pane_state_dir();
     let hook = panic::take_hook();

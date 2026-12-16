@@ -69,6 +69,18 @@ fn the_hooks_are_today_s_with_the_guard() {
             .unwrap_or_else(|| panic!("{evento}: {entradas}"))
         {
             let matcher = entrada.get("matcher").and_then(Value::as_str);
+            // Cada entrada, solo `{hooks}` o `{matcher, hooks}`.
+            let mut claves: Vec<&str> = entrada
+                .as_object()
+                .unwrap_or_else(|| panic!("{evento}: {entrada}"))
+                .keys()
+                .map(String::as_str)
+                .collect();
+            claves.sort_unstable();
+            assert!(
+                claves == ["hooks"] || claves == ["hooks", "matcher"],
+                "{evento}: claves de más en {entrada}"
+            );
             for hook in entrada["hooks"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{evento}: {entrada}"))
@@ -80,6 +92,20 @@ fn the_hooks_are_today_s_with_the_guard() {
                     .find(|(e, sub, ..)| *e == evento && comando == command(sub))
                     .unwrap_or_else(|| panic!("{evento}: hook que no va: {hook}"));
                 let (_, sub, quiere_matcher, timeout, asincrono) = *esperado;
+                // Cada hook, solo `{type, command, timeout}`, más `async` en los de por dentro.
+                let mut claves: Vec<&str> = hook
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{evento}: {hook}"))
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                claves.sort_unstable();
+                let quiere: &[&str] = if asincrono {
+                    &["async", "command", "timeout", "type"]
+                } else {
+                    &["command", "timeout", "type"]
+                };
+                assert_eq!(claves, quiere, "{evento} {sub}: claves de más en {hook}");
                 assert_eq!(matcher, quiere_matcher, "{evento} {sub}: {entrada}");
                 assert_eq!(hook["timeout"].as_u64(), Some(timeout), "{evento} {sub}");
                 assert_eq!(

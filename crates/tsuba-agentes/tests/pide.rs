@@ -102,3 +102,153 @@ fn an_answer_is_printed_as_the_decision() {
     );
     let _ = fs::remove_dir_all(&state);
 }
+
+/// Lo que dejaba un `tsuba-agentes instalar` de antes en el `settings.json` global: los hooks de permisos, de las
+/// preguntas y de las respuestas, con la ruta de otro `tsuba-agentes`.
+const ANTES: &str = r#"{
+  "hooks": {
+    "PermissionRequest": [
+      {"hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pide", "timeout": 600}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "AskUserQuestion|ExitPlanMode",
+       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pregunta", "timeout": 600}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "AskUserQuestion|ExitPlanMode",
+       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes contestada", "timeout": 600}]}
+    ]
+  }
+}
+"#;
+
+const PREGUNTA: &str = r#"{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+    "tool_input":{"questions":[{"question":"¿El corte lleva las propinas?","header":"Corte","multiSelect":false,
+    "options":[{"label":"Aparte","description":"En otra línea"},{"label":"Dentro","description":"Sumadas"}]}]}}"#;
+
+const CONTESTADA: &str = r#"{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+    "tool_input":{},"tool_response":{}}"#;
+
+/// La carpeta de Claude de la prueba (el `CLAUDE_CONFIG_DIR`), con `settings` como su `settings.json`. Fuera de la
+/// del socket, que tiene que ser corta: esta va en la carpeta temporal del sistema.
+fn carpeta_claude(name: &str, settings: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tsuba-pide-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("settings.json"), settings).unwrap();
+    dir
+}
+
+/// Corre `tsuba-agentes <sub> --plugin` en el panel `4127-3` con la carpeta de Claude `claude`; si no termina en 5 s,
+/// lo mata y falla.
+fn con_plugin(sub: &str, state: &Path, claude: &Path, stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"))
+        .args([sub, "--plugin"])
+        .env("XDG_STATE_HOME", state)
+        .env("HOME", claude.join("no-home"))
+        .env("CLAUDE_CONFIG_DIR", claude)
+        .env("TSUBA_PANE", "4127-3")
+        .env("TSUBA_AVISOS_ESPERAR", "5")
+        .env_remove("TSUBA_STATE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let _ = input.write_all(stdin.as_bytes());
+    drop(input);
+    let t = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if t.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            panic!("{sub} --plugin no terminó");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// Un plugin de mentiras en `sock` que no contesta: solo dice si alguien llegó.
+fn escucha(sock: &Path) -> UnixListener {
+    fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(sock);
+    let listener = UnixListener::bind(sock).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn llego(listener: &UnixListener) -> bool {
+    match listener.accept() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn the_plugin_steps_aside_while_the_old_hook_is_there() {
+    let state = scratch("cede");
+    let agentes = state.join("tsuba/agentes");
+    let antes = carpeta_claude("cede-antes", ANTES);
+    // Con lo de antes, los del plugin no hablan con la app: contesta el viejo.
+    for (sub, sock, stdin) in [
+        ("pide", "pide.sock", BASH),
+        ("pregunta", "pregunta.sock", PREGUNTA),
+        ("contestada", "pregunta.sock", CONTESTADA),
+    ] {
+        let listener = escucha(&agentes.join(sock));
+        passes(&con_plugin(sub, &state, &antes, stdin));
+        assert!(!llego(&listener), "{sub}");
+    }
+
+    // Sin lo de antes, el del plugin pregunta como hoy.
+    let limpia = carpeta_claude("cede-limpia", "{}\n");
+    let sock = agentes.join("pide.sock");
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).unwrap();
+    let plugin = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut question = String::new();
+        BufReader::new(&stream).read_line(&mut question).unwrap();
+        (&stream).write_all(b"\"no\"\n").unwrap();
+    });
+    let out = con_plugin("pide", &state, &limpia, BASH);
+    plugin.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let decision: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        decision["hookSpecificOutput"]["decision"]["behavior"],
+        "deny"
+    );
+    let listener = escucha(&agentes.join("pregunta.sock"));
+    passes(&con_plugin("contestada", &state, &limpia, CONTESTADA));
+    assert!(llego(&listener));
+    // Sin `settings.json`, igual.
+    fs::remove_file(limpia.join("settings.json")).unwrap();
+    passes(&con_plugin("contestada", &state, &limpia, CONTESTADA));
+    assert!(llego(&listener));
+    // Sin `--plugin`, el de antes no cuenta: es él mismo.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"))
+        .arg("contestada")
+        .env("XDG_STATE_HOME", &state)
+        .env("CLAUDE_CONFIG_DIR", &antes)
+        .env("TSUBA_PANE", "4127-3")
+        .env_remove("TSUBA_STATE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(CONTESTADA.as_bytes())
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(llego(&listener));
+
+    for dir in [&state, &antes, &limpia] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}

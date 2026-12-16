@@ -121,6 +121,24 @@ pub fn present(
     )
 }
 
+/// Si `settings` (el de la sesión) ya trae el hook `sub` de Tsuba de antes, en su evento: entonces el del plugin no
+/// hace nada. `sub`: "pide", "pregunta", "contestada" o "dentro". Reconoce lo de antes como `plan_uninstall`, en
+/// cualquier ruta; el de por dentro cuenta en cualquiera de los eventos de `DENTRO` (instalar siempre puso los cuatro).
+pub fn de_antes(settings: &Value, sub: &str) -> bool {
+    let en = |event: &str| {
+        let list = settings.pointer(&format!("/hooks/{event}"));
+        let mut list = list.and_then(Value::as_array).into_iter().flatten();
+        list.any(|entry| commands(entry).any(|c| ours(c, sub).is_some()))
+    };
+    match sub {
+        "pide" => en("PermissionRequest"),
+        "pregunta" => en("PreToolUse"),
+        "contestada" => en("PostToolUse"),
+        "dentro" => DENTRO.into_iter().any(en),
+        _ => false,
+    }
+}
+
 /// Los segundos que Claude Code espera al hook de permisos de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva
 /// o pasa de lo que espera Tsuba.
 pub fn waits(settings: &Value) -> u64 {
@@ -2088,6 +2106,109 @@ mod tests {
         assert!(
             !back.contains("/Applications") && !back.contains("permissions"),
             "{back}"
+        );
+    }
+
+    #[test]
+    fn de_antes_knows_each_old_hook() {
+        let subs = ["pide", "pregunta", "contestada", "dentro"];
+        let todo = install("{}").after;
+        for sub in subs {
+            assert!(de_antes(&todo, sub), "{sub}");
+            assert!(!de_antes(&json("{}"), sub), "{sub}");
+            assert!(!de_antes(&Value::Null, sub), "{sub}");
+        }
+        // Lo de antes, con otros hooks de la persona alrededor.
+        let mezcla = install(SAMPLE).after;
+        for sub in subs {
+            assert!(de_antes(&mezcla, sub), "{sub}");
+            assert!(!de_antes(&json(SAMPLE), sub), "{sub}");
+        }
+        // Solo el de permisos: los demás del plugin sí trabajan.
+        let mut solo = todo.clone();
+        let hooks = solo["hooks"].as_object_mut().unwrap();
+        hooks.retain(|ev, _| ev == "PermissionRequest");
+        assert!(de_antes(&solo, "pide"));
+        for sub in ["pregunta", "contestada", "dentro"] {
+            assert!(!de_antes(&solo, sub), "{sub}");
+        }
+        // Cada uno en su evento: el de permisos en otro lado no cuenta.
+        let fuera = json(&format!(
+            r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"{ME} pide"}}]}}]}}}}"#
+        ));
+        assert!(!de_antes(&fuera, "pide"));
+        // El de por dentro, en cualquiera de sus eventos.
+        let mut uno = todo.clone();
+        let hooks = uno["hooks"].as_object_mut().unwrap();
+        hooks.retain(|ev, _| ev == "SubagentStop");
+        assert!(de_antes(&uno, "dentro"));
+        // Un sub que no es de antes, nunca.
+        assert!(!de_antes(&todo, "inicio"));
+    }
+
+    /// Los hooks del plugin (`paneles/tsuba/hooks/hooks.json`) son los de `instalar`: el mismo matcher, los mismos
+    /// `timeout` y los de por dentro en los mismos eventos.
+    #[test]
+    fn the_plugin_hooks_are_the_installer_s() {
+        let archivo = json(include_str!("../../../paneles/tsuba/hooks/hooks.json"));
+        let hooks = archivo["hooks"].as_object().unwrap();
+        let mut dentro = Vec::new();
+        let mut vistos = Vec::new();
+        for (evento, entradas) in hooks {
+            for entrada in entradas.as_array().unwrap() {
+                let matcher = entrada.get("matcher").and_then(Value::as_str);
+                for hook in entrada["hooks"].as_array().unwrap() {
+                    let comando = hook["command"].as_str().unwrap();
+                    let sub = comando
+                        .strip_prefix(
+                            r#"if [ -n "${TSUBA_AGENTES-}" ]; then exec "$TSUBA_AGENTES" "#,
+                        )
+                        .and_then(|r| r.split_once(' '))
+                        .map(|(sub, _)| sub)
+                        .unwrap_or_else(|| panic!("{evento}: {comando}"));
+                    let timeout = hook["timeout"].as_u64();
+                    let asincrono = hook.get("async").and_then(Value::as_bool);
+                    match sub {
+                        "pide" | "pregunta" | "contestada" => {
+                            let (ev, m) = match sub {
+                                "pide" => ("PermissionRequest", None),
+                                "pregunta" => ("PreToolUse", Some(QUESTIONS)),
+                                _ => ("PostToolUse", Some(QUESTIONS)),
+                            };
+                            assert_eq!((evento.as_str(), matcher), (ev, m), "{sub}");
+                            assert_eq!(timeout, Some(TIMEOUT), "{sub}");
+                            assert_eq!(asincrono, None, "{sub}");
+                        }
+                        "dentro" => {
+                            assert_eq!(matcher, None, "{evento}");
+                            assert_eq!(timeout, Some(DENTRO_TIMEOUT), "{evento}");
+                            assert_eq!(asincrono, Some(true), "{evento}");
+                            dentro.push(evento.as_str());
+                        }
+                        "inicio" => assert_eq!(evento, "SessionStart"),
+                        otro => panic!("{evento}: sub que no va, {otro}"),
+                    }
+                    vistos.push(sub);
+                }
+            }
+        }
+        dentro.sort_unstable();
+        let mut quiere = DENTRO.to_vec();
+        quiere.sort_unstable();
+        assert_eq!(dentro, quiere);
+        vistos.sort_unstable();
+        assert_eq!(
+            vistos,
+            [
+                "contestada",
+                "dentro",
+                "dentro",
+                "dentro",
+                "dentro",
+                "inicio",
+                "pide",
+                "pregunta"
+            ]
         );
     }
 }

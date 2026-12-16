@@ -115,3 +115,48 @@ fn a_broken_stdin_exits_0() {
     }
     assert!(!guardado(&state.0).exists());
 }
+
+/// El hook de por dentro que dejaba un `tsuba-agentes instalar` de antes, con su guarda, en uno de sus eventos.
+const ANTES: &str = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command",
+    "command":"if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi",
+    "async":true,"timeout":10}]}]}}"#;
+
+/// `dentro --plugin` en el panel `4127-3`, con `settings` como el `settings.json` de la carpeta de Claude de la prueba.
+fn con_plugin(state: &Path, settings: Option<&str>) -> Output {
+    let claude = state.join("claude");
+    fs::create_dir_all(&claude).unwrap();
+    let _ = fs::remove_file(claude.join("settings.json"));
+    if let Some(settings) = settings {
+        fs::write(claude.join("settings.json"), settings).unwrap();
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"))
+        .args(["dentro", "--plugin"])
+        .env("XDG_STATE_HOME", state)
+        .env("HOME", state.join("no-home"))
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .env("TSUBA_PANE", "4127-3")
+        .env_remove("TSUBA_STATE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(BASH.as_bytes()).unwrap();
+    drop(input);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn the_plugin_steps_aside_while_the_old_hook_is_there() {
+    let state = scratch("cede");
+    // Con el de antes, el del plugin no guarda nada: lo guarda el viejo.
+    callado(&con_plugin(&state.0, Some(ANTES)));
+    assert!(!guardado(&state.0).exists());
+    // Sin el de antes, o sin `settings.json`, guarda como hoy.
+    for settings in [Some("{}"), Some("{roto"), None] {
+        let _ = fs::remove_file(guardado(&state.0));
+        callado(&con_plugin(&state.0, settings));
+        assert!(guardado(&state.0).exists(), "{settings:?}");
+    }
+}
