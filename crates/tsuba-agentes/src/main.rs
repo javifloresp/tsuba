@@ -23,6 +23,7 @@
 
 mod ajustes;
 mod ajustes_permisos;
+mod antes;
 mod avance;
 mod avisar;
 mod avisos;
@@ -64,7 +65,7 @@ use tsuba_plugin::{
 };
 
 use crate::ajustes::Rutas;
-use crate::ajustes_permisos::{COPIAR, INSTALAR, Permisos, QUITAR};
+use crate::ajustes_permisos::{Permisos, QUITAR_ANTES};
 use crate::avance::{Lector, Plan};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
@@ -745,8 +746,8 @@ enum Pedido {
 /// El socket de las preguntas que contesta el aviso. Los avances de los planes, de la carpeta de estado y de la
 /// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones, y lo que dejan los hooks de por dentro:
 /// las sesiones, los tokens de sus agentes y el `meta.json` de sus subagentes; aquí solo se arman las tarjetas con lo
-/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de
-/// `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
+/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de `rutas`; la de los agentes, además, quita
+/// lo de antes (antes.rs) de la carpeta de Claude de `rutas` si se lo pide su botón.
 fn run(
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
@@ -770,9 +771,9 @@ fn run(
     thread::spawn(move || read_transcripts(&list, &turns_tx));
     let mut usage_tx = Some((tx.clone(), sessions.clone(), projects));
     let mut usage_ask: Option<Sender<Ask>> = None;
-    let mut pide_tx = Some((tx.clone(), settings.clone()));
+    let mut pide_tx = Some((tx.clone(), settings));
     let mut pregunta_tx = Some(tx.clone());
-    let mut ajustes_tx = Some((tx.clone(), settings));
+    let mut ajustes_tx = Some(tx.clone());
     let mut ajustes_ask: Option<Sender<Pedido>> = None;
     let mut avance_tx = Some((tx.clone(), rutas.home.clone()));
     let watch = sessions.map(|dir| {
@@ -824,20 +825,20 @@ fn run(
                     thread::spawn(move || read_usage(&state, &roots.0, &roots.1, lang, &asks, &tx));
                     usage_ask = Some(ask);
                 }
-                if let Some((tx, settings)) = ajustes_tx.take() {
+                if let Some(tx) = ajustes_tx.take() {
                     let (ask, asks) = mpsc::channel();
                     let (rutas, cuentas) = (rutas.clone(), state_dir.join(cuentas::DIR));
-                    let permisos = settings
-                        .zip(rutas.me.clone())
-                        .map(|(settings, me)| Permisos {
-                            settings,
-                            me,
-                            home: rutas.home.clone(),
-                            respaldos: state_dir.join(instalar::BACKUPS),
-                            cambio: None,
-                            aviso: None,
-                        });
+                    let respaldos = state_dir.join(instalar::BACKUPS);
                     thread::spawn(move || {
+                        // Busca `paneles/` junto a este binario: en este hilo, no en el del plugin.
+                        let permisos = rutas.claude.clone().map(|claude| {
+                            Permisos::nueva(
+                                claude,
+                                rutas.me.as_deref(),
+                                rutas.home.clone(),
+                                respaldos,
+                            )
+                        });
                         read_settings(&rutas, &cuentas, permisos, lang, &asks, &tx);
                     });
                     ajustes_ask = Some(ask);
@@ -950,7 +951,7 @@ fn run(
                             out.push(FromPlugin::OpenTab { cwd, text: None });
                         }
                         match button.as_str() {
-                            INSTALAR | QUITAR | COPIAR if id == Some(ajustes_permisos::ID) => {
+                            QUITAR_ANTES if id == Some(ajustes_permisos::ID) => {
                                 Some(de_permisos(Some((button.clone(), Instant::now()))))
                             }
                             ajustes::RELEER => id.map(|id| Pedido::Seccion(id.to_owned())),
@@ -3313,14 +3314,16 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_section_installs_and_removes() {
+    fn the_click_removes_and_a_second_click_does_nothing() {
         let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-agentes");
         let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
-        let clic = |button: &str| ToPlugin::Clicked {
+        let clic = ToPlugin::Clicked {
             layer: "settings:agentes".into(),
-            button: button.into(),
+            button: QUITAR_ANTES.into(),
         };
-        let abre = |id: &str| ToPlugin::SettingsOpened { id: id.into() };
+        let abre = ToPlugin::SettingsOpened {
+            id: ajustes_permisos::ID.into(),
+        };
         let mut llega = || match heard.next(PLAZO) {
             Some(FromPlugin::SettingsSection { id, dossier, .. }) => {
                 let boton = dossier.buttons.first().map(|b| b.button.clone());
@@ -3329,46 +3332,32 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let es = |id: &str, boton: &str| (id.to_owned(), boton.to_owned());
-        fs::write(dir.join("tsuba-agentes"), "").unwrap();
+        // Lo que dejaba un Tsuba de antes: el settings.json y un skill.
         fs::create_dir(dir.join("claude")).unwrap();
         let settings = dir.join("claude/settings.json");
-        fs::write(&settings, "{}\n").unwrap();
-        send(abre("agentes"));
-        assert_eq!(llega(), es("agentes", "instalar"));
-        send(clic("instalar"));
-        assert_eq!(llega(), es("agentes", "quitar"));
-        let instalado = fs::read_to_string(&settings).unwrap();
-        let comando = format!("{} pide", dir.join("tsuba-agentes").display());
-        assert!(instalado.contains(&comando), "{instalado}");
-        // La copia de antes, en la carpeta de estado que dijo la app.
-        let copias = dir.join("estado").join(instalar::BACKUPS);
-        assert_eq!(fs::read_dir(copias).unwrap().count(), 1);
-        // Pasada la guarda, que empezó antes de que llegara la sección. Que un clic antes no cuente lo prueba
-        // `a_double_click_does_not_undo_the_install`, con el reloj en la mano.
-        thread::sleep(permisos::GUARD);
-        send(clic("quitar"));
-        assert_eq!(llega(), es("agentes", "instalar"));
+        let viejo = dir.join("viejo/tsuba-agentes");
+        let instalado = instalar::plan_install(Some("{}\n"), &viejo).unwrap().text;
+        fs::write(&settings, &instalado).unwrap();
+        let skill = dir.join("claude/skills/tsuba-avance");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: tsuba-avance\n---\n").unwrap();
+        send(abre.clone());
+        assert_eq!(llega(), es("agentes", QUITAR_ANTES));
+        // Mostrarla no cambió nada.
+        assert_eq!(fs::read_to_string(&settings).unwrap(), instalado);
+        send(clic.clone());
+        assert_eq!(llega(), es("agentes", ""));
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
-        drop(app);
-        plugin.join().unwrap().unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_agents_command_is_copied() {
-        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-copiar");
-        fs::write(dir.join("tsuba-agentes"), "").unwrap();
-        fs::create_dir(dir.join("claude")).unwrap();
-        fs::write(dir.join("claude/settings.json"), "[1]").unwrap();
-        let clic = ToPlugin::Clicked {
-            layer: "settings:agentes".into(),
-            button: "copiar".into(),
-        };
-        app.write_all(encode(&clic).as_bytes()).unwrap();
-        match heard.next(PLAZO) {
-            Some(FromPlugin::Copy { text }) => assert!(text.ends_with(" instalar"), "{text}"),
-            other => panic!("{other:?}"),
-        }
+        assert!(!skill.exists());
+        // El respaldo del archivo y la carpeta con el skill, en la carpeta de estado que dijo la app.
+        let copias = dir.join("estado").join(instalar::BACKUPS);
+        assert_eq!(fs::read_dir(&copias).unwrap().count(), 2);
+        // Lo de antes vuelve, y un segundo clic justo después no hace nada: la sección siguiente es la de abrirla.
+        fs::write(&settings, &instalado).unwrap();
+        send(clic);
+        send(abre);
+        assert_eq!(llega(), es("agentes", QUITAR_ANTES));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), instalado);
         drop(app);
         plugin.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);

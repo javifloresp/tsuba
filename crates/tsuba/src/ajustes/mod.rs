@@ -2131,14 +2131,14 @@ pub(crate) mod tests {
         let en_una = |tamano: Size, hint: &str| {
             let mut app = con_renglones(&[("Permisos", "en la terminal")], |d| {
                 d.buttons.truncate(1);
-                d.buttons[0].text = "Instalar en Claude Code".into();
+                d.buttons[0].text = "Quitar lo de antes".into();
                 d.hint = hint.into();
             });
             app.ajustes.tamano = tamano;
             let ts = textos_de(vista_de(&app), tamano);
             let donde = |t: &str| donde(&ts, t);
             (
-                donde("Instalar en Claude Code"),
+                donde("Quitar lo de antes"),
                 donde(hint),
                 donde("Permisos").y,
             )
@@ -2243,6 +2243,152 @@ pub(crate) mod tests {
             // El aviso cabe en su renglón.
             let vivo = donde(&ts, &vivo.to_uppercase());
             assert!(vivo.x + vivo.width <= DERECHA, "{vivo:?}");
+        }
+    }
+
+    /// La sección Agentes abierta en `tamano` con el primer caso de `PERMISOS` (es) cuyo dossier cumple `cual`.
+    fn agentes_con(cual: impl Fn(&Dossier) -> bool, tamano: Size) -> App {
+        agentes_cambiada(cual, tamano, |_| {})
+    }
+
+    /// Como `agentes_con`, con lo que le haga `cambia` al dossier.
+    fn agentes_cambiada(
+        cual: impl Fn(&Dossier) -> bool,
+        tamano: Size,
+        cambia: impl FnOnce(&mut Dossier),
+    ) -> App {
+        crate::palette::tests::space_mono();
+        let agentes = SECCIONES.iter().position(|s| s.0 == "agentes").unwrap();
+        let mut m = PERMISOS
+            .lines()
+            .step_by(2)
+            .map(|caso| tsuba_plugin::decode(caso).unwrap())
+            .find(|m| matches!(m, FromPlugin::SettingsSection { dossier, .. } if cual(dossier)))
+            .expect("el caso");
+        if let FromPlugin::SettingsSection { dossier, .. } = &mut m {
+            cambia(dossier);
+        }
+        let mut app = app();
+        let _ = abierta(&mut app);
+        app.ajustes.elegida = agentes;
+        app.ajustes.tamano = tamano;
+        let _ = app.update(Message::Plugin("agentes".into(), m));
+        app
+    }
+
+    fn quita_lo_de_antes(d: &Dossier) -> bool {
+        d.buttons.iter().any(|b| b.button == "quitar-antes")
+    }
+
+    /// Después de «Quitar lo de antes»: sin botón y con la caja de a dónde fue.
+    fn ya_quitado(d: &Dossier) -> bool {
+        d.buttons.is_empty() && !d.code.is_empty()
+    }
+
+    /// Las letras de la caja de código, cambiadas por otras del mismo largo: la caja queda igual de alta.
+    fn otras_letras(d: &mut Dossier) {
+        for (l, _) in &mut d.code {
+            let tachada = l.starts_with("- ");
+            *l = "x".repeat(l.chars().count());
+            if tachada {
+                l.replace_range(..2, "- ");
+            }
+        }
+    }
+
+    #[test]
+    fn the_remove_old_button_is_a_hand_and_rows_are_not() {
+        let app = agentes_con(quita_lo_de_antes, TAMANO);
+        // Dónde están las letras de la caja: lo único que cambia con otras.
+        let caja = cambian(
+            &app,
+            &agentes_cambiada(quita_lo_de_antes, TAMANO, otras_letras),
+            0,
+        );
+        assert!(caja.height > 100.0, "{caja:?}");
+        let ts = textos_de(vista_de(&app), TAMANO);
+        let boton = donde(&ts, "Quitar lo de antes");
+        assert!(caja.y > boton.y + boton.height, "{caja:?} {boton:?}");
+        let mut v = Viva::de(vista_de(&app), TAMANO);
+        let sobre = |r: Rectangle| mouse::Cursor::Available(r.center());
+        assert_eq!(mano(&v, sobre(boton)), mouse::Interaction::Pointer);
+        // Lo inerte no: el aviso, la nota del botón, la caja de lo que se quita y los renglones.
+        let primera = Rectangle {
+            height: 8.0,
+            ..caja
+        };
+        for (inerte, r) in [
+            "許 · QUEDÓ LO DE ANTES EN CLAUDE CODE",
+            "se respalda antes; fuera de Tsuba ya nada cambia",
+            "Permisos",
+            "en Tsuba",
+        ]
+        .map(|t| (t, donde(&ts, t)))
+        .into_iter()
+        .chain([("la caja", caja), ("su primer renglón", primera)])
+        {
+            assert_eq!(
+                mano(&v, sobre(r)),
+                mouse::Interaction::default(),
+                "{inerte}: {r:?}"
+            );
+        }
+        // Soltarlo encima manda su clic al plugin.
+        let encima = sobre(boton);
+        v.raton(
+            mouse::Event::CursorMoved {
+                position: boton.center(),
+            },
+            encima,
+        );
+        v.raton(mouse::Event::ButtonPressed(mouse::Button::Left), encima);
+        assert!(v.mensajes.is_empty(), "{:?}", v.mensajes);
+        v.raton(mouse::Event::ButtonReleased(mouse::Button::Left), encima);
+        assert!(
+            matches!(&v.mensajes[..], [Message::AjustesClic(b)] if b == "quitar-antes"),
+            "{:?}",
+            v.mensajes
+        );
+        // Después, sin lo de antes, no hay botón: ni la caja de lo que se quitó ni sus renglones dan la mano.
+        let sin = agentes_con(ya_quitado, TAMANO);
+        let caja = cambian(&sin, &agentes_cambiada(ya_quitado, TAMANO, otras_letras), 0);
+        let ts = textos_de(vista_de(&sin), TAMANO);
+        let v = Viva::de(vista_de(&sin), TAMANO);
+        for (inerte, r) in [
+            ("la caja", caja),
+            ("Fuera de Tsuba", donde(&ts, "Fuera de Tsuba")),
+        ] {
+            assert_eq!(
+                mano(&v, sobre(r)),
+                mouse::Interaction::default(),
+                "{inerte}"
+            );
+        }
+    }
+
+    /// `TSUBA_AJUSTES_ANTES=<carpeta> cargo test -p tsuba paints_the_old_setup -- --ignored`: la sección Agentes en una
+    /// pantalla chica, con lo de antes (`antes.png`) y después de quitarlo (`quitado.png`), para verla a ojo.
+    #[test]
+    #[ignore = "escribe dos PNG para verlos a ojo"]
+    fn paints_the_old_setup() {
+        let dir = std::path::PathBuf::from(
+            std::env::var("TSUBA_AJUSTES_ANTES").expect("falta TSUBA_AJUSTES_ANTES"),
+        );
+        let casos = [
+            ("antes.png", quita_lo_de_antes as fn(&Dossier) -> bool),
+            ("quitado.png", ya_quitado),
+        ];
+        for (nombre, cual) in casos {
+            let app = agentes_con(cual, CHICA);
+            let pixels = render(vista_de(&app), CHICA);
+            ::image::save_buffer(
+                dir.join(nombre),
+                &pixels,
+                CHICA.width as u32,
+                CHICA.height as u32,
+                ::image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
         }
     }
 

@@ -158,22 +158,6 @@ pub fn vive(ruta: &str, home: Option<&OsStr>, path: Option<&OsStr>) -> bool {
         .any(|dir| claude::ejecutable(&dir.join(ruta)))
 }
 
-/// Los segundos que Claude Code espera al hook de permisos de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva
-/// o pasa de lo que espera Tsuba.
-pub fn waits(settings: &Value) -> u64 {
-    let asks = settings.pointer("/hooks/PermissionRequest");
-    let asks = asks.and_then(Value::as_array).into_iter().flatten();
-    asks.filter_map(|entry| entry.get("hooks")?.as_array())
-        .flatten()
-        .find(|hook| {
-            let command = hook.get("command").and_then(Value::as_str);
-            command.and_then(|c| tsuba_word(c, "pide")).is_some()
-        })
-        .and_then(|hook| hook.get("timeout")?.as_f64())
-        .filter(|s| *s >= 1.0)
-        .map_or(TIMEOUT, |s| (s as u64).min(TIMEOUT))
-}
-
 /// El plan de `instalar`. `settings` es el texto del archivo, o `None` si no existe (se crea uno con solo lo de Tsuba);
 /// `me`, la ruta absoluta de este binario.
 pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
@@ -531,20 +515,7 @@ pub fn apply(
 
 fn backup(old: &str, dir: &Path) -> io::Result<PathBuf> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let stamp = estado::local(SystemTime::now()).map_or_else(
-        || "sin-hora".to_owned(),
-        |tm| {
-            format!(
-                "{}-{:02}-{:02}-{:02}{:02}{:02}",
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                tm.tm_hour,
-                tm.tm_min,
-                tm.tm_sec
-            )
-        },
-    );
+    let stamp = stamp();
     let mut n = 0;
     loop {
         let name = match n {
@@ -567,6 +538,24 @@ fn backup(old: &str, dir: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// La fecha y la hora locales de ahora para el nombre de un respaldo: `2026-12-16-101010`.
+pub(crate) fn stamp() -> String {
+    estado::local(SystemTime::now()).map_or_else(
+        || "sin-hora".to_owned(),
+        |tm| {
+            format!(
+                "{}-{:02}-{:02}-{:02}{:02}{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            )
+        },
+    )
 }
 
 /// Lo que el instalador escribe en `statusLine.command`: `<me> linea -- '<original>'`, el original como un solo
