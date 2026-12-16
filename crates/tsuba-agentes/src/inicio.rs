@@ -1,7 +1,7 @@
 //! `tsuba-agentes inicio`: el hook `SessionStart` del plugin `tsuba` (`paneles/tsuba/hooks/hooks.json`). Le dice a
 //! Claude, en el idioma de `LANG`, qué es Tsuba, qué skills tiene y cuándo ofrecerlos, y las novedades de esta versión
-//! (`paneles/tsuba/NOVEDADES.md` en español, `NEWS.md` en inglés), con la indicación de no anunciarlas. Deja una marca de la sesión en la carpeta de
-//! estado del panel: así el plugin «agentes» sabe que Claude Code cargó el plugin.
+//! (`paneles/tsuba/NOVEDADES.md` en español, `NEWS.md` en inglés), con la indicación de no anunciarlas. Deja una marca
+//! de la sesión en la carpeta de estado del panel: así el plugin «agentes» sabe que Claude Code cargó el plugin.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Read};
