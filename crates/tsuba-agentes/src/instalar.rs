@@ -609,7 +609,7 @@ fn ours(cmd: &str, sub: &str) -> Option<String> {
 }
 
 /// La ruta y el original si `cmd` es exactamente lo que escribe `line_command`.
-fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
     let (path, rest) = first_word(cmd)?;
     if !is_tsuba(&path) {
         return None;

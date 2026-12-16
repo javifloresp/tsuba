@@ -1,6 +1,7 @@
 //! `tsuba-agentes linea`: el binario de verdad, con una carpeta de estado temporal y comandos `sh` de prueba. Nunca el
 //! `~/.claude` de nadie.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -16,13 +17,16 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// `tsuba-agentes <args>` con `XDG_STATE_HOME` en `state` y `TSUBA_PANE` = `pane`, fuera de un panel de Tsuba: sin
-/// `TSUBA_STATE_DIR`, aunque las pruebas corran en uno. El `.claude.json` es el de `state/claude`, nunca el de quien
-/// corre las pruebas.
+/// `TSUBA_STATE_DIR`, aunque las pruebas corran en uno. La carpeta de Claude es `state/claude` y el `HOME`,
+/// `state/home`, nunca los de quien corre las pruebas; sin `CLAUDE_PROJECT_DIR`, aunque corran dentro de Claude Code.
 fn command(state: &Path, pane: Option<&str>, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"));
     cmd.args(args)
         .env("XDG_STATE_HOME", state)
         .env("CLAUDE_CONFIG_DIR", state.join("claude"))
+        .env("HOME", state.join("home"))
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("TSUBA_LINEA")
         .env_remove("TSUBA_PANE")
         .env_remove("TSUBA_STATE_DIR")
         .stdin(Stdio::piped())
@@ -275,4 +279,128 @@ fn the_wrapper_notes_the_account_and_still_runs() {
         (Some(0), input.as_bytes())
     );
     assert!(!state.join("tsuba/agentes/cuentas").exists());
+}
+
+/// `<state>/claude/settings.json` con la línea de estado `command`.
+fn person_line(state: &Path, command: &str) {
+    let dir = state.join("claude");
+    fs::create_dir_all(&dir).unwrap();
+    let v = format!(
+        r#"{{"statusLine":{{"type":"command","command":{},"padding":0}}}}"#,
+        serde_json::Value::from(command)
+    );
+    fs::write(dir.join("settings.json"), v).unwrap();
+}
+
+#[test]
+fn without_an_original_it_runs_the_person_line() {
+    let state = scratch("person");
+    person_line(&state, "printf hola");
+    let out = linea(&state, Some("4127-3"), &["linea"], STDIN.as_bytes());
+    assert_eq!(
+        (out.status.code(), &out.stdout[..]),
+        (Some(0), &b"hola"[..]),
+        "{out:?}"
+    );
+    assert!(out.stderr.is_empty(), "{out:?}");
+    assert_eq!(captures(&state), ["s-1.json"]);
+    // Con su mismo stdin, sus errores y su código.
+    person_line(&state, "cat; echo aviso >&2; exit 3");
+    let out = linea(&state, None, &["linea", "--"], STDIN.as_bytes());
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), STDIN);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "aviso\n");
+
+    // La del proyecto gana: por `CLAUDE_PROJECT_DIR` o por el `workspace.project_dir` del stdin.
+    let proyecto = state.join("kiosko-api");
+    fs::create_dir_all(proyecto.join(".claude")).unwrap();
+    fs::write(
+        proyecto.join(".claude/settings.local.json"),
+        r#"{"statusLine":{"type":"command","command":"printf local"}}"#,
+    )
+    .unwrap();
+    let mut cmd = command(&state, None, &["linea"]);
+    cmd.env("CLAUDE_PROJECT_DIR", &proyecto);
+    assert_eq!(&feed(cmd, STDIN.as_bytes()).stdout[..], b"local");
+    let stdin = format!(
+        r#"{{"session_id":"s-2","workspace":{{"project_dir":{}}}}}"#,
+        serde_json::Value::from(proyecto.to_str().unwrap())
+    );
+    let out = linea(&state, None, &["linea"], stdin.as_bytes());
+    assert_eq!(&out.stdout[..], b"local", "{out:?}");
+
+    // La vieja de Tsuba en la global da su original.
+    let state = scratch("person-old");
+    person_line(
+        &state,
+        "/Users/ana/Tsuba.app/Contents/MacOS/tsuba-agentes linea -- 'printf vieja'",
+    );
+    let out = linea(&state, None, &["linea"], STDIN.as_bytes());
+    assert_eq!(&out.stdout[..], b"vieja", "{out:?}");
+}
+
+#[test]
+fn a_line_that_calls_linea_again_stops() {
+    // Una línea de la persona que, por dentro, vuelve a llamar a `tsuba-agentes linea` sin original: esa segunda no
+    // busca otra vez (daría vueltas sin fin). `N` cuenta las vueltas por si no se detiene.
+    let state = scratch("again");
+    person_line(
+        &state,
+        r#"printf a; n=${N:-0}; [ "$n" -ge 3 ] && exit 9; N=$((n+1)) "$AGENTES_PRUEBA" linea </dev/null; printf b"#,
+    );
+    let mut cmd = command(&state, None, &["linea"]);
+    cmd.env("AGENTES_PRUEBA", env!("CARGO_BIN_EXE_tsuba-agentes"));
+    let out = feed(cmd, STDIN.as_bytes());
+    assert_eq!(
+        (out.status.code(), String::from_utf8_lossy(&out.stdout)),
+        (Some(0), "ab".into()),
+        "{out:?}"
+    );
+}
+
+/// Cada archivo bajo `dir`, con sus bytes.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(d) = pending.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                all.insert(path.clone(), Vec::new());
+                pending.push(path);
+            } else {
+                all.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn the_claude_folder_is_untouched() {
+    let state = scratch("untouched");
+    let claude = state.join("claude");
+    person_line(&state, "printf hola");
+    fs::write(
+        claude.join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"acc-1","displayName":"Ana"},"projects":{}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(claude.join("projects/-r")).unwrap();
+    fs::write(claude.join("projects/-r/s-1.jsonl"), "{}\n").unwrap();
+    let proyecto = state.join("kiosko-api");
+    fs::create_dir_all(proyecto.join(".claude")).unwrap();
+    fs::write(proyecto.join(".claude/settings.json"), "{}").unwrap();
+    let antes = (snapshot(&claude), snapshot(&proyecto));
+
+    let input = r#"{"session_id":"s-1","transcript_path":"/r/s-1.jsonl","rate_limits":{"five_hour":{"used_percentage":12,"resets_at":4102444800}}}"#;
+    for args in [&["linea"][..], &["linea", "--", "cat >/dev/null"][..]] {
+        let mut cmd = command(&state, Some("4127-3"), args);
+        cmd.env("CLAUDE_PROJECT_DIR", &proyecto);
+        let out = feed(cmd, input.as_bytes());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+    }
+    assert_eq!((snapshot(&claude), snapshot(&proyecto)), antes);
+    // Y lo que sí guarda va a la carpeta de estado.
+    assert_eq!(captures(&state), ["s-1.json"]);
 }

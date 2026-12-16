@@ -73,7 +73,8 @@ use crate::transcripcion::{Transcript, Turn};
 
 const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
-  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
+  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
+    corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
@@ -106,9 +107,11 @@ fn main() {
 }
 
 /// `tsuba-agentes linea [--] <comando>`: lo que sigue es la línea de comando original, que corre `/bin/sh -c`
-/// (lineas.rs lo explica). Lee el stdin, guarda la captura en la carpeta de estado del panel (`pane_state_dir`), anota
-/// los límites de la cuenta de Claude (cuentas.rs) y se reemplaza por el original. Nunca escribe nada propio en la
-/// salida ni en los errores.
+/// (lineas.rs lo explica). Sin comando, el original es el que correría Claude Code sin Tsuba (`lineas::original`): el
+/// proyecto es `CLAUDE_PROJECT_DIR` o el `workspace.project_dir` del stdin, y la carpeta de Claude, `CLAUDE_CONFIG_DIR`
+/// o `~/.claude`; dentro de otro `linea` (con `lineas::MARCA`) no se busca. Lee el stdin, guarda la captura en la
+/// carpeta de estado del panel (`pane_state_dir`), anota los límites de la cuenta de Claude (cuentas.rs) y se reemplaza
+/// por el original. Nunca escribe nada propio en la salida ni en los errores.
 fn linea(args: impl Iterator<Item = OsString>) -> ! {
     let mut original: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     if original.first().is_some_and(|a| a == "--") {
@@ -117,6 +120,16 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
     let mut stdin = Vec::new();
     // Si la lectura falla a medias, lo leído es lo que recibe el original.
     let _ = io::stdin().lock().read_to_end(&mut stdin);
+    if original.is_empty() && env::var_os(lineas::MARCA).is_none() {
+        let proyecto = env::var_os("CLAUDE_PROJECT_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| lineas::project_dir(&stdin));
+        let claude = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
+        if let Some(o) = claude.and_then(|c| lineas::original(proyecto.as_deref(), &c)) {
+            original.push(o.command);
+        }
+    }
     let pane = env::var("TSUBA_PANE").ok();
     // El entorno del envoltorio es el de Claude Code: su `.claude.json` es el de la sesión.
     let config = cuentas::claude_json(
