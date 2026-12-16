@@ -1,9 +1,17 @@
 #!/bin/sh
 # Solo para este repo: se activa con `git config core.hooksPath scripts/hooks`. Antes de subir revisa cada commit que
-# el remoto todavía no tiene, venga de donde venga (rebase, cherry-pick, un commit con --no-verify): cambios, nombres,
-# autores y mensajes. También el nombre de cada rama o etiqueta y, si es anotada, quién la hizo y su mensaje.
+# el remoto al que se sube todavía no tiene, venga de donde venga (rebase, cherry-pick, un commit con --no-verify):
+# cambios, nombres, autores y mensajes. Lo que ya está en otro remoto no cuenta como publicado ahí: se revisa igual.
+# También el nombre de cada ref, cada etiqueta anotada de la cadena (quién la hizo y su mensaje) y, si la ref apunta
+# a un blob o a un árbol, su contenido.
 set -u
 revisar="$(git rev-parse --show-toplevel)/scripts/no-publicar.sh"
+# git pasa el nombre del remoto y su URL; si se sube a una URL directa, los dos son la URL.
+remoto=${1:-}
+conocido=
+if [ -n "$remoto" ] && git remote | grep -qx -- "$remoto"; then
+    conocido=si
+fi
 nombres=$(mktemp)
 trap 'rm -f "$nombres"' EXIT
 estado=0
@@ -15,20 +23,42 @@ while read -r ref_local sha_local ref_remota sha_remoto; do
         *[!0]*) ;;
         *) continue ;;
     esac
-    # Rama nueva (puros ceros en el remoto) o un sha remoto que aquí no existe: lo que no está en ningún remoto.
-    nuevo=si
-    case $sha_remoto in
-        *[!0]*) git cat-file -e "$sha_remoto^{commit}" 2> /dev/null && nuevo= ;;
-    esac
-    if [ -n "$nuevo" ]; then
-        "$revisar" "$sha_local" --not --remotes < /dev/null || estado=1
-    else
-        "$revisar" "$sha_remoto..$sha_local" < /dev/null || estado=1
-    fi
     printf '%s\n%s\n' "$ref_local" "$ref_remota" > "$nombres"
-    if [ "$(git cat-file -t "$sha_local" 2> /dev/null)" = tag ]; then
-        git cat-file tag "$sha_local" >> "$nombres"
-    fi
-    "$revisar" --mensaje "$nombres" "el nombre $ref_local, $ref_remota o su etiqueta anotada" < /dev/null || estado=1
+    # Una etiqueta anotada puede apuntar a otra: se revisa cada una y se baja a lo que señala.
+    objeto=$sha_local
+    while [ "$(git cat-file -t "$objeto" 2> /dev/null)" = tag ]; do
+        git cat-file tag "$objeto" >> "$nombres"
+        objeto=$(git cat-file tag "$objeto" | sed -n '1s/^object //p')
+    done
+    case $(git cat-file -t "$objeto" 2> /dev/null) in
+        commit)
+            # Rama nueva (puros ceros en el remoto) o un sha remoto que aquí no existe: lo que no está en el remoto al
+            # que se sube según lo último que se supo de él. A una URL directa no se le conoce nada: todo.
+            nuevo=si
+            case $sha_remoto in
+                *[!0]*) git cat-file -e "$sha_remoto^{commit}" 2> /dev/null && nuevo= ;;
+            esac
+            if [ -z "$nuevo" ]; then
+                "$revisar" "$sha_remoto..$objeto" < /dev/null || estado=1
+            elif [ -n "$conocido" ]; then
+                "$revisar" "$objeto" --not --remotes="$remoto" < /dev/null || estado=1
+            else
+                "$revisar" "$objeto" < /dev/null || estado=1
+            fi
+            ;;
+        blob)
+            git cat-file blob "$objeto" >> "$nombres"
+            ;;
+        tree)
+            # Los nombres de todo el árbol y el contenido de cada blob (con el renglón de cabecera de --batch).
+            git -c core.quotePath=false ls-tree -r --full-tree --name-only "$objeto" >> "$nombres"
+            git ls-tree -r --full-tree "$objeto" | awk '$2 == "blob" { print $3 }' | git cat-file --batch >> "$nombres"
+            ;;
+        *)
+            echo "no-publicar: no sé revisar lo que señala $ref_local ($objeto); no se sube" >&2
+            estado=1
+            ;;
+    esac
+    "$revisar" --archivo "$nombres" "$ref_local → $ref_remota (nombre, etiquetas o contenido)" < /dev/null || estado=1
 done
 exit "$estado"

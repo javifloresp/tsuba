@@ -5,8 +5,9 @@
 #
 #     scripts/no-publicar.sh                     # lo preparado para el commit, con autor y committer
 #                                                # (lo usan scripts/hooks/pre-commit y scripts/hooks/pre-merge-commit)
-#     scripts/no-publicar.sh --mensaje archivo   # el mensaje del commit (lo usa scripts/hooks/commit-msg); un tercer
-#                                                # argumento dice qué es, si no es un mensaje (como en pre-push)
+#     scripts/no-publicar.sh --mensaje archivo   # el mensaje del commit (lo usa scripts/hooks/commit-msg)
+#     scripts/no-publicar.sh --archivo archivo [qué es]  # un archivo tal cual, sin cortar nada (lo usa
+#                                                # scripts/hooks/pre-push para nombres de refs, etiquetas y blobs)
 #     scripts/no-publicar.sh main..rama          # cada commit de un rango: cambios, nombres, autores y mensajes
 #     scripts/no-publicar.sh sha --not --remotes # lo mismo con cualquier lista de revisiones de `git log`
 #                                                # (lo usa scripts/hooks/pre-push)
@@ -102,8 +103,13 @@ if [ $# -eq 0 ]; then
     git var GIT_AUTHOR_IDENT >> "$texto" 2> /dev/null || true
     git var GIT_COMMITTER_IDENT >> "$texto" 2> /dev/null || true
     donde="lo preparado para el commit (con autor y committer)"
+elif [ "$1" = --archivo ]; then
+    [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "no-publicar: --archivo lleva el archivo" >&2; exit 2; }
+    # Lo que ya está guardado (una etiqueta, un blob) se publica entero: aquí no se corta nada.
+    { [ -f "$2" ] && cat "$2" > "$texto"; } 2> /dev/null || { echo "no-publicar: no puedo leer $2" >&2; exit 2; }
+    donde=${3:-$2}
 elif [ "$1" = --mensaje ]; then
-    [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "no-publicar: --mensaje lleva el archivo del mensaje" >&2; exit 2; }
+    [ $# -eq 2 ] || { echo "no-publicar: --mensaje lleva el archivo del mensaje" >&2; exit 2; }
     # Lo que va bajo las tijeras de `commit -v` no se guarda (son los renglones del diff, también los que se quitan).
     # Los comentarios sí se revisan: con -m, -F o --cleanup=verbatim git guarda los renglones que empiezan con #. Las
     # tijeras empiezan con el carácter de comentario real (con «auto», con cualquiera) y solo cuentan si les sigue un
@@ -125,7 +131,7 @@ elif [ "$1" = --mensaje ]; then
         END { if (tijeras != "") print tijeras }
     ' "$2" > "$texto" 2> /dev/null ||
         { echo "no-publicar: no puedo leer el mensaje $2" >&2; exit 2; }
-    donde=${3:-el mensaje del commit}
+    donde="el mensaje del commit"
 else
     # Un rango que no existe no es un rango limpio. El `--` final: lo que se pasa son revisiones, no archivos.
     git rev-parse --quiet "$@" -- > /dev/null 2>&1 || { echo "no-publicar: no conozco el rango $*" >&2; exit 2; }
