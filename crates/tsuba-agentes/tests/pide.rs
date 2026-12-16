@@ -152,7 +152,24 @@ fn carpeta_claude(name: &str, settings: &str) -> PathBuf {
 /// Corre `tsuba-agentes <sub> --plugin` en el panel `4127-3` con la carpeta de Claude `claude`; si no termina en 5 s,
 /// lo mata y falla.
 fn con_plugin(sub: &str, state: &Path, claude: &Path, stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"))
+    con_fuentes(sub, state, claude, stdin, None)
+}
+
+/// Como `con_plugin`, en una sesión abierta con `--setting-sources <fuentes>` (lo que el `claude` mínimo deja en
+/// `TSUBA_LINEA_FUENTES`).
+fn con_fuentes(
+    sub: &str,
+    state: &Path,
+    claude: &Path,
+    stdin: &str,
+    fuentes: Option<&str>,
+) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"));
+    match fuentes {
+        Some(f) => cmd.env("TSUBA_LINEA_FUENTES", f),
+        None => cmd.env_remove("TSUBA_LINEA_FUENTES"),
+    };
+    let mut child = cmd
         .args([sub, "--plugin"])
         .env("XDG_STATE_HOME", state)
         .env("HOME", claude.join("no-home"))
@@ -216,6 +233,27 @@ fn the_plugin_steps_aside_while_the_old_hook_is_there() {
         let listener = escucha(&agentes.join(sock));
         passes(&con_plugin(sub, &state, &antes, stdin));
         assert!(!llego(&listener), "{sub}");
+        // Igual en una sesión que sí carga los de la carpeta de Claude (`user`).
+        passes(&con_fuentes(
+            sub,
+            &state,
+            &antes,
+            stdin,
+            Some("user,project"),
+        ));
+        assert!(!llego(&listener), "{sub}, con user");
+    }
+    // Una sesión sin `user` en su `--setting-sources` no corre los hooks de antes: el del plugin sí llega a la app.
+    for fuentes in ["project,local", ""] {
+        let listener = escucha(&agentes.join("pregunta.sock"));
+        passes(&con_fuentes(
+            "contestada",
+            &state,
+            &antes,
+            CONTESTADA,
+            Some(fuentes),
+        ));
+        assert!(llego(&listener), "{fuentes:?}");
     }
 
     // Lo de antes con un binario que ya no corre (no está, o no se puede correr): el viejo fallaría, así que el del

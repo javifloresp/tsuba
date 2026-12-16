@@ -223,9 +223,14 @@ fn con_plugin(mut args: impl Iterator<Item = OsString>) -> bool {
 /// Con `--plugin`, mientras quede lo de antes: si el `settings.json` de la carpeta de Claude (`CLAUDE_CONFIG_DIR` o
 /// `~/.claude`) ya trae el hook `sub` de Tsuba con un binario que todavía corre (`instalar::de_antes`, `instalar::vive`
 /// con `HOME` y `PATH`), Claude Code también corre ese, y contesta él. Entonces este se traga el stdin y sale con 0 sin
-/// hablar con la app: un permiso sale una vez, no dos. Solo lee.
+/// hablar con la app: un permiso sale una vez, no dos. Solo lee. Una sesión cuyo `--setting-sources` no trae `user`
+/// (`lineas::FUENTES`, que pone el `claude` mínimo) no carga los hooks de la carpeta de Claude: ahí no cede.
 fn ceder(plugin: bool, sub: &str) {
     if !plugin {
+        return;
+    }
+    let fuentes = env::var_os(lineas::FUENTES);
+    if fuentes.is_some_and(|f| !lineas::Fuentes::de(&f.to_string_lossy()).user) {
         return;
     }
     let settings = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"))
