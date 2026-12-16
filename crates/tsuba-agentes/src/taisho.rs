@@ -448,7 +448,7 @@ fn agente(session: &str, avances: &Avances, panes: &Panes, relanzar: &Relaunches
 /// `'\''`: la shell lo lee como una sola palabra y no expande nada de la ruta.
 pub fn comando(id: &str, traspaso: &Path) -> String {
     let dice = format!(
-        "Toma el mando {id} con el skill tsuba-taisho. Traspaso: {}",
+        "Toma el mando {id} con el skill tsuba:taisho. Traspaso: {}",
         traspaso.display()
     );
     format!("claude '{}'", dice.replace('\'', r"'\''"))
@@ -1484,7 +1484,7 @@ mod tests {
     fn the_command_survives_odd_paths() {
         assert_eq!(
             comando("kiosko", Path::new("/a b/l'$x.md")),
-            r#"claude 'Toma el mando kiosko con el skill tsuba-taisho. Traspaso: /a b/l'\''$x.md'"#
+            r#"claude 'Toma el mando kiosko con el skill tsuba:taisho. Traspaso: /a b/l'\''$x.md'"#
         );
     }
 

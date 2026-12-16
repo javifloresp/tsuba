@@ -21,6 +21,7 @@ mod config;
 mod destino;
 mod dividers;
 mod dossier;
+mod entorno;
 mod finder;
 mod font;
 mod frame;

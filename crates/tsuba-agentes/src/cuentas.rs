@@ -348,6 +348,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: SystemTime::UNIX_EPOCH + Duration::from_secs_f64(at),
         }
     }

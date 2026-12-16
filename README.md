@@ -75,24 +75,32 @@ For Macs with Apple silicon (M1 or later).
 
 ## // Claude Code
 
-`tsuba-agentes` connects two things from Claude Code to Tsuba: its status line, which is where usage comes from, and its
-permissions, which you answer in the agent panel. The command shows the change to `settings.json` and asks before writing
-it:
+There is nothing to copy or install. In Tsuba's panes, Claude Code (2.1.280 or later) loads the `tsuba` plugin that
+ships inside the app, for that session only: permissions and questions are answered in the agent panel, a plan's card
+shows what its agents are doing, and it brings three skills Claude offers when they fit: `tsuba:avance` (reports where a
+plan stands), `tsuba:taisho` (leads several plans and hands over when it runs low on context) and `tsuba:pagina` (opens
+a mockup in the tab's browser and checks it before telling you). With `tsuba:pagina` it sees what it opened and what is
+on this Mac (files and `localhost`), and stops seeing a page once you type in a site from outside or go to another one.
+Signing in without typing (a QR code, a passkey) on a site it opened is not noticed. See
+[`docs/plugins.md`](docs/plugins.md) (in Spanish).
 
-```sh
-mkdir -p ~/.local/bin
-cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
-~/.local/bin/tsuba-agentes instalar      # “desinstalar” undoes it
-```
+In those panes, `claude` is a minimal one from Tsuba that runs yours with Tsuba's status line on top of your own: you
+still see yours, and Tsuba reads context, cost and usage from it. With zsh, Tsuba's folder stays at the front of `PATH`
+even if your files put others ahead; with other shells, Tsuba's `claude` wins only if your files don't put another one
+ahead. Outside Tsuba nothing changes: Tsuba does not write to Claude Code's global settings, except “Remove the old
+setup” when you ask for it.
 
-To have an agent report where its plan stands, copy the skill:
-`mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. See [`docs/plugins.md`](docs/plugins.md),
-under «El avance de un plan» (in Spanish). To have one agent lead several plans and hand over to another when it runs low
-on context, also copy `tsuba-taisho`: `cp -R skills/tsuba-taisho ~/.claude/skills/`. And to have it show you a mockup in
-the browser and check it before telling you, `cp -R skills/tsuba-pagina ~/.claude/skills/`: it sees what it opened and
-what is on this Mac (files and `localhost`), and stops seeing a page once you type in a site from outside or go to
-another one. Signing in without typing (a QR code, a passkey) on a site it opened is not noticed. If you already had
-`tsuba-agentes` in `~/.local/bin`, copy it again: the older one has no `taisho` or `pagina`.
+- Calling `claude` by its full path or through an alias skips the minimal one: permissions and skills still work and
+  you see your own status line, but not Tsuba's: the footer shows no context or cost, and the taisho's `--vigila` does
+  not warn when context runs low.
+- In a zsh inside the pane's one (`exec zsh`, tmux, screen), Tsuba's folder no longer stays at the front of `PATH`: if
+  your files put another `claude` ahead, the same happens.
+- What you start from a pane inherits Tsuba's environment (a tmux server, `code .`): a Claude Code opened there can load
+  Tsuba's plugin even though it is outside Tsuba.
+- Panes that were already open when you updated Tsuba have none of this: open a new one.
+- If you installed an earlier version (the wrapped status line, the hooks, the `tsuba-*` skills or the copy of
+  `tsuba-agentes` in `~/.local/bin`), Settings → Agents shows it under “Remove the old setup”: it goes to Tsuba's
+  backups, nothing is deleted. `tsuba-agentes desinstalar` does the same from the terminal.
 
 ## // GitHub
 
@@ -128,14 +136,14 @@ You need Rust and Zig 0.16.
 
 ```sh
 scripts/vt.sh mac                           # or linux: builds libghostty-vt
-cargo build --release --workspace           # the app and its three companions, in target/release/
+cargo build --release --workspace           # the app and its companions, in target/release/
 target/release/tsuba
 
 scripts/mac/instalar.sh en_US.UTF-8         # puts it in /Applications
 scripts/mac/empaquetar.sh en_US.UTF-8       # the .zip to hand out
 ```
 
-All four binaries have to come from the same build: otherwise terminals are not kept when you quit. For Linux from a Mac:
+All binaries have to come from the same build: otherwise terminals are not kept when you quit. For Linux from a Mac:
 `scripts/vt.sh linux` and `cargo zigbuild --release --target x86_64-unknown-linux-gnu --workspace`. The Hyprland rules are
 in [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
 

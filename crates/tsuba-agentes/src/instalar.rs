@@ -1,15 +1,15 @@
-//! `tsuba-agentes instalar` y `desinstalar`: el cambio en el `settings.json` de Claude Code (investigacion-mercado.md,
-//! A.3 y B.1-B.7).
+//! Lo de Tsuba en el `settings.json` de Claude Code que dejó un Tsuba de antes (investigacion-mercado.md, A.3 y
+//! B.1-B.7): lo lee y planea quitarlo. Lo quita «Quitar lo de antes», en los ajustes o con `tsuba-agentes desinstalar`
+//! (antes.rs); ya no se instala, porque Tsuba se carga sola en sus paneles (el plugin `tsuba` de `paneles/`).
 //!
-//! **Instalar** envuelve `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, agrega al
-//! final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), al final de
+//! **Lo de antes** envolvía `statusLine.command` con `<me> linea -- '<original>'`, la forma que lee lineas.rs, y
+//! agregaba al final de `hooks.PermissionRequest` un hook `<me> pide` con `"timeout": 600` (Ruling R6), al final de
 //! `hooks.PreToolUse` uno `<me> pregunta` para `AskUserQuestion` y `ExitPlanMode`, y al final de `hooks.PostToolUse`
 //! uno `<me> contestada` para las mismas, con el mismo `timeout`. Al final de `PreToolUse`, `PostToolUse`,
-//! `SubagentStart` y `SubagentStop` agrega el de por dentro, `<me> dentro` (lo que hace cada sesión), sin matcher, en
-//! segundo plano (`"async": true`, `"timeout": 10`) y con una guarda: fuera de un panel de Tsuba no arranca el binario.
-//! **Desinstalar** devuelve el original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo los hooks
-//! de Tsuba. Los dos reconocen a Tsuba en cualquier ruta: si el binario se movió, instalar lo dice en vez de agregar
-//! otro, y desinstalar lo quita.
+//! `SubagentStart` y `SubagentStop`, el de por dentro, `<me> dentro`, sin matcher, en segundo plano (`"async": true`,
+//! `"timeout": 10`) y con una guarda. `plan_install`, que lo ponía, queda solo para las pruebas: hace los casos.
+//! **Quitarlo** devuelve el original solo si la línea sigue siendo exactamente la de Tsuba, y quita solo los hooks de
+//! Tsuba, en cualquier ruta.
 //!
 //! **El archivo se edita como texto.** Cada cambio reemplaza, agrega o quita un tramo; lo demás queda byte por byte: el
 //! orden de las claves, la sangría, los escapes (`é`, `\/`), los números (`1.50`) y el fin de línea final. Volver
@@ -17,8 +17,10 @@
 //! claves a todo el workspace. Para no fiarse solo del texto, cada cambio se hace también sobre un `Value`, y el texto
 //! nuevo tiene que leerse igual a ese `Value`; si no, no hay plan.
 //!
-//! `plan_*` y `show` son puros. `apply` respalda y escribe; preguntar lo hace main.rs.
+//! `plan_*` y `show` son puros. `apply` respalda y escribe; preguntar lo hace main.rs, y lo demás de lo de antes,
+//! antes.rs. Lo que se le dice a la persona va como `Dicho` (idioma.rs): se dice en su idioma al enseñarlo.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -27,32 +29,37 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
-use crate::estado;
+use crate::idioma::{self, Dicho};
+use crate::{claude, estado};
 
 /// Lo que tiene que esperar Claude Code al hook antes de matarlo (Ruling R6): el hook espera a lo más el
 /// `[avisos] esperar` de la app y `permisos::MARGEN`, 310 s.
 pub const TIMEOUT: u64 = 600;
 
 /// Las herramientas que contesta el hook de las preguntas, una pregunta o aprobar un plan, y de las que el de las
-/// respuestas avisa que ya se contestaron.
+/// respuestas avisa que ya se contestaron. Lo ponía `instalar`; hoy está en el plugin (`paneles/tsuba/hooks`).
+#[cfg(test)]
 const QUESTIONS: &str = "AskUserQuestion|ExitPlanMode";
 
 /// Los eventos que lleva el hook de por dentro (`tsuba-agentes dentro`): lo que hace cada sesión y sus subagentes.
 const DENTRO: [&str; 4] = ["PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop"];
 
-/// Lo que Claude Code espera al hook de por dentro. Corre en segundo plano (`"async": true`): no detiene a nadie.
+/// Lo que Claude Code espera al hook de por dentro. Corre en segundo plano (`"async": true`): no detiene a nadie. Como
+/// `QUESTIONS`.
+#[cfg(test)]
 pub const DENTRO_TIMEOUT: u64 = 10;
 
 /// Las copias que guarda `apply`, en la carpeta de estado.
 pub const BACKUPS: &str = "agentes/respaldos";
 
-/// Lo que haría `instalar` o `desinstalar`.
+/// Lo que haría quitar lo de antes (o, en las pruebas, ponerlo).
 pub struct Plan {
     /// El archivo como está; `Null` si no existe.
     pub before: Value,
     /// Como quedaría: `text`, leído.
     pub after: Value,
-    /// Lo que no se tocó y por qué, o lo que conviene saber.
+    /// Lo que no se tocó y por qué, o lo que conviene saber: claves del catálogo (idioma.rs), salvo las de
+    /// `plan_install`, que van en español.
     pub notes: Vec<String>,
     /// El texto nuevo del archivo; el mismo de antes si no hay cambios.
     pub text: String,
@@ -70,20 +77,20 @@ pub struct Change {
 
 /// El `settings.json` de `path` para leerlo y escribirlo: dónde está de verdad y su texto, o `None` si no existe. Si es
 /// un enlace (un repo de dotfiles), se escribe el archivo al que apunta y el enlace se queda.
-pub fn resolve(path: &Path) -> Result<(PathBuf, Option<String>), String> {
+pub fn resolve(path: &Path) -> Result<(PathBuf, Option<String>), Dicho> {
     // M8.2: un enlace que no lleva a nada; escribir ahí cambiaría el enlace por un archivo.
     if let Some(target) = dangling(path) {
-        return Err(format!(
-            "{} es un enlace a {}, que no existe. No cambié nada: crea ese archivo o corrige el enlace.",
-            path.display(),
-            target.display()
-        ));
+        return Err(Dicho::new("enlace-roto")
+            .con("f", path.display().to_string())
+            .con("dir", target.display().to_string()));
     }
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     match fs::read_to_string(&path) {
         Ok(text) => Ok((path, Some(text))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok((path, None)),
-        Err(err) => Err(format!("No puedo leer {}: {err}", path.display())),
+        Err(err) => Err(Dicho::new("no-puedo-leer")
+            .con("f", path.display().to_string())
+            .con("err", err.to_string())),
     }
 }
 
@@ -121,28 +128,48 @@ pub fn present(
     )
 }
 
-/// Los segundos que Claude Code espera al hook de permisos de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva
-/// o pasa de lo que espera Tsuba.
-pub fn waits(settings: &Value) -> u64 {
-    let asks = settings.pointer("/hooks/PermissionRequest");
-    let asks = asks.and_then(Value::as_array).into_iter().flatten();
-    asks.filter_map(|entry| entry.get("hooks")?.as_array())
-        .flatten()
-        .find(|hook| {
-            let command = hook.get("command").and_then(Value::as_str);
-            command.and_then(|c| tsuba_word(c, "pide")).is_some()
-        })
-        .and_then(|hook| hook.get("timeout")?.as_f64())
-        .filter(|s| *s >= 1.0)
-        .map_or(TIMEOUT, |s| (s as u64).min(TIMEOUT))
+/// Si `settings` (el de la sesión) ya trae el hook `sub` de Tsuba de antes, en su evento, y su binario todavía corre
+/// (`vive` con la ruta como está escrita en el hook): entonces el del plugin no hace nada. Si el binario ya no corre, el
+/// viejo fallaría y el del plugin contesta. `sub`: "pide", "pregunta", "contestada" o "dentro". Reconoce lo de antes
+/// como `plan_uninstall`, en cualquier ruta; el de por dentro cuenta en cualquiera de los eventos de `DENTRO`
+/// (instalar siempre puso los cuatro). Pura: el disco lo mira `vive`.
+pub fn de_antes(settings: &Value, sub: &str, vive: &dyn Fn(&str) -> bool) -> bool {
+    let en = |event: &str| {
+        let list = settings.pointer(&format!("/hooks/{event}"));
+        let mut list = list.and_then(Value::as_array).into_iter().flatten();
+        list.any(|entry| commands(entry).any(|c| ours(c, sub).is_some_and(|p| vive(&p))))
+    };
+    match sub {
+        "pide" => en("PermissionRequest"),
+        "pregunta" => en("PreToolUse"),
+        "contestada" => en("PostToolUse"),
+        "dentro" => DENTRO.into_iter().any(en),
+        _ => false,
+    }
 }
 
-/// El plan de `instalar`. `settings` es el texto del archivo, o `None` si no existe (se crea uno con solo lo de Tsuba);
-/// `me`, la ruta absoluta de este binario.
-pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
-    let me = me
-        .to_str()
-        .ok_or_else(|| format!("la ruta de tsuba-agentes no es UTF-8: {}", me.display()))?;
+/// Si el `tsuba-agentes` de un hook de antes, escrito `ruta`, todavía corre, buscado como lo haría la shell: `~/…` en
+/// `home`, sin `/` en las carpetas de `path`, y lo demás tal cual. Corre si es un archivo que esta persona puede correr
+/// (`access(X_OK)`). Lee el disco.
+pub fn vive(ruta: &str, home: Option<&OsStr>, path: Option<&OsStr>) -> bool {
+    if let Some(resto) = ruta.strip_prefix("~/") {
+        let home = home.filter(|h| !h.is_empty());
+        return home.is_some_and(|h| claude::ejecutable(&Path::new(h).join(resto)));
+    }
+    if ruta.contains('/') {
+        return claude::ejecutable(Path::new(ruta));
+    }
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .any(|dir| claude::ejecutable(&dir.join(ruta)))
+}
+
+/// El plan del `instalar` de antes, que ya no se corre: hace los casos de las pruebas (lo de antes, como lo dejaba).
+/// `settings` es el texto del archivo, o `None` si no existe (se crea uno con solo lo de Tsuba); `me`, la ruta absoluta
+/// de tsuba-agentes, en UTF-8. Sus notas van en español, tal cual.
+#[cfg(test)]
+pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, Dicho> {
+    let me = me.to_str().expect("la ruta de tsuba-agentes en UTF-8");
     let mut doc = Doc::new(settings.unwrap_or("{}\n"))?;
     let before = if settings.is_some() {
         doc.value.clone()
@@ -288,25 +315,29 @@ pub fn plan_install(settings: Option<&str>, me: &Path) -> Result<Plan, String> {
     doc.finish(before)
 }
 
-/// El plan de `desinstalar`. Reconoce a Tsuba en cualquier ruta, así que `_me` no hace falta; queda por simetría con
-/// `plan_install`.
-pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
+/// El plan de quitar lo de antes. Reconoce a Tsuba en cualquier ruta, así que `_me` no hace falta; queda por simetría
+/// con `plan_install`. Sus notas son claves del catálogo (idioma.rs).
+pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, Dicho> {
     let mut doc = Doc::new(settings)?;
     let before = doc.value.clone();
 
     match doc.value.get("statusLine").cloned() {
         None => {}
-        Some(Value::Object(line)) => match line.get("command").and_then(Value::as_str).and_then(parse_line) {
-            Some((_, Some(original))) => doc.set(&[Seg::K("statusLine"), Seg::K("command")], &original)?,
+        Some(Value::Object(line)) => match line
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(parse_line)
+        {
+            Some((_, Some(original))) => {
+                doc.set(&[Seg::K("statusLine"), Seg::K("command")], &original)?
+            }
             // Sin original, Tsuba creó la línea entera: se va si sigue como la dejó.
-            Some((_, None)) if line.len() == 2 && line.get("type") == Some(&Value::from("command")) => {
+            Some((_, None))
+                if line.len() == 2 && line.get("type") == Some(&Value::from("command")) =>
+            {
                 doc.remove(&[], Seg::K("statusLine"))?;
             }
-            Some((_, None)) => doc.notes.push(
-                "La línea de estado es la de Tsuba, pero tiene claves que Tsuba no puso: no la quito. Bórrala a mano \
-                 si ya no la quieres."
-                    .into(),
-            ),
+            Some((_, None)) => doc.notes.push("linea-con-claves".into()),
             None => doc.notes.push(NOT_OURS.into()),
         },
         Some(_) => doc.notes.push(NOT_OURS.into()),
@@ -369,9 +400,10 @@ pub fn plan_uninstall(settings: &str, _me: &Path) -> Result<Plan, String> {
     doc.finish(before)
 }
 
-const NOT_OURS: &str = "La línea de estado no es la que dejó Tsuba (cambió después de instalar, o nunca se instaló): \
-                        no la toco.";
+/// La nota de una línea de estado que no es la de Tsuba, como clave del catálogo.
+pub const NOT_OURS: &str = "linea-ajena";
 
+#[cfg(test)]
 fn moved(what: &str, path: &str) -> String {
     format!(
         "{what} ya usa otro tsuba-agentes ({path}): no agrego otro. Para cambiarlo, corre `tsuba-agentes desinstalar` y \
@@ -379,61 +411,28 @@ fn moved(what: &str, path: &str) -> String {
     )
 }
 
-/// Si `me` puede desaparecer sin que nadie desinstale: dentro de una carpeta `target/` (un `cargo clean` lo borra) o
-/// de un worktree de git que no es el checkout principal (se borra con el worktree). Entonces cada sesión de Claude
-/// Code perdería su línea de estado y su hook de permisos fallaría. Lo dice el plan antes de «s/N»; no impide instalar.
-/// Lee los `.git` de las carpetas de arriba, hasta el primero.
-pub fn fragile(me: &Path) -> Option<String> {
-    let dir = me.parent()?;
-    let target = dir
-        .ancestors()
-        .any(|d| d.file_name().is_some_and(|n| n == "target"));
-    // El `.git` más cercano: en el checkout principal es una carpeta; en un worktree, un archivo que apunta a
-    // `<repo>/.git/worktrees/<nombre>`.
-    let worktree = dir.ancestors().find_map(|d| {
-        let git = d.join(".git");
-        let meta = fs::symlink_metadata(&git).ok()?;
-        let linked = meta.is_file()
-            && fs::read_to_string(&git)
-                .is_ok_and(|t| t.trim_start().starts_with("gitdir:") && t.contains("/worktrees/"));
-        Some(linked.then(|| d.to_path_buf()))
-    });
-    let why = match (target, worktree.flatten()) {
-        (false, None) => return None,
-        (true, None) => "está dentro de una carpeta target/: un `cargo clean` lo borra".to_owned(),
-        (false, Some(w)) => format!(
-            "está dentro del worktree {}: se borra al quitar el worktree",
-            w.display()
-        ),
-        (true, Some(w)) => format!(
-            "está dentro de una carpeta target/ del worktree {}: lo borra un `cargo clean` o quitar el worktree",
-            w.display()
-        ),
-    };
-    Some(format!(
-        "Ojo: {} {why}. Sin él, cada sesión de Claude Code se queda sin línea de estado y su hook de permisos falla. \
-         Mejor cópialo a una ruta estable (como ~/.local/bin) y corre `instalar` desde ahí.",
-        me.display()
-    ))
-}
-
-/// El cambio, renglón por renglón, para leerlo antes de contestar «s»: solo las claves que cambian.
-pub fn show(plan: &Plan) -> String {
+/// El cambio, renglón por renglón y en `lang`, para leerlo antes de contestar «s»: solo las claves que cambian. Una
+/// nota que es una clave del catálogo se dice en `lang`; las de `plan_install` (solo en pruebas), tal cual.
+pub fn show(plan: &Plan, lang: &str) -> String {
+    let t = |clave| idioma::t(lang, clave);
     let mut out = String::new();
     if !plan.changes.is_empty() {
-        out.push_str("Cambia esto; lo demás queda igual:\n");
+        out.push_str(&format!("{}\n", t("cambia-esto")));
+        // «antes:» y «después:», uno sobre otro.
+        let (antes, despues) = (t("cambio-antes"), t("cambio-despues"));
+        let ancho = antes.chars().count().max(despues.chars().count());
         for c in &plan.changes {
             out.push_str(&format!("\n  {}\n", c.key));
             match (&c.before, &c.after) {
-                (Some(b), Some(a)) => {
-                    out.push_str(&format!("    antes:   {b}\n    después: {a}\n"))
-                }
+                (Some(b), Some(a)) => out.push_str(&format!(
+                    "    {antes:<ancho$} {b}\n    {despues:<ancho$} {a}\n"
+                )),
                 // En una lista: va después de las que ya están, que no cambian.
                 (None, Some(a)) if c.key.ends_with(']') => {
-                    out.push_str(&format!("    se agrega al final: {a}\n"))
+                    out.push_str(&format!("    {} {a}\n", t("se-agrega-final")))
                 }
-                (None, Some(a)) => out.push_str(&format!("    se agrega: {a}\n")),
-                (Some(b), None) => out.push_str(&format!("    se quita:  {b}\n")),
+                (None, Some(a)) => out.push_str(&format!("    {} {a}\n", t("se-agrega"))),
+                (Some(b), None) => out.push_str(&format!("    {} {b}\n", t("se-quita"))),
                 (None, None) => {}
             }
         }
@@ -442,10 +441,10 @@ pub fn show(plan: &Plan) -> String {
         }
     }
     for note in &plan.notes {
-        out.push_str(&format!("  · {note}\n"));
+        out.push_str(&format!("  · {}\n", idioma::t(lang, note)));
     }
     if plan.changes.is_empty() {
-        out.push_str("No hay nada que cambiar.\n");
+        out.push_str(&format!("{}\n", t("nada-que-cambiar")));
     }
     out
 }
@@ -465,9 +464,7 @@ pub fn apply(
         Err(e) => return Err(e),
     };
     if now.as_deref() != old {
-        return Err(io::Error::other(
-            "el archivo cambió mientras preguntaba; corre el comando otra vez",
-        ));
+        return Err(io::Error::other(Dicho::new("archivo-cambio")));
     }
     let backup = old.map(|old| backup(old, backups)).transpose()?;
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -494,20 +491,7 @@ pub fn apply(
 
 fn backup(old: &str, dir: &Path) -> io::Result<PathBuf> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let stamp = estado::local(SystemTime::now()).map_or_else(
-        || "sin-hora".to_owned(),
-        |tm| {
-            format!(
-                "{}-{:02}-{:02}-{:02}{:02}{:02}",
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                tm.tm_hour,
-                tm.tm_min,
-                tm.tm_sec
-            )
-        },
-    );
+    let stamp = stamp();
     let mut n = 0;
     loop {
         let name = match n {
@@ -530,6 +514,24 @@ fn backup(old: &str, dir: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// La fecha y la hora locales de ahora para el nombre de un respaldo: `2026-12-16-101010`.
+pub(crate) fn stamp() -> String {
+    estado::local(SystemTime::now()).map_or_else(
+        || "sin-hora".to_owned(),
+        |tm| {
+            format!(
+                "{}-{:02}-{:02}-{:02}{:02}{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            )
+        },
+    )
 }
 
 /// Lo que el instalador escribe en `statusLine.command`: `<me> linea -- '<original>'`, el original como un solo
@@ -609,7 +611,7 @@ fn ours(cmd: &str, sub: &str) -> Option<String> {
 }
 
 /// La ruta y el original si `cmd` es exactamente lo que escribe `line_command`.
-fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn parse_line(cmd: &str) -> Option<(String, Option<String>)> {
     let (path, rest) = first_word(cmd)?;
     if !is_tsuba(&path) {
         return None;
@@ -667,7 +669,8 @@ pub(crate) fn commands(entry: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|hook| hook.get("command")?.as_str())
 }
 
-/// Un valor que se agrega, con sus claves en el orden en que se escriben.
+/// Un valor que se agrega, con sus claves en el orden en que se escriben. Solo agrega `plan_install`.
+#[cfg(test)]
 enum J {
     Str(String),
     Num(u64),
@@ -676,6 +679,7 @@ enum J {
     Arr(Vec<J>),
 }
 
+#[cfg(test)]
 impl J {
     fn value(&self) -> Value {
         match self {
@@ -733,14 +737,33 @@ fn quoted(s: &str) -> String {
     Value::from(s).to_string()
 }
 
-/// Cómo escribe el archivo: un renglón por clave con `unit` de sangría, o todo en uno.
+/// Cómo escribe el archivo: un renglón por clave con `unit` de sangría, o todo en uno. Para lo que se agrega.
+#[cfg(test)]
 struct Style {
     nl: &'static str,
     unit: String,
     compact: bool,
 }
 
+#[cfg(test)]
 impl Style {
+    /// El de `text`, cuyo objeto de arriba es `root`.
+    fn de(text: &str, root: &Node) -> Style {
+        let spans = root.spans();
+        let compact = !spans.is_empty() && !text[root.start..root.end].contains('\n');
+        let unit = spans
+            .first()
+            .map(|&(start, _)| indent_at(text, start))
+            .filter(|unit| !unit.is_empty())
+            .unwrap_or("  ")
+            .to_owned();
+        Style {
+            nl: if text.contains("\r\n") { "\r\n" } else { "\n" },
+            unit,
+            compact,
+        }
+    }
+
     fn colon(&self) -> &'static str {
         if self.compact { ":" } else { ": " }
     }
@@ -769,13 +792,14 @@ fn label(at: &[Seg]) -> String {
 struct Doc {
     text: String,
     value: Value,
+    #[cfg(test)]
     style: Style,
     changes: Vec<Change>,
     notes: Vec<String>,
 }
 
 impl Doc {
-    fn new(text: &str) -> Result<Doc, String> {
+    fn new(text: &str) -> Result<Doc, Dicho> {
         let value: Value = serde_json::from_str(text).map_err(|e| {
             // serde_json da columna 0 cuando el error salta al leer el salto de línea: es el final del renglón anterior.
             let (line, column) = match (e.line(), e.column()) {
@@ -790,42 +814,38 @@ impl Doc {
                 .nth(line.saturating_sub(1))
                 .unwrap_or("")
                 .trim();
-            format!("el JSON no es válido en la línea {line}, columna {column} («{shown}»)")
+            Dicho::new("json-invalido")
+                .con("n", line.to_string())
+                .con("col", column.to_string())
+                .con("s", shown)
         })?;
         if !value.is_object() {
-            return Err("no es un objeto JSON".into());
+            return Err(Dicho::new("json-no-objeto"));
         }
-        let root = scan(text).ok_or("no pude leer el JSON")?;
-        let spans = root.spans();
-        let compact = !spans.is_empty() && !text[root.start..root.end].contains('\n');
-        let unit = spans
-            .first()
-            .map(|&(start, _)| indent_at(text, start))
-            .filter(|unit| !unit.is_empty())
-            .unwrap_or("  ")
-            .to_owned();
+        let root = scan(text).ok_or_else(|| Dicho::new("json-ilegible"))?;
+        // Sin pruebas no se agrega nada: basta con que se pueda leer.
+        #[cfg(not(test))]
+        let _ = root;
         Ok(Doc {
             text: text.to_owned(),
             value,
-            style: Style {
-                nl: if text.contains("\r\n") { "\r\n" } else { "\n" },
-                unit,
-                compact,
-            },
+            #[cfg(test)]
+            style: Style::de(text, &root),
             changes: Vec::new(),
             notes: Vec::new(),
         })
     }
 
     /// Anota `note` si no está ya: los cuatro hooks de por dentro dicen lo mismo.
+    #[cfg(test)]
     fn note(&mut self, note: String) {
         if !self.notes.contains(&note) {
             self.notes.push(note);
         }
     }
 
-    fn root(&self) -> Result<Node, String> {
-        scan(&self.text).ok_or_else(|| "no pude leer el JSON después de un cambio".to_owned())
+    fn root(&self) -> Result<Node, Dicho> {
+        scan(&self.text).ok_or_else(|| Dicho::new("json-ilegible"))
     }
 
     fn splice(&mut self, range: std::ops::Range<usize>, with: &str) {
@@ -833,7 +853,7 @@ impl Doc {
     }
 
     /// Cambia el texto en `at` por `new`.
-    fn set(&mut self, at: &[Seg], new: &str) -> Result<(), String> {
+    fn set(&mut self, at: &[Seg], new: &str) -> Result<(), Dicho> {
         let root = self.root()?;
         let node = root.find(at).ok_or_else(|| lost(at))?;
         let before = one_line(&self.text[node.start..node.end]);
@@ -849,7 +869,8 @@ impl Doc {
     }
 
     /// Agrega `j` al final del objeto (con `key`) o de la lista (sin `key`) en `at`.
-    fn append(&mut self, at: &[Seg], key: Option<&str>, j: &J) -> Result<(), String> {
+    #[cfg(test)]
+    fn append(&mut self, at: &[Seg], key: Option<&str>, j: &J) -> Result<(), Dicho> {
         let root = self.root()?;
         let node = root.find(at).ok_or_else(|| lost(at))?;
         let spans = node.spans();
@@ -927,7 +948,7 @@ impl Doc {
     }
 
     /// Quita `which` (una clave o un índice) del objeto o la lista en `at`, con la coma y el espacio que lo separan.
-    fn remove(&mut self, at: &[Seg], which: Seg) -> Result<(), String> {
+    fn remove(&mut self, at: &[Seg], which: Seg) -> Result<(), Dicho> {
         let full = [at, &[which]].concat();
         let root = self.root()?;
         let node = root.find(at).ok_or_else(|| lost(at))?;
@@ -963,11 +984,11 @@ impl Doc {
     }
 
     /// El plan, si el texto nuevo se lee igual al `Value` con los mismos cambios.
-    fn finish(self, before: Value) -> Result<Plan, String> {
+    fn finish(self, before: Value) -> Result<Plan, Dicho> {
         let after: Value = serde_json::from_str(&self.text)
             .ok()
             .filter(|after| *after == self.value)
-            .ok_or("no pude hacer el cambio sin tocar lo demás del archivo")?;
+            .ok_or_else(|| Dicho::new("json-sin-tocar"))?;
         Ok(Plan {
             before,
             after,
@@ -978,8 +999,8 @@ impl Doc {
     }
 }
 
-fn lost(at: &[Seg]) -> String {
-    format!("no encontré `{}` en el JSON", label(at))
+fn lost(at: &[Seg]) -> Dicho {
+    Dicho::new("json-sin-clave").con("k", label(at))
 }
 
 fn value_at<'v>(mut value: &'v mut Value, at: &[Seg]) -> Option<&'v mut Value> {
@@ -993,6 +1014,7 @@ fn value_at<'v>(mut value: &'v mut Value, at: &[Seg]) -> Option<&'v mut Value> {
 }
 
 /// La sangría del renglón donde está `pos`.
+#[cfg(test)]
 fn indent_at(text: &str, pos: usize) -> &str {
     let line = text[..pos].rfind('\n').map_or(0, |nl| nl + 1);
     let rest = &text[line..];
@@ -1283,46 +1305,6 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_that_can_vanish_is_warned() {
-        let root = crate::transcripcion::tests::scratch("fragil");
-        let bin = |dir: &Path| dir.join("tsuba-agentes");
-        // En `target/` de un proyecto.
-        let built = root.join("proyecto/target/release");
-        let said = fragile(&bin(&built)).expect("target/");
-        assert!(
-            said.contains("cargo clean") && said.contains("~/.local/bin"),
-            "{said}"
-        );
-        assert!(said.contains(&bin(&built).display().to_string()), "{said}");
-        // En un worktree: su `.git` es un archivo que apunta a `.git/worktrees/`.
-        let tree = root.join("arbol");
-        fs::create_dir_all(tree.join("bin")).unwrap();
-        fs::write(tree.join(".git"), "gitdir: /r/.git/worktrees/arbol\n").unwrap();
-        let said = fragile(&bin(&tree.join("bin"))).expect("worktree");
-        assert!(
-            said.contains("worktree") && !said.contains("cargo clean"),
-            "{said}"
-        );
-        assert!(
-            fragile(&bin(&tree.join("target/debug")))
-                .unwrap()
-                .contains("cargo clean")
-        );
-        // El checkout principal (`.git` es una carpeta) y una ruta estable, no.
-        let main = root.join("principal");
-        fs::create_dir_all(main.join(".git")).unwrap();
-        fs::create_dir_all(main.join("bin")).unwrap();
-        assert_eq!(fragile(&bin(&main.join("bin"))), None);
-        assert_eq!(fragile(&bin(&root.join(".local/bin"))), None);
-        // Un submódulo tampoco es un worktree.
-        let sub = root.join("sub");
-        fs::create_dir_all(&sub).unwrap();
-        fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
-        assert_eq!(fragile(&bin(&sub)), None);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn dangling_is_a_link_to_nothing() {
         let dir = crate::transcripcion::tests::scratch("enlace");
         let real = dir.join("real.json");
@@ -1496,7 +1478,11 @@ mod tests {
             assert_eq!(twice.after, twice.before);
             assert_eq!(twice.text, once.text);
             assert!(twice.changes.is_empty());
-            assert!(show(&twice).contains("Ya está"), "{}", show(&twice));
+            assert!(
+                show(&twice, "es").contains("Ya está"),
+                "{}",
+                show(&twice, "es")
+            );
         }
         // Instalado desde otra ruta (el binario se movió): no se agrega un segundo hook ni se envuelve dos veces; se dice.
         let moved = plan_install(
@@ -1572,7 +1558,12 @@ mod tests {
         // agrega el de las respuestas, al final de `PostToolUse`, y los cuatro de por dentro; desinstalar lo quita.
         let antes = pre_tool_use(Some(&[OURS]));
         let plan = install(&antes);
-        assert_eq!(plan.changes.len(), 1 + DENTRO.len(), "{}", show(&plan));
+        assert_eq!(
+            plan.changes.len(),
+            1 + DENTRO.len(),
+            "{}",
+            show(&plan, "es")
+        );
         assert_eq!(plan.changes[0].key, "hooks.PostToolUse");
         assert_eq!(
             plan.after["hooks"]["PostToolUse"][0],
@@ -1583,9 +1574,9 @@ mod tests {
         assert_eq!(present(&plan.before).3, None);
         assert_eq!(present(&plan.after).3.as_deref(), Some(ME));
         assert!(
-            show(&plan).contains("tsuba-agentes contestada"),
+            show(&plan, "es").contains("tsuba-agentes contestada"),
             "{}",
-            show(&plan)
+            show(&plan, "es")
         );
         assert!(install(&plan.text).changes.is_empty());
         let back = uninstall(&plan.text);
@@ -1610,10 +1601,20 @@ mod tests {
             let sin_el = install(&pre_tool_use(after));
             assert_eq!(plan.text, sin_el.text, "{}", plan.text);
             assert_eq!(plan.after, json(&plan.text));
-            assert_eq!(plan.changes.len(), 2 + DENTRO.len(), "{}", show(&plan));
+            assert_eq!(
+                plan.changes.len(),
+                2 + DENTRO.len(),
+                "{}",
+                show(&plan, "es")
+            );
             assert_eq!(plan.changes[0].key, key);
             assert_eq!(plan.changes[1].key, "hooks.PostToolUse");
-            assert_eq!(sin_el.changes.len(), 1 + DENTRO.len(), "{}", show(&sin_el));
+            assert_eq!(
+                sin_el.changes.len(),
+                1 + DENTRO.len(),
+                "{}",
+                show(&sin_el, "es")
+            );
             let pre = plan.after["hooks"]["PreToolUse"].as_array().unwrap();
             assert_eq!(
                 &pre[pre.len() - 2],
@@ -1633,9 +1634,9 @@ mod tests {
             assert_eq!(present(&plan.before).2, None);
             // Y se dice en el cambio.
             assert!(
-                show(&plan).contains("tsuba-agentes pregunta"),
+                show(&plan, "es").contains("tsuba-agentes pregunta"),
                 "{}",
-                show(&plan)
+                show(&plan, "es")
             );
         }
     }
@@ -1684,12 +1685,17 @@ mod tests {
             let after = json(&plan.text);
             assert_eq!(after["statusLine"], json(text)["statusLine"]);
             assert_eq!(after["hooks"], json(SAMPLE)["hooks"]);
+            assert_eq!(plan.notes, ["linea-ajena"]);
             assert!(
-                plan.notes.iter().any(|n| n.contains("línea de estado")),
-                "{:?}",
-                plan.notes
+                show(&plan, "es").contains("línea de estado"),
+                "{}",
+                show(&plan, "es")
             );
-            assert!(show(&plan).contains("línea de estado"), "{}", show(&plan));
+            assert!(
+                show(&plan, "en").contains("status line"),
+                "{}",
+                show(&plan, "en")
+            );
         }
         // Javier puso su propia clave en la línea de Tsuba sin original: el envoltorio se queda y lo dice.
         let bare = install("{}").text.replace(
@@ -1699,7 +1705,7 @@ mod tests {
         let plan = uninstall(&bare);
         assert_eq!(json(&plan.text)["statusLine"], json(&bare)["statusLine"]);
         assert!(json(&plan.text).get("hooks").is_none());
-        assert!(!plan.notes.is_empty());
+        assert_eq!(plan.notes, ["linea-con-claves"]);
         // Un hook propio de Javier junto al de Tsuba en la misma entrada: solo se va el de Tsuba.
         let shared = install("{}").text.replace(
             "\"timeout\": 600\n",
@@ -1749,7 +1755,9 @@ mod tests {
             plan_uninstall(bad, me()).err(),
         ] {
             let err = err.unwrap();
-            assert!(err.contains("línea 3") && err.contains("columna"), "{err}");
+            let (es, en) = (err.texto("es"), err.texto("en"));
+            assert!(es.contains("línea 3") && es.contains("columna"), "{es}");
+            assert!(en.contains("line 3") && en.contains("column"), "{en}");
         }
         // Lo que no es un objeto tampoco se toca.
         assert!(plan_install(Some("[1]"), me()).is_err());
@@ -1770,13 +1778,6 @@ mod tests {
             "{:?}",
             plan.notes
         );
-        // Una ruta que no es UTF-8 no se puede escribir en JSON.
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let weird = Path::new(std::ffi::OsStr::from_bytes(b"/x/\xff/tsuba-agentes"));
-            assert!(plan_install(Some("{}"), weird).is_err());
-        }
     }
 
     #[test]
@@ -1846,7 +1847,7 @@ mod tests {
         assert_eq!(pre[2], de_dentro(&plan.after, "PreToolUse"));
         assert!(plan.text.contains(r#""async": true,"#), "{}", plan.text);
         // Se dice en el cambio.
-        let dice = show(&plan);
+        let dice = show(&plan, "es");
         for key in [
             "hooks.PreToolUse[2]",
             "hooks.PostToolUse",
@@ -1939,7 +1940,7 @@ mod tests {
             "exec /opt/tsuba/tsuba-agentes dentro",
         );
         let plan = install(&movido);
-        assert!(plan.changes.is_empty(), "{}", show(&plan));
+        assert!(plan.changes.is_empty(), "{}", show(&plan, "es"));
         assert_eq!(plan.text, movido);
         let de_dentro: Vec<_> = plan
             .notes
@@ -1955,9 +1956,9 @@ mod tests {
         );
         assert!(de_dentro[0].contains("desinstalar"), "{}", de_dentro[0]);
         assert!(
-            !show(&plan).contains("Ya está instalado"),
+            !show(&plan, "es").contains("Ya está instalado"),
             "{}",
-            show(&plan)
+            show(&plan, "es")
         );
     }
 
@@ -1974,16 +1975,16 @@ mod tests {
             }
         }
         let plan = install(&serde_json::to_string_pretty(&viejo).unwrap());
-        assert_eq!(plan.changes.len(), DENTRO.len(), "{}", show(&plan));
+        assert_eq!(plan.changes.len(), DENTRO.len(), "{}", show(&plan, "es"));
         assert_eq!(dentro_present(&plan.after), DENTRO);
-        let dice = show(&plan);
+        let dice = show(&plan, "es");
         assert!(!dice.contains("Ya está instalado"), "{dice}");
         assert!(
             dice.contains("El hook de las preguntas de Tsuba ya está."),
             "{dice}"
         );
         // Y ya completo, sí.
-        assert!(show(&install(&plan.text)).contains("Ya está instalado"));
+        assert!(show(&install(&plan.text), "es").contains("Ya está instalado"));
     }
 
     #[test]
@@ -2043,7 +2044,7 @@ mod tests {
     #[test]
     fn the_diff_shows_only_the_change() {
         let plan = install(SAMPLE);
-        let text = show(&plan);
+        let text = show(&plan, "es");
         assert!(text.contains("statusLine.command"), "{text}");
         assert!(
             text.contains("antes:   \"bash ~/.claude/statusline-command.sh\""),
@@ -2078,7 +2079,7 @@ mod tests {
         // Raccoon también contesta permisos: se avisa.
         assert!(text.contains("Raccoon"), "{text}");
         // Desinstalar: también solo lo que cambia.
-        let back = show(&uninstall(&plan.text));
+        let back = show(&uninstall(&plan.text), "es");
         assert!(
             back.contains("statusLine.command")
                 && back.contains("hooks.PermissionRequest[2]")
@@ -2089,5 +2090,163 @@ mod tests {
             !back.contains("/Applications") && !back.contains("permissions"),
             "{back}"
         );
+    }
+
+    #[test]
+    fn de_antes_knows_each_old_hook() {
+        let subs = ["pide", "pregunta", "contestada", "dentro"];
+        let corre = |_: &str| true;
+        let todo = install("{}").after;
+        for sub in subs {
+            assert!(de_antes(&todo, sub, &corre), "{sub}");
+            assert!(!de_antes(&json("{}"), sub, &corre), "{sub}");
+            assert!(!de_antes(&Value::Null, sub, &corre), "{sub}");
+        }
+        // Lo de antes, con otros hooks de la persona alrededor.
+        let mezcla = install(SAMPLE).after;
+        for sub in subs {
+            assert!(de_antes(&mezcla, sub, &corre), "{sub}");
+            assert!(!de_antes(&json(SAMPLE), sub, &corre), "{sub}");
+        }
+        // Solo el de permisos: los demás del plugin sí trabajan.
+        let mut solo = todo.clone();
+        let hooks = solo["hooks"].as_object_mut().unwrap();
+        hooks.retain(|ev, _| ev == "PermissionRequest");
+        assert!(de_antes(&solo, "pide", &corre));
+        for sub in ["pregunta", "contestada", "dentro"] {
+            assert!(!de_antes(&solo, sub, &corre), "{sub}");
+        }
+        // Cada uno en su evento: el de permisos en otro lado no cuenta.
+        let fuera = json(&format!(
+            r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"{ME} pide"}}]}}]}}}}"#
+        ));
+        assert!(!de_antes(&fuera, "pide", &corre));
+        // El de por dentro, en cualquiera de sus eventos.
+        let mut uno = todo.clone();
+        let hooks = uno["hooks"].as_object_mut().unwrap();
+        hooks.retain(|ev, _| ev == "SubagentStop");
+        assert!(de_antes(&uno, "dentro", &corre));
+        // Con el binario de antes que ya no corre, no cuenta: el viejo fallaría. Se pregunta por su ruta.
+        let preguntadas = std::cell::RefCell::new(Vec::new());
+        let muerto = |ruta: &str| {
+            preguntadas.borrow_mut().push(ruta.to_owned());
+            false
+        };
+        for sub in subs {
+            assert!(!de_antes(&todo, sub, &muerto), "{sub}");
+        }
+        assert!(preguntadas.borrow().iter().all(|r| r == ME));
+        assert!(!preguntadas.borrow().is_empty());
+        // Si uno de dos corre, cuenta.
+        let mut dos = todo.clone();
+        let otro = "/Users/ana/otra/tsuba-agentes";
+        dos["hooks"]["PermissionRequest"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"hooks": [{"type": "command", "command": format!("{otro} pide")}]}));
+        assert!(de_antes(&dos, "pide", &|r: &str| r == otro));
+        // Un sub que no es de antes, nunca.
+        assert!(!de_antes(&todo, "inicio", &corre));
+    }
+
+    /// Los hooks del plugin (`paneles/tsuba/hooks/hooks.json`) son los de `instalar`: el mismo matcher, los mismos
+    /// `timeout` y los de por dentro en los mismos eventos.
+    #[test]
+    fn the_plugin_hooks_are_the_installer_s() {
+        let archivo = json(include_str!("../../../paneles/tsuba/hooks/hooks.json"));
+        let hooks = archivo["hooks"].as_object().unwrap();
+        let mut dentro = Vec::new();
+        let mut vistos = Vec::new();
+        for (evento, entradas) in hooks {
+            for entrada in entradas.as_array().unwrap() {
+                let matcher = entrada.get("matcher").and_then(Value::as_str);
+                for hook in entrada["hooks"].as_array().unwrap() {
+                    let comando = hook["command"].as_str().unwrap();
+                    let sub = comando
+                        .strip_prefix(
+                            r#"if [ -n "${TSUBA_AGENTES-}" ]; then exec "$TSUBA_AGENTES" "#,
+                        )
+                        .and_then(|r| r.split_once(' '))
+                        .map(|(sub, _)| sub)
+                        .unwrap_or_else(|| panic!("{evento}: {comando}"));
+                    let timeout = hook["timeout"].as_u64();
+                    let asincrono = hook.get("async").and_then(Value::as_bool);
+                    match sub {
+                        "pide" | "pregunta" | "contestada" => {
+                            let (ev, m) = match sub {
+                                "pide" => ("PermissionRequest", None),
+                                "pregunta" => ("PreToolUse", Some(QUESTIONS)),
+                                _ => ("PostToolUse", Some(QUESTIONS)),
+                            };
+                            assert_eq!((evento.as_str(), matcher), (ev, m), "{sub}");
+                            assert_eq!(timeout, Some(TIMEOUT), "{sub}");
+                            assert_eq!(asincrono, None, "{sub}");
+                        }
+                        "dentro" => {
+                            assert_eq!(matcher, None, "{evento}");
+                            assert_eq!(timeout, Some(DENTRO_TIMEOUT), "{evento}");
+                            assert_eq!(asincrono, Some(true), "{evento}");
+                            dentro.push(evento.as_str());
+                        }
+                        "inicio" => assert_eq!(evento, "SessionStart"),
+                        otro => panic!("{evento}: sub que no va, {otro}"),
+                    }
+                    vistos.push(sub);
+                }
+            }
+        }
+        dentro.sort_unstable();
+        let mut quiere = DENTRO.to_vec();
+        quiere.sort_unstable();
+        assert_eq!(dentro, quiere);
+        vistos.sort_unstable();
+        assert_eq!(
+            vistos,
+            [
+                "contestada",
+                "dentro",
+                "dentro",
+                "dentro",
+                "dentro",
+                "inicio",
+                "pide",
+                "pregunta"
+            ]
+        );
+    }
+
+    #[test]
+    fn vive_finds_the_old_binary_like_the_shell() {
+        use std::ffi::OsStr;
+        let root = crate::transcripcion::tests::scratch("vive");
+        let hacer = |dir: &str, modo: u32| {
+            let bin = root.join(dir).join("tsuba-agentes");
+            fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            fs::write(&bin, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&bin, Permissions::from_mode(modo)).unwrap();
+            bin
+        };
+        let corre = hacer("corre", 0o755);
+        let sin_x = hacer("sin-x", 0o644);
+        // Una carpeta con el nombre y el bit de ejecución tampoco.
+        fs::create_dir_all(root.join("carpeta/tsuba-agentes")).unwrap();
+        let s = |p: &Path| p.to_str().unwrap().to_owned();
+        let (home, path) = (Some(root.as_os_str()), None::<&OsStr>);
+        assert!(vive(&s(&corre), home, path));
+        assert!(!vive(&s(&sin_x), home, path));
+        assert!(!vive(&s(&root.join("no-esta/tsuba-agentes")), home, path));
+        assert!(!vive(&s(&root.join("carpeta/tsuba-agentes")), home, path));
+        // `~/…`, en la carpeta de la persona; sin ella, no.
+        assert!(vive("~/corre/tsuba-agentes", home, path));
+        assert!(!vive("~/sin-x/tsuba-agentes", home, path));
+        assert!(!vive("~/corre/tsuba-agentes", None, path));
+        assert!(!vive("~/corre/tsuba-agentes", Some(OsStr::new("")), path));
+        // Sin `/`, en el PATH.
+        let en_path = std::env::join_paths([root.join("sin-x"), root.join("corre")]).unwrap();
+        assert!(vive("tsuba-agentes", home, Some(&en_path)));
+        let sin = std::env::join_paths([root.join("sin-x"), root.join("carpeta")]).unwrap();
+        assert!(!vive("tsuba-agentes", home, Some(&sin)));
+        assert!(!vive("tsuba-agentes", home, None));
+        let _ = fs::remove_dir_all(&root);
     }
 }

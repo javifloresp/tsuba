@@ -2091,6 +2091,7 @@ mod tests {
             transcript: Some(PathBuf::from(transcript)),
             cwd: Some(PathBuf::from("/r/tsuba")),
             config: config.map(PathBuf::from),
+            version: String::new(),
             at: SystemTime::now(),
         };
         assert!(crate::lineas::save(&c, dir).unwrap());

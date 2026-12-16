@@ -1,6 +1,6 @@
 ---
-name: tsuba-pagina
-description: Úsalo dentro de Tsuba cuando quieras enseñarle a la persona un boceto, un HTML o un servidor local, o revisar cómo quedó antes de avisar. Dice cómo abrirlo a un lado de tu panel y verlo con `tsuba-agentes pagina`. No da clics ni escribe en la página.
+name: pagina
+description: "Ofrécelo cuando hagas o cambies un boceto, un HTML o algo que se vea en un servidor local: para enseñárselo a la persona a un lado de su terminal, o para ver tú cómo quedó antes de decir que está listo. No da clics ni escribe en la página."
 ---
 
 # Enseñar una página y revisarla
@@ -8,18 +8,18 @@ description: Úsalo dentro de Tsuba cuando quieras enseñarle a la persona un bo
 Tsuba tiene un explorador a la derecha de la terminal. Abre ahí lo que hiciste, míralo tú primero, y avisa cuando esté
 bien. No le quita las teclas a la persona ni la cambia de pestaña.
 
-- **Comprueba que se puede** con `tsuba-agentes pagina`, sin nada más: explica cómo se usa. Si no existe o dice que no
-  conoce `pagina`, dale a la persona la ruta del archivo.
+- **Comprueba que se puede** con `"${TSUBA_AGENTES:-tsuba-agentes}" pagina`, sin nada más: explica cómo se usa. Si no
+  existe o dice que no conoce `pagina`, dale a la persona la ruta del archivo.
 - **Fuera de Tsuba no funciona:** hace falta `$TSUBA_PANE`.
 
 ## Cómo
 
 ```sh
-tsuba-agentes pagina bocetos/caja.html        # o https://…, o localhost:3000
-tsuba-agentes pagina captura                  # imprime la ruta de un PNG: léelo
-tsuba-agentes pagina captura --a caja.png     # y lo copia ahí
-tsuba-agentes pagina texto                    # lo que se lee en la página
-tsuba-agentes pagina consola                  # lo que escribió en su consola, con sus errores
+"${TSUBA_AGENTES:-tsuba-agentes}" pagina bocetos/caja.html        # o https://…, o localhost:3000
+"${TSUBA_AGENTES:-tsuba-agentes}" pagina captura                  # imprime la ruta de un PNG: léelo
+"${TSUBA_AGENTES:-tsuba-agentes}" pagina captura --a caja.png     # y lo copia ahí
+"${TSUBA_AGENTES:-tsuba-agentes}" pagina texto                    # lo que se lee en la página
+"${TSUBA_AGENTES:-tsuba-agentes}" pagina consola                  # lo que escribió en su consola, con sus errores
 ```
 
 1. Ábrela. Termina cuando la página carga, o dice por qué no cargó.

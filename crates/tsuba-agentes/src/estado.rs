@@ -1020,6 +1020,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at,
         }
     }

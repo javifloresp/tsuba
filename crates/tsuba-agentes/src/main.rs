@@ -15,13 +15,20 @@
 //! `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó (pagina.rs).
 //! `tsuba-agentes dentro` es el hook de lo que hacen por dentro los agentes: guarda la sesión y sus subagentes, y el
 //! plugin la lee (dentro.rs).
-//! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
+//! `tsuba-agentes inicio` es el hook del inicio de cada sesión: le presenta Tsuba a Claude (inicio.rs). Los hooks que
+//! llama el plugin `tsuba` llevan `--plugin`, y ceden mientras quede una instalación de antes (`ceder`).
+//! `desinstalar` quita lo que dejó fuera de sus paneles un Tsuba de antes, como «Quitar lo de antes» en los ajustes
+//! (antes.rs); `instalar` ya no hace falta y solo lo dice. Lo que dicen los dos y el uso van en el idioma de `LANG`.
+//! `tsuba-agentes claude` es lo que hace el `claude` mínimo de los paneles: le pone la línea de estado de Tsuba al
+//! `claude` de verdad (claude.rs).
 
 mod ajustes;
 mod ajustes_permisos;
+mod antes;
 mod avance;
 mod avisar;
 mod avisos;
+mod claude;
 mod codex;
 mod consumo;
 mod cuadrilla;
@@ -30,6 +37,7 @@ mod dentro;
 mod estado;
 mod hoy;
 mod idioma;
+mod inicio;
 mod instalar;
 mod lineas;
 mod mando;
@@ -46,6 +54,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -57,7 +66,7 @@ use tsuba_plugin::{
 };
 
 use crate::ajustes::Rutas;
-use crate::ajustes_permisos::{COPIAR, INSTALAR, Permisos, QUITAR};
+use crate::ajustes_permisos::{Permisos, QUITAR_ANTES, Vistas};
 use crate::avance::{Lector, Plan};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
@@ -71,44 +80,36 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
-  sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
-  linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin
-  pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
-  pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
-  contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
-  dentro: el hook de lo que hacen los agentes por dentro; solo dentro de Tsuba
-  avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
-  taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
-  pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
-  instalar: envuelve la línea de estado y agrega los hooks de permisos y preguntas; muestra el cambio y pregunta
-  desinstalar: devuelve la línea de estado y quita esos hooks; muestra el cambio y pregunta";
-
 fn main() {
     let mut args = env::args_os().skip(1);
     match args.next() {
         None => plugin(),
         Some(cmd) if cmd == "linea" => linea(args),
-        Some(cmd) if cmd == "pide" => pide(),
-        Some(cmd) if cmd == "pregunta" => pregunta(),
-        Some(cmd) if cmd == "contestada" => contestada(),
-        Some(cmd) if cmd == "dentro" => dentro(),
+        Some(cmd) if cmd == "claude" => claude_minimo(args.collect()),
+        Some(cmd) if cmd == "pide" => pide(con_plugin(args)),
+        Some(cmd) if cmd == "pregunta" => pregunta(con_plugin(args)),
+        Some(cmd) if cmd == "contestada" => contestada(con_plugin(args)),
+        Some(cmd) if cmd == "dentro" => dentro(con_plugin(args)),
+        Some(cmd) if cmd == "inicio" => inicio(),
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
-        Some(cmd) if cmd == "instalar" => std::process::exit(settings(true)),
-        Some(cmd) if cmd == "desinstalar" => std::process::exit(settings(false)),
+        Some(cmd) if cmd == "instalar" => std::process::exit(instalar()),
+        Some(cmd) if cmd == "desinstalar" => std::process::exit(desinstalar()),
         Some(_) => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", idioma::t(lang_env(), "uso-comandos"));
             std::process::exit(2);
         }
     }
 }
 
 /// `tsuba-agentes linea [--] <comando>`: lo que sigue es la línea de comando original, que corre `/bin/sh -c`
-/// (lineas.rs lo explica). Lee el stdin, guarda la captura en la carpeta de estado del panel (`pane_state_dir`), anota
-/// los límites de la cuenta de Claude (cuentas.rs) y se reemplaza por el original. Nunca escribe nada propio en la
-/// salida ni en los errores.
+/// (lineas.rs lo explica). Sin comando, el original es el que correría Claude Code sin Tsuba (`lineas::original`): el
+/// proyecto es `CLAUDE_PROJECT_DIR` o el `workspace.project_dir` del stdin, y la carpeta de Claude, `CLAUDE_CONFIG_DIR`
+/// o `~/.claude`, solo en las fuentes de `lineas::FUENTES` si está; dentro de otro `linea` (con `lineas::MARCA`) no
+/// se busca. Lee el stdin, guarda la captura en la
+/// carpeta de estado del panel (`pane_state_dir`), anota los límites de la cuenta de Claude (cuentas.rs) y se reemplaza
+/// por el original. Nunca escribe nada propio en la salida ni en los errores.
 fn linea(args: impl Iterator<Item = OsString>) -> ! {
     let mut original: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     if original.first().is_some_and(|a| a == "--") {
@@ -117,6 +118,18 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
     let mut stdin = Vec::new();
     // Si la lectura falla a medias, lo leído es lo que recibe el original.
     let _ = io::stdin().lock().read_to_end(&mut stdin);
+    if original.is_empty() && env::var_os(lineas::MARCA).is_none() {
+        let proyecto = env::var_os("CLAUDE_PROJECT_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| lineas::project_dir(&stdin));
+        let claude = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
+        let fuentes =
+            env::var(lineas::FUENTES).map_or(lineas::Fuentes::TODAS, |f| lineas::Fuentes::de(&f));
+        if let Some(o) = claude.and_then(|c| lineas::original(proyecto.as_deref(), &c, fuentes)) {
+            original.push(o.command);
+        }
+    }
     let pane = env::var("TSUBA_PANE").ok();
     // El entorno del envoltorio es el de Claude Code: su `.claude.json` es el de la sesión.
     let config = cuentas::claude_json(
@@ -134,10 +147,126 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
     std::process::exit(code)
 }
 
+/// `tsuba-agentes claude <args…>`: lo que hace el `claude` mínimo (`src/bin/claude.rs`, claude.rs). Busca el `claude`
+/// de verdad en el `PATH`, le arma los argumentos con la línea de estado de Tsuba (este binario, `linea`) y se
+/// reemplaza por él: `argv[0]` es su ruta. La original de los archivos sale del proyecto (`CLAUDE_PROJECT_DIR` o la
+/// carpeta actual) y de la carpeta de Claude, solo de las fuentes de su `--setting-sources`, y solo se lee; esas
+/// fuentes van al entorno de la sesión para `linea` (`lineas::FUENTES`). Un `--settings` de la persona que venía de
+/// un archivo se une en uno de la carpeta de estado de Tsuba (`claude::DIR`), nunca en la de Claude. Uno que Tsuba no
+/// lee pasa tal cual, sin la línea: el real dice qué tiene. Sin real, una línea y 127; un real del instalador nativo más viejo que
+/// `CLAUDE_MINIMO`, una línea y sigue; un `exec` que falla, una línea y 126.
+fn claude_minimo(args: Vec<OsString>) -> ! {
+    let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
+    // El mismo proceso ya pasó por aquí: el «real» de antes era otro `claude` mínimo que no se reconoció. Sin esto,
+    // vueltas sin fin; los `claude` que abre la sesión son otros procesos.
+    let pid = std::process::id().to_string();
+    let vuelta = env::var_os(claude::VUELTA).is_some_and(|v| v == pid.as_str());
+    let real = env::var_os("PATH")
+        .and_then(|p| claude::real(&p))
+        .filter(|_| !vuelta);
+    let Some(real) = real else {
+        eprintln!("{}", idioma::t(lang, "sin-claude"));
+        std::process::exit(127);
+    };
+    if let Some(v) = claude::version_nativa(&real).filter(|v| *v < tsuba_plugin::CLAUDE_MINIMO) {
+        let texto = |(a, b, c): (u32, u32, u32)| format!("{a}.{b}.{c}");
+        eprintln!(
+            "{}",
+            idioma::t(lang, "claude-viejo")
+                .replace("{v}", &texto(v))
+                .replace("{min}", &texto(tsuba_plugin::CLAUDE_MINIMO))
+        );
+    }
+    let agentes = env::current_exe().ok();
+    let proyecto = env::var_os("CLAUDE_PROJECT_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::current_dir().ok());
+    // Las fuentes que la persona eligió con `--setting-sources`: `linea` solo busca en ellas. Sin elegir, ninguna
+    // marca, aunque la traiga el entorno (de una sesión de afuera que sí eligió).
+    let fuentes = claude::fuentes(&args);
+    let elegidas = fuentes.as_ref().map_or(lineas::Fuentes::TODAS, |f| {
+        lineas::Fuentes::de(&f.to_string_lossy())
+    });
+    let carpeta = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
+    let original = carpeta.and_then(|c| lineas::original(proyecto.as_deref(), &c, elegidas));
+    let leer = |p: &Path| std::fs::read_to_string(p);
+    let estado = pane_state_dir().join(claude::DIR);
+    let guardar = |json: &str| claude::guardar(&estado, json);
+    let finales = agentes
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|a| claude::argumentos(&args, a, original.as_ref(), &leer, &guardar).ok())
+        .unwrap_or(args);
+    let mut real_cmd = std::process::Command::new(&real);
+    real_cmd.args(finales).env(claude::VUELTA, &pid);
+    match fuentes {
+        Some(f) => real_cmd.env(lineas::FUENTES, f),
+        None => real_cmd.env_remove(lineas::FUENTES),
+    };
+    let err = real_cmd.exec();
+    eprintln!(
+        "{}",
+        idioma::t(lang, "claude-no-corre")
+            .replace("{f}", &real.display().to_string())
+            .replace("{err}", &err.to_string())
+    );
+    std::process::exit(126)
+}
+
+/// Si los argumentos de un hook traen `--plugin`: lo llama el plugin `tsuba` (`paneles/tsuba/hooks/hooks.json`), no
+/// una instalación de antes. Lo demás se ignora, como siempre.
+fn con_plugin(mut args: impl Iterator<Item = OsString>) -> bool {
+    args.any(|a| a == "--plugin")
+}
+
+/// Con `--plugin`, mientras quede lo de antes: si el `settings.json` de la carpeta de Claude (`CLAUDE_CONFIG_DIR` o
+/// `~/.claude`) ya trae el hook `sub` de Tsuba con un binario que todavía corre (`instalar::de_antes`, `instalar::vive`
+/// con `HOME` y `PATH`), Claude Code también corre ese, y contesta él. Entonces este se traga el stdin y sale con 0 sin
+/// hablar con la app: un permiso sale una vez, no dos. Solo lee. Una sesión cuyo `--setting-sources` no trae `user`
+/// (`lineas::FUENTES`, que pone el `claude` mínimo) no carga los hooks de la carpeta de Claude: ahí no cede.
+fn ceder(plugin: bool, sub: &str) {
+    if !plugin {
+        return;
+    }
+    let fuentes = env::var_os(lineas::FUENTES);
+    if fuentes.is_some_and(|f| !lineas::Fuentes::de(&f.to_string_lossy()).user) {
+        return;
+    }
+    let settings = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"))
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let (home, path) = (env::var_os("HOME"), env::var_os("PATH"));
+    let vive = |ruta: &str| instalar::vive(ruta, home.as_deref(), path.as_deref());
+    if settings.is_some_and(|s| instalar::de_antes(&s, sub, &vive)) {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        std::process::exit(0);
+    }
+}
+
+/// `tsuba-agentes inicio`: el hook `SessionStart` del plugin (inicio.rs). Imprime el contexto en el idioma de `LANG`
+/// y marca la sesión en la carpeta de estado del panel. Sale siempre con 0; un error al marcar o un pánico se callan,
+/// como en `pide`, y el contexto sale igual.
+fn inicio() -> ! {
+    let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let salida =
+        panic::catch_unwind(|| inicio::inicio(io::stdin().lock(), &pane_state_dir(), lang));
+    panic::set_hook(hook);
+    let salida = salida.unwrap_or_else(|_| inicio::salida(lang, env!("CARGO_PKG_VERSION")));
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(salida.as_bytes());
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+    std::process::exit(0)
+}
+
 /// `tsuba-agentes pide`: el hook `PermissionRequest` (permisos.rs). Sale siempre con 0; imprime la decisión si el
 /// permiso se contestó en Tsuba, y si no, nada: la pregunta es de la terminal. Un pánico se atrapa y se calla, como en
 /// `linea`: una salida rota confundiría a Claude Code.
-fn pide() -> ! {
+fn pide(plugin: bool) -> ! {
+    ceder(plugin, "pide");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let decision = panic::catch_unwind(|| {
@@ -160,7 +289,8 @@ fn pide() -> ! {
 /// `tsuba-agentes pregunta`: el hook `PreToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Como `pide`:
 /// sale siempre con 0, imprime la salida si la pregunta se contestó en Tsuba y, si no, nada; un pánico se atrapa y se
 /// calla. La razón de «Seguir planeando» va en el idioma de `LANG`.
-fn pregunta() -> ! {
+fn pregunta(plugin: bool) -> ! {
+    ceder(plugin, "pregunta");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let salida = panic::catch_unwind(|| {
@@ -184,7 +314,8 @@ fn pregunta() -> ! {
 /// `tsuba-agentes contestada`: el hook `PostToolUse` de `AskUserQuestion` y `ExitPlanMode` (preguntas.rs). Le dice al
 /// plugin que la pregunta de su panel ya se contestó, y no espera nada. Como `pregunta`: sale siempre con 0, no imprime
 /// nada, y un pánico se atrapa y se calla.
-fn contestada() -> ! {
+fn contestada(plugin: bool) -> ! {
+    ceder(plugin, "contestada");
     let hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let _ = panic::catch_unwind(|| {
@@ -201,7 +332,8 @@ fn contestada() -> ! {
 /// `tsuba-agentes dentro`: el hook `PreToolUse`, `PostToolUse`, `SubagentStart` y `SubagentStop` de lo que hacen los
 /// agentes por dentro (dentro.rs). Guarda la sesión y avisa al plugin. Como `contestada`: sale siempre con 0, no
 /// imprime nada, y un pánico se atrapa y se calla.
-fn dentro() -> ! {
+fn dentro(plugin: bool) -> ! {
+    ceder(plugin, "dentro");
     let pane = env::var("TSUBA_PANE").ok().filter(|p| !p.is_empty());
     let state_dir = pane_state_dir();
     let hook = panic::take_hook();
@@ -344,75 +476,142 @@ fn pagina(args: impl Iterator<Item = OsString>) -> i32 {
     )
 }
 
-/// `instalar` (o `desinstalar`): muestra el cambio en `settings.json`, pregunta «¿Aplicar? [s/N]» y solo con «s»
-/// guarda una copia en `agentes/respaldos/` y escribe. Lo único de Tsuba que toca `settings.json`.
-fn settings(install: bool) -> i32 {
-    let Some(path) = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME")) else {
-        eprintln!("No sé dónde está settings.json: no hay CLAUDE_CONFIG_DIR ni HOME.");
+/// El idioma de la línea de comandos: el de `LANG`.
+fn lang_env() -> &'static str {
+    idioma::del_hello(&env::var("LANG").unwrap_or_default())
+}
+
+/// `tsuba-agentes instalar`: ya no hace falta, porque el plugin `tsuba` entra por el entorno de cada panel. Lo dice y
+/// no toca nada.
+fn instalar() -> i32 {
+    println!("{}", idioma::t(lang_env(), "instalar-ya-no"));
+    0
+}
+
+/// `tsuba-agentes desinstalar`: «Quitar lo de antes» en la terminal, con `antes::leer` y `antes::quitar`, los mismos
+/// del botón de los ajustes. Muestra lo que quedó de antes (el cambio en `settings.json`, los skills y la copia de
+/// `~/.local/bin`), pregunta «¿Aplicar? [s/N]» y solo con «s» (o «y», en inglés) lo quita: el `settings.json` con su
+/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado (`TSUBA_STATE_DIR` en un panel). Un
+/// `settings.json` que no se puede leer o planear no se toca: lo dice, y sale con 1 aunque quite lo demás. Todo en el
+/// idioma de `LANG`.
+fn desinstalar() -> i32 {
+    let lang = lang_env();
+    let t = |clave| idioma::t(lang, clave);
+    let Some(claude) = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME")) else {
+        eprintln!("{}", t("sin-carpeta-claude"));
         return 1;
     };
-    let (path, old) = match instalar::resolve(&path) {
-        Ok(found) => found,
-        Err(err) => {
-            eprintln!("{err}");
-            return 1;
-        }
+    let home = env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let settings = claude.join("settings.json");
+    println!("{}", settings.display());
+    // Lo que no deja leer o planear el archivo: `antes::leer` lo deja fuera, y aquí se dice por qué.
+    let (falla, plan) = match instalar::resolve(&settings) {
+        Err(dicho) => (Some(dicho.texto(lang)), None),
+        Ok((path, Some(text))) => match instalar::plan_uninstall(&text, Path::new("")) {
+            Ok(plan) => (None, Some(plan)),
+            Err(d) => {
+                let dice = d.texto(lang);
+                let falla = format!("{}: {dice}. {}", path.display(), t("no-cambie-settings"));
+                (Some(falla), None)
+            }
+        },
+        Ok((_, None)) => (None, None),
     };
-    // M8.1: la ruta tal como se corrió, sin resolver enlaces: uno estable como ~/.local/bin/tsuba-agentes sobrevive a que
-    // el binario de verdad se mueva. Solo se completa si es relativa.
-    let me = match env::current_exe().and_then(std::path::absolute) {
-        Ok(me) => me,
-        Err(err) => {
-            eprintln!("No sé dónde está este tsuba-agentes: {err}");
-            return 1;
-        }
-    };
-    println!("{}", path.display());
-    let plan = match &old {
-        _ if install => instalar::plan_install(old.as_deref(), &me),
-        Some(text) => instalar::plan_uninstall(text, &me),
-        None => {
-            println!("No existe: no hay nada que quitar.");
-            return 0;
-        }
-    };
-    let mut plan = match plan {
-        Ok(plan) => plan,
-        Err(err) => {
-            eprintln!("{}: {err}. No cambié nada.", path.display());
-            return 1;
-        }
-    };
-    if install && let Some(warning) = instalar::fragile(&me) {
-        plan.notes.push(warning);
+    if let Some(falla) = &falla {
+        eprintln!("{falla}");
     }
-    print!("{}", instalar::show(&plan));
-    // «Ya está»: sin pregunta y sin copia.
-    if plan.after == plan.before {
-        return 0;
+    let code = i32::from(falla.is_some());
+    let antes = antes::leer(&settings, &claude, home.as_deref());
+    let queda = antes.copia_queda.as_ref().map(|(copia, quien)| {
+        let dice = quien.dicho(&copia.display().to_string()).texto(lang);
+        dice.trim_start_matches("// ").to_owned()
+    });
+    // Lo que el plan no quita y dice por qué (la línea de Tsuba con claves de la persona), cuando no hay plan que
+    // enseñar: `show` ya las dice si lo hay. Sin cambios en settings.json, que la línea de estado no sea la de Tsuba
+    // no dice nada: es lo de siempre.
+    let notas: Vec<&str> = match &antes.settings {
+        Some(_) => Vec::new(),
+        None => plan
+            .iter()
+            .flat_map(|p| &p.notes)
+            .map(String::as_str)
+            .filter(|n| *n != instalar::NOT_OURS)
+            .collect(),
+    };
+    for nota in &notas {
+        println!("  · {}", idioma::t(lang, nota));
     }
-    print!("\n¿Aplicar? [s/N] ");
+    if antes.nada() {
+        if let Some(queda) = &queda {
+            println!("{queda}");
+        }
+        // Algo de Tsuba se queda, aunque no sea mío quitarlo: no se puede decir que no quedó nada.
+        if notas.is_empty() && queda.is_none() && falla.is_none() {
+            println!("{}", t("desinstalar-nada"));
+        } else if falla.is_none() {
+            println!("{}", t("desinstalar-nada-mio"));
+        }
+        return code;
+    }
+    if let Some(plan) = &antes.settings {
+        print!("{}", instalar::show(plan, lang));
+    }
+    // La carpeta de estado del panel, como el botón de los ajustes: en un panel, la de su Tsuba.
+    let respaldos = pane_state_dir().join(instalar::BACKUPS);
+    let mueve: Vec<&PathBuf> = antes.skills.iter().chain(&antes.copia).collect();
+    if !mueve.is_empty() {
+        let a = idioma::Dicho::new("desinstalar-mueve").con("dir", respaldos.display().to_string());
+        println!("\n{}", a.texto(lang));
+        for de in mueve {
+            println!("  {}", de.display());
+        }
+    }
+    if let Some(queda) = &queda {
+        println!("\n{queda}");
+    }
+    print!("\n{} ", t("aplicar"));
     let _ = io::stdout().flush();
     let mut answer = String::new();
     let _ = io::stdin().lock().read_line(&mut answer);
     if !answer.ends_with('\n') {
         println!();
     }
-    if !matches!(answer.trim().to_lowercase().as_str(), "s" | "sí" | "si") {
-        println!("No cambié nada.");
-        return 0;
+    if !matches!(
+        answer.trim().to_lowercase().as_str(),
+        "s" | "sí" | "si" | "y" | "yes"
+    ) {
+        println!("{}", t("no-cambie"));
+        return code;
     }
-    let backups =
-        state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")).join(instalar::BACKUPS);
-    match instalar::apply(&path, old.as_deref(), &plan.text, &backups) {
-        Ok(Some(backup)) => println!("Listo. La copia de antes está en {}.", backup.display()),
-        Ok(None) => println!("Listo."),
-        Err(err) => {
-            eprintln!("No cambié nada: {err}");
-            return 1;
+    let antes::Quitado {
+        hechos,
+        a_medias,
+        error,
+    } = antes::quitar(&antes, &settings, &respaldos);
+    if hechos.is_empty() && error.is_none() {
+        // Alguien lo quitó entre leer y contestar.
+        println!("{}", t("desinstalar-nada"));
+    } else if !hechos.is_empty() {
+        println!("{}", t("desinstalar-listo"));
+        for fue in &hechos {
+            println!("  {}", fue.display());
         }
     }
-    0
+    for sigue in &a_medias {
+        let dice = idioma::Dicho::new("desinstalar-a-medias").con("f", sigue.display().to_string());
+        eprintln!("{}", dice.texto(lang));
+    }
+    match error {
+        Some(err) => {
+            let dice =
+                idioma::Dicho::new("desinstalar-no-pude").con("err", idioma::error(lang, &err));
+            eprintln!("{}", dice.texto(lang));
+            1
+        }
+        None => code,
+    }
 }
 
 /// El `settings.json` de Claude Code: `$CLAUDE_CONFIG_DIR/settings.json` si la variable está (Claude Code la respeta;
@@ -422,10 +621,12 @@ fn settings_path(config: Option<OsString>, home: Option<OsString>) -> Option<Pat
 }
 
 /// La carpeta de Claude Code: `$CLAUDE_CONFIG_DIR` si está, si no `~/.claude`. Ahí están `settings.json` y
-/// `projects/` (las transcripciones).
+/// `projects/` (las transcripciones). Siempre absoluta: un `CLAUDE_CONFIG_DIR` relativo haría relativos los enlaces
+/// que «Quitar lo de antes» deja en los respaldos.
 fn claude_dir(config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
-    nonempty(config).or_else(|| nonempty(home).map(|home| home.join(".claude")))
+    let dir = nonempty(config).or_else(|| nonempty(home).map(|home| home.join(".claude")))?;
+    Some(std::path::absolute(&dir).unwrap_or(dir))
 }
 
 fn plugin() {
@@ -588,9 +789,9 @@ fn pide_al_consumo(msg: &ToPlugin) -> Option<Ask> {
 enum Pedido {
     /// Una sección, por su id.
     Seccion(String),
-    /// La de los permisos, con las reglas «Siempre» de ahora; con un clic en uno de sus botones y cuándo fue, después
-    /// de hacer lo suyo.
-    Permisos(Concedidas, Option<(ButtonId, Instant)>),
+    /// La de los permisos, con las reglas «Siempre» de ahora y la captura más nueva de cada panel abierto (para
+    /// `ajustes_permisos::sin_cargar`); con un clic en uno de sus botones y cuándo fue, después de hacer lo suyo.
+    Permisos(Concedidas, Vec<Capture>, Option<(ButtonId, Instant)>),
 }
 
 /// El plugin: lee mensajes de `input` hasta `bye` o el fin del stdin (Ruling R12: el menú Salir de la Mac cierra la
@@ -603,8 +804,8 @@ enum Pedido {
 /// El socket de las preguntas que contesta el aviso. Los avances de los planes, de la carpeta de estado y de la
 /// de Raccoon, con los mandos, sus elecciones y los nombres de las sesiones, y lo que dejan los hooks de por dentro:
 /// las sesiones, los tokens de sus agentes y el `meta.json` de sus subagentes; aquí solo se arman las tarjetas con lo
-/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de
-/// `rutas`; la de los permisos, además, cambia `settings` si se lo piden sus botones.
+/// que ya se leyó (`cuadrilla::Dentro`). Y las secciones de los ajustes, de `rutas`; la de los agentes, además, quita
+/// lo de antes (antes.rs) de la carpeta de Claude de `rutas` si se lo pide su botón.
 fn run(
     input: impl BufRead + Send + 'static,
     mut out: impl Write,
@@ -628,9 +829,9 @@ fn run(
     thread::spawn(move || read_transcripts(&list, &turns_tx));
     let mut usage_tx = Some((tx.clone(), sessions.clone(), projects));
     let mut usage_ask: Option<Sender<Ask>> = None;
-    let mut pide_tx = Some((tx.clone(), settings.clone()));
+    let mut pide_tx = Some((tx.clone(), settings));
     let mut pregunta_tx = Some(tx.clone());
-    let mut ajustes_tx = Some((tx.clone(), settings));
+    let mut ajustes_tx = Some(tx.clone());
     let mut ajustes_ask: Option<Sender<Pedido>> = None;
     let mut avance_tx = Some((tx.clone(), rutas.home.clone()));
     let watch = sessions.map(|dir| {
@@ -645,6 +846,8 @@ fn run(
     let mut asks = Asks::default();
     let mut preguntas = Preguntas::default();
     let mut relaunches = Relaunches::default();
+    // La captura más nueva de cada panel abierto, de las que leyó `watch_lineas` desde el arranque.
+    let mut vistas = Vistas::default();
     let mut watched = Vec::new();
     let mut read = Vec::new();
     let mut avances = Avances::default();
@@ -682,20 +885,23 @@ fn run(
                     thread::spawn(move || read_usage(&state, &roots.0, &roots.1, lang, &asks, &tx));
                     usage_ask = Some(ask);
                 }
-                if let Some((tx, settings)) = ajustes_tx.take() {
+                if let Some(tx) = ajustes_tx.take() {
                     let (ask, asks) = mpsc::channel();
                     let (rutas, cuentas) = (rutas.clone(), state_dir.join(cuentas::DIR));
-                    let permisos = settings
-                        .zip(rutas.me.clone())
-                        .map(|(settings, me)| Permisos {
-                            settings,
-                            me,
-                            home: rutas.home.clone(),
-                            respaldos: state_dir.join(instalar::BACKUPS),
-                            cambio: None,
-                            aviso: None,
-                        });
+                    let respaldos = state_dir.join(instalar::BACKUPS);
+                    let inicios = state_dir.join(inicio::INICIOS);
                     thread::spawn(move || {
+                        // Busca `paneles/` junto a este binario: en este hilo, no en el del plugin.
+                        let permisos = rutas.claude.clone().map(|claude| Permisos {
+                            inicios: Some(inicios),
+                            desde: started,
+                            ..Permisos::nueva(
+                                claude,
+                                rutas.me.as_deref(),
+                                rutas.home.clone(),
+                                respaldos,
+                            )
+                        });
                         read_settings(&rutas, &cuentas, permisos, lang, &asks, &tx);
                     });
                     ajustes_ask = Some(ask);
@@ -772,6 +978,9 @@ fn run(
                 if let (ToPlugin::PaneOpened { pane, .. }, Some(opened)) = (&msg, &opened) {
                     let _ = opened.send(pane.clone());
                 }
+                if let ToPlugin::PaneClosed { pane } = &msg {
+                    vistas.cerrado(pane);
+                }
                 let open = panel.open_pane().map(str::to_owned);
                 let mut out = panes.apply(&msg, now);
                 out.extend(panel.apply(&msg, &panes));
@@ -791,7 +1000,10 @@ fn run(
                         let _ = ask.send(pedido);
                     }
                 }
-                let de_permisos = |clic| Pedido::Permisos(asks.concedidas().clone(), clic);
+                let de_permisos = |clic| {
+                    let capturas = vistas.para_la_hoja(Instant::now());
+                    Pedido::Permisos(asks.concedidas().clone(), capturas, clic)
+                };
                 let pedido = match &msg {
                     ToPlugin::SettingsOpened { id } if id == ajustes_permisos::ID => {
                         Some(de_permisos(None))
@@ -808,7 +1020,7 @@ fn run(
                             out.push(FromPlugin::OpenTab { cwd, text: None });
                         }
                         match button.as_str() {
-                            INSTALAR | QUITAR | COPIAR if id == Some(ajustes_permisos::ID) => {
+                            QUITAR_ANTES if id == Some(ajustes_permisos::ID) => {
                                 Some(de_permisos(Some((button.clone(), Instant::now()))))
                             }
                             ajustes::RELEER => id.map(|id| Pedido::Seccion(id.to_owned())),
@@ -894,6 +1106,11 @@ fn run(
                         let _ = retry.send(c.session.clone());
                     }
                     out.extend(relaunches.capture(&c));
+                    // La más nueva de cada panel abierto, para Ajustes → Agentes. La de un panel que todavía no se abrió
+                    // vuelve en el siguiente sondeo.
+                    if c.pane.as_deref().is_some_and(|p| panes.knows(p)) {
+                        vistas.vista(&c, Instant::now());
+                    }
                     out.extend(panes.capture(c, now));
                 }
                 out
@@ -1106,9 +1323,9 @@ fn read_settings(
         for pedido in pedidos {
             let section = match &pedido {
                 Pedido::Seccion(id) => rutas.seccion(id, cuentas, lang),
-                Pedido::Permisos(concedidas, clic) => permisos
-                    .as_mut()
-                    .and_then(|p| p.seccion(clic.as_ref(), Instant::now(), concedidas, lang)),
+                Pedido::Permisos(concedidas, capturas, clic) => permisos.as_mut().and_then(|p| {
+                    p.seccion(clic.as_ref(), Instant::now(), concedidas, capturas, lang)
+                }),
             };
             if let Some(section) = section
                 && tx.send(Input::Section(section)).is_err()
@@ -2372,6 +2589,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -2436,6 +2654,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         // Dos del panel, de antes del arranque (la más nueva gana), y una de otro panel que no se abre.
@@ -2566,6 +2785,7 @@ mod tests {
             transcript: Some(transcript.clone()),
             cwd: Some("/r".into()),
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -2673,6 +2893,7 @@ mod tests {
                 config: Some(
                     "/Users/ana/.local/share/tsuba/lados/trabajo/claude/.claude.json".into(),
                 ),
+                version: String::new(),
                 at: SystemTime::now(),
             },
             &state.join(lineas::DIR),
@@ -2900,6 +3121,7 @@ mod tests {
             transcript: None,
             cwd: Some("/Users/ana/kiosko-api".into()),
             config: None,
+            version: String::new(),
             at: SystemTime::now(),
         };
         lineas::save(&capture, &state.join(lineas::DIR)).unwrap();
@@ -3171,14 +3393,16 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_section_installs_and_removes() {
+    fn the_click_removes_and_a_second_click_does_nothing() {
         let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-agentes");
         let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
-        let clic = |button: &str| ToPlugin::Clicked {
+        let clic = ToPlugin::Clicked {
             layer: "settings:agentes".into(),
-            button: button.into(),
+            button: QUITAR_ANTES.into(),
         };
-        let abre = |id: &str| ToPlugin::SettingsOpened { id: id.into() };
+        let abre = ToPlugin::SettingsOpened {
+            id: ajustes_permisos::ID.into(),
+        };
         let mut llega = || match heard.next(PLAZO) {
             Some(FromPlugin::SettingsSection { id, dossier, .. }) => {
                 let boton = dossier.buttons.first().map(|b| b.button.clone());
@@ -3187,48 +3411,169 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let es = |id: &str, boton: &str| (id.to_owned(), boton.to_owned());
-        fs::write(dir.join("tsuba-agentes"), "").unwrap();
+        // Lo que dejaba un Tsuba de antes: el settings.json y un skill.
         fs::create_dir(dir.join("claude")).unwrap();
         let settings = dir.join("claude/settings.json");
-        fs::write(&settings, "{}\n").unwrap();
-        send(abre("agentes"));
-        assert_eq!(llega(), es("agentes", "instalar"));
-        send(clic("instalar"));
-        assert_eq!(llega(), es("agentes", "quitar"));
-        let instalado = fs::read_to_string(&settings).unwrap();
-        let comando = format!("{} pide", dir.join("tsuba-agentes").display());
-        assert!(instalado.contains(&comando), "{instalado}");
-        // La copia de antes, en la carpeta de estado que dijo la app.
-        let copias = dir.join("estado").join(instalar::BACKUPS);
-        assert_eq!(fs::read_dir(copias).unwrap().count(), 1);
-        // Pasada la guarda, que empezó antes de que llegara la sección. Que un clic antes no cuente lo prueba
-        // `a_double_click_does_not_undo_the_install`, con el reloj en la mano.
-        thread::sleep(permisos::GUARD);
-        send(clic("quitar"));
-        assert_eq!(llega(), es("agentes", "instalar"));
+        let viejo = dir.join("viejo/tsuba-agentes");
+        let instalado = instalar::plan_install(Some("{}\n"), &viejo).unwrap().text;
+        fs::write(&settings, &instalado).unwrap();
+        let skill = dir.join("claude/skills/tsuba-avance");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: tsuba-avance\n---\n").unwrap();
+        send(abre);
+        assert_eq!(llega(), es("agentes", QUITAR_ANTES));
+        // Mostrarla no cambió nada.
+        assert_eq!(fs::read_to_string(&settings).unwrap(), instalado);
+        send(clic);
+        assert_eq!(llega(), es("agentes", ""));
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
+        assert!(!skill.exists());
+        // El respaldo del archivo y la carpeta con el skill, en la carpeta de estado que dijo la app.
+        let copias = dir.join("estado").join(instalar::BACKUPS);
+        assert_eq!(fs::read_dir(&copias).unwrap().count(), 2);
         drop(app);
         plugin.join().unwrap().unwrap();
+
+        // Lo de antes vuelve, y un segundo clic dentro de la guarda (aquí de 60 s, para no depender del reloj) no hace
+        // nada: el hilo de los ajustes no contesta ese clic, y la sección que sigue es la de abrirla.
+        fs::write(&settings, &instalado).unwrap();
+        let mut permisos = Permisos::nueva(
+            dir.join("claude"),
+            None,
+            Some(dir.clone()),
+            dir.join("estado").join(instalar::BACKUPS),
+        );
+        permisos.guarda = Duration::from_secs(60);
+        let (ask, asks) = mpsc::channel();
+        let nada = Concedidas::default();
+        let clic = |at| {
+            Pedido::Permisos(
+                nada.clone(),
+                Vec::new(),
+                Some((QUITAR_ANTES.to_owned(), at)),
+            )
+        };
+        let ahora = Instant::now();
+        ask.send(clic(ahora)).unwrap();
+        // Un segundo después: fuera de la guarda de siempre (400 ms), dentro de esta.
+        ask.send(clic(ahora + Duration::from_secs(1))).unwrap();
+        ask.send(Pedido::Permisos(nada.clone(), Vec::new(), None))
+            .unwrap();
+        drop(ask);
+        let (tx, rx) = mpsc::channel();
+        read_settings(
+            &Rutas::default(),
+            &dir.join("cuentas"),
+            Some(permisos),
+            "es",
+            &asks,
+            &tx,
+        );
+        drop(tx);
+        let botones: Vec<String> = rx
+            .iter()
+            .map(|got| match got {
+                Input::Section(FromPlugin::SettingsSection { dossier, .. }) => dossier
+                    .buttons
+                    .first()
+                    .map(|b| b.button.clone())
+                    .unwrap_or_default(),
+                _ => panic!("no es una sección de ajustes"),
+            })
+            .collect();
+        // El primer clic quitó; el segundo no contestó; abrirla dice que ya no hay nada.
+        assert_eq!(botones, ["", ""]);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_agents_command_is_copied() {
-        let (dir, mut app, mut heard, plugin) = con_ajustes("ajustes-copiar");
-        fs::write(dir.join("tsuba-agentes"), "").unwrap();
-        fs::create_dir(dir.join("claude")).unwrap();
-        fs::write(dir.join("claude/settings.json"), "[1]").unwrap();
-        let clic = ToPlugin::Clicked {
-            layer: "settings:agentes".into(),
-            button: "copiar".into(),
+    fn the_sheet_names_an_open_pane_that_did_not_load_the_plugin() {
+        // Las capturas son las que ya leyó el hilo de la línea de estado: la hoja no vuelve a leer su carpeta. Una sesión
+        // de un panel abierto sin la marca de `inicio` sale en ámbar; con la marca, o cerrado el panel, ya no.
+        let dir = crate::transcripcion::tests::scratch("ajustes-sin-cargar");
+        let me = dir.join("Tsuba.app/Contents/MacOS/tsuba-agentes");
+        let plugin = dir.join("Tsuba.app/Contents/Resources/paneles/tsuba/.claude-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("plugin.json"), r#"{"name":"tsuba"}"#).unwrap();
+        fs::create_dir_all(dir.join("claude")).unwrap();
+        let rutas = Rutas {
+            claude: Some(dir.join("claude")),
+            home: Some(dir.clone()),
+            me: Some(me),
+            ..Rutas::default()
         };
-        app.write_all(encode(&clic).as_bytes()).unwrap();
-        match heard.next(PLAZO) {
-            Some(FromPlugin::Copy { text }) => assert!(text.ends_with(" instalar"), "{text}"),
-            other => panic!("{other:?}"),
+        let (input, mut app) = io::pipe().unwrap();
+        let (out, rx) = mpsc::channel();
+        let hilo =
+            thread::spawn(move || run(BufReader::new(input), Lines(out), None, None, None, rutas));
+        let mut heard = Heard {
+            rx,
+            pending: Vec::new(),
+        };
+        let mut send = |m: ToPlugin| app.write_all(encode(&m).as_bytes()).unwrap();
+        let estado = dir.join("estado");
+        send(ToPlugin::Hello {
+            version: VERSION,
+            state_dir: estado.clone(),
+            lang: "es-MX".into(),
+        });
+        assert!(matches!(heard.next(PLAZO), Some(FromPlugin::Hello { .. })));
+        let pane = "4127-1".to_owned();
+        send(ToPlugin::PaneOpened {
+            pane: pane.clone(),
+            cwd: None,
+        });
+        let json =
+            r#"{"session_id":"s-1","version":"2.1.347","model":{"display_name":"Opus 5.5"}}"#;
+        let mut captura = lineas::parse(json.as_bytes()).unwrap();
+        captura.pane = Some(pane.clone());
+        lineas::save(&captura, &estado.join(lineas::DIR)).unwrap();
+        // El pie del panel dice el modelo: el bucle ya tiene la captura.
+        loop {
+            let m = heard.next(PLAZO).expect("el modelo en el pie");
+            if matches!(&m, FromPlugin::Status { pane: p, fields } if *p == pane
+                && fields.iter().any(|f| matches!(f, tsuba_plugin::Field::Text { text, .. } if text == "Opus 5.5")))
+            {
+                break;
+            }
         }
-        drop(app);
-        plugin.join().unwrap().unwrap();
+        let mut renglon = |send: &mut dyn FnMut(ToPlugin)| {
+            send(ToPlugin::SettingsOpened {
+                id: ajustes_permisos::ID.into(),
+            });
+            loop {
+                match heard.next(PLAZO) {
+                    Some(FromPlugin::SettingsSection { dossier, .. }) => {
+                        let r = dossier
+                            .rows
+                            .iter()
+                            .find(|(e, _)| e.starts_with("Claude Code"));
+                        break r.map(|(e, v)| format!("{e} · {v}"));
+                    }
+                    Some(_) => {}
+                    None => panic!("sin la sección"),
+                }
+            }
+        };
+        // Recién vista, su `inicio` pudo no haber marcado todavía: espera `RECIEN`.
+        assert_eq!(renglon(&mut send), None);
+        thread::sleep(ajustes_permisos::RECIEN);
+        assert_eq!(
+            renglon(&mut send).as_deref(),
+            Some("Claude Code 2.1.347 · no cargó lo de Tsuba")
+        );
+        // Con su marca, cargó.
+        let inicios = estado.join(inicio::INICIOS);
+        fs::create_dir_all(&inicios).unwrap();
+        fs::write(inicios.join("s-1"), "").unwrap();
+        assert_eq!(renglon(&mut send), None);
+        // Sin la marca otra vez, pero con el panel cerrado: ahí ya no hay nada que arreglar.
+        fs::remove_file(inicios.join("s-1")).unwrap();
+        send(ToPlugin::PaneClosed { pane: pane.clone() });
+        assert_eq!(renglon(&mut send), None);
+        send(ToPlugin::Bye);
+        hilo.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3821,6 +4166,12 @@ mod tests {
             Some(PathBuf::from("/Users/ana/.claude/settings.json"))
         );
         assert_eq!(settings_path(None, None), None);
+        // Uno relativo, desde la carpeta de ahora.
+        let aqui = env::current_dir().unwrap();
+        assert_eq!(
+            claude_dir(os("cfg"), os("/Users/ana")),
+            Some(aqui.join("cfg"))
+        );
     }
 
     #[test]

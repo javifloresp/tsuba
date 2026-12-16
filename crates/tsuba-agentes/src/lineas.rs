@@ -14,8 +14,14 @@
 //! **La línea de comando.** Todo lo que sigue a `linea`, sin el `--` del principio, es una sola línea de comando de
 //! shell. Los argumentos se unen con un espacio y la corre `/bin/sh -c`. El instalador (Task 8) escribe
 //! `<me> linea -- '<original>'`: el original entre comillas simples, con cada `'` escrito `'\''`. Así llega como un
-//! solo argumento, y `sh -c` lo corre tal como lo corría Claude Code, con sus tubos, comillas y `~`. Sin original
-//! (Ruling R5), guarda y sale con 0 sin imprimir nada.
+//! solo argumento, y `sh -c` lo corre tal como lo corría Claude Code, con sus tubos, comillas y `~`.
+//!
+//! **Sin original** (`<me> linea`, lo que pone el `claude` mínimo de los paneles), `original` busca en cada llamada la
+//! línea que correría Claude Code sin Tsuba: la del proyecto (`settings.local.json`, luego `settings.json`) o la de la
+//! carpeta de Claude, saltándose las de Tsuba. Si no hay ninguna, guarda y sale con 0 sin imprimir nada (Ruling R5).
+//! Solo lee esos archivos: nunca escribe en la carpeta de Claude. Tsuba nunca se corre a sí misma: una línea que es
+//! `tsuba-agentes linea` sin original se salta, y el original corre con `TSUBA_LINEA` en su entorno, así que un
+//! `tsuba-agentes linea` que llame por dentro (un script de la persona) ya no busca otra vez.
 //!
 //! **El plugin.** `Watcher` revisa la carpeta cada segundo, en su propio hilo, y `fields` convierte cada captura en los
 //! campos del pie. `Relaunches` le dice a la app cómo retomar la sesión de cada panel (`claude --resume`).
@@ -41,6 +47,7 @@ use crate::codex::{Limit, window_name};
 use crate::consumo::money;
 use crate::cuentas;
 use crate::idioma::t;
+use crate::instalar;
 
 /// Las capturas, dentro de la carpeta de estado de Tsuba.
 pub const DIR: &str = "agentes/lineas";
@@ -76,14 +83,17 @@ pub struct Capture {
     pub cwd: Option<PathBuf>,
     /// El `.claude.json` de la sesión (`wrap` lo recibe): su carpeta dice el lado, y la transcripción no.
     pub config: Option<PathBuf>,
+    /// La versión de Claude Code (`version`), como `2.1.347`; vacía si no la trae. Ajustes → Agentes la nombra si esa
+    /// sesión no cargó el plugin (`ajustes_permisos::sin_cargar`).
+    pub version: String,
     pub at: SystemTime,
 }
 
 /// La captura del JSON que Claude Code manda a la línea de estado. Solo se leen las claves documentadas
 /// (investigacion-fuentes.md, tema 2): `session_id`, `model.{display_name,id}`, `context_window.{used_percentage,
 /// total_input_tokens, context_window_size}`, `cost.{total_cost_usd,total_duration_ms}`,
-/// `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`, `transcript_path` y `workspace.current_dir` o
-/// `cwd`. Sin `session_id` no hay captura; una clave que falta o trae otro tipo solo pierde ese dato.
+/// `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`, `transcript_path`, `workspace.current_dir` o
+/// `cwd`, y `version`. Sin `session_id` no hay captura; una clave que falta o trae otro tipo solo pierde ese dato.
 pub fn parse(stdin: &[u8]) -> Option<Capture> {
     if stdin.len() > MAX_STDIN {
         return None;
@@ -143,6 +153,7 @@ pub fn parse(stdin: &[u8]) -> Option<Capture> {
             .or_else(|| text("/cwd"))
             .map(PathBuf::from),
         config: None,
+        version: text("/version").unwrap_or_default().to_owned(),
         at: SystemTime::now(),
     })
 }
@@ -205,15 +216,131 @@ pub fn load(bytes: &[u8], at: SystemTime) -> Option<Capture> {
         transcript: s.transcript,
         cwd: s.cwd,
         config: s.config,
+        version: s.version,
         at,
     })
 }
 
+/// La variable que el envoltorio pone al original: un `tsuba-agentes linea` sin original que la ve no busca la de la
+/// persona (sería él mismo, en vueltas sin fin).
+pub const MARCA: &str = "TSUBA_LINEA";
+
+/// Hasta dónde se lee un `settings.json`.
+const MAX_SETTINGS: u64 = 1 << 20;
+
+/// La `statusLine` que correría Claude Code sin Tsuba.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Original {
+    pub command: String,
+    /// Las demás claves (`padding`…), sin `type` ni `command`.
+    pub resto: serde_json::Map<String, Value>,
+}
+
+/// Las fuentes de `--setting-sources` que eligió la persona al abrir `claude`, como las escribió (`user,project`): el
+/// `claude` mínimo las pone en el entorno de la sesión y `linea` solo busca en ellas. Sin la variable, en todas.
+pub const FUENTES: &str = "TSUBA_LINEA_FUENTES";
+
+/// En qué archivos de Claude Code se busca la línea original: `local` es `<proyecto>/.claude/settings.local.json`,
+/// `project` `<proyecto>/.claude/settings.json` y `user` `<config>/settings.json`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fuentes {
+    pub local: bool,
+    pub project: bool,
+    pub user: bool,
+}
+
+impl Fuentes {
+    pub const TODAS: Fuentes = Fuentes {
+        local: true,
+        project: true,
+        user: true,
+    };
+
+    /// Las de un `--setting-sources`: nombres separados por comas; los que no conoce no cuentan.
+    pub fn de(texto: &str) -> Fuentes {
+        let hay = |n: &str| texto.split(',').any(|f| f.trim() == n);
+        Fuentes {
+            local: hay("local"),
+            project: hay("project"),
+            user: hay("user"),
+        }
+    }
+}
+
+/// La primera `statusLine` con `command` de texto en `<proyecto>/.claude/settings.local.json`,
+/// `<proyecto>/.claude/settings.json` y `<config>/settings.json` (el orden en que manda Claude Code), solo de las
+/// `fuentes` que Claude Code carga. Un envoltorio de Tsuba con original da su original; uno sin original (o cualquier
+/// `tsuba-agentes linea …` que no se entienda) se salta. Un archivo que no se lee, pasa de 1 MiB o no es JSON también
+/// se salta. Solo lee.
+pub fn original(proyecto: Option<&Path>, config: &Path, fuentes: Fuentes) -> Option<Original> {
+    let dir = proyecto.map(|p| p.join(".claude"));
+    let local = dir
+        .as_ref()
+        .filter(|_| fuentes.local)
+        .map(|d| d.join("settings.local.json"));
+    let compartida = dir
+        .as_ref()
+        .filter(|_| fuentes.project)
+        .map(|d| d.join("settings.json"));
+    let global = fuentes.user.then(|| config.join("settings.json"));
+    [local, compartida, global]
+        .into_iter()
+        .flatten()
+        .find_map(|path| de_archivo(&path))
+}
+
+fn de_archivo(path: &Path) -> Option<Original> {
+    let v: Value = serde_json::from_slice(&read_upto(path, MAX_SETTINGS)?).ok()?;
+    let line = v.get("statusLine")?.as_object()?;
+    let mut command = line.get("command")?.as_str()?.to_owned();
+    // Cada vuelta acorta el texto (el original va dentro del envoltorio): termina.
+    while de_tsuba(&command) {
+        command = instalar::parse_line(&command)?.1?;
+    }
+    if command.trim().is_empty() {
+        return None;
+    }
+    let mut resto = line.clone();
+    resto.remove("type");
+    resto.remove("command");
+    Some(Original { command, resto })
+}
+
+/// Si `command` es `tsuba-agentes linea …`: como la escribe el instalador o con cualquier palabra `…/tsuba-agentes`
+/// seguida de `linea`, entre comillas o no.
+fn de_tsuba(command: &str) -> bool {
+    if instalar::tsuba_word(command, "linea").is_some() {
+        return true;
+    }
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || ";|&()`".contains(c))
+        .map(|w| w.trim_matches(['\'', '"', '\\']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|w| {
+        Path::new(w[0])
+            .file_name()
+            .is_some_and(|name| name == "tsuba-agentes")
+            && w[1] == "linea"
+    })
+}
+
+/// El `workspace.project_dir` del JSON de la línea de estado, si es una ruta absoluta.
+pub fn project_dir(stdin: &[u8]) -> Option<PathBuf> {
+    if stdin.len() > MAX_STDIN {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(stdin).ok()?;
+    let dir = Path::new(v.pointer("/workspace/project_dir")?.as_str()?);
+    dir.is_absolute().then(|| dir.to_path_buf())
+}
+
 /// El envoltorio: guarda la captura de `stdin` en `state/agentes/lineas`, con el panel `env_pane` y el `.claude.json`
 /// de la sesión (`config`: su carpeta le dice el lado al consumo); anota los límites de la cuenta de ese `config` en
-/// `state/agentes/cuentas`, y se reemplaza por `/bin/sh -c '<original>'` con el mismo stdin. Solo vuelve si no hay
-/// original (0, Ruling R5) o si el `exec` falló (127 o 126, como la shell); el original que no existe lo resuelve `sh`,
-/// con 127. Lo que falle al guardar o al anotar se calla: el envoltorio no escribe nada en la salida ni en los errores.
+/// `state/agentes/cuentas`, y se reemplaza por `/bin/sh -c '<original>'` con el mismo stdin y `MARCA` en su entorno.
+/// Solo vuelve si no hay original (0, Ruling R5) o si el `exec` falló (127 o 126, como la shell); el original que no
+/// existe lo resuelve `sh`, con 127. Lo que falle al guardar o al anotar se calla: el envoltorio no escribe nada en la
+/// salida ni en los errores.
 pub fn wrap(
     stdin: &[u8],
     env_pane: Option<&str>,
@@ -250,6 +377,7 @@ pub fn wrap(
     let err = Command::new("/bin/sh")
         .arg("-c")
         .arg(original.join(" "))
+        .env(MARCA, "1")
         .stdin(feed(stdin))
         .exec();
     Ok(if err.kind() == io::ErrorKind::NotFound {
@@ -596,6 +724,9 @@ struct Saved {
     /// Las capturas de antes no lo traen.
     #[serde(default)]
     config: Option<PathBuf>,
+    /// Ni la versión.
+    #[serde(default)]
+    version: String,
 }
 
 /// `resets_at` en segundos desde 1970, como lo da Claude Code.
@@ -631,6 +762,7 @@ impl From<&Capture> for Saved {
             transcript: c.transcript.clone(),
             cwd: c.cwd.clone(),
             config: c.config.clone(),
+            version: c.version.clone(),
         }
     }
 }
@@ -783,6 +915,34 @@ mod tests {
             (c.model_id.as_str(), c.ctx_size, c.duration),
             ("", None, None)
         );
+    }
+
+    #[test]
+    fn parse_reads_the_version() {
+        let c = parse(br#"{"session_id":"s-1","version":"2.1.347"}"#).unwrap();
+        assert_eq!(c.version, "2.1.347");
+        // Se guarda y se vuelve a leer.
+        let dir = scratch("version");
+        assert!(save(&c, &dir).unwrap());
+        let back = load(&fs::read(dir.join("s-1.json")).unwrap(), c.at).unwrap();
+        assert_eq!(back.version, "2.1.347");
+        assert_eq!(back, c);
+        // La del stdin de siempre.
+        let c = parse(stdin("s-2", "Opus 5.5", 1.0).as_bytes()).unwrap();
+        assert_eq!(c.version, "2.1.341");
+        // Sin la clave, o con otro tipo, no se sabe.
+        for json in [
+            &br#"{"session_id":"s-3"}"#[..],
+            br#"{"session_id":"s-3","version":2.1}"#,
+            br#"{"session_id":"s-3","version":""}"#,
+        ] {
+            assert_eq!(parse(json).unwrap().version, "");
+        }
+        // Una guardada sin la clave, de antes.
+        let old = br#"{"session":"s-4","pane":null,"model":"Opus","ctx_used":null,"cost_usd":null,"five_hour":null,"seven_day":null,"transcript":null,"cwd":null}"#;
+        let c = load(old, SystemTime::now()).expect("la captura de antes");
+        assert_eq!(c.version, "");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -971,6 +1131,7 @@ mod tests {
             transcript: None,
             cwd: None,
             config: None,
+            version: String::new(),
             at: viernes(),
         }
     }
@@ -1297,5 +1458,180 @@ mod tests {
         let mut vieja = capture("s-0", Some("4127-3"));
         vieja.at -= Duration::from_secs(60);
         assert_eq!(r.capture(&vieja), None);
+    }
+
+    /// `<dir>/kiosko-api` (el proyecto) y `<dir>/claude` (la carpeta de Claude), vacíos.
+    fn carpetas(name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let (proyecto, config) = (dir.join("kiosko-api"), dir.join("claude"));
+        fs::create_dir_all(proyecto.join(".claude")).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        (proyecto, config)
+    }
+
+    fn con_linea(path: &Path, command: &str) {
+        let v = serde_json::json!({"statusLine": {"type": "command", "command": command}});
+        fs::write(path, v.to_string()).unwrap();
+    }
+
+    fn comando(proyecto: Option<&Path>, config: &Path) -> Option<String> {
+        original(proyecto, config, Fuentes::TODAS).map(|o| o.command)
+    }
+
+    #[test]
+    fn the_project_line_wins() {
+        let (proyecto, config) = carpetas("project-wins");
+        let local = proyecto.join(".claude/settings.local.json");
+        let compartida = proyecto.join(".claude/settings.json");
+        let global = config.join("settings.json");
+        con_linea(&local, "a.sh");
+        con_linea(&compartida, "b.sh");
+        con_linea(&global, "c.sh");
+        assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("a.sh"));
+        // Sin proyecto, la global.
+        assert_eq!(comando(None, &config).as_deref(), Some("c.sh"));
+        fs::remove_file(&local).unwrap();
+        assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("b.sh"));
+        fs::remove_file(&compartida).unwrap();
+        assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("c.sh"));
+        fs::remove_file(&global).unwrap();
+        assert_eq!(original(Some(&proyecto), &config, Fuentes::TODAS), None);
+        // Un proyecto sin `.claude` y una carpeta de Claude que no existe: nada, sin errores.
+        let nada = scratch("project-wins-nada");
+        assert_eq!(
+            original(Some(&nada), &nada.join("no-existe"), Fuentes::TODAS),
+            None
+        );
+    }
+
+    #[test]
+    fn only_the_chosen_sources_are_read() {
+        let (proyecto, config) = carpetas("fuentes");
+        con_linea(&proyecto.join(".claude/settings.local.json"), "a.sh");
+        con_linea(&proyecto.join(".claude/settings.json"), "b.sh");
+        con_linea(&config.join("settings.json"), "c.sh");
+        let de = |f: &str| original(Some(&proyecto), &config, Fuentes::de(f)).map(|o| o.command);
+        assert_eq!(de("user").as_deref(), Some("c.sh"));
+        assert_eq!(de("project, user").as_deref(), Some("b.sh"));
+        assert_eq!(de("user,local").as_deref(), Some("a.sh"));
+        assert_eq!(de(""), None);
+        assert_eq!(de("otra"), None);
+        assert_eq!(Fuentes::de("local,project,user"), Fuentes::TODAS);
+    }
+
+    #[test]
+    fn an_old_wrapper_gives_its_original() {
+        let (proyecto, config) = carpetas("old-wrapper");
+        let envuelta = instalar::line_command("/x/tsuba-agentes", Some("bash ~/s.sh"));
+        let v = serde_json::json!({"statusLine": {"type": "command", "command": envuelta, "padding": 1}});
+        fs::write(config.join("settings.json"), v.to_string()).unwrap();
+        let mut resto = serde_json::Map::new();
+        resto.insert("padding".into(), Value::from(1));
+        assert_eq!(
+            original(Some(&proyecto), &config, Fuentes::TODAS),
+            Some(Original {
+                command: "bash ~/s.sh".into(),
+                resto
+            })
+        );
+        // Envuelta dos veces (dos instalaciones): la de la persona, de una vez.
+        let dos = instalar::line_command("/y/tsuba-agentes", Some(&envuelta));
+        con_linea(&config.join("settings.json"), &dos);
+        assert_eq!(comando(None, &config).as_deref(), Some("bash ~/s.sh"));
+        // Con comillas y tubos en el original.
+        let raro = r#"jq -r '.model.display_name' | sed "s/a/b/""#;
+        con_linea(
+            &config.join("settings.json"),
+            &instalar::line_command(
+                "/Users/ana/Tsuba.app/Contents/MacOS/tsuba-agentes",
+                Some(raro),
+            ),
+        );
+        assert_eq!(comando(None, &config).as_deref(), Some(raro));
+    }
+
+    #[test]
+    fn tsuba_never_runs_itself() {
+        let (proyecto, config) = carpetas("never-itself");
+        con_linea(&config.join("settings.json"), "'/x/tsuba-agentes' linea");
+        assert_eq!(original(Some(&proyecto), &config, Fuentes::TODAS), None);
+        // Cualquier forma de `tsuba-agentes linea` que no se entienda se salta, y se mira la siguiente.
+        con_linea(&config.join("settings.json"), "c.sh");
+        for propia in [
+            "tsuba-agentes linea --raro",
+            "/x/tsuba-agentes linea",
+            r#""/x/tsuba-agentes" linea"#,
+            r#"/x/tsuba-agentes linea -- "bash s.sh""#,
+            "exec '/a b/tsuba-agentes' linea",
+            // Un envoltorio cuyo original es otra vez Tsuba sin original.
+            &instalar::line_command("/x/tsuba-agentes", Some("/y/tsuba-agentes linea")),
+        ] {
+            con_linea(&proyecto.join(".claude/settings.local.json"), propia);
+            assert_eq!(
+                comando(Some(&proyecto), &config).as_deref(),
+                Some("c.sh"),
+                "{propia}"
+            );
+        }
+        // Lo que solo se parece no se salta.
+        for ajena in [
+            "tsuba-agentes-viejo linea",
+            "echo tsuba-agentes",
+            "/x/tsuba-agentes pide",
+        ] {
+            con_linea(&proyecto.join(".claude/settings.local.json"), ajena);
+            assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some(ajena));
+        }
+    }
+
+    #[test]
+    fn a_broken_file_is_skipped() {
+        let (proyecto, config) = carpetas("broken");
+        let local = proyecto.join(".claude/settings.local.json");
+        con_linea(&proyecto.join(".claude/settings.json"), "b.sh");
+        for roto in [
+            "{no es json",
+            "",
+            "[]",
+            r#"{"statusLine": "a.sh"}"#,
+            r#"{"statusLine": {"type": "command"}}"#,
+            r#"{"statusLine": {"type": "command", "command": 5}}"#,
+            r#"{"statusLine": {"type": "command", "command": "  "}}"#,
+            r#"{"permissions": {}}"#,
+        ] {
+            fs::write(&local, roto).unwrap();
+            assert_eq!(
+                comando(Some(&proyecto), &config).as_deref(),
+                Some("b.sh"),
+                "{roto}"
+            );
+        }
+        // Uno de más de 1 MiB no se lee.
+        let grande = format!(
+            r#"{{"statusLine":{{"type":"command","command":"a.sh"}},"x":"{}"}}"#,
+            "y".repeat(1 << 20)
+        );
+        fs::write(&local, grande).unwrap();
+        assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("b.sh"));
+        // Una carpeta donde debería ir el archivo.
+        fs::remove_file(&local).unwrap();
+        fs::create_dir(&local).unwrap();
+        assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("b.sh"));
+    }
+
+    #[test]
+    fn the_project_comes_from_the_stdin() {
+        let dentro =
+            br#"{"session_id":"s-1","workspace":{"current_dir":"/r/sub","project_dir":"/r"}}"#;
+        assert_eq!(project_dir(dentro), Some(PathBuf::from("/r")));
+        for sin in [
+            &br#"{"workspace":{"project_dir":""}}"#[..],
+            br#"{"workspace":{"project_dir":"relativa"}}"#,
+            br#"{"workspace":{"project_dir":5}}"#,
+            br#"{"cwd":"/r"}"#,
+            b"no es json",
+        ] {
+            assert_eq!(project_dir(sin), None, "{}", String::from_utf8_lossy(sin));
+        }
     }
 }

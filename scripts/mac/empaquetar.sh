@@ -10,6 +10,15 @@ set -eu
 cd "$(dirname "$0")/../.."
 lang=${1:-en_US.UTF-8}
 
+# `paneles/` va entera en la app: nada que no esté en git (ni cambios sin commit, ni archivos sin seguimiento o ignorados
+# como un .DS_Store) se cuela.
+sucio=$(git status --porcelain --ignored -- paneles)
+if [ -n "$sucio" ]; then
+    echo "empaquetar: paneles/ tiene lo que no está en git; haz commit o quítalo antes de empaquetar:" >&2
+    echo "$sucio" >&2
+    exit 1
+fi
+
 # En su propia carpeta y sin las rutas de esta Mac dentro de los binarios.
 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/app RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --workspace
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -17,9 +26,12 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Tsuba.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licencias"
-for b in tsuba tsuba-sesion tsuba-agentes tsuba-github; do
+# El `claude` mínimo va junto a `tsuba-agentes`: lo busca en su carpeta.
+for b in tsuba tsuba-sesion tsuba-agentes tsuba-github claude; do
     cp "target/app/release/$b" "$app/Contents/MacOS/"
 done
+# Lo que Tsuba pone en sus paneles (el plugin de Claude Code y el arranque de zsh), con sus archivos ocultos.
+cp -R paneles "$app/Contents/Resources/"
 cp crates/tsuba/assets/icono/Tsuba.icns "$app/Contents/Resources/"
 cp LICENSE crates/tsuba/assets/fonts/OFL*.txt "$app/Contents/Resources/licencias/"
 cp crates/tsuba/assets/icons/LICENSE "$app/Contents/Resources/licencias/LICENSE-iconos"

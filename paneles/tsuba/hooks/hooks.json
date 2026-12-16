@@ -1,0 +1,94 @@
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" pide --plugin; else cat >/dev/null; fi",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion|ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" pregunta --plugin; else cat >/dev/null; fi",
+            "timeout": 600
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" dentro --plugin; else cat >/dev/null; fi",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion|ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" contestada --plugin; else cat >/dev/null; fi",
+            "timeout": 600
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" dentro --plugin; else cat >/dev/null; fi",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" dentro --plugin; else cat >/dev/null; fi",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" dentro --plugin; else cat >/dev/null; fi",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${TSUBA_AGENTES-}\" ]; then exec \"$TSUBA_AGENTES\" inicio --plugin; else cat >/dev/null; fi",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

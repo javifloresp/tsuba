@@ -1,11 +1,13 @@
 ---
-name: tsuba-taisho
-description: Úsalo cuando la persona pida que esta sesión dirija uno o varios planes, o que tome el mando de otra. Dice cómo repartir, avisar y pasar el mando. No lo ofrezcas si no lo pidió.
+name: taisho
+description: "Ofrécelo cuando haya más de un plan que correr, a la vez o uno tras otro, o cuando la persona hable de que esta sesión dirija, reparta o lleve planes mientras ella no está, o de tomar el mando de otra sesión."
 ---
 
 # Dirigir planes
 
-Si `command -v tsuba-agentes` no da nada, no hay tablero ni relevo: las preguntas van en el mensaje.
+Si `command -v "${TSUBA_AGENTES:-tsuba-agentes}"` no da nada, no hay tablero ni relevo: las preguntas van en el mensaje.
+
+Si lo ofreciste tú, empieza cuando la persona diga que sí. Quien llega por el relevo («Si llegas») ya tiene su permiso.
 
 ## La rienda
 
@@ -26,7 +28,7 @@ respuesta. Con *corta*, también espera la tarea que dependa de esa. Un plan que
 sin tocar la principal:
 
 ```sh
-tsuba-agentes avance --plan 2026-12-12-corte --n 8 --state blocked --note "¿Fusiono corte a main?"
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-corte --n 8 --state blocked --note "¿Fusiono corte a main?"
 git worktree add ../kiosko-recibos -b recibos corte
 ```
 
@@ -46,7 +48,7 @@ No son razones para fusionar sin su sí:
    vez solo si no tocan los mismos archivos. Al lanzar un subagente, la primera línea de su encargo es
    `plan: <id> · tarea: <n>`, con el id de `avance`: solo etiqueta, el tablero ve ahí lo que hace. Por ejemplo:
    `plan: 2026-12-12-corte · tarea: 4`.
-3. **Mientras corre,** avisa cada cambio como dice el skill `tsuba-avance`.
+3. **Mientras corre,** avisa cada cambio como dice el skill `tsuba:avance`.
 4. **Si algo falla,** di qué pasó y qué sigue. Si depende de ti, arréglalo; si no, déjalo en `blocked` con su pregunta y
    sigue con lo demás.
 5. **Al terminar un plan,** revisa el conjunto, corre todas las pruebas y sigue la rienda.
@@ -61,7 +63,7 @@ turno, es una línea en palabras de todos los días: qué terminó y qué necesi
 Créalo desde la carpeta del proyecto, con los ids que usas en `avance`. Para cambiar los planes, manda la lista entera.
 
 ```sh
-tsuba-agentes taisho --mando 2026-12-12-kiosko <<'FIN'
+"${TSUBA_AGENTES:-tsuba-agentes}" taisho --mando 2026-12-12-kiosko <<'FIN'
 {"title": "Kiosko, la caja", "plans": ["2026-12-12-corte", "2026-12-12-recibos"]}
 FIN
 ```
@@ -69,7 +71,7 @@ FIN
 En cuanto lo creas o lo tomas, lanza esto con `run_in_background`:
 
 ```sh
-tsuba-agentes taisho --mando 2026-12-12-kiosko --vigila
+"${TSUBA_AGENTES:-tsuba-agentes}" taisho --mando 2026-12-12-kiosko --vigila
 ```
 
 **`--vigila` corre mientras mandas,** aunque no quede tarea en marcha: avisa que te queda poco contexto o que nadie
@@ -100,7 +102,7 @@ Cuando `--vigila` o `--relevo` terminan (lanza `--vigila` solo si no corre):
 3. Ofrece el mando con `run_in_background`. Mientras espera, `--vigila` no hace falta.
 
 ```sh
-tsuba-agentes taisho --mando 2026-12-12-kiosko --relevo "${TSUBA_STATE_DIR:-$HOME/.local/state/tsuba}/taisho/2026-12-12-kiosko.md"
+"${TSUBA_AGENTES:-tsuba-agentes}" taisho --mando 2026-12-12-kiosko --relevo "${TSUBA_STATE_DIR:-$HOME/.local/state/tsuba}/taisho/2026-12-12-kiosko.md"
 ```
 
 **Si llegas,** el mensaje de quien manda basta, sin preguntar a la persona: `--tomar` comprueba que esté ofrecido. Los
@@ -108,7 +110,7 @@ permisos de «La rienda» son para fusionar, subir y lo demás.
 
 1. Contrasta el traspaso con el repo (ramas, commits, worktrees) y con los avances, en `avance/` de la misma carpeta de estado.
    Si no coinciden, vale el repo.
-2. Corre `tsuba-agentes taisho --mando 2026-12-12-kiosko --tomar`.
+2. Corre `"${TSUBA_AGENTES:-tsuba-agentes}" taisho --mando 2026-12-12-kiosko --tomar`.
 3. Lanza `--vigila` y sigue el traspaso.
 
 `--tomar --sin-relevo`, solo si la persona lo pide porque quien mandaba ya no está.
