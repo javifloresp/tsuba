@@ -212,25 +212,34 @@ fn each_skill_is_named_like_its_folder() {
 
 #[test]
 fn the_news_have_this_version() {
-    let ruta = plugin().join("NOVEDADES.md");
-    let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
-    let mut secciones: Vec<(String, usize)> = Vec::new();
-    for linea in texto.lines() {
-        if let Some(version) = linea.strip_prefix("## ") {
-            secciones.push((version.trim().to_owned(), 0));
-        } else if let Some((_, renglones)) = secciones.last_mut()
-            && !linea.trim().is_empty()
-        {
-            *renglones += 1;
+    // En español y en inglés, con las mismas versiones: `inicio` da las del idioma del sistema.
+    let mut versiones = Vec::new();
+    for archivo in ["NOVEDADES.md", "NEWS.md"] {
+        let ruta = plugin().join(archivo);
+        let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+        let mut secciones: Vec<(String, usize)> = Vec::new();
+        for linea in texto.lines() {
+            if let Some(version) = linea.strip_prefix("## ") {
+                secciones.push((version.trim().to_owned(), 0));
+            } else if let Some((_, renglones)) = secciones.last_mut()
+                && !linea.trim().is_empty()
+            {
+                *renglones += 1;
+            }
         }
+        assert!(
+            secciones
+                .iter()
+                .any(|(v, n)| v == env!("CARGO_PKG_VERSION") && *n > 0),
+            "{archivo}: {secciones:?}"
+        );
+        for (version, renglones) in &secciones {
+            assert!(
+                *renglones <= 5,
+                "{archivo} {version}: {renglones} renglones"
+            );
+        }
+        versiones.push(secciones.into_iter().map(|(v, _)| v).collect::<Vec<_>>());
     }
-    assert!(
-        secciones
-            .iter()
-            .any(|(v, n)| v == env!("CARGO_PKG_VERSION") && *n > 0),
-        "{secciones:?}"
-    );
-    for (version, renglones) in &secciones {
-        assert!(*renglones <= 5, "{version}: {renglones} renglones");
-    }
+    assert_eq!(versiones[0], versiones[1]);
 }

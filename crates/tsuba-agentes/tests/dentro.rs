@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -116,9 +117,10 @@ fn a_broken_stdin_exits_0() {
     assert!(!guardado(&state.0).exists());
 }
 
-/// El hook de por dentro que dejaba un `tsuba-agentes instalar` de antes, con su guarda, en uno de sus eventos.
+/// El hook de por dentro que dejaba un `tsuba-agentes instalar` de antes, con su guarda, en uno de sus eventos; `{bin}`
+/// es su ruta.
 const ANTES: &str = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command",
-    "command":"if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi",
+    "command":"if [ -n \"${TSUBA_PANE-}\" ]; then exec {bin} dentro; else cat >/dev/null; fi",
     "async":true,"timeout":10}]}]}}"#;
 
 /// `dentro --plugin` en el panel `4127-3`, con `settings` como el `settings.json` de la carpeta de Claude de la prueba.
@@ -150,9 +152,24 @@ fn con_plugin(state: &Path, settings: Option<&str>) -> Output {
 #[test]
 fn the_plugin_steps_aside_while_the_old_hook_is_there() {
     let state = scratch("cede");
+    // Un `tsuba-agentes` de antes de mentiras: con modo 0755 corre; con 0644, o sin el archivo, no.
+    let bin = state.0.join("bin/tsuba-agentes");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+    let modo = |m| fs::set_permissions(&bin, fs::Permissions::from_mode(m)).unwrap();
+    let antes = ANTES.replace("{bin}", bin.to_str().unwrap());
     // Con el de antes, el del plugin no guarda nada: lo guarda el viejo.
-    callado(&con_plugin(&state.0, Some(ANTES)));
+    modo(0o755);
+    callado(&con_plugin(&state.0, Some(&antes)));
     assert!(!guardado(&state.0).exists());
+    // Con el de antes que ya no corre, el del plugin guarda.
+    modo(0o644);
+    callado(&con_plugin(&state.0, Some(&antes)));
+    assert!(guardado(&state.0).exists());
+    fs::remove_file(guardado(&state.0)).unwrap();
+    fs::remove_file(&bin).unwrap();
+    callado(&con_plugin(&state.0, Some(&antes)));
+    assert!(guardado(&state.0).exists());
     // Sin el de antes, o sin `settings.json`, guarda como hoy.
     for settings in [Some("{}"), Some("{roto"), None] {
         let _ = fs::remove_file(guardado(&state.0));

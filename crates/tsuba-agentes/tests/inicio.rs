@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -80,6 +81,24 @@ fn inicio_marks_the_session() {
         en.contains("tsuba:taisho") && en.contains("What's new"),
         "{en}"
     );
+    // Las novedades, en el idioma del sistema: las de NEWS.md en inglés y las de NOVEDADES.md en español.
+    let primera = |archivo: &str| {
+        let ruta = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../paneles/tsuba")
+            .join(archivo);
+        let texto = fs::read_to_string(ruta).unwrap();
+        let seccion = texto
+            .split(&format!("## {}\n", env!("CARGO_PKG_VERSION")))
+            .nth(1)
+            .unwrap()
+            .to_owned();
+        let renglon = seccion.lines().find(|l| !l.trim().is_empty()).unwrap();
+        renglon.trim_start_matches(['-', ' ']).to_owned()
+    };
+    assert!(en.contains(&primera("NEWS.md")), "{en}");
+    assert!(!en.contains(&primera("NOVEDADES.md")), "{en}");
+    assert!(es.contains(&primera("NOVEDADES.md")), "{es}");
+    assert!(!es.contains(&primera("NEWS.md")), "{es}");
     assert_eq!(marcas(&dir), ["s-1"]);
     // Un session_id que no sirve de nombre, o un stdin roto: no marca nada y aún imprime.
     for stdin in [
@@ -110,31 +129,32 @@ fn inicio_never_fails_toward_claude() {
 }
 
 /// Lo que dejaba un `tsuba-agentes instalar` de antes: la línea envuelta, los tres hooks y los cuatro de por dentro.
+/// `{bin}` es la ruta de ese `tsuba-agentes`.
 const ANTES: &str = r#"{
-  "statusLine": {"type": "command", "command": "/Users/ana/bin/tsuba-agentes linea -- 'printf hola'"},
+  "statusLine": {"type": "command", "command": "{bin} linea -- 'printf hola'"},
   "hooks": {
     "PermissionRequest": [
-      {"hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pide", "timeout": 600}]}
+      {"hooks": [{"type": "command", "command": "{bin} pide", "timeout": 600}]}
     ],
     "PreToolUse": [
       {"matcher": "AskUserQuestion|ExitPlanMode",
-       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pregunta", "timeout": 600}]},
+       "hooks": [{"type": "command", "command": "{bin} pregunta", "timeout": 600}]},
       {"hooks": [{"type": "command", "async": true, "timeout": 10,
-        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi"}]}
+        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec {bin} dentro; else cat >/dev/null; fi"}]}
     ],
     "PostToolUse": [
       {"matcher": "AskUserQuestion|ExitPlanMode",
-       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes contestada", "timeout": 600}]},
+       "hooks": [{"type": "command", "command": "{bin} contestada", "timeout": 600}]},
       {"hooks": [{"type": "command", "async": true, "timeout": 10,
-        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi"}]}
+        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec {bin} dentro; else cat >/dev/null; fi"}]}
     ],
     "SubagentStart": [
       {"hooks": [{"type": "command", "async": true, "timeout": 10,
-        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi"}]}
+        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec {bin} dentro; else cat >/dev/null; fi"}]}
     ],
     "SubagentStop": [
       {"hooks": [{"type": "command", "async": true, "timeout": 10,
-        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi"}]}
+        "command": "if [ -n \"${TSUBA_PANE-}\" ]; then exec {bin} dentro; else cat >/dev/null; fi"}]}
     ]
   }
 }
@@ -173,7 +193,13 @@ fn the_claude_folder_is_untouched() {
     ] {
         let dir = scratch(name);
         let claude = dir.join("claude");
+        // El `tsuba-agentes` de antes, de mentiras, que sí corre: con él, los del plugin ceden.
+        let bin = dir.join("bin/tsuba-agentes");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         if let Some(settings) = settings {
+            let settings = settings.replace("{bin}", bin.to_str().unwrap());
             fs::write(claude.join("settings.json"), settings).unwrap();
         }
         fs::write(

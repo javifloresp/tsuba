@@ -91,7 +91,7 @@ pub fn real(path: &OsStr) -> Option<PathBuf> {
 }
 
 /// Un archivo que esta persona puede correr (`access(X_OK)`, como la shell).
-fn ejecutable(path: &Path) -> bool {
+pub(crate) fn ejecutable(path: &Path) -> bool {
     let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };

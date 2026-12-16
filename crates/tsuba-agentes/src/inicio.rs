@@ -1,6 +1,6 @@
 //! `tsuba-agentes inicio`: el hook `SessionStart` del plugin `tsuba` (`paneles/tsuba/hooks/hooks.json`). Le dice a
 //! Claude, en el idioma de `LANG`, qué es Tsuba, qué skills tiene y cuándo ofrecerlos, y las novedades de esta versión
-//! (`paneles/tsuba/NOVEDADES.md`), con la indicación de no anunciarlas. Deja una marca de la sesión en la carpeta de
+//! (`paneles/tsuba/NOVEDADES.md` en español, `NEWS.md` en inglés), con la indicación de no anunciarlas. Deja una marca de la sesión en la carpeta de
 //! estado del panel: así el plugin «agentes» sabe que Claude Code cargó el plugin.
 
 use std::fs::{DirBuilder, OpenOptions};
@@ -15,17 +15,25 @@ use crate::{idioma, lineas};
 /// Las marcas de las sesiones que pasaron por `inicio`, en la carpeta de estado: un archivo vacío por `session_id`.
 pub const INICIOS: &str = "agentes/inicios";
 
-/// Las novedades de cada versión, las del plugin.
+/// Las novedades de cada versión, las del plugin: en español y en inglés, con las mismas secciones.
 const NOVEDADES: &str = include_str!("../../../paneles/tsuba/NOVEDADES.md");
+const NEWS: &str = include_str!("../../../paneles/tsuba/NEWS.md");
 
 /// Lo más que se lee del stdin: el `SessionStart` trae unos cientos de bytes.
 const MAX_STDIN: u64 = 64 << 10;
 
 /// El `additionalContext`: qué es Tsuba, sus tres skills y cuándo ofrecerlos, y las novedades de `version` (la sección
-/// de NOVEDADES.md, incluida con include_str!), con «no las anuncies; úsalas si vienen al caso».
+/// de NOVEDADES.md, o de NEWS.md fuera del español, incluidas con include_str!), con «no las anuncies; úsalas si vienen
+/// al caso».
 pub fn contexto(lang: &str, version: &str) -> String {
+    armar(lang, version, if lang == "es" { NOVEDADES } else { NEWS })
+}
+
+/// `contexto` con las novedades de `archivo`, que es el del idioma `lang`. Sin la sección de `version` ahí, no hay
+/// novedades: no se toman las del otro idioma.
+fn armar(lang: &str, version: &str, archivo: &str) -> String {
     let mut texto = idioma::t(lang, "inicio-contexto").to_owned();
-    if let Some(novedades) = novedades(NOVEDADES, version) {
+    if let Some(novedades) = novedades(archivo, version) {
         texto.push_str("\n\n");
         texto.push_str(&idioma::t(lang, "inicio-novedades").replace("{version}", version));
         texto.push('\n');
@@ -58,7 +66,12 @@ pub fn salida(lang: &str, version: &str) -> String {
 }
 
 /// Deja `<state>/agentes/inicios/<session_id>` (0600, vacío) si el stdin trae un session_id que sirve de nombre.
+/// `state` tiene que ser absoluta (si no, la marca caería en la carpeta actual). Una marca que ya está se deja como
+/// está, y un enlace en su lugar no se sigue.
 pub fn marcar(stdin: &[u8], state: &Path) -> io::Result<()> {
+    if !state.is_absolute() {
+        return Err(io::Error::other("la carpeta de estado no es absoluta"));
+    }
     let input: Value = serde_json::from_slice(stdin).map_err(io::Error::other)?;
     let session = input.get("session_id").and_then(Value::as_str);
     let Some(session) = session.and_then(lineas::file_name) else {
@@ -69,8 +82,9 @@ pub fn marcar(stdin: &[u8], state: &Path) -> io::Result<()> {
     OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(false)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(session))
         .map(drop)
 }
@@ -94,9 +108,12 @@ mod tests {
 
     const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-    /// El primer renglón de la sección de `VERSION` en NOVEDADES.md, sin la raya.
-    fn primera_novedad() -> &'static str {
-        include_str!("../../../paneles/tsuba/NOVEDADES.md")
+    const NOVEDADES_ES: &str = include_str!("../../../paneles/tsuba/NOVEDADES.md");
+    const NEWS_EN: &str = include_str!("../../../paneles/tsuba/NEWS.md");
+
+    /// El primer renglón de la sección de `VERSION` en `archivo`, sin la raya.
+    fn primera(archivo: &'static str) -> &'static str {
+        archivo
             .split(&format!("## {VERSION}\n"))
             .nth(1)
             .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
@@ -106,10 +123,9 @@ mod tests {
 
     #[test]
     fn the_context_names_the_skills_and_this_version() {
-        let novedad = primera_novedad();
-        for (lang, novedades, no_las_anuncies) in [
-            ("es", "Novedades", "no las anuncies"),
-            ("en", "What's new", "do not announce"),
+        for (lang, novedades, no_las_anuncies, suya, otra) in [
+            ("es", "Novedades", "no las anuncies", NOVEDADES_ES, NEWS_EN),
+            ("en", "What's new", "do not announce", NEWS_EN, NOVEDADES_ES),
         ] {
             let texto = contexto(lang, VERSION);
             for quiere in [
@@ -117,13 +133,15 @@ mod tests {
                 "tsuba:avance",
                 "tsuba:taisho",
                 "tsuba:pagina",
-                novedad,
+                primera(suya),
                 novedades,
                 no_las_anuncies,
                 VERSION,
             ] {
                 assert!(texto.contains(quiere), "{lang}: sin «{quiere}»:\n{texto}");
             }
+            // Las novedades van en el idioma del sistema, sin mezclar.
+            assert!(!texto.contains(primera(otra)), "{lang}:\n{texto}");
         }
         assert_ne!(contexto("es", VERSION), contexto("en", VERSION));
         // Otro idioma cuenta como inglés.
@@ -135,7 +153,12 @@ mod tests {
         let texto = contexto("es", "0.0.0-nunca");
         assert!(texto.contains("tsuba:avance"), "{texto}");
         assert!(!texto.contains("Novedades"), "{texto}");
-        assert!(!texto.contains(primera_novedad()), "{texto}");
+        assert!(!texto.contains(primera(NOVEDADES_ES)), "{texto}");
+        // Sin la sección en su idioma, ninguna: no se toma la del otro.
+        let sin = "## 0.0.1\n\n- Otra cosa.\n";
+        let texto = armar("en", VERSION, sin);
+        assert!(!texto.contains("What's new"), "{texto}");
+        assert!(!texto.contains(primera(NOVEDADES_ES)), "{texto}");
     }
 
     #[test]
@@ -185,6 +208,30 @@ mod tests {
             .collect();
         assert_eq!(hay, ["s-1"]);
         assert!(!state.join("agentes/s-2").exists());
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn marcar_needs_an_absolute_state_and_no_link() {
+        // Una carpeta de estado relativa (sin `HOME` ni `TSUBA_STATE_DIR`) no marca nada en la carpeta actual.
+        let relativa = Path::new("tsuba-inicio-relativa-que-no-debe-existir");
+        assert!(marcar(br#"{"session_id":"s-1"}"#, relativa).is_err());
+        assert!(!relativa.exists());
+        // Un enlace en lugar de la marca: no lo sigue, y lo de la otra punta queda igual.
+        let state = crate::transcripcion::tests::scratch("inicio-enlace");
+        let fuera = state.join("fuera");
+        fs::write(&fuera, "de alguien").unwrap();
+        fs::create_dir_all(state.join(INICIOS)).unwrap();
+        std::os::unix::fs::symlink(&fuera, state.join(INICIOS).join("s-1")).unwrap();
+        assert!(marcar(br#"{"session_id":"s-1"}"#, &state).is_err());
+        assert_eq!(fs::read_to_string(&fuera).unwrap(), "de alguien");
+        // Una marca que ya está no se trunca ni cambia.
+        fs::write(state.join(INICIOS).join("s-2"), "x").unwrap();
+        marcar(br#"{"session_id":"s-2"}"#, &state).unwrap();
+        assert_eq!(
+            fs::read_to_string(state.join(INICIOS).join("s-2")).unwrap(),
+            "x"
+        );
         let _ = fs::remove_dir_all(&state);
     }
 }

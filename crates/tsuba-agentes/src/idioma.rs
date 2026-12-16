@@ -2,8 +2,7 @@
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
 //! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
 //! (⌘⇧U), lo que hacen los agentes de un plan, lo que dice el `claude` mínimo y lo que lee Claude al empezar
-//! (`inicio`). Los demás textos del plugin todavía van
-//! solo en español.
+//! (`inicio`). Los demás textos del plugin todavía van solo en español.
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;

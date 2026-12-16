@@ -19,6 +19,7 @@
 //!
 //! `plan_*` y `show` son puros. `apply` respalda y escribe; preguntar lo hace main.rs.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -27,7 +28,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
-use crate::estado;
+use crate::{claude, estado};
 
 /// Lo que tiene que esperar Claude Code al hook antes de matarlo (Ruling R6): el hook espera a lo más el
 /// `[avisos] esperar` de la app y `permisos::MARGEN`, 310 s.
@@ -121,14 +122,16 @@ pub fn present(
     )
 }
 
-/// Si `settings` (el de la sesión) ya trae el hook `sub` de Tsuba de antes, en su evento: entonces el del plugin no
-/// hace nada. `sub`: "pide", "pregunta", "contestada" o "dentro". Reconoce lo de antes como `plan_uninstall`, en
-/// cualquier ruta; el de por dentro cuenta en cualquiera de los eventos de `DENTRO` (instalar siempre puso los cuatro).
-pub fn de_antes(settings: &Value, sub: &str) -> bool {
+/// Si `settings` (el de la sesión) ya trae el hook `sub` de Tsuba de antes, en su evento, y su binario todavía corre
+/// (`vive` con la ruta como está escrita en el hook): entonces el del plugin no hace nada. Si el binario ya no corre, el
+/// viejo fallaría y el del plugin contesta. `sub`: "pide", "pregunta", "contestada" o "dentro". Reconoce lo de antes
+/// como `plan_uninstall`, en cualquier ruta; el de por dentro cuenta en cualquiera de los eventos de `DENTRO`
+/// (instalar siempre puso los cuatro). Pura: el disco lo mira `vive`.
+pub fn de_antes(settings: &Value, sub: &str, vive: &dyn Fn(&str) -> bool) -> bool {
     let en = |event: &str| {
         let list = settings.pointer(&format!("/hooks/{event}"));
         let mut list = list.and_then(Value::as_array).into_iter().flatten();
-        list.any(|entry| commands(entry).any(|c| ours(c, sub).is_some()))
+        list.any(|entry| commands(entry).any(|c| ours(c, sub).is_some_and(|p| vive(&p))))
     };
     match sub {
         "pide" => en("PermissionRequest"),
@@ -137,6 +140,22 @@ pub fn de_antes(settings: &Value, sub: &str) -> bool {
         "dentro" => DENTRO.into_iter().any(en),
         _ => false,
     }
+}
+
+/// Si el `tsuba-agentes` de un hook de antes, escrito `ruta`, todavía corre, buscado como lo haría la shell: `~/…` en
+/// `home`, sin `/` en las carpetas de `path`, y lo demás tal cual. Corre si es un archivo que esta persona puede correr
+/// (`access(X_OK)`). Lee el disco.
+pub fn vive(ruta: &str, home: Option<&OsStr>, path: Option<&OsStr>) -> bool {
+    if let Some(resto) = ruta.strip_prefix("~/") {
+        let home = home.filter(|h| !h.is_empty());
+        return home.is_some_and(|h| claude::ejecutable(&Path::new(h).join(resto)));
+    }
+    if ruta.contains('/') {
+        return claude::ejecutable(Path::new(ruta));
+    }
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .any(|dir| claude::ejecutable(&dir.join(ruta)))
 }
 
 /// Los segundos que Claude Code espera al hook de permisos de Tsuba: su `timeout`, o `TIMEOUT` si no trae uno que sirva
@@ -2112,38 +2131,58 @@ mod tests {
     #[test]
     fn de_antes_knows_each_old_hook() {
         let subs = ["pide", "pregunta", "contestada", "dentro"];
+        let corre = |_: &str| true;
         let todo = install("{}").after;
         for sub in subs {
-            assert!(de_antes(&todo, sub), "{sub}");
-            assert!(!de_antes(&json("{}"), sub), "{sub}");
-            assert!(!de_antes(&Value::Null, sub), "{sub}");
+            assert!(de_antes(&todo, sub, &corre), "{sub}");
+            assert!(!de_antes(&json("{}"), sub, &corre), "{sub}");
+            assert!(!de_antes(&Value::Null, sub, &corre), "{sub}");
         }
         // Lo de antes, con otros hooks de la persona alrededor.
         let mezcla = install(SAMPLE).after;
         for sub in subs {
-            assert!(de_antes(&mezcla, sub), "{sub}");
-            assert!(!de_antes(&json(SAMPLE), sub), "{sub}");
+            assert!(de_antes(&mezcla, sub, &corre), "{sub}");
+            assert!(!de_antes(&json(SAMPLE), sub, &corre), "{sub}");
         }
         // Solo el de permisos: los demás del plugin sí trabajan.
         let mut solo = todo.clone();
         let hooks = solo["hooks"].as_object_mut().unwrap();
         hooks.retain(|ev, _| ev == "PermissionRequest");
-        assert!(de_antes(&solo, "pide"));
+        assert!(de_antes(&solo, "pide", &corre));
         for sub in ["pregunta", "contestada", "dentro"] {
-            assert!(!de_antes(&solo, sub), "{sub}");
+            assert!(!de_antes(&solo, sub, &corre), "{sub}");
         }
         // Cada uno en su evento: el de permisos en otro lado no cuenta.
         let fuera = json(&format!(
             r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"{ME} pide"}}]}}]}}}}"#
         ));
-        assert!(!de_antes(&fuera, "pide"));
+        assert!(!de_antes(&fuera, "pide", &corre));
         // El de por dentro, en cualquiera de sus eventos.
         let mut uno = todo.clone();
         let hooks = uno["hooks"].as_object_mut().unwrap();
         hooks.retain(|ev, _| ev == "SubagentStop");
-        assert!(de_antes(&uno, "dentro"));
+        assert!(de_antes(&uno, "dentro", &corre));
+        // Con el binario de antes que ya no corre, no cuenta: el viejo fallaría. Se pregunta por su ruta.
+        let preguntadas = std::cell::RefCell::new(Vec::new());
+        let muerto = |ruta: &str| {
+            preguntadas.borrow_mut().push(ruta.to_owned());
+            false
+        };
+        for sub in subs {
+            assert!(!de_antes(&todo, sub, &muerto), "{sub}");
+        }
+        assert!(preguntadas.borrow().iter().all(|r| r == ME));
+        assert!(!preguntadas.borrow().is_empty());
+        // Si uno de dos corre, cuenta.
+        let mut dos = todo.clone();
+        let otro = "/Users/ana/otra/tsuba-agentes";
+        dos["hooks"]["PermissionRequest"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"hooks": [{"type": "command", "command": format!("{otro} pide")}]}));
+        assert!(de_antes(&dos, "pide", &|r: &str| r == otro));
         // Un sub que no es de antes, nunca.
-        assert!(!de_antes(&todo, "inicio"));
+        assert!(!de_antes(&todo, "inicio", &corre));
     }
 
     /// Los hooks del plugin (`paneles/tsuba/hooks/hooks.json`) son los de `instalar`: el mismo matcher, los mismos
@@ -2210,5 +2249,40 @@ mod tests {
                 "pregunta"
             ]
         );
+    }
+
+    #[test]
+    fn vive_finds_the_old_binary_like_the_shell() {
+        use std::ffi::OsStr;
+        let root = crate::transcripcion::tests::scratch("vive");
+        let hacer = |dir: &str, modo: u32| {
+            let bin = root.join(dir).join("tsuba-agentes");
+            fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            fs::write(&bin, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&bin, Permissions::from_mode(modo)).unwrap();
+            bin
+        };
+        let corre = hacer("corre", 0o755);
+        let sin_x = hacer("sin-x", 0o644);
+        // Una carpeta con el nombre y el bit de ejecución tampoco.
+        fs::create_dir_all(root.join("carpeta/tsuba-agentes")).unwrap();
+        let s = |p: &Path| p.to_str().unwrap().to_owned();
+        let (home, path) = (Some(root.as_os_str()), None::<&OsStr>);
+        assert!(vive(&s(&corre), home, path));
+        assert!(!vive(&s(&sin_x), home, path));
+        assert!(!vive(&s(&root.join("no-esta/tsuba-agentes")), home, path));
+        assert!(!vive(&s(&root.join("carpeta/tsuba-agentes")), home, path));
+        // `~/…`, en la carpeta de la persona; sin ella, no.
+        assert!(vive("~/corre/tsuba-agentes", home, path));
+        assert!(!vive("~/sin-x/tsuba-agentes", home, path));
+        assert!(!vive("~/corre/tsuba-agentes", None, path));
+        assert!(!vive("~/corre/tsuba-agentes", Some(OsStr::new("")), path));
+        // Sin `/`, en el PATH.
+        let en_path = std::env::join_paths([root.join("sin-x"), root.join("corre")]).unwrap();
+        assert!(vive("tsuba-agentes", home, Some(&en_path)));
+        let sin = std::env::join_paths([root.join("sin-x"), root.join("carpeta")]).unwrap();
+        assert!(!vive("tsuba-agentes", home, Some(&sin)));
+        assert!(!vive("tsuba-agentes", home, None));
+        let _ = fs::remove_dir_all(&root);
     }
 }

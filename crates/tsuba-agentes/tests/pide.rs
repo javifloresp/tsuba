@@ -104,19 +104,19 @@ fn an_answer_is_printed_as_the_decision() {
 }
 
 /// Lo que dejaba un `tsuba-agentes instalar` de antes en el `settings.json` global: los hooks de permisos, de las
-/// preguntas y de las respuestas, con la ruta de otro `tsuba-agentes`.
+/// preguntas y de las respuestas, con la ruta de otro `tsuba-agentes` (`{bin}`).
 const ANTES: &str = r#"{
   "hooks": {
     "PermissionRequest": [
-      {"hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pide", "timeout": 600}]}
+      {"hooks": [{"type": "command", "command": "{bin} pide", "timeout": 600}]}
     ],
     "PreToolUse": [
       {"matcher": "AskUserQuestion|ExitPlanMode",
-       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes pregunta", "timeout": 600}]}
+       "hooks": [{"type": "command", "command": "{bin} pregunta", "timeout": 600}]}
     ],
     "PostToolUse": [
       {"matcher": "AskUserQuestion|ExitPlanMode",
-       "hooks": [{"type": "command", "command": "/Users/ana/bin/tsuba-agentes contestada", "timeout": 600}]}
+       "hooks": [{"type": "command", "command": "{bin} contestada", "timeout": 600}]}
     ]
   }
 }
@@ -128,6 +128,16 @@ const PREGUNTA: &str = r#"{"session_id":"s1","hook_event_name":"PreToolUse","too
 
 const CONTESTADA: &str = r#"{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
     "tool_input":{},"tool_response":{}}"#;
+
+/// Un `tsuba-agentes` de antes de mentiras en `dir`: un archivo que no hace nada, con modo `modo`.
+fn binario_viejo(dir: &Path, modo: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin").join("tsuba-agentes");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(modo)).unwrap();
+    bin
+}
 
 /// La carpeta de Claude de la prueba (el `CLAUDE_CONFIG_DIR`), con `settings` como su `settings.json`. Fuera de la
 /// del socket, que tiene que ser corta: esta va en la carpeta temporal del sistema.
@@ -190,7 +200,13 @@ fn llego(listener: &UnixListener) -> bool {
 fn the_plugin_steps_aside_while_the_old_hook_is_there() {
     let state = scratch("cede");
     let agentes = state.join("tsuba/agentes");
-    let antes = carpeta_claude("cede-antes", ANTES);
+    let antes = carpeta_claude("cede-antes", "{}");
+    let bin = binario_viejo(&antes, 0o755);
+    fs::write(
+        antes.join("settings.json"),
+        ANTES.replace("{bin}", bin.to_str().unwrap()),
+    )
+    .unwrap();
     // Con lo de antes, los del plugin no hablan con la app: contesta el viejo.
     for (sub, sock, stdin) in [
         ("pide", "pide.sock", BASH),
@@ -200,6 +216,22 @@ fn the_plugin_steps_aside_while_the_old_hook_is_there() {
         let listener = escucha(&agentes.join(sock));
         passes(&con_plugin(sub, &state, &antes, stdin));
         assert!(!llego(&listener), "{sub}");
+    }
+
+    // Lo de antes con un binario que ya no corre (no está, o no se puede correr): el viejo fallaría, así que el del
+    // plugin sí llega a la app.
+    let muertos = carpeta_claude("cede-muertos", "{}");
+    let sin_x = binario_viejo(&muertos, 0o644);
+    let no_esta = muertos.join("borrado").join("tsuba-agentes");
+    for bin in [&no_esta, &sin_x] {
+        fs::write(
+            muertos.join("settings.json"),
+            ANTES.replace("{bin}", bin.to_str().unwrap()),
+        )
+        .unwrap();
+        let listener = escucha(&agentes.join("pregunta.sock"));
+        passes(&con_plugin("contestada", &state, &muertos, CONTESTADA));
+        assert!(llego(&listener), "{}", bin.display());
     }
 
     // Sin lo de antes, el del plugin pregunta como hoy.
@@ -248,7 +280,7 @@ fn the_plugin_steps_aside_while_the_old_hook_is_there() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
     assert!(llego(&listener));
 
-    for dir in [&state, &antes, &limpia] {
+    for dir in [&state, &antes, &muertos, &limpia] {
         let _ = fs::remove_dir_all(dir);
     }
 }

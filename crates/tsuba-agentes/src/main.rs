@@ -236,8 +236,9 @@ fn con_plugin(mut args: impl Iterator<Item = OsString>) -> bool {
 }
 
 /// Con `--plugin`, mientras quede lo de antes: si el `settings.json` de la carpeta de Claude (`CLAUDE_CONFIG_DIR` o
-/// `~/.claude`) ya trae el hook `sub` de Tsuba (`instalar::de_antes`), Claude Code también corre ese, y contesta él.
-/// Entonces este se traga el stdin y sale con 0 sin hablar con la app: un permiso sale una vez, no dos. Solo lee.
+/// `~/.claude`) ya trae el hook `sub` de Tsuba con un binario que todavía corre (`instalar::de_antes`, `instalar::vive`
+/// con `HOME` y `PATH`), Claude Code también corre ese, y contesta él. Entonces este se traga el stdin y sale con 0 sin
+/// hablar con la app: un permiso sale una vez, no dos. Solo lee.
 fn ceder(plugin: bool, sub: &str) {
     if !plugin {
         return;
@@ -245,7 +246,9 @@ fn ceder(plugin: bool, sub: &str) {
     let settings = settings_path(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"))
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if settings.is_some_and(|s| instalar::de_antes(&s, sub)) {
+    let (home, path) = (env::var_os("HOME"), env::var_os("PATH"));
+    let vive = |ruta: &str| instalar::vive(ruta, home.as_deref(), path.as_deref());
+    if settings.is_some_and(|s| instalar::de_antes(&s, sub, &vive)) {
         let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
         std::process::exit(0);
     }
