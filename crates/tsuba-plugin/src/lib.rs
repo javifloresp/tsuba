@@ -5,6 +5,7 @@
 //! `Tone`, `Slot`, `Load`, `Block`, `Clase`, `AgentKind` y `Way`.
 
 pub mod pagina;
+pub mod paneles;
 pub mod socket;
 
 use std::path::PathBuf;
@@ -40,6 +41,12 @@ pub const ESPERAR: f32 = 60.0;
 pub const ESPERAR_RANGO: std::ops::RangeInclusive<f32> = 10.0..=300.0;
 /// La variable con el `[avisos] esperar` que usa la app, en el entorno de cada panel: el hook la prefiere al archivo.
 pub const ESPERAR_ENV: &str = "TSUBA_AVISOS_ESPERAR";
+
+// Lo que cada panel sabe de Tsuba (`paneles.rs`). La función `paneles` y el módulo comparten nombre: uno es valor y el
+// otro tipo, así que `tsuba_plugin::paneles(bin)` y `tsuba_plugin::paneles::…` se leen igual de bien.
+pub use paneles::{
+    AGENTES_ENV, BIN_ENV, CLAUDE_MINIMO, PLUGIN_DIRS_ENV, PLUGIN_ENV, paneles, plugin_dirs,
+};
 
 /// El estado de un programa en un panel (OSC 7501). En JSON: `"idle"`, `"working"`, `"done"`, `"blocked"`, `"error"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

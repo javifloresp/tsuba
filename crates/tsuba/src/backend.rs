@@ -1097,6 +1097,58 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn every_pane_gets_the_tsuba_environment() {
+        // Local o remoto, cada panel sabe dónde están `tsuba-agentes` y el plugin, como los calculó la app.
+        let t = Fixture::new();
+        let script = |out: &Path| tsuba_term::CommandSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    r#"printf '%s\n%s\n%s' "$TSUBA_AGENTES" "$TSUBA_PLUGIN" "$CLAUDE_CODE_PLUGIN_DIRS" > '{}'"#,
+                    out.display()
+                ),
+            ],
+        };
+        let entorno = crate::entorno::Entorno::de(
+            Some(Path::new("/Users/ana/tsuba/target/debug/tsuba-agentes")),
+            Some(Path::new("/Users/ana/tsuba/paneles")),
+            &|k| std::env::var_os(k),
+        );
+        let var = |k: &str| {
+            entorno
+                .vars
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        let want = format!(
+            "{}\n{}\n{}",
+            var("TSUBA_AGENTES"),
+            var("TSUBA_PLUGIN"),
+            var("CLAUDE_CODE_PLUGIN_DIRS")
+        );
+        assert!(want.starts_with("/Users/ana/tsuba/target/debug/tsuba-agentes\n"));
+        for (name, result) in [
+            ("local", Err(ConnectError::NoBinary)),
+            ("remoto", Ok(t.session())),
+        ] {
+            let mut app = connected(result);
+            app.entorno = entorno.clone();
+            let out = t.dir.join(format!("entorno-{name}"));
+            let size = app.grid_size(app.body());
+            app.spawn(900, size, None, Some(script(&out)), None)
+                .unwrap();
+            assert!(
+                eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                "{name}: {:?}",
+                std::fs::read_to_string(&out)
+            );
+        }
+    }
+
     /// El proyecto de las pruebas de los lados.
     fn proyecto_a() -> ProyectoId {
         ProyectoId::Repo(PathBuf::from("/x/a"))

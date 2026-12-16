@@ -39,6 +39,7 @@ use crate::caras::{Tramada, Tramador};
 use crate::chrome::Chrome;
 use crate::config::{self, Escritor};
 use crate::dividers::snap;
+use crate::entorno::Entorno;
 use crate::font::{FONTS, resolve_family, ui_advance};
 use crate::frame::Series;
 use crate::git::{Branch, branch_of};
@@ -708,6 +709,8 @@ pub struct App {
     pub(crate) lados: Lados,
     /// Donde viven las carpetas de los lados (`lados::base`), del entorno de la app.
     pub(crate) lados_base: PathBuf,
+    /// Lo que cada panel sabe de Tsuba (`entorno.rs`): se calcula una vez al arrancar; las pruebas lo ponen a mano.
+    pub(crate) entorno: Entorno,
     /// Las carpetas de Claude Code y de Codex de siempre, de donde se enlaza lo que se comparte (`lados::origenes`).
     /// Se leen una vez del entorno de la app.
     pub(crate) origenes: (PathBuf, PathBuf),
@@ -992,6 +995,11 @@ impl App {
                 std::env::var_os("HOME").as_deref(),
                 cfg!(debug_assertions),
             ),
+            entorno: if cfg!(test) {
+                Entorno::default()
+            } else {
+                Entorno::de_la_app()
+            },
             origenes: lados::origenes(
                 std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
                 std::env::var_os("CODEX_HOME").as_deref(),
@@ -1802,6 +1810,8 @@ impl App {
                 self.avisos_cfg.esperar.to_string(),
             ),
         ];
+        // Antes que las del lado, que no las pisan.
+        env.extend(self.entorno.vars.iter().cloned());
         env.extend(lados::entorno(&self.lados_base, lado));
         let lado = lado.map(|l| l.id.clone());
         let pane = match &self.terminals {
