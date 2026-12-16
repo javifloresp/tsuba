@@ -391,3 +391,36 @@ fn the_setting_sources_reach_linea() {
     assert_eq!(fuentes(), "sin");
     let _ = fs::remove_dir_all(&raiz);
 }
+
+#[test]
+fn without_a_state_folder_nothing_is_written_in_the_project() {
+    // Sin `TSUBA_STATE_DIR`, `XDG_STATE_HOME` ni `HOME`, la carpeta de estado no es absoluta: la unión, que puede
+    // traer llaves, no se escribe (quedaría dentro del proyecto) y los argumentos pasan tal cual.
+    let raiz = scratch("sin-estado");
+    let app = raiz.join("app");
+    tsuba(&app);
+    let real = raiz.join("bin/claude");
+    falso(&real);
+    let proyecto = raiz.join("proyecto");
+    fs::create_dir_all(&proyecto).unwrap();
+    fs::write(
+        proyecto.join("mio.json"),
+        r#"{"env":{"ANTHROPIC_API_KEY":"sk-secreto"}}"#,
+    )
+    .unwrap();
+    let antes = snapshot(&proyecto);
+    let out = Command::new(app.join("claude"))
+        .args(["--settings", "mio.json", "-c"])
+        .current_dir(&proyecto)
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::join_paths([&app, &real.parent().unwrap().to_path_buf()]).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(llamada(&raiz)[1..], ["--settings", "mio.json", "-c"]);
+    assert_eq!(snapshot(&proyecto), antes);
+    let _ = fs::remove_dir_all(&raiz);
+}

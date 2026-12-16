@@ -7,8 +7,9 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
@@ -243,30 +244,89 @@ pub fn fuentes(args: &[OsString]) -> Option<OsString> {
 /// La carpeta, dentro de la de estado de Tsuba, de los `--settings` unidos que venían de un archivo.
 pub const DIR: &str = "agentes/claude";
 
-/// Guarda `json` en `dir` (que se crea, solo para esta persona: 0700) en un archivo 0600 nombrado por su contenido:
-/// el mismo contenido da el mismo archivo y no se acumulan. Se escribe aparte y se mueve, para que una sesión que lo
-/// está leyendo no vea uno a medias. Nunca en la carpeta de Claude.
+/// Cuánto duran las uniones que nadie volvió a usar: la llave que traía un `--settings` viejo no se queda para
+/// siempre.
+const VIGENCIA: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Guarda `json` en `dir` en un archivo 0600 nombrado por su contenido: el mismo contenido da el mismo archivo (y le
+/// renueva la hora) y no se acumulan. `dir` tiene que ser absoluta (si no, quedaría dentro del proyecto) y, ya
+/// creada, una carpeta de verdad (no un enlace), de esta persona y 0700; si no, Err y no se escribe nada. Se escribe
+/// aparte y se mueve, para que una sesión que lo está leyendo no vea uno a medias; si algo falla, el aparte se borra.
+/// Las uniones de más de `VIGENCIA` se borran. Nunca en la carpeta de Claude.
+///
+/// La sesión lee esta copia: si la persona cambia su archivo original a media sesión, Claude Code no lo ve hasta el
+/// próximo `claude`.
 pub fn guardar(dir: &Path, json: &str) -> io::Result<PathBuf> {
+    if !dir.is_absolute() {
+        return Err(io::Error::other(format!(
+            "{}: la carpeta de estado no es absoluta",
+            dir.display()
+        )));
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let meta = fs::symlink_metadata(dir)?;
+    // SAFETY: `getuid` no falla ni toca memoria.
+    let yo = unsafe { libc::getuid() };
+    if !meta.file_type().is_dir() || meta.uid() != yo || meta.permissions().mode() & 0o777 != 0o700
+    {
+        return Err(io::Error::other(format!(
+            "{}: no es una carpeta 0700 de esta persona",
+            dir.display()
+        )));
+    }
     let path = dir.join(format!("settings-{:016x}.json", fnv1a(json.as_bytes())));
     if fs::read(&path).is_ok_and(|b| b == json.as_bytes()) {
+        let _ = fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        podar(dir, SystemTime::now());
         return Ok(path);
     }
     let tmp = dir.join(format!(".settings-{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new()
+    let escrito = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(json.as_bytes())?;
-    f.sync_all()?;
-    fs::rename(&tmp, &path)?;
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, &path)
+        });
+    if let Err(e) = escrito {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    podar(dir, SystemTime::now());
     Ok(path)
+}
+
+/// Borra de `dir` las uniones (`settings-*.json`) que no se tocan desde hace más de `VIGENCIA`.
+fn podar(dir: &Path, ahora: SystemTime) {
+    let Ok(entradas) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entradas.flatten() {
+        let nombre = e.file_name();
+        let Some(nombre) = nombre.to_str() else {
+            continue;
+        };
+        if !(nombre.starts_with("settings-") && nombre.ends_with(".json")) {
+            continue;
+        }
+        let vieja = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| ahora.duration_since(t).is_ok_and(|d| d > VIGENCIA));
+        if vieja {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// FNV-1a de 64 bits: estable entre versiones de Rust, para que el nombre no cambie.
@@ -586,10 +646,50 @@ mod tests {
         let otro = guardar(&dir, "{}").unwrap();
         assert_ne!(otro, path);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
-        // Una carpeta que ya estaba abierta a otros se cierra.
+        // Una carpeta abierta a otros, un enlace o una ruta relativa: Err, y no se escribe nada.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        guardar(&dir, json).unwrap();
-        assert_eq!(modo(&dir), 0o700);
+        assert!(guardar(&dir, "{\"a\":1}").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let enlace = raiz.join("enlace");
+        symlink(&dir, &enlace).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(guardar(&enlace, "{\"a\":1}").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(guardar(Path::new("estado/agentes/claude"), json).is_err());
+        assert!(!Path::new("estado").exists());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn old_joined_settings_are_removed() {
+        let raiz = carpeta("podar");
+        let dir = raiz.join("agentes/claude");
+        let usada = guardar(&dir, "{}").unwrap();
+        let hace = |dias: u64| SystemTime::now() - Duration::from_secs(dias * 24 * 60 * 60);
+        let viejo = |nombre: &str, dias: u64| {
+            let p = dir.join(nombre);
+            fs::write(&p, "{}").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(hace(dias))
+                .unwrap();
+            p
+        };
+        let vieja = viejo("settings-00000000000000aa.json", 8);
+        let reciente = viejo("settings-00000000000000bb.json", 6);
+        let ajeno = viejo("otro.json", 30);
+        // La que se vuelve a usar renueva su hora y se queda.
+        fs::File::options()
+            .write(true)
+            .open(&usada)
+            .unwrap()
+            .set_modified(hace(9))
+            .unwrap();
+        assert_eq!(guardar(&dir, "{}").unwrap(), usada);
+        assert!(!vieja.exists());
+        assert!(reciente.exists() && ajeno.exists() && usada.exists());
         let _ = fs::remove_dir_all(&raiz);
     }
 
