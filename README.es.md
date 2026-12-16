@@ -75,23 +75,25 @@ Para Macs con chip de Apple (M1 o posterior).
 
 ## // Claude Code
 
-`tsuba-agentes` conecta dos cosas de Claude Code con Tsuba: su línea de estado, de donde sale el uso, y sus permisos, que
-se contestan en el panel del agente. El comando muestra el cambio en `settings.json` y pregunta antes de escribirlo:
+No hay nada que copiar ni instalar. En los paneles de Tsuba, Claude Code (2.1.280 o posterior) carga el plugin `tsuba`
+que viene dentro de la app, solo en esa sesión: los permisos y las preguntas se contestan en el panel del agente, la
+tarjeta de un plan dice qué hacen sus agentes, y trae tres skills que Claude ofrece cuando vienen al caso:
+`tsuba:avance` (dice en qué va un plan), `tsuba:taisho` (dirige varios planes y pasa el mando cuando le queda poco
+contexto) y `tsuba:pagina` (abre un boceto en el explorador de la pestaña y lo revisa antes de avisarte). Lo explica
+[`docs/plugins.md`](docs/plugins.md).
 
-```sh
-mkdir -p ~/.local/bin
-cp /Applications/Tsuba.app/Contents/MacOS/tsuba-agentes ~/.local/bin/
-~/.local/bin/tsuba-agentes instalar      # «desinstalar» lo deshace
-```
+En esos paneles, `claude` es uno mínimo de Tsuba que corre el tuyo con la línea de estado de Tsuba encima de la tuya: ves
+la tuya igual y Tsuba lee de ahí el contexto, el costo y el consumo. Con zsh, la carpeta de Tsuba queda al frente del
+`PATH` aunque tus archivos pongan otras delante; con otras shells, el `claude` de Tsuba gana solo si tus archivos no
+ponen otro delante. Fuera de Tsuba nada cambia: Tsuba no escribe en la configuración global de Claude Code, salvo
+«Quitar lo de antes» cuando lo pides.
 
-Para que un agente diga en qué va su plan, copia el skill:
-`mkdir -p ~/.claude/skills && cp -R skills/tsuba-avance ~/.claude/skills/`. Lo explica [`docs/plugins.md`](docs/plugins.md),
-en «El avance de un plan». Para que uno dirija varios planes y le pase el mando a otro cuando le quede poco contexto, copia
-también el taisho: `cp -R skills/tsuba-taisho ~/.claude/skills/`. Y para que te enseñe un boceto en el explorador y lo
-revise antes de avisarte, `cp -R skills/tsuba-pagina ~/.claude/skills/`: ve lo que él abrió y lo de esta Mac (archivos y
-`localhost`), y deja de ver una página en cuanto escribes en un sitio de fuera o vas a otro. Entrar sin teclear (un
-código QR, una llave de acceso) en un sitio que él abrió no se nota. Si ya tenías `tsuba-agentes` en `~/.local/bin`,
-cópialo otra vez: el de antes no trae `taisho` ni `pagina`.
+- Llamar a `claude` con su ruta completa o con un alias se salta el mínimo: hay permisos y skills, pero no línea de
+  estado.
+- Los paneles que ya estaban abiertos al actualizar Tsuba no tienen nada de esto: abre uno nuevo.
+- Si instalaste una versión de antes (la línea de estado envuelta, los hooks, los skills `tsuba-*` o la copia de
+  `tsuba-agentes` en `~/.local/bin`), Ajustes → Agentes lo muestra con «Quitar lo de antes»: lo deja en los respaldos de
+  Tsuba, sin borrarlo. `tsuba-agentes desinstalar` hace lo mismo desde la terminal.
 
 ## // GitHub
 
@@ -127,14 +129,14 @@ Hacen falta Rust y Zig 0.16.
 
 ```sh
 scripts/vt.sh mac                           # o linux: compila libghostty-vt
-cargo build --release --workspace           # la app y sus tres compañeros, en target/release/
+cargo build --release --workspace           # la app y sus compañeros, en target/release/
 target/release/tsuba
 
 scripts/mac/instalar.sh es_MX.UTF-8         # la pone en /Applications
 scripts/mac/empaquetar.sh es_MX.UTF-8       # el .zip para repartirla
 ```
 
-Los cuatro binarios tienen que salir de la misma compilación: si no, las terminales no se conservan al salir. Para Linux
+Los binarios tienen que salir de la misma compilación: si no, las terminales no se conservan al salir. Para Linux
 desde la Mac: `scripts/vt.sh linux` y `cargo zigbuild --release --target x86_64-unknown-linux-gnu --workspace`. Las reglas
 para Hyprland están en [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
 

@@ -17,9 +17,12 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Tsuba.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licencias"
-for b in tsuba tsuba-sesion tsuba-agentes tsuba-github; do
+# El `claude` mínimo va junto a `tsuba-agentes`: lo busca en su carpeta.
+for b in tsuba tsuba-sesion tsuba-agentes tsuba-github claude; do
     cp "target/app/release/$b" "$app/Contents/MacOS/"
 done
+# Lo que Tsuba pone en sus paneles (el plugin de Claude Code y el arranque de zsh), con sus archivos ocultos.
+cp -R paneles "$app/Contents/Resources/"
 cp crates/tsuba/assets/icono/Tsuba.icns "$app/Contents/Resources/"
 cp LICENSE crates/tsuba/assets/fonts/OFL*.txt "$app/Contents/Resources/licencias/"
 cp crates/tsuba/assets/icons/LICENSE "$app/Contents/Resources/licencias/LICENSE-iconos"

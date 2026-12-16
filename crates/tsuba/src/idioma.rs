@@ -291,8 +291,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ),
     (
         "agente-otra-version",
-        "No entendí el pedido: el comando es de otra versión de Tsuba. Copia el de la app a ~/.local/bin.",
-        "The request was not understood: the command is from another version of Tsuba. Copy the app's one to ~/.local/bin.",
+        "No entendí el pedido: el comando es de otra versión de Tsuba. Usa el de la app: \"$TSUBA_AGENTES\".",
+        "The request was not understood: the command is from another version of Tsuba. Use the app's: \"$TSUBA_AGENTES\".",
     ),
     // El explorador (`pagina.rs`).
     ("pagina", "Explorador", "Browser"),

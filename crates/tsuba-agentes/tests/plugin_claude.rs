@@ -243,3 +243,55 @@ fn the_news_have_this_version() {
     }
     assert_eq!(versiones[0], versiones[1]);
 }
+
+/// Un archivo del repo, por su ruta desde la raíz.
+fn del_repo(ruta: &str) -> String {
+    let ruta = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(ruta);
+    fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()))
+}
+
+#[test]
+fn the_package_carries_the_plugin_and_claude() {
+    let script = del_repo("scripts/mac/empaquetar.sh");
+    // Los binarios van juntos en Contents/MacOS: el `claude` mínimo busca `tsuba-agentes` en su carpeta.
+    let binarios = script
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("for b in "))
+        .and_then(|l| l.strip_suffix("; do"))
+        .unwrap_or_else(|| panic!("sin el bucle de los binarios:\n{script}"));
+    for b in [
+        "tsuba",
+        "tsuba-sesion",
+        "tsuba-agentes",
+        "tsuba-github",
+        "claude",
+    ] {
+        assert!(
+            binarios.split_whitespace().any(|x| x == b),
+            "{b}: «{binarios}»"
+        );
+    }
+    // `paneles/` entera (con `.claude-plugin` y `.zshenv`), donde `paneles::paneles` la busca dentro de la app.
+    assert!(
+        script
+            .lines()
+            .any(|l| l.trim() == r#"cp -R paneles "$app/Contents/Resources/""#),
+        "sin paneles:\n{script}"
+    );
+}
+
+#[test]
+fn no_doc_sends_you_to_install() {
+    for doc in ["README.md", "README.es.md", "docs/plugins.md"] {
+        let texto = del_repo(doc);
+        for viejo in [
+            "tsuba-agentes instalar",
+            "~/.claude/skills",
+            "skills/tsuba-",
+        ] {
+            assert!(!texto.contains(viejo), "{doc} dice «{viejo}»");
+        }
+    }
+}

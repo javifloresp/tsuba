@@ -61,13 +61,20 @@ cada panel:
 
 - **`TSUBA_STATE_DIR`** la lleva cada panel. Un programa que corre en un panel y guarda algo para el plugin debe
   preferirla a calcular la carpeta: es la única forma de saber si el panel es de una build de desarrollo.
-  `tsuba-agentes linea`, `pide`, `pregunta`, `contestada`, `dentro`, `avance`, `taisho` y `pagina` la usan si es una
-  ruta absoluta.
+  `tsuba-agentes linea`, `pide`, `pregunta`, `contestada`, `dentro`, `inicio`, `avance`, `taisho` y `pagina` la usan si
+  es una ruta absoluta.
 - **Sin `TSUBA_STATE_DIR`** (fuera de un panel de Tsuba), `tsuba-agentes` calcula la carpeta con la regla de arriba y
   siempre `tsuba`, nunca `tsuba-dev`: es el binario que se instala, el de la Tsuba de diario. Como plugin, usa la del
   `hello`.
 - **`TSUBA_AVISOS_ESPERAR`** también la lleva cada panel: el `[avisos] esperar` que usa la app, en segundos. Los hooks
   `pide` y `pregunta` esperan eso y 10 s más; sin ella, leen el de `tsuba.toml`.
+- **Lo de Tsuba en cada panel.** La app calcula al arrancar dónde está `tsuba-agentes` y la carpeta `paneles/` de su
+  build (`Tsuba.app/Contents/Resources/paneles`, o `paneles/` del repo para una build de `cargo` en `target/`), y le
+  pone a cada panel `TSUBA_AGENTES` (la ruta de `tsuba-agentes`), `TSUBA_BIN` (su carpeta, con el `claude` mínimo) al
+  frente del `PATH`, `TSUBA_PLUGIN` (el plugin `tsuba` de Claude Code) y ese plugin al frente de
+  `CLAUDE_CODE_PLUGIN_DIRS`, sin quitar los que ya traía. Con zsh, además `ZDOTDIR` en `paneles/zsh`, cuyo `.zshenv`
+  carga los archivos de la persona tal cual y vuelve a poner lo de Tsuba al frente antes de cada prompt. Sin `paneles/`,
+  el panel solo lleva `TSUBA_AGENTES`, `TSUBA_BIN` y el `PATH`. Nada de esto se escribe fuera del entorno del panel.
 
 ## Qué plugins arrancan
 
@@ -503,7 +510,7 @@ texto no se escribe, y la pestaña se abre igual.
 
 ```json
 {"t":"open_tab","cwd":"/Users/ana/Sites/tsuba"}
-{"t":"open_tab","cwd":"/Users/ana/Sites/kiosko-api","text":"claude 'Toma el mando 2026-12-12-kiosko con el skill tsuba-taisho. Traspaso: /Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md'"}
+{"t":"open_tab","cwd":"/Users/ana/Sites/kiosko-api","text":"claude 'Toma el mando 2026-12-12-kiosko con el skill tsuba:taisho. Traspaso: /Users/ana/.local/state/tsuba/taisho/2026-12-12-kiosko.md'"}
 ```
 
 **`log`.** Una línea para el registro del plugin, el mismo archivo que su stderr.
@@ -753,10 +760,10 @@ dibuja nada.
 
 ## Lo que deja tsuba-agentes para otros
 
-**Los límites de Claude por cuenta.** `tsuba-agentes linea`, el envoltorio de la línea de estado de Claude Code, anota
-los límites de 5 h y 7 d de la cuenta con la que Claude Code tiene sesión (`oauthAccount.accountUuid` de su
-`.claude.json`: `$CLAUDE_CONFIG_DIR/.claude.json`, o `~/.claude.json`). Lo hace en cada corrida, antes de correr la
-línea original, así que sirve aunque la app esté cerrada. Lo lee Kandy, junto con el `claude-limits-<accountUuid>.json`
+**Los límites de Claude por cuenta.** `tsuba-agentes linea`, la línea de estado que el `claude` de los paneles le pone a
+Claude Code encima de la de la persona, anota los límites de 5 h y 7 d de la cuenta con la que Claude Code tiene sesión
+(`oauthAccount.accountUuid` de su `.claude.json`: `$CLAUDE_CONFIG_DIR/.claude.json`, o `~/.claude.json`). Lo hace en
+cada corrida, antes de correr la línea original, así que sirve aunque la app esté cerrada. Lo lee Kandy, junto con el `claude-limits-<accountUuid>.json`
 de Raccoon, y se queda con lo más nuevo de cada cuenta. **La ruta y la forma son un contrato con Kandy: no cambian sin
 avisarle.**
 
@@ -792,7 +799,8 @@ avisarle.**
   "<uuid>" | null}}`. Ese archivo es de `tsuba-agentes`, no del contrato.
 
 **El avance de un plan.** `tsuba-agentes avance` guarda en qué va el plan que corre un agente, y el plugin lo vuelve la
-tarjeta de `plan_card`. El skill `skills/tsuba-avance` le dice a un agente cuándo usarlo. Con el plan entero por el
+tarjeta de `plan_card`. El skill `tsuba:avance` del plugin (`paneles/tsuba/skills/avance`) le dice a un agente cuándo
+usarlo. Con el plan entero por el
 stdin, lo guarda o lo reemplaza:
 
 ```sh
@@ -822,7 +830,7 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
   trae, y el `sha`, son las que esa tarea ya tenía. Lo que no se sabe no se inventa: una tarea que se aprueba sin haber
   empezado no dice cuánto tardó. Al cambiar una tarea, la `note` que no se repite se quita.
 - **En qué panel sale:** solo en el del agente que lleva el plan. Es el de la `session`, que el plugin conoce por la línea
-  de estado envuelta (`tsuba-agentes instalar`); si no la conoce o ya no está abierta, el primero que corra un agente en
+  de estado de Tsuba (la que pone el `claude` de los paneles); si no la conoce o ya no está abierta, el primero que corra un agente en
   la carpeta `worktree`. Al pasar un mando, sus planes son de la sesión que lo tomó, aunque el archivo diga la de antes.
 - **Al instante:** después de escribir, el comando se conecta a `agentes/avance.sock` (0600) y el plugin relee la
   carpeta. Por el socket no viaja nada. Si nadie contesta en 200 ms, sigue: el plugin también revisa cada 2 s.
@@ -832,7 +840,7 @@ tsuba-agentes avance --plan 2026-12-11-github --n 2 --state blocked --note "¿ur
 - **Cuánto se ve:** hasta 24 h después de su último cambio. En el tablero de un mando, mientras se vea el tablero.
 
 **El mando.** `tsuba-agentes taisho` guarda quién dirige unos planes y cómo le pasa el mando a otro agente, y el plugin lo
-vuelve el tablero de `taisho_card`. El skill `skills/tsuba-taisho` le dice a un agente cuándo usar cada
+vuelve el tablero de `taisho_card`. El skill `tsuba:taisho` del plugin le dice a un agente cuándo usar cada
 forma. Corre en una sesión de Claude Code; con el contrato por el stdin, crea el mando o le cambia el título y los planes:
 
 ```sh
@@ -863,11 +871,12 @@ FIN
   `desde` y otros 10 minutos, y el tablero sigue ofreciendo.
 - **Si el elegido no lo toma:** a los 10 minutos el tablero vuelve a ofrecer. Por esa misma oferta el plugin no elige otra
   vez: solo la persona, o un `--relevo` nuevo.
-- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado envuelta; sin ella, en ninguno.
+- **En qué panel sale:** en el de la `session`, que el plugin conoce por la línea de estado de Tsuba; sin ella, en ninguno.
   Si una sesión lleva varios mandos, sale el que ofrece el relevo, para que la oferta se vea; si no, el que cambió después
   de los que llevan planes; uno sin planes sale solo si no hay otro.
-- **Sin la línea de estado envuelta:** `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo,
-  el comando lo dice en la salida; se arregla con `tsuba-agentes instalar`.
+- **Sin la línea de estado de Tsuba** (Claude Code abierto fuera de un panel, o con la ruta completa de `claude` o un
+  alias): `--vigila` tampoco puede avisar que queda poco contexto. Al crear el mando o tomarlo, el comando lo dice en la
+  salida; se arregla abriendo Claude Code con `claude` en un panel de Tsuba.
 - **Tomar lo que no se ofrece:** `--tomar` sale con 1. `--tomar --sin-relevo` va solo si la persona lo pide porque quien
   mandaba ya no está.
 - **Cuánto se ve:** hasta 24 h después del último cambio del mando o de alguno de sus planes. Mientras tanto salen todos,
@@ -881,13 +890,17 @@ FIN
 
 **Lo que hacen los agentes, por dentro.** `tsuba-agentes dentro` es un hook de Claude Code: guarda qué hace cada
 sesión y cada uno de sus subagentes, lo que les encarga y lo que le contestan. El plugin lo vuelve los `agents` y el
-`thread` de `plan_card` y `taisho_card`. Lo pone `tsuba-agentes instalar` al final de `PreToolUse`, `PostToolUse`,
-`SubagentStart` y `SubagentStop`, sin matcher, en segundo plano (`"async": true`, `"timeout": 10`: no detiene a Claude
-Code) y con una guarda, para que fuera de un panel de Tsuba no arranque el binario:
+`thread` de `plan_card` y `taisho_card`. Lo pone el plugin `tsuba` (`paneles/tsuba/hooks/hooks.json`) en `PreToolUse`,
+`PostToolUse`, `SubagentStart` y `SubagentStop`, sin matcher, en segundo plano (`"async": true`, `"timeout": 10`: no
+detiene a Claude Code) y con una guarda, para que sin `TSUBA_AGENTES` (que solo traen los paneles) no arranque nada:
 
 ```sh
-if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else cat >/dev/null; fi
+if [ -n "${TSUBA_AGENTES-}" ]; then exec "$TSUBA_AGENTES" dentro --plugin; else cat >/dev/null; fi
 ```
+
+Con `--plugin`, mientras quede una instalación de antes con el mismo hook de Tsuba en el `settings.json` de la carpeta
+de Claude, este se hace a un lado y lo guarda el de antes: nada se guarda dos veces. Lo mismo hacen `pide`, `pregunta` y
+`contestada` del plugin.
 
 - **Salida:** siempre 0, sin escribir nada y callando sus pánicos. Sin `TSUBA_PANE`, o vacía, tampoco guarda nada.
 - **Ruta:** `<carpeta de estado>/agentes/dentro/<session_id>.json`, uno por sesión, con la carpeta de estado de arriba.
@@ -921,7 +934,7 @@ if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else 
   más de 7 días sin cambios, también los temporales que dejó un hook que murió a media escritura.
 - **A qué plan va cada agente:** una sesión, a los planes que dirige (su `session` en `avance`). Un subagente, al plan
   de su etiqueta: la línea `plan: <id> · tarea: <n>` de su encargo, con el id de `tsuba-agentes avance --plan` y su
-  tarea. El skill `skills/tsuba-taisho` la pide en el primer renglón; se lee en cualquiera. Es solo etiqueta: lo que
+  tarea. El skill `tsuba:taisho` la pide en el primer renglón; se lee en cualquiera. Es solo etiqueta: lo que
   hace sale de los hooks. Si el archivo lleva varios planes, va al único que tiene la tarea `<n>`; una etiqueta que no
   da con un plan no lo pone en ninguno. Sin etiqueta, va al único plan vivo (le falta algo y cambió en las últimas
   24 h) que dirige su sesión, y si dirige varios, a ninguno: no se adivina.
@@ -932,7 +945,7 @@ if [ -n "${TSUBA_PANE-}" ]; then exec /Users/ana/bin/tsuba-agentes dentro; else 
   ```
 
 **Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
-`skills/tsuba-pagina` le dice cuándo usarlo. No da clics ni escribe en la página.
+`tsuba:pagina` del plugin le dice cuándo usarlo. No da clics ni escribe en la página.
 
 ```sh
 tsuba-agentes pagina bocetos/caja.html      # o https://…, o localhost:3000
