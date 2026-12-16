@@ -315,6 +315,40 @@ fn desinstalar_shows_asks_and_removes_the_old_setup() {
 }
 
 #[test]
+fn desinstalar_backs_up_in_the_pane_state() {
+    // En un panel, `TSUBA_STATE_DIR` es la carpeta de estado de su Tsuba: los respaldos van ahí, como los del botón.
+    let dir = scratch("desinstalar-panel");
+    fs::write(settings(&dir), INSTALLED).unwrap();
+    let avance = skill(&dir, "tsuba-avance");
+    let panel = dir.join("panel/tsuba");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"))
+        .arg("desinstalar")
+        .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("HOME", dir.join("home"))
+        .env("LANG", "es_MX.UTF-8")
+        .env("TSUBA_STATE_DIR", &panel)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"s\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!avance.exists());
+    let copias = panel.join("agentes/respaldos");
+    assert_eq!(fs::read_dir(&copias).unwrap().count(), 2, "{}", text(&out));
+    assert!(
+        text(&out).contains(&copias.display().to_string()),
+        "{}",
+        text(&out)
+    );
+    assert!(backups(&dir).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn desinstalar_speaks_english() {
     let dir = scratch("en");
     let file = settings(&dir);

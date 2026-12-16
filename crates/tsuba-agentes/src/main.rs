@@ -491,8 +491,9 @@ fn instalar() -> i32 {
 /// `tsuba-agentes desinstalar`: «Quitar lo de antes» en la terminal, con `antes::leer` y `antes::quitar`, los mismos
 /// del botón de los ajustes. Muestra lo que quedó de antes (el cambio en `settings.json`, los skills y la copia de
 /// `~/.local/bin`), pregunta «¿Aplicar? [s/N]» y solo con «s» (o «y», en inglés) lo quita: el `settings.json` con su
-/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado. Un `settings.json` que no se puede leer o
-/// planear no se toca: lo dice, y sale con 1 aunque quite lo demás. Todo en el idioma de `LANG`.
+/// respaldo, y lo demás a `agentes/respaldos/` de la carpeta de estado (`TSUBA_STATE_DIR` en un panel). Un
+/// `settings.json` que no se puede leer o planear no se toca: lo dice, y sale con 1 aunque quite lo demás. Todo en el
+/// idioma de `LANG`.
 fn desinstalar() -> i32 {
     let lang = lang_env();
     let t = |clave| idioma::t(lang, clave);
@@ -557,8 +558,8 @@ fn desinstalar() -> i32 {
     if let Some(plan) = &antes.settings {
         print!("{}", instalar::show(plan, lang));
     }
-    let respaldos =
-        state_dir(env::var_os("XDG_STATE_HOME"), env::var_os("HOME")).join(instalar::BACKUPS);
+    // La carpeta de estado del panel, como el botón de los ajustes: en un panel, la de su Tsuba.
+    let respaldos = pane_state_dir().join(instalar::BACKUPS);
     let mueve: Vec<&PathBuf> = antes.skills.iter().chain(&antes.copia).collect();
     if !mueve.is_empty() {
         let a = idioma::Dicho::new("desinstalar-mueve").con("dir", respaldos.display().to_string());
