@@ -1,7 +1,8 @@
 //! Los textos de los campos del pie, del uso en el panel del proyecto y de las secciones Claude, Codex y Agentes de los
 //! ajustes, en español y en inglés (spec principal 6.10). El idioma llega en el `hello` de la app; los kanji y las
 //! palabras fantasma («LOGOS», «SIGNUM», «LICENTIA») no se traducen y no entran aquí. También la hoja del consumo
-//! (⌘⇧U) y lo que hacen los agentes de un plan. Los demás textos del plugin todavía van solo en español.
+//! (⌘⇧U), lo que hacen los agentes de un plan y lo que dice el `claude` mínimo. Los demás textos del plugin todavía van
+//! solo en español.
 
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
@@ -453,6 +454,23 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "this project, today",
     ),
     ("vistazo-abrir-consumo", "Abrir el consumo", "Open usage"),
+    // El `claude` mínimo de los paneles, en una línea de la terminal: `{v}` y `{min}` son versiones de Claude Code,
+    // `{f}` un archivo y `{err}` el error del sistema.
+    (
+        "claude-viejo",
+        "Tsuba: Claude Code {v} no carga el plugin de Tsuba (hace falta {min} o más); actualízalo con `claude update`.",
+        "Tsuba: Claude Code {v} does not load the Tsuba plugin ({min} or later is needed); update it with `claude update`.",
+    ),
+    (
+        "sin-claude",
+        "Tsuba: no encuentro `claude` en el PATH fuera de las carpetas de Tsuba.",
+        "Tsuba: there is no `claude` in the PATH outside Tsuba's folders.",
+    ),
+    (
+        "claude-no-corre",
+        "Tsuba: no pude correr {f}: {err}",
+        "Tsuba: could not run {f}: {err}",
+    ),
 ];
 
 /// Los días por su `tm_wday` y los meses por su `tm_mon`, como claves del catálogo.

@@ -16,12 +16,15 @@
 //! `tsuba-agentes dentro` es el hook de lo que hacen por dentro los agentes: guarda la sesión y sus subagentes, y el
 //! plugin la lee (dentro.rs).
 //! `instalar` y `desinstalar` ponen y quitan el envoltorio y el hook en el `settings.json` de Claude Code (instalar.rs).
+//! `tsuba-agentes claude` es lo que hace el `claude` mínimo de los paneles: le pone la línea de estado de Tsuba al
+//! `claude` de verdad (claude.rs).
 
 mod ajustes;
 mod ajustes_permisos;
 mod avance;
 mod avisar;
 mod avisos;
+mod claude;
 mod codex;
 mod consumo;
 mod cuadrilla;
@@ -46,6 +49,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -71,10 +75,11 @@ use crate::preguntas::Preguntas;
 use crate::taisho::Sitios;
 use crate::transcripcion::{Transcript, Turn};
 
-const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
+const USAGE: &str = "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | dentro | avance --plan <id> | taisho --mando <id> | pagina <qué> | instalar | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
     corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
+  claude: el `claude` de los paneles de Tsuba; corre el de verdad con la línea de estado de Tsuba
   pide: el hook de permisos de Claude Code; dentro de Tsuba la pregunta se contesta en el panel del agente
   pregunta: el hook de las preguntas y los planes de Claude Code; dentro de Tsuba se contestan en el aviso
   contestada: el hook que avisa que una de esas preguntas ya se contestó en la terminal
@@ -90,6 +95,7 @@ fn main() {
     match args.next() {
         None => plugin(),
         Some(cmd) if cmd == "linea" => linea(args),
+        Some(cmd) if cmd == "claude" => claude_minimo(args.collect()),
         Some(cmd) if cmd == "pide" => pide(),
         Some(cmd) if cmd == "pregunta" => pregunta(),
         Some(cmd) if cmd == "contestada" => contestada(),
@@ -145,6 +151,60 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
     )
     .unwrap_or(126);
     std::process::exit(code)
+}
+
+/// `tsuba-agentes claude <args…>`: lo que hace el `claude` mínimo (`src/bin/claude.rs`, claude.rs). Busca el `claude`
+/// de verdad en el `PATH`, le arma los argumentos con la línea de estado de Tsuba (este binario, `linea`) y se
+/// reemplaza por él: `argv[0]` es su ruta. La original de los archivos sale del proyecto (`CLAUDE_PROJECT_DIR` o la
+/// carpeta actual) y de la carpeta de Claude, y solo se lee. Un `--settings` de la persona que Tsuba no lee pasa tal
+/// cual, sin la línea: el real dice qué tiene. Sin real, una línea y 127; un real del instalador nativo más viejo que
+/// `CLAUDE_MINIMO`, una línea y sigue; un `exec` que falla, una línea y 126.
+fn claude_minimo(args: Vec<OsString>) -> ! {
+    let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
+    // El mismo proceso ya pasó por aquí: el «real» de antes era otro `claude` mínimo que no se reconoció. Sin esto,
+    // vueltas sin fin; los `claude` que abre la sesión son otros procesos.
+    let pid = std::process::id().to_string();
+    let vuelta = env::var_os(claude::VUELTA).is_some_and(|v| v == pid.as_str());
+    let real = env::var_os("PATH")
+        .and_then(|p| claude::real(&p))
+        .filter(|_| !vuelta);
+    let Some(real) = real else {
+        eprintln!("{}", idioma::t(lang, "sin-claude"));
+        std::process::exit(127);
+    };
+    if let Some(v) = claude::version_nativa(&real).filter(|v| *v < tsuba_plugin::CLAUDE_MINIMO) {
+        let texto = |(a, b, c): (u32, u32, u32)| format!("{a}.{b}.{c}");
+        eprintln!(
+            "{}",
+            idioma::t(lang, "claude-viejo")
+                .replace("{v}", &texto(v))
+                .replace("{min}", &texto(tsuba_plugin::CLAUDE_MINIMO))
+        );
+    }
+    let agentes = env::current_exe().ok();
+    let proyecto = env::var_os("CLAUDE_PROJECT_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::current_dir().ok());
+    let carpeta = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
+    let original = carpeta.and_then(|c| lineas::original(proyecto.as_deref(), &c));
+    let leer = |p: &Path| std::fs::read_to_string(p);
+    let finales = agentes
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|a| claude::argumentos(&args, a, original.as_ref(), &leer).ok())
+        .unwrap_or(args);
+    let err = std::process::Command::new(&real)
+        .args(finales)
+        .env(claude::VUELTA, &pid)
+        .exec();
+    eprintln!(
+        "{}",
+        idioma::t(lang, "claude-no-corre")
+            .replace("{f}", &real.display().to_string())
+            .replace("{err}", &err.to_string())
+    );
+    std::process::exit(126)
 }
 
 /// `tsuba-agentes pide`: el hook `PermissionRequest` (permisos.rs). Sale siempre con 0; imprime la decisión si el
