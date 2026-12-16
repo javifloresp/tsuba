@@ -66,7 +66,7 @@ use tsuba_plugin::{
 };
 
 use crate::ajustes::Rutas;
-use crate::ajustes_permisos::{Permisos, QUITAR_ANTES};
+use crate::ajustes_permisos::{Permisos, QUITAR_ANTES, Vistas};
 use crate::avance::{Lector, Plan};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
@@ -840,8 +840,8 @@ fn run(
     let mut asks = Asks::default();
     let mut preguntas = Preguntas::default();
     let mut relaunches = Relaunches::default();
-    // La captura más nueva de cada panel, de las que leyó `watch_lineas` desde el arranque.
-    let mut ultimas: BTreeMap<PaneRef, Capture> = BTreeMap::new();
+    // La captura más nueva de cada panel abierto, de las que leyó `watch_lineas` desde el arranque.
+    let mut vistas = Vistas::default();
     let mut watched = Vec::new();
     let mut read = Vec::new();
     let mut avances = Avances::default();
@@ -973,7 +973,7 @@ fn run(
                     let _ = opened.send(pane.clone());
                 }
                 if let ToPlugin::PaneClosed { pane } = &msg {
-                    ultimas.remove(pane);
+                    vistas.cerrado(pane);
                 }
                 let open = panel.open_pane().map(str::to_owned);
                 let mut out = panes.apply(&msg, now);
@@ -995,11 +995,8 @@ fn run(
                     }
                 }
                 let de_permisos = |clic| {
-                    // Las de los paneles que siguen abiertos: la de uno que se cerró ya no se puede arreglar ahí.
-                    let abiertos = ultimas
-                        .values()
-                        .filter(|c| c.pane.as_deref().is_some_and(|p| panes.knows(p)));
-                    Pedido::Permisos(asks.concedidas().clone(), abiertos.cloned().collect(), clic)
+                    let capturas = vistas.para_la_hoja(Instant::now());
+                    Pedido::Permisos(asks.concedidas().clone(), capturas, clic)
                 };
                 let pedido = match &msg {
                     ToPlugin::SettingsOpened { id } if id == ajustes_permisos::ID => {
@@ -1103,11 +1100,10 @@ fn run(
                         let _ = retry.send(c.session.clone());
                     }
                     out.extend(relaunches.capture(&c));
-                    // La más nueva de cada panel, para Ajustes → Agentes.
-                    if let Some(pane) = &c.pane
-                        && ultimas.get(pane).is_none_or(|u| u.at <= c.at)
-                    {
-                        ultimas.insert(pane.clone(), c.clone());
+                    // La más nueva de cada panel abierto, para Ajustes → Agentes. La de un panel que todavía no se abrió
+                    // vuelve en el siguiente sondeo.
+                    if c.pane.as_deref().is_some_and(|p| panes.knows(p)) {
+                        vistas.vista(&c, Instant::now());
                     }
                     out.extend(panes.capture(c, now));
                 }
@@ -3554,6 +3550,9 @@ mod tests {
                 }
             }
         };
+        // Recién vista, su `inicio` pudo no haber marcado todavía: espera `RECIEN`.
+        assert_eq!(renglon(&mut send), None);
+        thread::sleep(ajustes_permisos::RECIEN);
         assert_eq!(
             renglon(&mut send).as_deref(),
             Some("Claude Code 2.1.347 · no cargó lo de Tsuba")

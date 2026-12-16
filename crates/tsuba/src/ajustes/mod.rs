@@ -2379,8 +2379,8 @@ pub(crate) mod tests {
 
     /// `TSUBA_AJUSTES_ANTES=<carpeta> cargo test -p tsuba paints_the_old_setup -- --ignored`: la sección Agentes en una
     /// pantalla chica, con lo de antes (`antes.png`), después de quitarlo (`quitado.png`), tras un clic que no pudo con
-    /// todo (`a-medias.png`), con la copia que se queda (`se-queda.png`) y con una sesión que no cargó el plugin
-    /// (`sin-cargar.png`), para verla a ojo.
+    /// todo (`a-medias.png`), con la copia que se queda (`se-queda.png`) y con una sesión que no cargó el plugin, sola
+    /// (`sin-cargar.png`) y justo tras quitar lo de antes (`quitado-sin-cargar.png`), para verla a ojo.
     #[test]
     #[ignore = "escribe dos PNG para verlos a ojo"]
     fn paints_the_old_setup() {
@@ -2401,7 +2401,10 @@ pub(crate) mod tests {
                         .any(|(l, _)| l.contains("se queda: la llama un hook"))
             }),
             ("sin-cargar.png", |d| {
-                d.rows.iter().any(|(e, _)| e.starts_with("Claude Code "))
+                d.rows.iter().any(|(e, _)| e.starts_with("Claude Code ")) && d.code.is_empty()
+            }),
+            ("quitado-sin-cargar.png", |d| {
+                ya_quitado(d) && d.rows.iter().any(|(e, _)| e.starts_with("Claude Code "))
             }),
         ];
         for (nombre, cual) in casos {

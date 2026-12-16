@@ -10,12 +10,13 @@
 //! `CLAUDE_MINIMO`), un renglón en ámbar lo dice. Las capturas son las que ya leyó el hilo de la línea de estado; aquí
 //! solo se miran las marcas.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
-use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, Tone};
+use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, PaneRef, Tone};
 
 use crate::ajustes::con_casa;
 use crate::antes::{self, Antes};
@@ -31,7 +32,7 @@ pub const QUITAR_ANTES: &str = "quitar-antes";
 
 /// Lo que la ventana de ajustes enseña sin cortar aun en una pantalla chica, de 900 × 620 (`permissions_fit_at_620`,
 /// en la app): las letras de un renglón de la caja de código, sus renglones (con más, la sección con lo de antes entero
-/// y la nota de Raccoon pasa de la pantalla), y las reglas «Siempre» (una menos con el renglón de `sin_cargar`).
+/// y la nota de Raccoon pasa de la pantalla), y las reglas «Siempre».
 const LETRAS: usize = 49;
 const RENGLONES: usize = 9;
 const SIEMPRE: usize = 4;
@@ -76,6 +77,46 @@ pub fn sin_cargar(capturas: &[Capture], inicios: &Path, desde: SystemTime) -> Op
         })
         .max_by_key(|(c, _)| c.at)
         .map(|(c, _)| c.version.clone())
+}
+
+/// Lo que tarda en contar una sesión recién vista: su `inicio` pudo no haber dejado la marca todavía cuando llegó su
+/// primera captura.
+pub const RECIEN: Duration = Duration::from_secs(5);
+
+/// La captura más nueva de cada panel abierto, de las que leyó el hilo de la línea de estado, y cuándo se vio por
+/// primera vez su sesión en ese panel. Vive en el bucle del plugin: no lee el disco.
+#[derive(Default)]
+pub struct Vistas {
+    cada: BTreeMap<PaneRef, (Capture, Instant)>,
+}
+
+impl Vistas {
+    /// Una captura de un panel abierto, vista en `ahora`. Una más vieja que la que ya hay no la cambia; otra sesión en
+    /// el mismo panel vuelve a empezar la cuenta.
+    pub fn vista(&mut self, c: &Capture, ahora: Instant) {
+        let Some(pane) = &c.pane else {
+            return;
+        };
+        match self.cada.get_mut(pane) {
+            Some((u, _)) if u.at > c.at => {}
+            Some((u, _)) if u.session == c.session => *u = c.clone(),
+            _ => {
+                self.cada.insert(pane.clone(), (c.clone(), ahora));
+            }
+        }
+    }
+
+    /// El panel se cerró: lo suyo ya no se puede arreglar ahí.
+    pub fn cerrado(&mut self, pane: &str) {
+        self.cada.remove(pane);
+    }
+
+    /// Las capturas para `sin_cargar`: las de las sesiones vistas hace al menos `RECIEN`.
+    pub fn para_la_hoja(&self, ahora: Instant) -> Vec<Capture> {
+        let viejas = self.cada.values();
+        let viejas = viejas.filter(|(_, desde)| ahora.saturating_duration_since(*desde) >= RECIEN);
+        viejas.map(|(c, _)| c.clone()).collect()
+    }
 }
 
 /// `2.1.347` (o `2.1.347-beta`) como números; otra cosa, `None`.
@@ -322,16 +363,21 @@ pub fn dossier_permisos(
     }
     if hay.raccoon {
         // Que Claude Code espere a los dos hooks no está verificado (B.4): la nota no lo afirma.
-        let (valor, nota) = if contesta {
+        // Con la caja y el aviso de la sesión que no cargó el plugin no cabe su nota: queda solo el ámbar.
+        let cabe = sin_cargar.is_none() || code.is_empty();
+        let (valor, nota) = if contesta && cabe {
             ("raccoon-pregunta", t("raccoon-nota"))
+        } else if contesta {
+            ("raccoon-pregunta", String::new())
         } else {
             ("raccoon-dos", String::new())
         };
         notes.push((rows.len(), nota, Tone::Amber));
         rows.push(("Raccoon".into(), t(valor)));
     }
-    // Mientras quede lo de antes, o algo de Tsuba que Tsuba no sabe quitar, sí hay algo de Tsuba fuera.
-    if !queda && !hay.ajeno && hay.antes.copia_queda.is_none() {
+    // Mientras quede lo de antes, o algo de Tsuba que Tsuba no sabe quitar, sí hay algo de Tsuba fuera. Con el aviso de
+    // la sesión que no cargó el plugin no cabe (tras «Quitar lo de antes», con la caja de lo quitado), y vale más.
+    if !queda && !hay.ajeno && hay.antes.copia_queda.is_none() && sin_cargar.is_none() {
         rows.push((t("fuera"), t("nada-de-tsuba")));
     }
     let mut data = Vec::new();
@@ -355,9 +401,7 @@ pub fn dossier_permisos(
         // Con la caja de lo que se quitó no caben.
         if n > 0 && code.is_empty() {
             rows.push((t("siempre-titulo"), String::new()));
-            // Con el renglón de la sesión que no cargó el plugin, y su nota, cabe una menos.
-            let siempre = SIEMPRE - usize::from(sin_cargar.is_some());
-            let caben = if n > siempre { siempre - 1 } else { n };
+            let caben = if n > SIEMPRE { SIEMPRE - 1 } else { n };
             rows.extend(reglas.take(caben).map(|(regla, de)| {
                 // Un renglón sin valor se dibuja como título.
                 let de = if de.is_empty() { "—" } else { de };
@@ -1029,6 +1073,43 @@ mod tests {
     }
 
     #[test]
+    fn a_session_just_seen_waits() {
+        let t0 = Instant::now();
+        let s = |n| Duration::from_secs(n);
+        let ahora = SystemTime::now();
+        let mut vistas = Vistas::default();
+        let sesiones = |v: &Vistas, at| -> Vec<String> {
+            v.para_la_hoja(at).into_iter().map(|c| c.session).collect()
+        };
+        // Recién vista, su `inicio` pudo no haber marcado todavía: no cuenta hasta RECIEN.
+        vistas.vista(&captura("s-1", "2.1.347", Some("4127-1"), ahora), t0);
+        assert!(sesiones(&vistas, t0).is_empty());
+        assert!(sesiones(&vistas, t0 + RECIEN - Duration::from_millis(1)).is_empty());
+        assert_eq!(sesiones(&vistas, t0 + RECIEN), ["s-1"]);
+        // Otra captura de la misma sesión no vuelve a empezar la cuenta, y queda la más nueva.
+        let nueva = captura("s-1", "2.1.348", Some("4127-1"), ahora + s(1));
+        vistas.vista(&nueva, t0 + s(6));
+        assert_eq!(vistas.para_la_hoja(t0 + s(6)), std::slice::from_ref(&nueva));
+        // Una más vieja no la cambia.
+        vistas.vista(&captura("s-1", "2.1.200", Some("4127-1"), ahora), t0 + s(7));
+        assert_eq!(vistas.para_la_hoja(t0 + s(7)), [nueva]);
+        // Otra sesión en el mismo panel vuelve a empezar.
+        vistas.vista(
+            &captura("s-2", "2.1.347", Some("4127-1"), ahora + s(2)),
+            t0 + s(8),
+        );
+        assert!(sesiones(&vistas, t0 + s(9)).is_empty());
+        assert_eq!(sesiones(&vistas, t0 + s(8) + RECIEN), ["s-2"]);
+        // Sin panel no se guarda; otro panel va aparte.
+        vistas.vista(&captura("s-3", "2.1.347", None, ahora), t0);
+        vistas.vista(&captura("s-4", "2.1.347", Some("4127-2"), ahora), t0);
+        assert_eq!(sesiones(&vistas, t0 + s(20)), ["s-2", "s-4"]);
+        // Cerrado el panel, lo suyo se va.
+        vistas.cerrado("4127-1");
+        assert_eq!(sesiones(&vistas, t0 + s(20)), ["s-4"]);
+    }
+
+    #[test]
     fn the_sheet_says_it_in_amber() {
         let mut casa = casa_sin("dice-sin-cargar");
         let reglas = Concedidas::default();
@@ -1076,8 +1157,9 @@ mod tests {
                 .position(|r| *r == ("Claude Code 2.1.347", valor))
                 .unwrap_or_else(|| panic!("{lang}: {filas:?}"));
             assert_eq!(d.notes, [(i, nota.to_owned(), Tone::Amber)], "{lang}");
-            // Lo demás sigue igual: la hoja contesta en sus paneles.
+            // La hoja contesta en sus paneles; el aviso ocupa el lugar de «Fuera de Tsuba».
             assert_eq!(vivo(&d), contesta);
+            assert_eq!(filas.len(), 4, "{lang}: {filas:?}");
         }
         // Con su marca, se va.
         fs::create_dir_all(&inicios).unwrap();
@@ -1111,6 +1193,53 @@ mod tests {
             !renglones(&d)
                 .iter()
                 .any(|(e, _)| e.starts_with("Claude Code"))
+        );
+        // Justo tras «Quitar lo de antes», con la caja de lo quitado y Raccoon: la nota de Raccoon no cabe y queda solo
+        // su ámbar; la del aviso, entera.
+        let hay = Hay {
+            quitado: vec!["settings-2026-12-16-101010.json".into()],
+            raccoon: true,
+            sin_cargar: Some("2.1.347".into()),
+            ..casa.p.hay(&[])
+        };
+        let d = dossier_permisos(&hay, None, &reglas, None, "es");
+        assert!(!d.code.is_empty());
+        assert_eq!(
+            renglones(&d),
+            [
+                ("Permisos", "en Tsuba"),
+                ("Preguntas", "en Tsuba"),
+                ("Línea de estado", "la lee Tsuba"),
+                ("Claude Code 2.1.347", "no cargó lo de Tsuba"),
+                ("Raccoon", "también pregunta"),
+            ]
+        );
+        let nota = "corre claude update, o abre el panel de nuevo";
+        assert_eq!(
+            d.notes,
+            [
+                (3, nota.to_owned(), Tone::Amber),
+                (4, String::new(), Tone::Amber)
+            ]
+        );
+        // Sin el aviso, la nota de Raccoon y «Fuera de Tsuba» vuelven.
+        let d = dossier_permisos(
+            &Hay {
+                sin_cargar: None,
+                ..hay
+            },
+            None,
+            &reglas,
+            None,
+            "es",
+        );
+        assert_eq!(
+            d.notes[0].1,
+            "Si los dos preguntan, contesta en cualquiera."
+        );
+        assert_eq!(
+            renglones(&d).last(),
+            Some(&("Fuera de Tsuba", "nada de Tsuba"))
         );
         // Con lo de antes, esa sesión lo tiene, y la caja no deja lugar: se dirá cuando se quite.
         casa.instalado();
@@ -1335,7 +1464,7 @@ mod tests {
         };
         let casos = [
             (hay(nada()), None),
-            // La más alta: con las reglas «Siempre» y una sesión que no cargó el plugin.
+            // Con las reglas «Siempre» y una sesión que no cargó el plugin.
             (
                 Hay {
                     sin_cargar: Some("2.1.347".into()),
@@ -1379,6 +1508,16 @@ mod tests {
                     ..hay(nada())
                 },
                 Some(QUEDA_LINEA),
+            ),
+            // Justo tras «Quitar lo de antes», con un panel de antes sin la marca: la caja de lo quitado y el aviso, sin
+            // «Fuera de Tsuba». Lo que se ve al instalar.
+            (
+                Hay {
+                    quitado: quitado.map(String::from).to_vec(),
+                    sin_cargar: Some("2.1.347".into()),
+                    ..hay(nada())
+                },
+                None,
             ),
             (
                 Hay {
