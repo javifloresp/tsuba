@@ -10,6 +10,9 @@ pub const AGENTES_ENV: &str = "TSUBA_AGENTES";
 pub const BIN_ENV: &str = "TSUBA_BIN";
 /// La carpeta del plugin `tsuba` (`<paneles>/tsuba`), en el entorno de cada panel.
 pub const PLUGIN_ENV: &str = "TSUBA_PLUGIN";
+/// El `ZDOTDIR` que traía la app, en el entorno de los paneles con zsh: el `.zshenv` de Tsuba (`paneles/zsh`) lo
+/// devuelve antes de cargar lo de la persona; sin esta variable, quita `ZDOTDIR` (no lo traía).
+pub const ZDOTDIR_ENV: &str = "TSUBA_ZDOTDIR";
 /// Las carpetas de plugins que Claude Code carga solo en esa sesión (desde 2.1.280).
 pub const PLUGIN_DIRS_ENV: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 /// La versión mínima de Claude Code que carga el plugin por `CLAUDE_CODE_PLUGIN_DIRS`.

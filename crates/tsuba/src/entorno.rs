@@ -6,13 +6,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use tsuba_plugin::{AGENTES_ENV, BIN_ENV, PLUGIN_DIRS_ENV, PLUGIN_ENV};
+use tsuba_plugin::{AGENTES_ENV, BIN_ENV, PLUGIN_DIRS_ENV, PLUGIN_ENV, ZDOTDIR_ENV};
 
 /// El arranque de zsh de los paneles, dentro de `paneles/`: `ZDOTDIR` apunta ahí y zsh lee su `.zshenv`.
 const ZSH: &str = "zsh";
-/// El `ZDOTDIR` que traía la app, para que `paneles/zsh/.zshenv` lo devuelva antes de cargar lo de la persona. Sin
-/// esta variable, lo quita (no lo traía).
-const ZDOTDIR_ENV: &str = "TSUBA_ZDOTDIR";
 
 /// Las variables de Tsuba para el entorno de cada panel, local o remoto.
 #[derive(Clone, Debug, Default, PartialEq)]

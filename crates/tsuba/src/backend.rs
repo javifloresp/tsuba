@@ -1142,6 +1142,71 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_pane_without_the_zsh_start_reads_the_person_files() {
+        // La app decide `ZDOTDIR` al abrirse; si después se va `paneles/zsh` (un worktree borrado, una mudanza, una
+        // instalación encima con la app abierta), cada panel nuevo nace sin él y con los archivos de la persona, nunca
+        // con un zsh pelón. Local o remoto. Casa falsa: no se leen los archivos de quien corre las pruebas.
+        if !Path::new("/bin/zsh").is_file() {
+            return;
+        }
+        let t = Fixture::new();
+        let home = t.dir.join("casa");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".zshenv"), "export A=1\n").unwrap();
+        std::fs::write(home.join(".zshrc"), "export RC=1\n").unwrap();
+        let paneles = t.dir.join("paneles");
+        std::fs::create_dir_all(paneles.join("zsh")).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../paneles/zsh/.zshenv"),
+            paneles.join("zsh").join(".zshenv"),
+        )
+        .unwrap();
+        let mut entorno = crate::entorno::Entorno::de(
+            Some(&t.dir.join("MacOS").join("tsuba-agentes")),
+            Some(&paneles),
+            &|k| (k == "PATH").then(|| "/usr/bin:/bin".into()),
+            Some("/bin/zsh"),
+        );
+        assert!(entorno.vars.iter().any(|(k, _)| k == "ZDOTDIR"));
+        entorno
+            .vars
+            .push(("HOME".to_owned(), home.display().to_string()));
+        let script = |out: &Path| tsuba_term::CommandSpec {
+            program: "/bin/zsh".into(),
+            args: vec![
+                "-i".into(),
+                "-c".into(),
+                format!(
+                    r#"print -r -- "A=${{A-}} RC=${{RC-}} Z=${{ZDOTDIR-sin}} T=${{TSUBA_ZDOTDIR-sin}}" > '{}'"#,
+                    out.display()
+                ),
+            ],
+        };
+        let want = "A=1 RC=1 Z=sin T=sin\n";
+        for (antes, paso) in [(true, "con paneles/zsh"), (false, "sin paneles/zsh")] {
+            if !antes {
+                std::fs::remove_dir_all(paneles.join("zsh")).unwrap();
+            }
+            for (name, result) in [
+                ("local", Err(ConnectError::NoBinary)),
+                ("remoto", Ok(t.session())),
+            ] {
+                let mut app = connected(result);
+                app.entorno = entorno.clone();
+                let out = t.dir.join(format!("zsh-{name}-{antes}"));
+                let size = app.grid_size(app.body());
+                app.spawn(900, size, None, Some(script(&out)), None)
+                    .unwrap();
+                assert!(
+                    eventually(|| std::fs::read_to_string(&out).is_ok_and(|s| s == want)),
+                    "{paso}, {name}: {:?}",
+                    std::fs::read_to_string(&out)
+                );
+            }
+        }
+    }
+
     /// El proyecto de las pruebas de los lados.
     fn proyecto_a() -> ProyectoId {
         ProyectoId::Repo(PathBuf::from("/x/a"))

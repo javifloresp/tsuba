@@ -7,13 +7,14 @@
 
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, native_pty_system};
+use tsuba_plugin::ZDOTDIR_ENV;
 
 use crate::effects::Event;
 use crate::msg::{Cmd, Frame, Waker};
@@ -78,6 +79,35 @@ const FIXED_ENV: [&str; 5] = [
     "TERM_PROGRAM_VERSION",
     PANE_ENV,
 ];
+
+/// El entorno de un panel con lo del arranque de zsh de Tsuba revisado: si su `ZDOTDIR` ya no tiene `.zshenv` (se
+/// borró o se movió `paneles/` con la app abierta), `ZDOTDIR` vuelve a lo que traía la app (`ZDOTDIR_ENV`) o se va, y
+/// `ZDOTDIR_ENV` también. Devuelve lo que se pone y lo que se quita del entorno heredado.
+fn arranque_de_zsh(
+    env: &[(String, String)],
+    existe: &dyn Fn(&Path) -> bool,
+) -> (Vec<(String, String)>, Vec<&'static str>) {
+    let valor = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let Some(nuestro) = valor("ZDOTDIR") else {
+        return (env.to_vec(), Vec::new());
+    };
+    if existe(&Path::new(&nuestro).join(".zshenv")) {
+        return (env.to_vec(), Vec::new());
+    }
+    let de_la_persona = valor(ZDOTDIR_ENV);
+    let mut queda: Vec<(String, String)> = env
+        .iter()
+        .filter(|(k, _)| k != "ZDOTDIR" && k != ZDOTDIR_ENV)
+        .cloned()
+        .collect();
+    match de_la_persona {
+        Some(d) => {
+            queda.push(("ZDOTDIR".to_owned(), d));
+            (queda, vec![ZDOTDIR_ENV])
+        }
+        None => (queda, vec!["ZDOTDIR", ZDOTDIR_ENV]),
+    }
+}
 
 pub struct CommandSpec {
     pub program: String,
@@ -207,7 +237,13 @@ impl Pane {
         builder.env("TERM_PROGRAM", "tsuba");
         builder.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         builder.env(PANE_ENV, &cfg.pane_id);
-        for (key, value) in &cfg.env {
+        // Aquí y no al calcular el entorno: la app lo calcula al abrirse, y `paneles/` pudo irse después. Una llamada al
+        // sistema, fuera del hilo de la interfaz como el resto de `spawn`.
+        let (env, quitar) = arranque_de_zsh(&cfg.env, &|p| p.is_file());
+        for key in quitar {
+            builder.env_remove(key);
+        }
+        for (key, value) in &env {
             if !FIXED_ENV.contains(&key.as_str()) {
                 builder.env(key, value);
             }
@@ -431,6 +467,45 @@ mod tests {
             pane_id: "0-0".into(),
             env: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_lost_zsh_start_gives_back_the_person_zdotdir() {
+        let par = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let nuestro = "/Applications/Tsuba.app/Contents/Resources/paneles/zsh";
+        let existe = |p: &Path| p == Path::new(nuestro).join(".zshenv");
+        let ninguno = |_: &Path| false;
+        let sin: Vec<&str> = Vec::new();
+        // Sin `ZDOTDIR` de Tsuba, nada cambia.
+        let env = vec![par("TSUBA_BIN", "/x")];
+        assert_eq!(arranque_de_zsh(&env, &ninguno), (env.clone(), sin.clone()));
+        // Con su `.zshenv` en su sitio, tampoco.
+        let env = vec![
+            par("TSUBA_BIN", "/x"),
+            par("ZDOTDIR", nuestro),
+            par("TSUBA_ZDOTDIR", "/Users/ana/.config/zsh"),
+        ];
+        assert_eq!(arranque_de_zsh(&env, &existe), (env.clone(), sin.clone()));
+        // Sin él, `ZDOTDIR` vuelve al de la persona y `TSUBA_ZDOTDIR` se va, también el heredado.
+        assert_eq!(
+            arranque_de_zsh(&env, &ninguno),
+            (
+                vec![
+                    par("TSUBA_BIN", "/x"),
+                    par("ZDOTDIR", "/Users/ana/.config/zsh")
+                ],
+                vec!["TSUBA_ZDOTDIR"]
+            )
+        );
+        // Si la persona no tenía, se quitan los dos, también los heredados del entorno de la app.
+        let env = vec![par("ZDOTDIR", nuestro), par("TSUBA_BIN", "/x")];
+        assert_eq!(
+            arranque_de_zsh(&env, &ninguno),
+            (
+                vec![par("TSUBA_BIN", "/x")],
+                vec!["ZDOTDIR", "TSUBA_ZDOTDIR"]
+            )
+        );
     }
 
     fn spawn(program: &str, args: &[&str], cols: u16, rows: u16) -> Pane {
