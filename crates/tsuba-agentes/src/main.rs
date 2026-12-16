@@ -115,7 +115,8 @@ fn main() {
 /// `tsuba-agentes linea [--] <comando>`: lo que sigue es la línea de comando original, que corre `/bin/sh -c`
 /// (lineas.rs lo explica). Sin comando, el original es el que correría Claude Code sin Tsuba (`lineas::original`): el
 /// proyecto es `CLAUDE_PROJECT_DIR` o el `workspace.project_dir` del stdin, y la carpeta de Claude, `CLAUDE_CONFIG_DIR`
-/// o `~/.claude`; dentro de otro `linea` (con `lineas::MARCA`) no se busca. Lee el stdin, guarda la captura en la
+/// o `~/.claude`, solo en las fuentes de `lineas::FUENTES` si está; dentro de otro `linea` (con `lineas::MARCA`) no
+/// se busca. Lee el stdin, guarda la captura en la
 /// carpeta de estado del panel (`pane_state_dir`), anota los límites de la cuenta de Claude (cuentas.rs) y se reemplaza
 /// por el original. Nunca escribe nada propio en la salida ni en los errores.
 fn linea(args: impl Iterator<Item = OsString>) -> ! {
@@ -132,7 +133,9 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
             .filter(|p| p.is_absolute())
             .or_else(|| lineas::project_dir(&stdin));
         let claude = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
-        if let Some(o) = claude.and_then(|c| lineas::original(proyecto.as_deref(), &c)) {
+        let fuentes =
+            env::var(lineas::FUENTES).map_or(lineas::Fuentes::TODAS, |f| lineas::Fuentes::de(&f));
+        if let Some(o) = claude.and_then(|c| lineas::original(proyecto.as_deref(), &c, fuentes)) {
             original.push(o.command);
         }
     }
@@ -156,8 +159,10 @@ fn linea(args: impl Iterator<Item = OsString>) -> ! {
 /// `tsuba-agentes claude <args…>`: lo que hace el `claude` mínimo (`src/bin/claude.rs`, claude.rs). Busca el `claude`
 /// de verdad en el `PATH`, le arma los argumentos con la línea de estado de Tsuba (este binario, `linea`) y se
 /// reemplaza por él: `argv[0]` es su ruta. La original de los archivos sale del proyecto (`CLAUDE_PROJECT_DIR` o la
-/// carpeta actual) y de la carpeta de Claude, y solo se lee. Un `--settings` de la persona que Tsuba no lee pasa tal
-/// cual, sin la línea: el real dice qué tiene. Sin real, una línea y 127; un real del instalador nativo más viejo que
+/// carpeta actual) y de la carpeta de Claude, solo de las fuentes de su `--setting-sources`, y solo se lee; esas
+/// fuentes van al entorno de la sesión para `linea` (`lineas::FUENTES`). Un `--settings` de la persona que venía de
+/// un archivo se une en uno de la carpeta de estado de Tsuba (`claude::DIR`), nunca en la de Claude. Uno que Tsuba no
+/// lee pasa tal cual, sin la línea: el real dice qué tiene. Sin real, una línea y 127; un real del instalador nativo más viejo que
 /// `CLAUDE_MINIMO`, una línea y sigue; un `exec` que falla, una línea y 126.
 fn claude_minimo(args: Vec<OsString>) -> ! {
     let lang = idioma::del_hello(&env::var("LANG").unwrap_or_default());
@@ -186,18 +191,29 @@ fn claude_minimo(args: Vec<OsString>) -> ! {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::current_dir().ok());
+    // Las fuentes que la persona eligió con `--setting-sources`: `linea` solo busca en ellas. Sin elegir, ninguna
+    // marca, aunque la traiga el entorno (de una sesión de afuera que sí eligió).
+    let fuentes = claude::fuentes(&args);
+    let elegidas = fuentes.as_ref().map_or(lineas::Fuentes::TODAS, |f| {
+        lineas::Fuentes::de(&f.to_string_lossy())
+    });
     let carpeta = claude_dir(env::var_os("CLAUDE_CONFIG_DIR"), env::var_os("HOME"));
-    let original = carpeta.and_then(|c| lineas::original(proyecto.as_deref(), &c));
+    let original = carpeta.and_then(|c| lineas::original(proyecto.as_deref(), &c, elegidas));
     let leer = |p: &Path| std::fs::read_to_string(p);
+    let estado = pane_state_dir().join(claude::DIR);
+    let guardar = |json: &str| claude::guardar(&estado, json);
     let finales = agentes
         .as_deref()
         .and_then(Path::to_str)
-        .and_then(|a| claude::argumentos(&args, a, original.as_ref(), &leer).ok())
+        .and_then(|a| claude::argumentos(&args, a, original.as_ref(), &leer, &guardar).ok())
         .unwrap_or(args);
-    let err = std::process::Command::new(&real)
-        .args(finales)
-        .env(claude::VUELTA, &pid)
-        .exec();
+    let mut real_cmd = std::process::Command::new(&real);
+    real_cmd.args(finales).env(claude::VUELTA, &pid);
+    match fuentes {
+        Some(f) => real_cmd.env(lineas::FUENTES, f),
+        None => real_cmd.env_remove(lineas::FUENTES),
+    };
+    let err = real_cmd.exec();
     eprintln!(
         "{}",
         idioma::t(lang, "claude-no-corre")

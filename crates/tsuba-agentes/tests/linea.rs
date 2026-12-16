@@ -27,6 +27,7 @@ fn command(state: &Path, pane: Option<&str>, args: &[&str]) -> Command {
         .env("HOME", state.join("home"))
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("TSUBA_LINEA")
+        .env_remove("TSUBA_LINEA_FUENTES")
         .env_remove("TSUBA_PANE")
         .env_remove("TSUBA_STATE_DIR")
         .stdin(Stdio::piped())
@@ -337,6 +338,32 @@ fn without_an_original_it_runs_the_person_line() {
     );
     let out = linea(&state, None, &["linea"], STDIN.as_bytes());
     assert_eq!(&out.stdout[..], b"vieja", "{out:?}");
+}
+
+#[test]
+fn only_the_sources_claude_loads_are_run() {
+    // Con `--setting-sources user`, Claude Code no carga la línea del proyecto: `linea` tampoco la corre.
+    let state = scratch("fuentes");
+    person_line(&state, "printf global");
+    let proyecto = state.join("kiosko-api");
+    fs::create_dir_all(proyecto.join(".claude")).unwrap();
+    fs::write(
+        proyecto.join(".claude/settings.json"),
+        r#"{"statusLine":{"type":"command","command":"printf proyecto"}}"#,
+    )
+    .unwrap();
+    let correr = |fuentes: Option<&str>| {
+        let mut cmd = command(&state, None, &["linea"]);
+        cmd.env("CLAUDE_PROJECT_DIR", &proyecto);
+        if let Some(f) = fuentes {
+            cmd.env("TSUBA_LINEA_FUENTES", f);
+        }
+        String::from_utf8(feed(cmd, STDIN.as_bytes()).stdout).unwrap()
+    };
+    assert_eq!(correr(None), "proyecto");
+    assert_eq!(correr(Some("user")), "global");
+    assert_eq!(correr(Some("project,user")), "proyecto");
+    assert_eq!(correr(Some("")), "");
 }
 
 #[test]

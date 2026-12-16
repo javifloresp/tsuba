@@ -3,10 +3,11 @@
 //! `--settings` (unido al de la persona si trae uno) y se reemplaza por él.
 
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -27,27 +28,40 @@ pub const VUELTA: &str = "TSUBA_CLAUDE_PID";
 /// nativo, cientos: ese ni se abre.
 const MAX_MINIMO: u64 = 8 << 20;
 
-/// Los subcomandos de Claude Code que solo se reconocen como primer argumento: con un `--settings` delante dejan de
-/// ser subcomandos y su texto se vuelve el mensaje de una sesión nueva (`attach`, `logs`, `respawn`, `rm`, `stop`,
-/// `kill`, `daemon` y los nombres de `remote-control` que no son él), o Claude Code se niega a arrancar
-/// (`remote-control`, `rc`). Pasan tal cual, sin la línea de Tsuba. Probado el 16-dic con Claude Code 2.1.347, una
-/// carpeta de Claude temporal y `claude [--settings '{}'] <sub> --help` para cada subcomando de `claude --help` y
-/// los escondidos que se encontraron; los demás (`mcp`, `plugin`, `update`, `doctor`, `install`, `auth`…) dan lo
-/// mismo con y sin `--settings`.
-pub const PASAN_TAL_CUAL: &[&str] = &[
-    "attach",
-    "bridge",
-    "daemon",
-    "kill",
-    "logs",
-    "rc",
-    "remote",
-    "remote-control",
-    "respawn",
-    "rm",
-    "stop",
-    "sync",
+/// Los subcomandos de Claude Code que aguantan un `--settings` delante: dan lo mismo con y sin él. Probado el 16-dic
+/// con Claude Code 2.1.347, una carpeta de Claude temporal y `claude [--settings '{}'] <sub> --help` para cada
+/// subcomando de `claude --help` y los escondidos que se encontraron. Otros, como `attach`, `logs`, `stop` o
+/// `remote-control` (la lista de las pruebas), solo se reconocen como primer argumento: con un `--settings` delante su
+/// texto se vuelve el mensaje de una sesión nueva, o Claude Code se niega a arrancar. Por eso una primera palabra que
+/// no está aquí pasa tal cual, sin la línea de Tsuba: un subcomando nuevo nunca se rompe (y `claude hola` sale sin
+/// ella).
+pub const AGUANTAN: &[&str] = &[
+    "accept-program",
+    "agents",
+    "auth",
+    "auto-mode",
+    "doctor",
+    "gateway",
+    "import",
+    "install",
+    "mcp",
+    "plugin",
+    "plugins",
+    "purge",
+    "setup-token",
+    "ultrareview",
+    "update",
+    "upgrade",
 ];
+
+/// Si `a` puede ser un subcomando de Claude Code: una sola palabra `[a-z][a-z0-9-]*`.
+fn palabra(a: &OsStr) -> Option<&str> {
+    let a = a.to_str()?;
+    let mut c = a.bytes();
+    (c.next()?.is_ascii_lowercase()
+        && c.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    .then_some(a)
+}
 
 /// Si `claude` es el `claude` mínimo de algún Tsuba: un archivo de menos de `MAX_MINIMO` con `MARCA` dentro. Sigue
 /// enlaces. Lee el disco.
@@ -75,18 +89,30 @@ pub fn real(path: &OsStr) -> Option<PathBuf> {
         .find(|claude| ejecutable(claude) && !es_minimo(claude))
 }
 
+/// Un archivo que esta persona puede correr (`access(X_OK)`, como la shell).
 fn ejecutable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c` es una cadena C válida mientras dura la llamada.
+    fs::metadata(path).is_ok_and(|m| m.is_file())
+        && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
 }
 
 /// Los argumentos para el `claude` real.
 ///
-/// Si el primero está en `PASAN_TAL_CUAL`, `args` tal cual. Si no, los `--settings X` y `--settings=X` de `args`
-/// (antes de un `--`) se quitan y entra uno solo al principio, JSON en una línea: el del último X (JSON, o si no lo
-/// es, el archivo X leído con `leer`, como hace Claude Code) con su `statusLine` cambiada por la de Tsuba,
-/// `line_command(agentes, su command)` con sus demás claves. Sin `statusLine` suya, la de Tsuba es
-/// `line_command(agentes, None)` (`linea` busca la original en cada llamada) con el `resto` de `original` (su
-/// `padding`…). Un X que no se lee, no es JSON o no es un objeto, o un `--settings` sin X: Err con el porqué.
+/// Si el primero es una palabra que no está en `AGUANTAN`, `args` tal cual. Si `args` trae `--settings X` o
+/// `--settings=X` (antes de un `--`), solo cambia el valor del último, en su mismo lugar (las opciones de varios
+/// valores, como `--add-dir a b`, se leen por su orden): el del X (JSON, o si no lo es, el archivo X leído con `leer`,
+/// como hace Claude Code) con su `statusLine` cambiada por la de Tsuba, `line_command(agentes, su command)` con sus
+/// demás claves. Los anteriores se quedan donde están (gana el último). Sin ninguno, entra uno al principio. Sin
+/// `statusLine` de la persona, la de Tsuba es `line_command(agentes, None)` (`linea` busca la original en cada
+/// llamada) con el `resto` de `original` (su `padding`…).
+///
+/// El valor nuevo va en línea, en JSON de una línea, si X ya lo era. Si X era un archivo, lo que tenía (puede traer
+/// llaves en `env` o un `apiKeyHelper`) no va a los argumentos, que cualquiera ve con `ps`: va en un archivo que
+/// escribe `guardar` y entra su ruta. Un X que no se lee, no es JSON o no es un objeto, un `--settings` sin X o un
+/// `guardar` que falla: Err con el porqué.
 ///
 /// La línea de Tsuba corre la `statusLine` de los archivos del proyecto (`lineas::original`). Claude Code no corre la
 /// de `--settings` mientras pregunta si se confía en la carpeta: probado el 16-dic con Claude Code 2.1.347, una
@@ -98,35 +124,47 @@ pub fn argumentos(
     agentes: &str,
     original: Option<&Original>,
     leer: &dyn Fn(&Path) -> io::Result<String>,
+    guardar: &dyn Fn(&str) -> io::Result<PathBuf>,
 ) -> Result<Vec<OsString>, String> {
     if args
         .first()
-        .and_then(|a| a.to_str())
-        .is_some_and(|a| PASAN_TAL_CUAL.contains(&a))
+        .and_then(|a| palabra(a))
+        .is_some_and(|a| !AGUANTAN.contains(&a))
     {
         return Ok(args.to_vec());
     }
-    let mut suyo: Option<OsString> = None;
-    let mut resto = Vec::with_capacity(args.len());
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--" {
-            resto.push(a.clone());
-            resto.extend(it.by_ref().cloned());
-            break;
+    // El último `--settings`: dónde va su valor y si va pegado (`--settings=X`).
+    let fin = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut ultimo: Option<(usize, bool)> = None;
+    let mut i = 0;
+    while i < fin {
+        if args[i] == "--settings" {
+            if i + 1 >= fin {
+                return Err("--settings sin valor".into());
+            }
+            ultimo = Some((i + 1, false));
+            i += 2;
+            continue;
         }
-        if a == "--settings" {
-            let x = it.next().ok_or("--settings sin valor")?;
-            suyo = Some(x.clone());
-        } else if let Some(x) = a.to_str().and_then(|a| a.strip_prefix("--settings=")) {
-            suyo = Some(x.into());
-        } else {
-            resto.push(a.clone());
+        if args[i]
+            .to_str()
+            .is_some_and(|a| a.starts_with("--settings="))
+        {
+            ultimo = Some((i, true));
         }
+        i += 1;
     }
-    let mut settings = match &suyo {
+    let suyo = ultimo.map(|(i, pegado)| {
+        let a = args[i].to_str().unwrap_or_default();
+        if pegado {
+            OsString::from(&a["--settings=".len()..])
+        } else {
+            args[i].clone()
+        }
+    });
+    let (mut settings, de_archivo) = match &suyo {
         Some(x) => de_la_persona(x, leer)?,
-        None => Map::new(),
+        None => (Map::new(), false),
     };
     let suya = settings
         .remove("statusLine")
@@ -158,27 +196,104 @@ pub fn argumentos(
     line.insert("type".into(), "command".into());
     settings.insert("statusLine".into(), Value::Object(line));
     let json = Value::Object(settings).to_string();
-    let mut v = vec![OsString::from("--settings"), OsString::from(json)];
-    v.extend(resto);
+    let valor = if de_archivo {
+        guardar(&json)
+            .map_err(|e| format!("no pude guardar el --settings unido: {e}"))?
+            .into_os_string()
+    } else {
+        OsString::from(json)
+    };
+    let mut v = args.to_vec();
+    match ultimo {
+        None => {
+            v.splice(0..0, [OsString::from("--settings"), valor]);
+        }
+        Some((i, false)) => v[i] = valor,
+        Some((i, true)) => {
+            let mut pegado = OsString::from("--settings=");
+            pegado.push(valor);
+            v[i] = pegado;
+        }
+    }
     Ok(v)
 }
 
-/// El `--settings` de la persona: JSON, o el archivo que nombra.
+/// El valor del último `--setting-sources X` o `--setting-sources=X` de `args`, antes de un `--`.
+pub fn fuentes(args: &[OsString]) -> Option<OsString> {
+    let fin = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut valor = None;
+    let mut i = 0;
+    while i < fin {
+        if args[i] == "--setting-sources" && i + 1 < fin {
+            valor = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if let Some(x) = args[i]
+            .to_str()
+            .and_then(|a| a.strip_prefix("--setting-sources="))
+        {
+            valor = Some(x.into());
+        }
+        i += 1;
+    }
+    valor
+}
+
+/// La carpeta, dentro de la de estado de Tsuba, de los `--settings` unidos que venían de un archivo.
+pub const DIR: &str = "agentes/claude";
+
+/// Guarda `json` en `dir` (que se crea, solo para esta persona: 0700) en un archivo 0600 nombrado por su contenido:
+/// el mismo contenido da el mismo archivo y no se acumulan. Se escribe aparte y se mueve, para que una sesión que lo
+/// está leyendo no vea uno a medias. Nunca en la carpeta de Claude.
+pub fn guardar(dir: &Path, json: &str) -> io::Result<PathBuf> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let path = dir.join(format!("settings-{:016x}.json", fnv1a(json.as_bytes())));
+    if fs::read(&path).is_ok_and(|b| b == json.as_bytes()) {
+        return Ok(path);
+    }
+    let tmp = dir.join(format!(".settings-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(json.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// FNV-1a de 64 bits: estable entre versiones de Rust, para que el nombre no cambie.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// El `--settings` de la persona: JSON, o el archivo que nombra (y entonces `true`).
 fn de_la_persona(
     x: &OsStr,
     leer: &dyn Fn(&Path) -> io::Result<String>,
-) -> Result<Map<String, Value>, String> {
+) -> Result<(Map<String, Value>, bool), String> {
     let texto = x.to_string_lossy();
-    let valor = match serde_json::from_str::<Value>(&texto) {
-        Ok(v) => v,
+    let (valor, de_archivo) = match serde_json::from_str::<Value>(&texto) {
+        Ok(v) => (v, false),
         Err(_) => {
             let archivo = Path::new(x);
             let leido = leer(archivo).map_err(|e| format!("{}: {e}", archivo.display()))?;
-            serde_json::from_str(&leido).map_err(|e| format!("{}: {e}", archivo.display()))?
+            let v =
+                serde_json::from_str(&leido).map_err(|e| format!("{}: {e}", archivo.display()))?;
+            (v, true)
         }
     };
     match valor {
-        Value::Object(m) => Ok(m),
+        Value::Object(m) => Ok((m, de_archivo)),
         _ => Err(format!("{texto}: no es un objeto JSON")),
     }
 }
@@ -249,10 +364,15 @@ mod tests {
         )
     }
 
+    /// Un `guardar` que no debe llamarse: lo que iba en línea sigue en línea.
+    fn sin_guardar(json: &str) -> io::Result<PathBuf> {
+        panic!("guardar con {json}")
+    }
+
     #[test]
     fn it_adds_tsuba_s_line_and_keeps_the_rest() {
         let agentes = "/a b/tsuba-agentes";
-        let v = argumentos(&os(&["-p", "hola"]), agentes, None, &nadie).unwrap();
+        let v = argumentos(&os(&["-p", "hola"]), agentes, None, &nadie, &sin_guardar).unwrap();
         let (json, resto) = partes(&v);
         assert_eq!(
             json,
@@ -267,7 +387,7 @@ mod tests {
             command: "bash s.sh".into(),
             resto: extra,
         };
-        let v = argumentos(&os(&["-c"]), agentes, Some(&original), &nadie).unwrap();
+        let v = argumentos(&os(&["-c"]), agentes, Some(&original), &nadie, &sin_guardar).unwrap();
         let (json, resto) = partes(&v);
         assert_eq!(
             json,
@@ -277,7 +397,7 @@ mod tests {
         );
         assert_eq!(resto, ["-c"]);
         // Sin argumentos, igual.
-        let v = argumentos(&[], agentes, None, &nadie).unwrap();
+        let v = argumentos(&[], agentes, None, &nadie, &sin_guardar).unwrap();
         assert_eq!(partes(&v).1, Vec::<String>::new());
     }
 
@@ -294,15 +414,25 @@ mod tests {
                 _ => nadie(p),
             }
         };
-        // Dos: gana el último (el JSON), con sus hooks, y queda uno solo.
+        let guardado = std::cell::RefCell::new(Vec::new());
+        let guardar = |json: &str| -> io::Result<PathBuf> {
+            guardado.borrow_mut().push(json.to_owned());
+            Ok(PathBuf::from("/estado/settings-1.json"))
+        };
+        // Dos: el último (en línea) cambia en su lugar, el de antes se queda donde estaba, y nada más se mueve.
         let args = os(&[
             "--settings",
             "/tmp/x.json",
             "--settings={\"hooks\":{\"Stop\":[]}}",
             "-c",
         ]);
-        let v = argumentos(&args, agentes, None, &leer).unwrap();
-        let (json, resto) = partes(&v);
+        let v = argumentos(&args, agentes, None, &leer, &sin_guardar).unwrap();
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert_eq!(v[..2], args[..2]);
+        assert_eq!(v[3], "-c");
+        let json: Value =
+            serde_json::from_str(v[2].to_str().unwrap().strip_prefix("--settings=").unwrap())
+                .unwrap();
         assert_eq!(
             json,
             serde_json::json!({
@@ -310,17 +440,22 @@ mod tests {
                 "statusLine": {"type": "command", "command": line_command(agentes, None)}
             })
         );
-        assert_eq!(resto, ["-c"]);
 
-        // Un archivo con su línea: la de Tsuba encima, con la suya de original y sus demás claves.
-        let v = argumentos(
-            &os(&["-p", "--settings", "/tmp/x.json", "hola"]),
-            agentes,
-            None,
-            &leer,
-        )
-        .unwrap();
-        let (json, resto) = partes(&v);
+        // Un archivo con su línea: la de Tsuba encima, con la suya de original y sus demás claves, en un archivo
+        // (no en los argumentos) y en el mismo lugar: `--add-dir` sigue leyendo solo `a`.
+        let args = os(&["--add-dir", "a", "--settings", "/tmp/x.json", "hola"]);
+        let v = argumentos(&args, agentes, None, &leer, &guardar).unwrap();
+        assert_eq!(
+            v,
+            os(&[
+                "--add-dir",
+                "a",
+                "--settings",
+                "/estado/settings-1.json",
+                "hola"
+            ])
+        );
+        let json: Value = serde_json::from_str(&guardado.borrow()[0]).unwrap();
         assert_eq!(
             json,
             serde_json::json!({
@@ -328,36 +463,154 @@ mod tests {
                 "statusLine": {"type": "command", "command": line_command(agentes, Some("echo yo")), "padding": 2}
             })
         );
-        assert_eq!(resto, ["-p", "hola"]);
+        // Pegado también.
+        let v = argumentos(
+            &os(&["-p", "--settings=/tmp/x.json"]),
+            agentes,
+            None,
+            &leer,
+            &guardar,
+        )
+        .unwrap();
+        assert_eq!(v, os(&["-p", "--settings=/estado/settings-1.json"]));
 
         // Lo de después de `--` es de la persona, no una opción.
-        let v = argumentos(&os(&["-p", "--", "--settings"]), agentes, None, &leer).unwrap();
+        let v = argumentos(
+            &os(&["-p", "--", "--settings"]),
+            agentes,
+            None,
+            &leer,
+            &sin_guardar,
+        )
+        .unwrap();
         assert_eq!(partes(&v).1, ["-p", "--", "--settings"]);
 
-        // Lo que no se lee o no es JSON: el porqué, con el archivo.
-        let e = argumentos(&os(&["--settings", "/tmp/no.json"]), agentes, None, &leer).unwrap_err();
+        // Lo que no se lee o no es JSON: el porqué, con el archivo. Y si no se puede guardar.
+        let e = argumentos(
+            &os(&["--settings", "/tmp/no.json"]),
+            agentes,
+            None,
+            &leer,
+            &guardar,
+        )
+        .unwrap_err();
         assert!(e.contains("/tmp/no.json"), "{e}");
-        let e = argumentos(&os(&["--settings=/tmp/roto.json"]), agentes, None, &leer).unwrap_err();
+        let e = argumentos(
+            &os(&["--settings=/tmp/roto.json"]),
+            agentes,
+            None,
+            &leer,
+            &guardar,
+        )
+        .unwrap_err();
         assert!(e.contains("/tmp/roto.json"), "{e}");
-        let e = argumentos(&os(&["--settings", "[1]"]), agentes, None, &leer).unwrap_err();
+        let e =
+            argumentos(&os(&["--settings", "[1]"]), agentes, None, &leer, &guardar).unwrap_err();
         assert!(e.contains("[1]"), "{e}");
-        assert!(argumentos(&os(&["-c", "--settings"]), agentes, None, &leer).is_err());
+        assert!(argumentos(&os(&["-c", "--settings"]), agentes, None, &leer, &guardar).is_err());
+        assert!(
+            argumentos(
+                &os(&["-c", "--settings", "--"]),
+                agentes,
+                None,
+                &leer,
+                &guardar
+            )
+            .is_err()
+        );
+        let falla = |_: &str| -> io::Result<PathBuf> { Err(io::Error::other("lleno")) };
+        let e = argumentos(
+            &os(&["--settings", "/tmp/x.json"]),
+            agentes,
+            None,
+            &leer,
+            &falla,
+        )
+        .unwrap_err();
+        assert!(e.contains("lleno"), "{e}");
     }
+
+    /// Los subcomandos de Claude Code 2.1.347 que se rompen con un `--settings` delante (ver `AGUANTAN`).
+    const PASAN_TAL_CUAL: &[&str] = &[
+        "attach",
+        "bridge",
+        "daemon",
+        "kill",
+        "logs",
+        "rc",
+        "remote",
+        "remote-control",
+        "respawn",
+        "rm",
+        "stop",
+        "sync",
+    ];
 
     #[test]
     fn subcommands_that_break_pass_as_they_are() {
-        for sub in PASAN_TAL_CUAL {
+        // Los que se rompen, uno nuevo que nadie conoce y una palabra suelta, tal cual.
+        for sub in PASAN_TAL_CUAL.iter().chain(&["subcomando-nuevo2", "hola"]) {
+            assert!(!AGUANTAN.contains(sub), "{sub}");
             let args = os(&[sub, "x", "--settings", "{}"]);
             assert_eq!(
-                argumentos(&args, "/t/tsuba-agentes", None, &nadie).unwrap(),
+                argumentos(&args, "/t/tsuba-agentes", None, &nadie, &sin_guardar).unwrap(),
                 args
             );
         }
-        // Los demás llevan la línea: solo cuenta el primero.
-        for args in [&["mcp", "list"][..], &["-p", "stop"][..], &["update"][..]] {
-            let v = argumentos(&os(args), "/t/tsuba-agentes", None, &nadie).unwrap();
+        // Los que aguantan y lo que no es una palabra llevan la línea: solo cuenta el primero.
+        for args in [
+            &["mcp", "list"][..],
+            &["-p", "stop"][..],
+            &["update"][..],
+            &["arregla el bug"][..],
+            &["Hola"][..],
+        ] {
+            let v = argumentos(&os(args), "/t/tsuba-agentes", None, &nadie, &sin_guardar).unwrap();
             assert_eq!(partes(&v).1, args);
         }
+    }
+
+    #[test]
+    fn the_joined_settings_file_is_private() {
+        let raiz = carpeta("guardar");
+        let dir = raiz.join("estado/agentes/claude");
+        let json = r#"{"env":{"ANTHROPIC_API_KEY":"sk-secreto"}}"#;
+        let path = guardar(&dir, json).unwrap();
+        assert!(path.starts_with(&dir), "{path:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), json);
+        let modo = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(modo(&path), 0o600);
+        assert_eq!(modo(&dir), 0o700);
+        // El mismo contenido, el mismo archivo; otro, otro. Sin restos.
+        assert_eq!(guardar(&dir, json).unwrap(), path);
+        let otro = guardar(&dir, "{}").unwrap();
+        assert_ne!(otro, path);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        // Una carpeta que ya estaba abierta a otros se cierra.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        guardar(&dir, json).unwrap();
+        assert_eq!(modo(&dir), 0o700);
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn the_setting_sources_are_the_last_ones() {
+        assert_eq!(fuentes(&os(&["-p", "hola"])), None);
+        assert_eq!(
+            fuentes(&os(&[
+                "--setting-sources",
+                "user",
+                "--setting-sources=project,local",
+                "-c"
+            ])),
+            Some("project,local".into())
+        );
+        assert_eq!(
+            fuentes(&os(&["-c", "--setting-sources", "user"])),
+            Some("user".into())
+        );
+        assert_eq!(fuentes(&os(&["--", "--setting-sources", "user"])), None);
+        assert_eq!(fuentes(&os(&["--setting-sources"])), None);
     }
 
     #[test]

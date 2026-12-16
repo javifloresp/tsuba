@@ -28,16 +28,17 @@ fn tsuba(dir: &Path) {
     .unwrap();
 }
 
-/// El `claude` falso en `path`: escribe `$0`, cada argumento en su renglón y luego `CLAUDE_PROJECT_DIR`, en
-/// `<su carpeta>/../llamada`, y sale con 7.
+/// El `claude` falso en `path`: escribe `$0` y cada argumento en su renglón en `<su carpeta>/../llamada`, y
+/// `TSUBA_LINEA_FUENTES` (o «sin») en `<su carpeta>/../fuentes`, y sale con 7.
 fn falso(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let llamada = path.parent().unwrap().parent().unwrap().join("llamada");
     fs::write(
         path,
         format!(
-            "#!/bin/sh\n{{ printf '%s\\n' \"$0\" \"$@\"; }} > '{}'\nexit 7\n",
-            llamada.display()
+            "#!/bin/sh\n{{ printf '%s\\n' \"$0\" \"$@\"; }} > '{}'\nprintf '%s' \"${{TSUBA_LINEA_FUENTES-sin}}\" > '{}'\nexit 7\n",
+            llamada.display(),
+            llamada.with_file_name("fuentes").display()
         ),
     )
     .unwrap();
@@ -53,9 +54,20 @@ fn llamada(raiz: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `<carpeta de Tsuba>/claude <args>` con este `PATH`, en `raiz/proyecto`, con `HOME` y `CLAUDE_CONFIG_DIR` dentro
-/// de `raiz`.
+/// `<carpeta de Tsuba>/claude <args>` con este `PATH`, en `raiz/proyecto`, con `HOME`, `CLAUDE_CONFIG_DIR` y
+/// `TSUBA_STATE_DIR` (`raiz/estado`) dentro de `raiz`.
 fn claude(raiz: &Path, tsuba: &Path, path: &[&Path], args: &[&str]) -> Output {
+    claude_con(raiz, tsuba, path, args, &[])
+}
+
+/// Como `claude`, con más variables en el entorno.
+fn claude_con(
+    raiz: &Path,
+    tsuba: &Path,
+    path: &[&Path],
+    args: &[&str],
+    mas: &[(&str, &str)],
+) -> Output {
     let proyecto = raiz.join("proyecto");
     fs::create_dir_all(&proyecto).unwrap();
     Command::new(tsuba.join("claude"))
@@ -65,7 +77,9 @@ fn claude(raiz: &Path, tsuba: &Path, path: &[&Path], args: &[&str]) -> Output {
         .env("PATH", std::env::join_paths(path).unwrap())
         .env("HOME", raiz.join("home"))
         .env("CLAUDE_CONFIG_DIR", raiz.join("claude"))
+        .env("TSUBA_STATE_DIR", raiz.join("estado"))
         .env("LANG", "es_MX.UTF-8")
+        .envs(mas.iter().copied())
         .output()
         .unwrap()
 }
@@ -287,5 +301,93 @@ fn a_loop_is_cut_even_if_the_mark_is_missed() {
     fs::set_permissions(&otro, fs::Permissions::from_mode(0o755)).unwrap();
     let out = claude(&raiz, &app, &[&app, otro.parent().unwrap()], &["-c"]);
     assert_eq!(out.status.code(), Some(127), "{out:?}");
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+#[test]
+fn a_settings_file_is_joined_in_a_private_file() {
+    // El archivo de la persona puede traer una llave: lo unido no va en los argumentos (cualquiera los ve con `ps`),
+    // va en un archivo 0600 de la carpeta de estado de Tsuba, y el `--settings` sigue en su lugar.
+    let raiz = scratch("archivo");
+    let app = raiz.join("app");
+    tsuba(&app);
+    let real = raiz.join("bin/claude");
+    falso(&real);
+    fs::create_dir_all(raiz.join("proyecto")).unwrap();
+    fs::write(
+        raiz.join("proyecto/mio.json"),
+        r#"{"env":{"ANTHROPIC_API_KEY":"sk-secreto"},"statusLine":{"type":"command","command":"echo yo"}}"#,
+    )
+    .unwrap();
+    let args = [
+        "-p",
+        "--add-dir",
+        "../lib",
+        "--settings",
+        "mio.json",
+        "di hola",
+    ];
+    let out = claude(&raiz, &app, &[&app, real.parent().unwrap()], &args);
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    let ll = llamada(&raiz);
+    assert!(!ll.iter().any(|a| a.contains("sk-secreto")), "{ll:?}");
+    assert_eq!(ll[1..4], ["-p", "--add-dir", "../lib"]);
+    assert_eq!(ll[4], "--settings");
+    assert_eq!(ll[6], "di hola");
+    let unido = PathBuf::from(&ll[5]);
+    let dir = raiz.join("estado/agentes/claude");
+    assert_eq!(unido.parent(), Some(dir.as_path()));
+    let modo = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((modo(&unido), modo(&dir)), (0o600, 0o700));
+    let v: Value = serde_json::from_str(&fs::read_to_string(&unido).unwrap()).unwrap();
+    assert_eq!(v["env"]["ANTHROPIC_API_KEY"], "sk-secreto");
+    let command = v["statusLine"]["command"].as_str().unwrap();
+    assert!(command.ends_with(" linea -- 'echo yo'"), "{command}");
+    // Otra vez, el mismo archivo: no se acumulan.
+    claude(&raiz, &app, &[&app, real.parent().unwrap()], &args);
+    assert_eq!(llamada(&raiz)[5], ll[5]);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    // Nada en la carpeta de Claude.
+    assert!(!raiz.join("claude").exists());
+    let _ = fs::remove_dir_all(&raiz);
+}
+
+#[test]
+fn the_setting_sources_reach_linea() {
+    let raiz = scratch("fuentes");
+    let app = raiz.join("app");
+    tsuba(&app);
+    let real = raiz.join("bin/claude");
+    falso(&real);
+    fs::create_dir_all(raiz.join("claude")).unwrap();
+    fs::write(
+        raiz.join("claude/settings.json"),
+        r#"{"statusLine":{"type":"command","command":"printf global","padding":1}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(raiz.join("proyecto/.claude")).unwrap();
+    fs::write(
+        raiz.join("proyecto/.claude/settings.json"),
+        r#"{"statusLine":{"type":"command","command":"printf kiosko-api","padding":3}}"#,
+    )
+    .unwrap();
+    let path = [app.as_path(), real.parent().unwrap()];
+    let fuentes = || fs::read_to_string(raiz.join("fuentes")).unwrap();
+    // Solo la de la persona: el `padding` es el de la global y `linea` sabe que solo busque ahí.
+    let out = claude(&raiz, &app, &path, &["--setting-sources", "user", "-c"]);
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(settings(&llamada(&raiz))["statusLine"]["padding"], 1);
+    assert_eq!(fuentes(), "user");
+    // Sin elegir, todas, aunque el entorno traiga las de una sesión de afuera.
+    let out = claude_con(
+        &raiz,
+        &app,
+        &path,
+        &["-c"],
+        &[("TSUBA_LINEA_FUENTES", "user")],
+    );
+    assert_eq!(out.status.code(), Some(7), "{out:?}");
+    assert_eq!(settings(&llamada(&raiz))["statusLine"]["padding"], 3);
+    assert_eq!(fuentes(), "sin");
     let _ = fs::remove_dir_all(&raiz);
 }

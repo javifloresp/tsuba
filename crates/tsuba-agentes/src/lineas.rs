@@ -231,17 +231,56 @@ pub struct Original {
     pub resto: serde_json::Map<String, Value>,
 }
 
+/// Las fuentes de `--setting-sources` que eligió la persona al abrir `claude`, como las escribió (`user,project`): el
+/// `claude` mínimo las pone en el entorno de la sesión y `linea` solo busca en ellas. Sin la variable, en todas.
+pub const FUENTES: &str = "TSUBA_LINEA_FUENTES";
+
+/// En qué archivos de Claude Code se busca la línea original: `local` es `<proyecto>/.claude/settings.local.json`,
+/// `project` `<proyecto>/.claude/settings.json` y `user` `<config>/settings.json`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fuentes {
+    pub local: bool,
+    pub project: bool,
+    pub user: bool,
+}
+
+impl Fuentes {
+    pub const TODAS: Fuentes = Fuentes {
+        local: true,
+        project: true,
+        user: true,
+    };
+
+    /// Las de un `--setting-sources`: nombres separados por comas; los que no conoce no cuentan.
+    pub fn de(texto: &str) -> Fuentes {
+        let hay = |n: &str| texto.split(',').any(|f| f.trim() == n);
+        Fuentes {
+            local: hay("local"),
+            project: hay("project"),
+            user: hay("user"),
+        }
+    }
+}
+
 /// La primera `statusLine` con `command` de texto en `<proyecto>/.claude/settings.local.json`,
-/// `<proyecto>/.claude/settings.json` y `<config>/settings.json` (el orden en que manda Claude Code). Un envoltorio de
-/// Tsuba con original da su original; uno sin original (o cualquier `tsuba-agentes linea …` que no se entienda) se
-/// salta. Un archivo que no se lee, pasa de 1 MiB o no es JSON también se salta. Solo lee.
-pub fn original(proyecto: Option<&Path>, config: &Path) -> Option<Original> {
-    let del_proyecto = proyecto.into_iter().flat_map(|p| {
-        let dir = p.join(".claude");
-        [dir.join("settings.local.json"), dir.join("settings.json")]
-    });
-    del_proyecto
-        .chain([config.join("settings.json")])
+/// `<proyecto>/.claude/settings.json` y `<config>/settings.json` (el orden en que manda Claude Code), solo de las
+/// `fuentes` que Claude Code carga. Un envoltorio de Tsuba con original da su original; uno sin original (o cualquier
+/// `tsuba-agentes linea …` que no se entienda) se salta. Un archivo que no se lee, pasa de 1 MiB o no es JSON también
+/// se salta. Solo lee.
+pub fn original(proyecto: Option<&Path>, config: &Path, fuentes: Fuentes) -> Option<Original> {
+    let dir = proyecto.map(|p| p.join(".claude"));
+    let local = dir
+        .as_ref()
+        .filter(|_| fuentes.local)
+        .map(|d| d.join("settings.local.json"));
+    let compartida = dir
+        .as_ref()
+        .filter(|_| fuentes.project)
+        .map(|d| d.join("settings.json"));
+    let global = fuentes.user.then(|| config.join("settings.json"));
+    [local, compartida, global]
+        .into_iter()
+        .flatten()
         .find_map(|path| de_archivo(&path))
 }
 
@@ -1398,7 +1437,7 @@ mod tests {
     }
 
     fn comando(proyecto: Option<&Path>, config: &Path) -> Option<String> {
-        original(proyecto, config).map(|o| o.command)
+        original(proyecto, config, Fuentes::TODAS).map(|o| o.command)
     }
 
     #[test]
@@ -1418,10 +1457,28 @@ mod tests {
         fs::remove_file(&compartida).unwrap();
         assert_eq!(comando(Some(&proyecto), &config).as_deref(), Some("c.sh"));
         fs::remove_file(&global).unwrap();
-        assert_eq!(original(Some(&proyecto), &config), None);
+        assert_eq!(original(Some(&proyecto), &config, Fuentes::TODAS), None);
         // Un proyecto sin `.claude` y una carpeta de Claude que no existe: nada, sin errores.
         let nada = scratch("project-wins-nada");
-        assert_eq!(original(Some(&nada), &nada.join("no-existe")), None);
+        assert_eq!(
+            original(Some(&nada), &nada.join("no-existe"), Fuentes::TODAS),
+            None
+        );
+    }
+
+    #[test]
+    fn only_the_chosen_sources_are_read() {
+        let (proyecto, config) = carpetas("fuentes");
+        con_linea(&proyecto.join(".claude/settings.local.json"), "a.sh");
+        con_linea(&proyecto.join(".claude/settings.json"), "b.sh");
+        con_linea(&config.join("settings.json"), "c.sh");
+        let de = |f: &str| original(Some(&proyecto), &config, Fuentes::de(f)).map(|o| o.command);
+        assert_eq!(de("user").as_deref(), Some("c.sh"));
+        assert_eq!(de("project, user").as_deref(), Some("b.sh"));
+        assert_eq!(de("user,local").as_deref(), Some("a.sh"));
+        assert_eq!(de(""), None);
+        assert_eq!(de("otra"), None);
+        assert_eq!(Fuentes::de("local,project,user"), Fuentes::TODAS);
     }
 
     #[test]
@@ -1433,7 +1490,7 @@ mod tests {
         let mut resto = serde_json::Map::new();
         resto.insert("padding".into(), Value::from(1));
         assert_eq!(
-            original(Some(&proyecto), &config),
+            original(Some(&proyecto), &config, Fuentes::TODAS),
             Some(Original {
                 command: "bash ~/s.sh".into(),
                 resto
@@ -1459,7 +1516,7 @@ mod tests {
     fn tsuba_never_runs_itself() {
         let (proyecto, config) = carpetas("never-itself");
         con_linea(&config.join("settings.json"), "'/x/tsuba-agentes' linea");
-        assert_eq!(original(Some(&proyecto), &config), None);
+        assert_eq!(original(Some(&proyecto), &config, Fuentes::TODAS), None);
         // Cualquier forma de `tsuba-agentes linea` que no se entienda se salta, y se mira la siguiente.
         con_linea(&config.join("settings.json"), "c.sh");
         for propia in [
