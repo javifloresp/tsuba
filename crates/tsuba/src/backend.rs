@@ -1114,23 +1114,15 @@ pub(crate) mod tests {
         let entorno = crate::entorno::Entorno::de(
             Some(Path::new("/Users/ana/tsuba/target/debug/tsuba-agentes")),
             Some(Path::new("/Users/ana/tsuba/paneles")),
-            &|k| std::env::var_os(k),
+            &|k| match k {
+                "PATH" => Some("/usr/bin:/bin".into()),
+                "CLAUDE_CODE_PLUGIN_DIRS" => Some("/Users/ana/mis-plugins".into()),
+                _ => None,
+            },
         );
-        let var = |k: &str| {
-            entorno
-                .vars
-                .iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.clone())
-                .unwrap()
-        };
-        let want = format!(
-            "{}\n{}\n{}",
-            var("TSUBA_AGENTES"),
-            var("TSUBA_PLUGIN"),
-            var("CLAUDE_CODE_PLUGIN_DIRS")
-        );
-        assert!(want.starts_with("/Users/ana/tsuba/target/debug/tsuba-agentes\n"));
+        let want = "/Users/ana/tsuba/target/debug/tsuba-agentes\n\
+                    /Users/ana/tsuba/paneles/tsuba\n\
+                    /Users/ana/tsuba/paneles/tsuba:/Users/ana/mis-plugins";
         for (name, result) in [
             ("local", Err(ConnectError::NoBinary)),
             ("remoto", Ok(t.session())),

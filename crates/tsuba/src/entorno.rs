@@ -3,7 +3,7 @@
 //! (`de_la_app`); `App::spawn` solo lo copia, sin tocar el disco.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tsuba_plugin::{AGENTES_ENV, BIN_ENV, PLUGIN_DIRS_ENV, PLUGIN_ENV};
 
@@ -25,27 +25,35 @@ impl Entorno {
             return Entorno::default();
         };
         let bin = agentes.parent().unwrap_or(Path::new("")).to_path_buf();
-        // La nuestra al frente y, detrás, el `PATH` de la app sin ella.
-        let path = std::iter::once(bin.clone())
-            .chain(
-                env("PATH")
-                    .iter()
-                    .flat_map(std::env::split_paths)
-                    .filter(|d| *d != bin),
-            )
-            .collect::<Vec<PathBuf>>();
-        let path = std::env::join_paths(&path).unwrap_or_else(|_| bin.clone().into_os_string());
         let texto = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
         let mut vars = vec![
             (AGENTES_ENV.to_owned(), texto(agentes.as_os_str())),
             (BIN_ENV.to_owned(), texto(bin.as_os_str())),
-            ("PATH".to_owned(), texto(&path)),
         ];
+        // La nuestra al frente y, detrás, el `PATH` de la app sin ella. Si no se puede escribir así (la carpeta lleva
+        // «:») o no es UTF-8, el `PATH` no se toca: el panel hereda el de la app.
+        let de_la_app = env("PATH");
+        let path = std::iter::once(bin.clone()).chain(
+            de_la_app
+                .iter()
+                .flat_map(std::env::split_paths)
+                .filter(|d| *d != bin),
+        );
+        if let Some(path) = std::env::join_paths(path)
+            .ok()
+            .and_then(|p| p.into_string().ok())
+        {
+            vars.push(("PATH".to_owned(), path));
+        }
         if let Some(paneles) = paneles {
             let plugin = paneles.join("tsuba");
-            let dirs = tsuba_plugin::plugin_dirs(&plugin, env(PLUGIN_DIRS_ENV).as_deref());
             vars.push((PLUGIN_ENV.to_owned(), texto(plugin.as_os_str())));
-            vars.push((PLUGIN_DIRS_ENV.to_owned(), texto(&dirs)));
+            // Igual que el `PATH`: lo que no se puede escribir no se toca.
+            if let Some(dirs) = tsuba_plugin::plugin_dirs(&plugin, env(PLUGIN_DIRS_ENV).as_deref())
+                .and_then(|d| d.into_string().ok())
+            {
+                vars.push((PLUGIN_DIRS_ENV.to_owned(), dirs));
+            }
         }
         Entorno { vars }
     }
@@ -73,6 +81,8 @@ impl Entorno {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
 
     const AGENTES: &str = "/Applications/Tsuba.app/Contents/MacOS/tsuba-agentes";
@@ -187,5 +197,37 @@ mod tests {
         );
         // Sin PATH en la app: solo la nuestra.
         assert_eq!(de(Some(AGENTES), None, &[])[2], par("PATH", MACOS));
+        // Una carpeta de la app con «:» no se puede poner al frente del PATH ni en las de plugins: no se tocan (el panel
+        // hereda los de la app), y lo demás se queda.
+        assert_eq!(
+            de(
+                Some("/Users/ana/a:b/Tsuba.app/Contents/MacOS/tsuba-agentes"),
+                Some("/Users/ana/a:b/Tsuba.app/Contents/Resources/paneles"),
+                &[("PATH", "/usr/bin:/bin")],
+            ),
+            vec![
+                par(
+                    "TSUBA_AGENTES",
+                    "/Users/ana/a:b/Tsuba.app/Contents/MacOS/tsuba-agentes"
+                ),
+                par("TSUBA_BIN", "/Users/ana/a:b/Tsuba.app/Contents/MacOS"),
+                par(
+                    "TSUBA_PLUGIN",
+                    "/Users/ana/a:b/Tsuba.app/Contents/Resources/paneles/tsuba"
+                ),
+            ]
+        );
+        // Un PATH o unas carpetas de plugins de la app que no son UTF-8 no se tocan en vez de estropearlos.
+        let raro = || OsString::from_vec(b"/usr/bin:/opt/\xff/bin".to_vec());
+        let env = |k: &str| (k == "PATH" || k == PLUGIN_DIRS_ENV).then(raro);
+        let vars = Entorno::de(Some(Path::new(AGENTES)), Some(Path::new(PANELES)), &env).vars;
+        assert_eq!(
+            vars,
+            vec![
+                par("TSUBA_AGENTES", AGENTES),
+                par("TSUBA_BIN", MACOS),
+                par("TSUBA_PLUGIN", PLUGIN),
+            ]
+        );
     }
 }

@@ -38,20 +38,20 @@ pub fn paneles(bin: &Path) -> Option<PathBuf> {
 }
 
 /// `nuestra` y las de `antes` (el valor que ya traía el entorno), sin repetir y sin vacías, unidas con el separador
-/// de Claude Code. Si `nuestra` no se puede escribir así (lleva el separador), queda `antes` tal cual.
+/// de Claude Code. `None` si `nuestra` no se puede escribir así (lleva el separador): entonces la variable no se toca,
+/// ni vacía ni con otro valor.
 ///
 /// El separador es el de `PATH` (`:` en macOS y Linux): verificado el 16-dic con Claude Code 2.1.347 y
 /// `claude plugin list` en una carpeta temporal. Con `/a:/b` carga los dos plugins; con `/a,/b` o `/a;/b` busca una
 /// sola carpeta con ese nombre y no la encuentra. Las vacías (`/a::/b`) y las repetidas se ignoran.
-pub fn plugin_dirs(nuestra: &Path, antes: Option<&OsStr>) -> OsString {
+pub fn plugin_dirs(nuestra: &Path, antes: Option<&OsStr>) -> Option<OsString> {
     let mut dirs = vec![nuestra.to_path_buf()];
     for dir in antes.map(std::env::split_paths).into_iter().flatten() {
         if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
-    std::env::join_paths(&dirs)
-        .unwrap_or_else(|_| antes.map(OsStr::to_os_string).unwrap_or_default())
+    std::env::join_paths(&dirs).ok()
 }
 
 #[cfg(test)]
@@ -109,6 +109,7 @@ mod tests {
         let n = nuestra.display().to_string();
         let de = |antes: Option<&str>| {
             plugin_dirs(nuestra, antes.map(OsStr::new))
+                .unwrap()
                 .into_string()
                 .unwrap()
         };
@@ -119,10 +120,11 @@ mod tests {
         assert_eq!(de(Some(&format!("/a:{n}:/b"))), format!("{n}:/a:/b"));
         assert_eq!(de(Some(&n)), n);
         assert_eq!(de(Some("/a::/b:/a")), format!("{n}:/a:/b"));
-        // La nuestra con el separador no se puede escribir: queda lo de la persona.
+        // La nuestra con el separador no se puede escribir: la variable no se toca, ni vacía ni con lo de la persona.
         assert_eq!(
             plugin_dirs(Path::new("/x:y/tsuba"), Some(OsStr::new("/a"))),
-            OsString::from("/a")
+            None
         );
+        assert_eq!(plugin_dirs(Path::new("/x:y/tsuba"), None), None);
     }
 }
