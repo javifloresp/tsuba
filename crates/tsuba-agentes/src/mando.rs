@@ -586,7 +586,7 @@ fn cerrar(state_dir: &Path, id: &str, desde: u64, ahora: u64) -> io::Result<()> 
 /// hay que mandar va solo en la última línea, sin punto: es para copiarlo tal cual, y termina en una ruta.
 fn dice(id: &str, r: &Relevo, a: &A) -> Option<String> {
     let mensaje = format!(
-        "Toma el mando {id} con el skill tsuba-taisho. Traspaso: {}",
+        "Toma el mando {id} con el skill tsuba:taisho. Traspaso: {}",
         r.traspaso.display()
     );
     let dice = match a {
@@ -976,7 +976,7 @@ mod tests {
         let casa = Casa::con_mando("quien");
         let mut oferta = casa.ofrece(T0);
         let mensaje = format!(
-            "Toma el mando kiosko con el skill tsuba-taisho. Traspaso: {}",
+            "Toma el mando kiosko con el skill tsuba:taisho. Traspaso: {}",
             casa.0.join("traspaso.md").display()
         );
         for (a, dice) in [

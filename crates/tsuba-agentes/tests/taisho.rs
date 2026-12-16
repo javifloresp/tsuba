@@ -184,7 +184,7 @@ fn the_offer_waits_for_a_choice() {
     bien(
         &acaba(relevo, ""),
         &format!(
-            "Pásale el mando a «barra» con SendMessage:\nToma el mando kiosko con el skill tsuba-taisho. Traspaso: {ruta}\n"
+            "Pásale el mando a «barra» con SendMessage:\nToma el mando kiosko con el skill tsuba:taisho. Traspaso: {ruta}\n"
         ),
     );
 }

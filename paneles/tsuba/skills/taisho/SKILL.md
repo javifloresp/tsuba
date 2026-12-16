@@ -1,6 +1,6 @@
 ---
 name: taisho
-description: Úsalo cuando la persona pida que esta sesión dirija uno o varios planes, o que tome el mando de otra. Dice cómo repartir, avisar y pasar el mando. No lo ofrezcas si no lo pidió.
+description: Ofrécelo cuando haya más de un plan que correr, a la vez o uno tras otro, o cuando la persona hable de que esta sesión dirija, reparta o lleve planes mientras ella no está, o de tomar el mando de otra sesión.
 ---
 
 # Dirigir planes
@@ -46,7 +46,7 @@ No son razones para fusionar sin su sí:
    vez solo si no tocan los mismos archivos. Al lanzar un subagente, la primera línea de su encargo es
    `plan: <id> · tarea: <n>`, con el id de `avance`: solo etiqueta, el tablero ve ahí lo que hace. Por ejemplo:
    `plan: 2026-12-12-corte · tarea: 4`.
-3. **Mientras corre,** avisa cada cambio como dice el skill `tsuba-avance`.
+3. **Mientras corre,** avisa cada cambio como dice el skill `tsuba:avance`.
 4. **Si algo falla,** di qué pasó y qué sigue. Si depende de ti, arréglalo; si no, déjalo en `blocked` con su pregunta y
    sigue con lo demás.
 5. **Al terminar un plan,** revisa el conjunto, corre todas las pruebas y sigue la rienda.

@@ -1099,9 +1099,9 @@ pub(crate) mod tests {
             ),
             (
                 "Skill",
-                json!({"skill": "tsuba-avance"}),
+                json!({"skill": "tsuba:avance"}),
                 Verbo::Usa,
-                "tsuba-avance",
+                "tsuba:avance",
             ),
             (
                 "ToolSearch",

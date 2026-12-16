@@ -1,6 +1,6 @@
 ---
 name: pagina
-description: Úsalo dentro de Tsuba cuando quieras enseñarle a la persona un boceto, un HTML o un servidor local, o revisar cómo quedó antes de avisar. Dice cómo abrirlo a un lado de tu panel y verlo con `tsuba-agentes pagina`. No da clics ni escribe en la página.
+description: Ofrécelo cuando hagas o cambies un boceto, un HTML o algo que se vea en un servidor local: para enseñárselo a la persona a un lado de su terminal, o para ver tú cómo quedó antes de decir que está listo.
 ---
 
 # Enseñar una página y revisarla

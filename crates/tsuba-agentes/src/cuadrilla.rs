@@ -1232,7 +1232,7 @@ mod tests {
             (Verbo::Encarga, "revisa", "encarga revisa"),
             (Verbo::Manda, "construye", "le escribe a construye"),
             (Verbo::Entrega, "", "entrega su informe"),
-            (Verbo::Usa, "tsuba-avance", "usa tsuba-avance"),
+            (Verbo::Usa, "tsuba:avance", "usa tsuba:avance"),
         ] {
             let mut a1 = agente("a1", None);
             a1.hace = Some(Hace {
