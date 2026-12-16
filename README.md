@@ -95,6 +95,8 @@ setup” when you ask for it.
   not warn when context runs low.
 - In a zsh inside the pane's one (`exec zsh`, tmux, screen), Tsuba's folder no longer stays at the front of `PATH`: if
   your files put another `claude` ahead, the same happens.
+- What you start from a pane inherits Tsuba's environment (a tmux server, `code .`): a Claude Code opened there can load
+  Tsuba's plugin even though it is outside Tsuba.
 - Panes that were already open when you updated Tsuba have none of this: open a new one.
 - If you installed an earlier version (the wrapped status line, the hooks, the `tsuba-*` skills or the copy of
   `tsuba-agentes` in `~/.local/bin`), Settings → Agents shows it under “Remove the old setup”: it goes to Tsuba's

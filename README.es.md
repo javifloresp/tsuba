@@ -95,6 +95,8 @@ ponen otro delante. Fuera de Tsuba nada cambia: Tsuba no escribe en la configura
   contexto.
 - En una zsh dentro de la del panel (`exec zsh`, tmux, screen), lo de Tsuba deja de ir al frente del `PATH`: si tus
   archivos ponen otro `claude` delante, pasa lo mismo.
+- Lo que arrancas desde un panel hereda el entorno de Tsuba (un servidor de tmux, `code .`): un Claude Code abierto ahí
+  puede cargar el plugin de Tsuba aunque esté fuera de Tsuba.
 - Los paneles que ya estaban abiertos al actualizar Tsuba no tienen nada de esto: abre uno nuevo.
 - Si instalaste una versión de antes (la línea de estado envuelta, los hooks, los skills `tsuba-*` o la copia de
   `tsuba-agentes` en `~/.local/bin`), Ajustes → Agentes lo muestra con «Quitar lo de antes»: lo deja en los respaldos de
