@@ -522,16 +522,22 @@ fn desinstalar() -> i32 {
         let dice = quien.dicho(&copia.display().to_string()).texto(lang);
         dice.trim_start_matches("// ").to_owned()
     });
-    if antes.nada() {
-        // Sin nada que quitar, que la línea de estado no sea la de Tsuba no dice nada: es lo de siempre.
-        let notas = plan.iter().flat_map(|p| &p.notes);
-        let notas: Vec<&str> = notas
+    // Lo que el plan no quita y dice por qué (la línea de Tsuba con claves de la persona), cuando no hay plan que
+    // enseñar: `show` ya las dice si lo hay. Sin cambios en settings.json, que la línea de estado no sea la de Tsuba
+    // no dice nada: es lo de siempre.
+    let notas: Vec<&str> = match &antes.settings {
+        Some(_) => Vec::new(),
+        None => plan
+            .iter()
+            .flat_map(|p| &p.notes)
             .map(String::as_str)
             .filter(|n| *n != instalar::NOT_OURS)
-            .collect();
-        for nota in &notas {
-            println!("  · {}", idioma::t(lang, nota));
-        }
+            .collect(),
+    };
+    for nota in &notas {
+        println!("  · {}", idioma::t(lang, nota));
+    }
+    if antes.nada() {
         if let Some(queda) = &queda {
             println!("{queda}");
         }

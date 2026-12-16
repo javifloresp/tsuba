@@ -431,6 +431,40 @@ fn a_tsuba_line_with_your_keys_is_not_nothing() {
 }
 
 #[test]
+fn a_tsuba_line_with_your_keys_is_said_with_a_skill_too() {
+    // (A) con un skill que mover: la nota sale antes de preguntar, y la línea se queda.
+    let dir = scratch("linea-con-claves-y-skill");
+    let file = settings(&dir);
+    let linea = r#"{
+  "statusLine": {
+    "type": "command",
+    "command": "/Applications/Tsuba.app/Contents/MacOS/tsuba-agentes linea",
+    "padding": 2
+  }
+}
+"#;
+    fs::write(&file, linea).unwrap();
+    let avance = skill(&dir, "tsuba-avance");
+    for (lang, nota, pregunta) in [
+        ("es_MX.UTF-8", "claves que Tsuba no puso", "¿Aplicar? [s/N]"),
+        ("en_US.UTF-8", "keys Tsuba didn't put there", "Apply? [y/N]"),
+    ] {
+        let out = run_in(&dir, "desinstalar", Some("n\n"), lang);
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        let at = said.find(nota).expect(&said);
+        assert!(at < said.find(pregunta).expect(&said), "{said}");
+        assert!(said.contains(&avance.display().to_string()), "{said}");
+        assert!(avance.exists());
+    }
+    let out = run(&dir, "desinstalar", Some("s\n"));
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!avance.exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), linea);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_copy_another_hook_calls_is_not_nothing() {
     // (B) Un hook que Tsuba no reconoce llama a la copia de `~/.local/bin`: se queda, y se dice por qué.
     let dir = scratch("copia-queda");
