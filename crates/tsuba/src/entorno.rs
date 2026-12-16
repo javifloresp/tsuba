@@ -4,7 +4,7 @@
 //! copia, sin tocar el disco.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tsuba_plugin::{AGENTES_ENV, BIN_ENV, PLUGIN_DIRS_ENV, PLUGIN_ENV, ZDOTDIR_ENV};
 
@@ -22,6 +22,10 @@ impl Entorno {
     /// lee el entorno de la app y `shell` es la de sus paneles (su `$SHELL`). Sin `agentes`, vacío. Sin `paneles`: solo
     /// `TSUBA_AGENTES`, `TSUBA_BIN` y `PATH`. Con `paneles` y una shell que se llama `zsh`, además `ZDOTDIR` y, si la
     /// app traía uno, `TSUBA_ZDOTDIR` (`zsh`).
+    ///
+    /// Una app abierta desde un panel de otra Tsuba (una build de desarrollo desde la instalada) trae lo de aquella:
+    /// su `TSUBA_BIN` sale del `PATH` y su `TSUBA_PLUGIN` de `CLAUDE_CODE_PLUGIN_DIRS`. Si no, Claude Code cargaría dos
+    /// plugins `tsuba`: los skills dos veces y, si sus hooks difieren, dos `pide` por permiso.
     pub(crate) fn de(
         agentes: Option<&Path>,
         paneles: Option<&Path>,
@@ -37,14 +41,15 @@ impl Entorno {
             (AGENTES_ENV.to_owned(), texto(agentes.as_os_str())),
             (BIN_ENV.to_owned(), texto(bin.as_os_str())),
         ];
-        // La nuestra al frente y, detrás, el `PATH` de la app sin ella. Si no se puede escribir así (la carpeta lleva
-        // «:») o no es UTF-8, el `PATH` no se toca: el panel hereda el de la app.
+        // La nuestra al frente y, detrás, el `PATH` de la app sin ella ni la de otra Tsuba. Si no se puede escribir así
+        // (la carpeta lleva «:») o no es UTF-8, el `PATH` no se toca: el panel hereda el de la app.
+        let otra_bin = env(BIN_ENV).map(PathBuf::from);
         let de_la_app = env("PATH");
         let path = std::iter::once(bin.clone()).chain(
             de_la_app
                 .iter()
                 .flat_map(std::env::split_paths)
-                .filter(|d| *d != bin),
+                .filter(|d| *d != bin && Some(d) != otra_bin.as_ref()),
         );
         if let Some(path) = std::env::join_paths(path)
             .ok()
@@ -56,7 +61,8 @@ impl Entorno {
             let plugin = paneles.join("tsuba");
             vars.push((PLUGIN_ENV.to_owned(), texto(plugin.as_os_str())));
             // Igual que el `PATH`: lo que no se puede escribir no se toca.
-            if let Some(dirs) = tsuba_plugin::plugin_dirs(&plugin, env(PLUGIN_DIRS_ENV).as_deref())
+            let antes = env(PLUGIN_DIRS_ENV).map(|d| sin(&d, env(PLUGIN_ENV).as_deref()));
+            if let Some(dirs) = tsuba_plugin::plugin_dirs(&plugin, antes.as_deref())
                 .and_then(|d| d.into_string().ok())
             {
                 vars.push((PLUGIN_DIRS_ENV.to_owned(), dirs));
@@ -93,6 +99,15 @@ impl Entorno {
             shell.as_deref().filter(|_| con_zsh),
         )
     }
+}
+
+/// `dirs` (separadas como el `PATH`) sin `quitar`. Si quedan sin poder escribirse así, como estaban.
+fn sin(dirs: &OsStr, quitar: Option<&OsStr>) -> OsString {
+    let Some(quitar) = quitar.filter(|q| !q.is_empty()).map(Path::new) else {
+        return dirs.to_owned();
+    };
+    let quedan = std::env::split_paths(dirs).filter(|d| d != quitar);
+    std::env::join_paths(quedan).unwrap_or_else(|_| dirs.to_owned())
 }
 
 /// Con zsh, sus paneles arrancan con el `.zshenv` de Tsuba (`<paneles>/zsh`, como Ghostty): devuelve `ZDOTDIR` a como
@@ -323,6 +338,53 @@ mod tests {
     }
 
     #[test]
+    fn another_tsuba_is_left_behind() {
+        // Una build de desarrollo abierta desde un panel de la instalada: trae su carpeta en el `PATH` y su plugin en
+        // las carpetas de plugins. Se van; lo de la persona se queda.
+        const DEV: &str = "/Users/ana/Sites/tsuba/target/release";
+        let dev_agentes = format!("{DEV}/tsuba-agentes");
+        let dev_plugin = "/Users/ana/Sites/tsuba/paneles/tsuba";
+        let de_la_instalada = |dirs: &str| {
+            de(
+                Some(&dev_agentes),
+                Some("/Users/ana/Sites/tsuba/paneles"),
+                &[
+                    ("PATH", &format!("{MACOS}:/usr/bin:/bin")),
+                    ("TSUBA_BIN", MACOS),
+                    ("TSUBA_PLUGIN", PLUGIN),
+                    ("CLAUDE_CODE_PLUGIN_DIRS", dirs),
+                ],
+            )
+        };
+        let vars = de_la_instalada(&format!("{PLUGIN}:/Users/ana/mis-plugins"));
+        assert_eq!(vars[2], par("PATH", &format!("{DEV}:/usr/bin:/bin")));
+        assert_eq!(vars[3], par("TSUBA_PLUGIN", dev_plugin));
+        assert_eq!(
+            vars[4],
+            par(
+                "CLAUDE_CODE_PLUGIN_DIRS",
+                &format!("{dev_plugin}:/Users/ana/mis-plugins")
+            )
+        );
+        // Con «/» al final también es la misma; si era la única, queda solo la nuestra.
+        let vars = de_la_instalada(&format!("{PLUGIN}/"));
+        assert_eq!(vars[4], par("CLAUDE_CODE_PLUGIN_DIRS", dev_plugin));
+        // La misma app abierta desde su propio panel: nada que quitar, nada repetido.
+        let vars = de(
+            Some(AGENTES),
+            Some(PANELES),
+            &[
+                ("PATH", &format!("{MACOS}:/usr/bin")),
+                ("TSUBA_BIN", MACOS),
+                ("TSUBA_PLUGIN", PLUGIN),
+                ("CLAUDE_CODE_PLUGIN_DIRS", PLUGIN),
+            ],
+        );
+        assert_eq!(vars[2], par("PATH", &format!("{MACOS}:/usr/bin")));
+        assert_eq!(vars[4], par("CLAUDE_CODE_PLUGIN_DIRS", PLUGIN));
+    }
+
+    #[test]
     fn zsh_gets_zdotdir_only_with_paneles() {
         let zsh = format!("{PANELES}/zsh");
         let zdotdir = |vars: &[(String, String)]| {
@@ -546,6 +608,33 @@ print -r -- "histfile=$HISTFILE"
 print -r -- "tipo=${(t)path}"
 print -r -- "path=$PATH"
 "#;
+
+    #[test]
+    fn zsh_drops_another_tsuba_plugin() {
+        // Una shell que trae el plugin de otra Tsuba en sus carpetas de plugins (de antes, o de su `.zshrc`): antes de
+        // cada comando queda el de esta, con las de la persona, sin el otro.
+        let t = Temporal::new("otro-plugin");
+        let (agentes, paneles) = tsuba_falsa(&t.0.join("Tsuba.app"));
+        let home = t.0.join("casa");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut entorno = del_panel(&agentes, &paneles, &[]);
+        let otra = "/Applications/Otra/Tsuba.app/Contents/Resources/paneles/tsuba";
+        let dirs = format!("{otra}:/Users/ana/mis-plugins:/Users/ana/Sites/tsuba/paneles/tsuba/");
+        for (k, v) in &mut entorno {
+            if k == "CLAUDE_CODE_PLUGIN_DIRS" {
+                v.clone_from(&dirs);
+            }
+        }
+        let Some((salida, _)) = zsh(&home, &entorno, true, MIRAR) else {
+            return;
+        };
+        let plugin = paneles.join("tsuba").display().to_string();
+        assert_eq!(
+            valor(&salida, "dirs"),
+            Some(format!("{plugin}:/Users/ana/mis-plugins").as_str()),
+            "{salida}"
+        );
+    }
 
     #[test]
     fn the_person_files_run_and_tsuba_still_wins() {

@@ -46,9 +46,10 @@ if [[ -o interactive && -n ${TSUBA_BIN-}${TSUBA_PLUGIN-} ]]; then
       path=("$TSUBA_BIN" "${(@)path:#$TSUBA_BIN}")
     fi
     if [[ -n ${TSUBA_PLUGIN-} && $TSUBA_PLUGIN != *:* ]]; then
-      # La de Tsuba y luego las de la persona, sin repetir ni vacías (`tsuba_plugin::plugin_dirs`).
+      # La de Tsuba y luego las de la persona, sin repetir ni vacías (`tsuba_plugin::plugin_dirs`), y sin el plugin de
+      # otra Tsuba (`…/paneles/tsuba`, de una shell que lo trae de antes): serían dos plugins `tsuba`.
       'builtin' 'local' -a dirs
-      dirs=("$TSUBA_PLUGIN" ${(s.:.)CLAUDE_CODE_PLUGIN_DIRS-})
+      dirs=("$TSUBA_PLUGIN" ${${(s.:.)CLAUDE_CODE_PLUGIN_DIRS-}:#*/paneles/tsuba(|/)})
       'builtin' 'export' CLAUDE_CODE_PLUGIN_DIRS="${(j.:.)${(@u)dirs}}"
     fi
     # zsh no vuelve a llamar en la misma vuelta a un hook que se movió: cuenta desde el siguiente prompt.
