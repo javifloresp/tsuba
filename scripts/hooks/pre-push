@@ -9,7 +9,7 @@ revisar="$(git rev-parse --show-toplevel)/scripts/no-publicar.sh"
 # git pasa el nombre del remoto y su URL; si se sube a una URL directa, los dos son la URL.
 remoto=${1:-}
 conocido=
-if [ -n "$remoto" ] && git remote | grep -qx -- "$remoto"; then
+if [ -n "$remoto" ] && git remote | grep -Fqx -- "$remoto"; then
     conocido=si
 fi
 nombres=$(mktemp)
