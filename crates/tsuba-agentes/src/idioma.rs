@@ -7,7 +7,7 @@
 /// `(clave, español, inglés)`. Lo que va entre llaves lo pone quien lo usa: `{n}` es un número; `{t}`, una antigüedad o
 /// una hora; `{dir}`, una carpeta; `{f}`, un archivo; `{v}`, lo que dura una ventana; `{dia}` y `{mes}`, sus nombres;
 /// `{usd}`, dinero; `{p}`, un proyecto; `{arg}`, el argumento de lo que hace un agente (un comando, un archivo);
-/// `{agente}`, su nombre («Claude Code»); `{version}`, la de Tsuba.
+/// `{agente}`, su nombre («Claude Code»); `{version}`, la de Tsuba; `{e}`, un evento de los hooks de Claude Code.
 const CATALOGO: &[(&str, &str, &str)] = &[
     // El estado del agente, en el pie.
     ("trabajando", "Trabajando", "Working"),
@@ -239,9 +239,24 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "// what I did remove is in the backups:",
     ),
     (
-        "antes-copia-queda",
-        "// {f} se queda: en uso",
-        "// {f} stays: still in use",
+        "antes-copia-linea",
+        "// {f} se queda: la llama la línea de estado",
+        "// {f} stays: the status line calls it",
+    ),
+    (
+        "antes-copia-hook",
+        "// {f} se queda: la llama un hook {e}",
+        "// {f} stays: a {e} hook calls it",
+    ),
+    (
+        "antes-copia-ilegible",
+        "// {f} se queda: no sé leer settings.json",
+        "// {f} stays: can't read settings.json",
+    ),
+    (
+        "antes-a-medias",
+        "// quedó a medias: {f}",
+        "// partly left: {f}",
     ),
     // La antigüedad.
     ("hace-s", "hace {n} s", "{n}s ago"),

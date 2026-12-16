@@ -13,7 +13,7 @@ use serde_json::Value;
 use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, Tone};
 
 use crate::ajustes::con_casa;
-use crate::antes::{self, Antes};
+use crate::antes::{self, Antes, Llama};
 use crate::idioma;
 use crate::instalar;
 use crate::permisos::{Concedidas, GUARD, raccoon_asks};
@@ -24,11 +24,10 @@ pub const ID: &str = "agentes";
 pub const QUITAR_ANTES: &str = "quitar-antes";
 
 /// Lo que la ventana de ajustes enseña sin cortar aun en una pantalla chica, de 900 × 620 (`permissions_fit_at_620`,
-/// en la app): las letras de un renglón de la caja de código, sus renglones (la caja más alta, con lo de antes entero,
-/// lleva nueve), y las reglas «Siempre».
+/// en la app): las letras de un renglón de la caja de código, sus renglones (con más, la sección con lo de antes entero
+/// y la nota de Raccoon pasa de la pantalla), y las reglas «Siempre».
 const LETRAS: usize = 49;
-#[cfg(test)]
-const RENGLONES: usize = 12;
+const RENGLONES: usize = 9;
 const SIEMPRE: usize = 4;
 
 /// Lo que hay, para la sección.
@@ -46,6 +45,8 @@ pub struct Hay {
     /// La carpeta de los respaldos (con `~`), y lo que dejó ahí el último «Quitar lo de antes», relativo a ella.
     pub respaldos: String,
     pub quitado: Vec<String>,
+    /// Lo que se copió entero a los respaldos pero sigue a medias donde estaba (con `~`).
+    pub a_medias: Vec<String>,
 }
 
 /// De dónde lee y a dónde escribe la sección.
@@ -65,6 +66,8 @@ pub struct Permisos {
     pub aviso: Option<(&'static str, Instant)>,
     /// Lo que respaldó o movió el último «Quitar lo de antes», aunque no haya podido con todo.
     pub quitado: Vec<PathBuf>,
+    /// De eso, lo que sigue a medias donde estaba: su original no se pudo quitar entero.
+    pub a_medias: Vec<PathBuf>,
     /// Lo que debe pasar entre un cambio y el clic siguiente para que cuente (K4), y lo que dura el aviso de un clic.
     pub guarda: Duration,
 }
@@ -91,6 +94,7 @@ impl Permisos {
             cambio: None,
             aviso: None,
             quitado: Vec::new(),
+            a_medias: Vec::new(),
             guarda: GUARD,
         }
     }
@@ -142,15 +146,19 @@ impl Permisos {
         if antes.nada() {
             return (false, None);
         }
-        let antes::Quitado { hechos, error } =
-            antes::quitar(&antes, &self.settings, &self.respaldos);
+        let antes::Quitado {
+            hechos,
+            a_medias,
+            error,
+        } = antes::quitar(&antes, &self.settings, &self.respaldos);
         // Lo que alcanzó a hacer ya está en los respaldos, aunque no haya podido con todo: la caja lo dice.
         let cambio = !hechos.is_empty();
         self.quitado = hechos;
+        self.a_medias = a_medias;
         match error {
-            // El motivo, y a lo más la ruta: nada de lo que dice el archivo.
+            // Solo la clase de error: su texto puede traer un renglón del settings.json.
             Some(err) => {
-                eprintln!("agentes: no pude quitar lo de antes: {err}");
+                eprintln!("agentes: no pude quitar lo de antes: {}", err.kind());
                 (cambio, Some(NO_PUDE))
             }
             None => {
@@ -189,6 +197,7 @@ impl Permisos {
             apagados,
             respaldos: format!("{}/", con_casa(&self.respaldos, home)),
             quitado: quitado.collect(),
+            a_medias: self.a_medias.iter().map(|p| con_casa(p, home)).collect(),
         }
     }
 }
@@ -308,8 +317,9 @@ pub fn dossier_permisos(
 
 /// La caja: con lo de antes, lo que se quitaría, tachado (la línea de estado que se queda, en verde); tras un «Quitar
 /// lo de antes», a dónde fue lo que sí se quitó (sin lo de antes, o si el clic no pudo con todo); y la copia de
-/// `~/.local/bin` que se queda porque el settings.json todavía la llama. Un renglón que no cabe se corta: lo de abajo
-/// también tiene que verse.
+/// `~/.local/bin` que se queda porque el settings.json todavía la llama, y quién. Un renglón que no cabe se corta:
+/// lo de abajo también tiene que verse. Con más de `RENGLONES`, la línea de estado que se queda (en verde) se va: es
+/// lo que menos dice.
 fn caja(
     hay: &Hay,
     aviso: Option<&'static str>,
@@ -329,11 +339,31 @@ fn caja(
         code.push((cut(hay.respaldos.clone(), LETRAS), Tone::Ink));
         let van = hay.quitado.iter();
         code.extend(van.map(|q| (cut(format!("  {q}"), LETRAS), Tone::Ink)));
+        let siguen = hay.a_medias.iter();
+        code.extend(siguen.map(|o| {
+            (
+                cut(t("antes-a-medias").replace("{f}", o), LETRAS),
+                Tone::Amber,
+            )
+        }));
     }
-    // En un renglón: con todo lo de antes, uno más ya no cabe en la pantalla chica.
-    if let Some(copia) = &hay.antes.copia_queda {
-        let queda = t("antes-copia-queda").replace("{f}", &con_casa(copia, home));
-        code.push((cut(queda, LETRAS), Tone::Dim));
+    if let Some((copia, quien)) = &hay.antes.copia_queda {
+        let queda = match quien {
+            Llama::Linea => t("antes-copia-linea"),
+            Llama::Hook(evento) => t("antes-copia-hook").replace("{e}", evento),
+            Llama::Ilegible => t("antes-copia-ilegible"),
+        };
+        let queda = queda.replace("{f}", &con_casa(copia, home));
+        code.push((cut(queda, 2 * LETRAS), Tone::Dim));
+    }
+    let ocupan: usize = code
+        .iter()
+        .map(|(l, _)| ocupa(l.strip_prefix("- ").unwrap_or(l)))
+        .sum();
+    if ocupan > RENGLONES
+        && let Some(verde) = code.iter().position(|(_, t)| *t == Tone::Green)
+    {
+        code.remove(verde);
     }
     code
 }
@@ -892,7 +922,10 @@ mod tests {
         assert!(!casa.texto().contains("tsuba-agentes pide"));
         // La línea editada llama a la copia de ~/.local/bin: se queda en su lugar, y la caja lo dice.
         assert_eq!(fs::read_to_string(casa.fija()).unwrap(), "viejo");
-        let queda = ("// ~/.local/bin/tsuba-agentes se queda: en uso", &Tone::Dim);
+        let queda = (
+            "// ~/.local/bin/tsuba-agentes se queda: la llama la línea de estado",
+            &Tone::Dim,
+        );
         assert_eq!(codigo(&d).last(), Some(&queda));
         assert!(
             !codigo(&d)
@@ -1036,6 +1069,7 @@ mod tests {
             apagados: false,
             respaldos: "~/.local/state/tsuba/agentes/respaldos/".into(),
             quitado: Vec::new(),
+            a_medias: Vec::new(),
         };
         // Quitado el hook, se queda una línea que alguien editó.
         let mut editada: Value = serde_json::from_str(&instalado).unwrap();
@@ -1053,11 +1087,12 @@ mod tests {
         // Un hook que Tsuba no reconoce llama a la copia: se queda.
         let se_queda = || Antes {
             copia: None,
-            copia_queda: Some(fija.clone()),
+            copia_queda: Some((fija.clone(), Llama::Hook("PermissionRequest".into()))),
             ..todo()
         };
         let a_medias = Hay {
             quitado: quitado[..2].iter().map(|q| (*q).to_owned()).collect(),
+            a_medias: vec!["~/.claude/skills/tsuba-taisho".into()],
             ..hay(Antes {
                 settings: None,
                 skills: skills()[1..].to_vec(),
@@ -1173,9 +1208,14 @@ mod tests {
                 .map(|(l, _)| ocupa(l.strip_prefix("- ").unwrap_or(l)))
                 .sum();
             assert!(total <= RENGLONES, "{:?}", dossier.code);
-            // Cada renglón en uno solo; lo que se corta es la línea de estado, con su principio.
+            // Cada renglón en uno solo, salvo el de la copia que se queda; lo que se corta es la línea de estado, con
+            // su principio.
             for (l, _) in &dossier.code {
-                assert_eq!(ocupa(l.strip_prefix("- ").unwrap_or(l)), 1, "{l}");
+                let copia = l.starts_with("// ~/.local/bin/tsuba-agentes ");
+                assert!(
+                    copia || ocupa(l.strip_prefix("- ").unwrap_or(l)) == 1,
+                    "{l}"
+                );
                 if l.ends_with('…') {
                     cortadas += 1;
                     assert!(
@@ -1187,5 +1227,47 @@ mod tests {
             }
         }
         assert!(cortadas > 0);
+    }
+
+    #[test]
+    fn the_box_says_who_keeps_the_copy_and_what_was_left_half_there() {
+        let cajas: Vec<Dossier> = casos()
+            .lines()
+            .filter_map(|caso| match tsuba_plugin::decode(caso).unwrap() {
+                FromPlugin::SettingsSection { dossier, .. } => Some(*dossier),
+                _ => None,
+            })
+            .collect();
+        let hay = |linea: &str, tono: Tone| {
+            let caja = cajas
+                .iter()
+                .find(|d| d.code.iter().any(|(l, _)| l == linea));
+            assert_eq!(
+                caja.and_then(|d| d.code.iter().find(|(l, _)| l == linea))
+                    .map(|(_, t)| t),
+                Some(&tono),
+                "{linea}"
+            );
+            caja.unwrap().clone()
+        };
+        let d = hay(
+            "// ~/.local/bin/tsuba-agentes se queda: la llama un hook PermissionRequest",
+            Tone::Dim,
+        );
+        // Con todo lo de antes no cabría: la línea de estado que se queda, en verde, se va.
+        assert!(
+            !d.code.iter().any(|(_, t)| *t == Tone::Green),
+            "{:?}",
+            d.code
+        );
+        hay(
+            "// ~/.local/bin/tsuba-agentes stays: a PermissionRequest hook calls it",
+            Tone::Dim,
+        );
+        hay(
+            "// quedó a medias: ~/.claude/skills/tsuba-taisho",
+            Tone::Amber,
+        );
+        hay("// partly left: ~/.claude/skills/tsuba-taisho", Tone::Amber);
     }
 }

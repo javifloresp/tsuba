@@ -2383,7 +2383,10 @@ pub(crate) mod tests {
                     && d.code.iter().any(|(l, _)| l.contains("lo que sí quité"))
             }),
             ("se-queda.png", |d| {
-                quita_lo_de_antes(d) && d.code.iter().any(|(l, _)| l.contains("se queda: en uso"))
+                quita_lo_de_antes(d)
+                    && d.code
+                        .iter()
+                        .any(|(l, _)| l.contains("se queda: la llama un hook"))
             }),
         ];
         for (nombre, cual) in casos {
