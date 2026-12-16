@@ -442,13 +442,16 @@ fn two_changes_at_once_both_stay() {
     }
 }
 
-/// Los bloques `sh` de `texto` que llaman a `tsuba-agentes avance`.
+/// Los bloques `sh` de `texto` que llaman a `tsuba-agentes avance`, por el `PATH` o por `$TSUBA_AGENTES`.
 fn ejemplos(texto: &str) -> Vec<&str> {
     texto
         .split("```sh\n")
         .skip(1)
         .filter_map(|resto| resto.split("```").next())
-        .filter(|bloque| bloque.contains("tsuba-agentes avance"))
+        .filter(|bloque| {
+            bloque.contains("tsuba-agentes avance")
+                || bloque.contains("\"${TSUBA_AGENTES:-tsuba-agentes}\" avance")
+        })
         .collect()
 }
 
@@ -465,13 +468,27 @@ fn the_examples_of_the_docs_run() {
         let bloques = ejemplos(texto);
         assert!(bloques.len() >= 2, "{que}: {bloques:?}");
         let binario = Path::new(env!("CARGO_BIN_EXE_tsuba-agentes"));
-        let path = format!(
-            "{}:{}",
-            binario.parent().unwrap().display(),
+        // El skill llama al de `$TSUBA_AGENTES`, el de la Tsuba del panel: con la variable puesta, el binario no tiene
+        // que estar en el `PATH`. Los documentos lo llaman por el `PATH`.
+        let del_skill = que == "el skill";
+        let path = if del_skill {
             std::env::var("PATH").unwrap()
-        );
+        } else {
+            format!(
+                "{}:{}",
+                binario.parent().unwrap().display(),
+                std::env::var("PATH").unwrap()
+            )
+        };
         for bloque in bloques {
             let mut cmd = Command::new("sh");
+            if del_skill {
+                let a_secas = bloque.lines().any(|l| l.starts_with("tsuba-agentes "));
+                assert!(!a_secas, "{bloque}");
+                cmd.env("TSUBA_AGENTES", binario);
+            } else {
+                cmd.env_remove("TSUBA_AGENTES");
+            }
             cmd.args(["-euc", bloque])
                 .env("PATH", &path)
                 .env("HOME", &casa.0)

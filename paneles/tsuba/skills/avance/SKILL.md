@@ -8,7 +8,8 @@ description: "Ofrécelo cuando vayas a correr un plan de varias tareas, con suba
 Tsuba dibuja el plan en una tarjeta: la tarea que corre, las que faltan, las hechas y por qué está parado. Sale
 solo en la pestaña de la sesión que dirige el plan. Para eso, avisa cada cambio en el momento en que pasa.
 
-- **Comprueba que el comando existe** con `command -v tsuba-agentes`. Si no está, trabaja sin avisar.
+- **Comprueba que el comando existe** con `command -v "${TSUBA_AGENTES:-tsuba-agentes}"` (`$TSUBA_AGENTES` es el
+  de esta Tsuba; el del `PATH` puede ser una copia vieja). Si no está, trabaja sin avisar.
 - **Avisa quien dirige el plan, no sus subagentes.** La tarjeta sale en la pestaña de la sesión que corre el comando.
 - **Con más de un plan,** ofrécele a la persona el skill `tsuba:taisho`, y úsalo si te pidió dirigirlos. Si no lo
   quiere, cada plan se avisa como aquí, con su propio id.
@@ -19,7 +20,7 @@ Elige un id, con letras, números, «-» y «_», y úsalo en todos los avisos. 
 `pending`:
 
 ```sh
-tsuba-agentes avance --plan 2026-12-12-barra <<'FIN'
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-barra <<'FIN'
 {
   "title": "La barra de abajo",
   "plans": [{
@@ -43,9 +44,9 @@ FIN
 ## En cada cambio
 
 ```sh
-tsuba-agentes avance --plan 2026-12-12-barra --n 1 --state implementing
-tsuba-agentes avance --plan 2026-12-12-barra --n 1 --state reviewing
-tsuba-agentes avance --plan 2026-12-12-barra --n 1 --state approved --sha c3d13a1
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-barra --n 1 --state implementing
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-barra --n 1 --state reviewing
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-barra --n 1 --state approved --sha c3d13a1
 ```
 
 | Cuándo | `--state` |
@@ -60,7 +61,7 @@ La nota es lo que la persona tiene que contestar o hacer, en una línea de hasta
 tarea la quita: si vuelves a `blocked`, repítela.
 
 ```sh
-tsuba-agentes avance --plan 2026-12-12-barra --n 2 --state blocked --note "¿La barra va arriba o abajo?"
+"${TSUBA_AGENTES:-tsuba-agentes}" avance --plan 2026-12-12-barra --n 2 --state blocked --note "¿La barra va arriba o abajo?"
 ```
 
 Al terminar la última tarea, pásala a `approved`: el plan queda como «listo» hasta que la persona lo cierre.
