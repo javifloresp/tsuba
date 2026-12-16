@@ -7,7 +7,7 @@
 //! archivo ni de las reglas va a un registro.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tsuba_plugin::{Button, ButtonId, Dossier, FromPlugin, Tone};
@@ -63,8 +63,10 @@ pub struct Permisos {
     pub cambio: Option<Instant>,
     /// El aviso del último clic, y cuándo quedó lista su sección.
     pub aviso: Option<(&'static str, Instant)>,
-    /// Lo que respaldó o movió el último «Quitar lo de antes».
+    /// Lo que respaldó o movió el último «Quitar lo de antes», aunque no haya podido con todo.
     pub quitado: Vec<PathBuf>,
+    /// Lo que debe pasar entre un cambio y el clic siguiente para que cuente (K4), y lo que dura el aviso de un clic.
+    pub guarda: Duration,
 }
 
 /// Los avisos de un clic, como claves del catálogo.
@@ -89,6 +91,7 @@ impl Permisos {
             cambio: None,
             aviso: None,
             quitado: Vec::new(),
+            guarda: GUARD,
         }
     }
 
@@ -105,7 +108,7 @@ impl Permisos {
             Some((_, at))
                 if self
                     .cambio
-                    .is_some_and(|c| at.saturating_duration_since(c) < GUARD) =>
+                    .is_some_and(|c| at.saturating_duration_since(c) < self.guarda) =>
             {
                 return None;
             }
@@ -113,7 +116,9 @@ impl Permisos {
             // El clic que le da el foco a la ventana llega antes que el foco, que la vuelve a leer: su aviso se queda.
             None => {
                 let aviso = self.aviso;
-                let reciente = aviso.filter(|(_, at)| ahora.saturating_duration_since(*at) < GUARD);
+                let guarda = self.guarda;
+                let reciente =
+                    aviso.filter(|(_, at)| ahora.saturating_duration_since(*at) < guarda);
                 (false, reciente.map(|(a, _)| a))
             }
         };
@@ -137,18 +142,22 @@ impl Permisos {
         if antes.nada() {
             return (false, None);
         }
-        match antes::quitar(&antes, &self.settings, &self.respaldos) {
-            Ok(hechos) => {
-                self.quitado = hechos;
+        let antes::Quitado { hechos, error } =
+            antes::quitar(&antes, &self.settings, &self.respaldos);
+        // Lo que alcanzó a hacer ya está en los respaldos, aunque no haya podido con todo: la caja lo dice.
+        let cambio = !hechos.is_empty();
+        self.quitado = hechos;
+        match error {
+            // El motivo, y a lo más la ruta: nada de lo que dice el archivo.
+            Some(err) => {
+                eprintln!("agentes: no pude quitar lo de antes: {err}");
+                (cambio, Some(NO_PUDE))
+            }
+            None => {
                 // `plan_uninstall` no toca una línea de estado que alguien editó.
                 let linea = antes.settings.as_ref();
                 let linea = linea.is_some_and(|p| instalar::present(&p.after).0.is_some());
-                (true, linea.then_some(QUEDA_LINEA))
-            }
-            // Sin rutas: el error puede traer la del archivo, nada de lo que dice.
-            Err(err) => {
-                eprintln!("agentes: no pude quitar lo de antes: {}", err.kind());
-                (false, Some(NO_PUDE))
+                (cambio, linea.then_some(QUEDA_LINEA))
             }
         }
     }
@@ -217,7 +226,7 @@ pub fn dossier_permisos(
     } else {
         (Vec::new(), String::new())
     };
-    let code = caja(hay, home, lang);
+    let code = caja(hay, aviso, home, lang);
 
     let mut rows = Vec::new();
     let mut notes = Vec::new();
@@ -244,7 +253,7 @@ pub fn dossier_permisos(
         rows.push(("Raccoon".into(), t(valor)));
     }
     // Mientras quede lo de antes, o algo de Tsuba que Tsuba no sabe quitar, sí hay algo de Tsuba fuera.
-    if !queda && !hay.ajeno {
+    if !queda && !hay.ajeno && hay.antes.copia_queda.is_none() {
         rows.push((t("fuera"), t("nada-de-tsuba")));
     }
     let mut data = Vec::new();
@@ -297,18 +306,43 @@ pub fn dossier_permisos(
     }
 }
 
-/// La caja: con lo de antes, lo que se quitaría, tachado (la línea de estado que se queda, en verde); sin él y tras un
-/// «Quitar lo de antes», a dónde fue. Un renglón que no cabe se corta: lo de abajo también tiene que verse.
-fn caja(hay: &Hay, home: Option<&Path>, lang: &str) -> Vec<(String, Tone)> {
+/// La caja: con lo de antes, lo que se quitaría, tachado (la línea de estado que se queda, en verde); tras un «Quitar
+/// lo de antes», a dónde fue lo que sí se quitó (sin lo de antes, o si el clic no pudo con todo); y la copia de
+/// `~/.local/bin` que se queda porque el settings.json todavía la llama. Un renglón que no cabe se corta: lo de abajo
+/// también tiene que verse.
+fn caja(
+    hay: &Hay,
+    aviso: Option<&'static str>,
+    home: Option<&Path>,
+    lang: &str,
+) -> Vec<(String, Tone)> {
+    let t = |clave| idioma::t(lang, clave).to_owned();
+    let mut code = lo_de_antes(hay, home, lang);
+    let nada = hay.antes.nada();
+    if !hay.quitado.is_empty() && (nada || aviso == Some(NO_PUDE)) {
+        let titulo = if nada {
+            "antes-quedo"
+        } else {
+            "antes-quedo-parte"
+        };
+        code.push((t(titulo), Tone::Dim));
+        code.push((cut(hay.respaldos.clone(), LETRAS), Tone::Ink));
+        let van = hay.quitado.iter();
+        code.extend(van.map(|q| (cut(format!("  {q}"), LETRAS), Tone::Ink)));
+    }
+    // En un renglón: con todo lo de antes, uno más ya no cabe en la pantalla chica.
+    if let Some(copia) = &hay.antes.copia_queda {
+        let queda = t("antes-copia-queda").replace("{f}", &con_casa(copia, home));
+        code.push((cut(queda, LETRAS), Tone::Dim));
+    }
+    code
+}
+
+/// Lo que se quitaría, tachado.
+fn lo_de_antes(hay: &Hay, home: Option<&Path>, lang: &str) -> Vec<(String, Tone)> {
     let t = |clave| idioma::t(lang, clave).to_owned();
     let mut code = Vec::new();
     if hay.antes.nada() {
-        if !hay.quitado.is_empty() {
-            code.push((t("antes-quedo"), Tone::Dim));
-            code.push((cut(hay.respaldos.clone(), LETRAS), Tone::Ink));
-            let van = hay.quitado.iter();
-            code.extend(van.map(|q| (cut(format!("  {q}"), LETRAS), Tone::Ink)));
-        }
         return code;
     }
     // Un texto del JSON, entre sus comillas y con la carpeta de la casa como `~`.
@@ -856,6 +890,69 @@ mod tests {
         let quedo: Value = serde_json::from_str(&casa.texto()).unwrap();
         assert_eq!(quedo["statusLine"]["command"], linea);
         assert!(!casa.texto().contains("tsuba-agentes pide"));
+        // La línea editada llama a la copia de ~/.local/bin: se queda en su lugar, y la caja lo dice.
+        assert_eq!(fs::read_to_string(casa.fija()).unwrap(), "viejo");
+        let queda = ("// ~/.local/bin/tsuba-agentes se queda: en uso", &Tone::Dim);
+        assert_eq!(codigo(&d).last(), Some(&queda));
+        assert!(
+            !codigo(&d)
+                .iter()
+                .any(|(l, _)| l.ends_with("/tsuba-agentes") && l.contains("antes-"))
+        );
+        // Ya no hay nada que quitar, pero fuera de Tsuba algo suyo sigue: no se dice «nada de Tsuba».
+        let d = casa.leida(Instant::now() + GUARD, "es");
+        assert_eq!(vivo(&d), CONTESTA);
+        assert!(d.buttons.is_empty());
+        // La caja sigue diciendo a dónde fue lo que sí se quitó, y al final, la copia que se queda.
+        assert_eq!(codigo(&d)[0].0, "// lo quité; quedó en los respaldos:");
+        assert_eq!(codigo(&d).last(), Some(&queda));
+        assert!(!renglones(&d).iter().any(|(e, _)| *e == "Fuera de Tsuba"));
+    }
+
+    #[test]
+    fn a_half_done_click_says_what_it_did() {
+        let mut casa = casa("a-medias", Some(AJENO));
+        casa.instalado();
+        casa.skill("tsuba-avance");
+        let instalado = casa.texto();
+        // La copia no se puede mover: su carpeta no deja escribir.
+        let bin = casa.fija().parent().unwrap().to_path_buf();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
+        let d = casa.clic(QUITAR_ANTES);
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(vivo(&d), NO_QUITE);
+        assert_eq!(botones(&d), [QUITAR_ANTES]);
+        // Lo que sí quitó: el settings.json, con su respaldo, y el skill.
+        assert_eq!(casa.texto(), casa.con_su_casa(AJENO));
+        assert!(!casa.dir.join(".claude/skills/tsuba-avance").exists());
+        assert!(casa.fija().is_file());
+        // La caja: lo que queda por quitar, y dónde quedó lo que sí se quitó.
+        let caja = codigo(&d);
+        assert_eq!(
+            caja[..4],
+            [
+                ("// esto va a los respaldos:", &Tone::Dim),
+                ("- ~/.local/bin/tsuba-agentes", &Tone::Dim),
+                ("// lo que sí quité quedó en los respaldos:", &Tone::Dim),
+                ("~/estado/agentes/respaldos/", &Tone::Ink),
+            ]
+        );
+        let [(respaldo, _), (skill, _)] = caja[4..] else {
+            panic!("{caja:?}");
+        };
+        assert!(respaldo.starts_with("  settings-"), "{respaldo}");
+        assert!(
+            skill.starts_with("  antes-") && skill.ends_with("/tsuba-avance"),
+            "{skill}"
+        );
+        let respaldo = casa.p.respaldos.join(respaldo.trim());
+        assert_eq!(fs::read_to_string(respaldo).unwrap(), instalado);
+        // Cambió algo: la guarda empezó.
+        assert!(casa.p.cambio.is_some());
+        // Con permiso, el segundo clic quita lo que faltaba.
+        let d = casa.clic(QUITAR_ANTES);
+        assert_eq!(vivo(&d), CONTESTA);
+        assert!(!casa.fija().exists());
     }
 
     #[test]
@@ -922,11 +1019,13 @@ mod tests {
             settings: None,
             skills: Vec::new(),
             copia: None,
+            copia_queda: None,
         };
         let todo = || Antes {
             settings: plan(),
             skills: skills().to_vec(),
             copia: Some(fija.clone()),
+            copia_queda: None,
         };
         let hay = |antes| Hay {
             archivo: "~/.claude/settings.json".into(),
@@ -951,6 +1050,20 @@ mod tests {
             "antes-2026-12-16-101010/tsuba-pagina",
             "antes-2026-12-16-101010/tsuba-agentes",
         ];
+        // Un hook que Tsuba no reconoce llama a la copia: se queda.
+        let se_queda = || Antes {
+            copia: None,
+            copia_queda: Some(fija.clone()),
+            ..todo()
+        };
+        let a_medias = Hay {
+            quitado: quitado[..2].iter().map(|q| (*q).to_owned()).collect(),
+            ..hay(Antes {
+                settings: None,
+                skills: skills()[1..].to_vec(),
+                ..todo()
+            })
+        };
         let casos = [
             (hay(nada()), None),
             (hay(todo()), None),
@@ -1010,6 +1123,16 @@ mod tests {
                     ajeno: true,
                     ..hay(nada())
                 },
+                None,
+            ),
+            (hay(se_queda()), None),
+            (a_medias, Some(NO_PUDE)),
+            (
+                hay(Antes {
+                    settings: None,
+                    skills: Vec::new(),
+                    ..se_queda()
+                }),
                 None,
             ),
         ];

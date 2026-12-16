@@ -233,6 +233,16 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "// lo quité; quedó en los respaldos:",
         "// removed; it's in the backups:",
     ),
+    (
+        "antes-quedo-parte",
+        "// lo que sí quité quedó en los respaldos:",
+        "// what I did remove is in the backups:",
+    ),
+    (
+        "antes-copia-queda",
+        "// {f} se queda: en uso",
+        "// {f} stays: still in use",
+    ),
     // La antigüedad.
     ("hace-s", "hace {n} s", "{n}s ago"),
     ("hace-min", "hace {n} min", "{n} min ago"),

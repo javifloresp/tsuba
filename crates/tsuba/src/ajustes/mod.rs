@@ -2367,7 +2367,8 @@ pub(crate) mod tests {
     }
 
     /// `TSUBA_AJUSTES_ANTES=<carpeta> cargo test -p tsuba paints_the_old_setup -- --ignored`: la sección Agentes en una
-    /// pantalla chica, con lo de antes (`antes.png`) y después de quitarlo (`quitado.png`), para verla a ojo.
+    /// pantalla chica, con lo de antes (`antes.png`), después de quitarlo (`quitado.png`), tras un clic que no pudo con
+    /// todo (`a-medias.png`) y con la copia que se queda (`se-queda.png`), para verla a ojo.
     #[test]
     #[ignore = "escribe dos PNG para verlos a ojo"]
     fn paints_the_old_setup() {
@@ -2377,6 +2378,13 @@ pub(crate) mod tests {
         let casos = [
             ("antes.png", quita_lo_de_antes as fn(&Dossier) -> bool),
             ("quitado.png", ya_quitado),
+            ("a-medias.png", |d| {
+                d.live.as_ref().is_some_and(|(l, _)| l.contains("No pude"))
+                    && d.code.iter().any(|(l, _)| l.contains("lo que sí quité"))
+            }),
+            ("se-queda.png", |d| {
+                quita_lo_de_antes(d) && d.code.iter().any(|(l, _)| l.contains("se queda: en uso"))
+            }),
         ];
         for (nombre, cual) in casos {
             let app = agentes_con(cual, CHICA);

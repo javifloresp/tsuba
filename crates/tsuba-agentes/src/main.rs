@@ -565,10 +565,12 @@ fn settings_path(config: Option<OsString>, home: Option<OsString>) -> Option<Pat
 }
 
 /// La carpeta de Claude Code: `$CLAUDE_CONFIG_DIR` si está, si no `~/.claude`. Ahí están `settings.json` y
-/// `projects/` (las transcripciones).
+/// `projects/` (las transcripciones). Siempre absoluta: un `CLAUDE_CONFIG_DIR` relativo haría relativos los enlaces
+/// que «Quitar lo de antes» deja en los respaldos.
 fn claude_dir(config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
-    nonempty(config).or_else(|| nonempty(home).map(|home| home.join(".claude")))
+    let dir = nonempty(config).or_else(|| nonempty(home).map(|home| home.join(".claude")))?;
+    Some(std::path::absolute(&dir).unwrap_or(dir))
 }
 
 fn plugin() {
@@ -3341,25 +3343,63 @@ mod tests {
         let skill = dir.join("claude/skills/tsuba-avance");
         fs::create_dir_all(&skill).unwrap();
         fs::write(skill.join("SKILL.md"), "---\nname: tsuba-avance\n---\n").unwrap();
-        send(abre.clone());
+        send(abre);
         assert_eq!(llega(), es("agentes", QUITAR_ANTES));
         // Mostrarla no cambió nada.
         assert_eq!(fs::read_to_string(&settings).unwrap(), instalado);
-        send(clic.clone());
+        send(clic);
         assert_eq!(llega(), es("agentes", ""));
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
         assert!(!skill.exists());
         // El respaldo del archivo y la carpeta con el skill, en la carpeta de estado que dijo la app.
         let copias = dir.join("estado").join(instalar::BACKUPS);
         assert_eq!(fs::read_dir(&copias).unwrap().count(), 2);
-        // Lo de antes vuelve, y un segundo clic justo después no hace nada: la sección siguiente es la de abrirla.
-        fs::write(&settings, &instalado).unwrap();
-        send(clic);
-        send(abre);
-        assert_eq!(llega(), es("agentes", QUITAR_ANTES));
-        assert_eq!(fs::read_to_string(&settings).unwrap(), instalado);
         drop(app);
         plugin.join().unwrap().unwrap();
+
+        // Lo de antes vuelve, y un segundo clic dentro de la guarda (aquí de 60 s, para no depender del reloj) no hace
+        // nada: el hilo de los ajustes no contesta ese clic, y la sección que sigue es la de abrirla.
+        fs::write(&settings, &instalado).unwrap();
+        let mut permisos = Permisos::nueva(
+            dir.join("claude"),
+            None,
+            Some(dir.clone()),
+            dir.join("estado").join(instalar::BACKUPS),
+        );
+        permisos.guarda = Duration::from_secs(60);
+        let (ask, asks) = mpsc::channel();
+        let nada = Concedidas::default();
+        let clic = |at| Pedido::Permisos(nada.clone(), Some((QUITAR_ANTES.to_owned(), at)));
+        let ahora = Instant::now();
+        ask.send(clic(ahora)).unwrap();
+        // Un segundo después: fuera de la guarda de siempre (400 ms), dentro de esta.
+        ask.send(clic(ahora + Duration::from_secs(1))).unwrap();
+        ask.send(Pedido::Permisos(nada.clone(), None)).unwrap();
+        drop(ask);
+        let (tx, rx) = mpsc::channel();
+        read_settings(
+            &Rutas::default(),
+            &dir.join("cuentas"),
+            Some(permisos),
+            "es",
+            &asks,
+            &tx,
+        );
+        drop(tx);
+        let botones: Vec<String> = rx
+            .iter()
+            .map(|got| match got {
+                Input::Section(FromPlugin::SettingsSection { dossier, .. }) => dossier
+                    .buttons
+                    .first()
+                    .map(|b| b.button.clone())
+                    .unwrap_or_default(),
+                _ => panic!("no es una sección de ajustes"),
+            })
+            .collect();
+        // El primer clic quitó; el segundo no contestó; abrirla dice que ya no hay nada.
+        assert_eq!(botones, ["", ""]);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3952,6 +3992,12 @@ mod tests {
             Some(PathBuf::from("/Users/ana/.claude/settings.json"))
         );
         assert_eq!(settings_path(None, None), None);
+        // Uno relativo, desde la carpeta de ahora.
+        let aqui = env::current_dir().unwrap();
+        assert_eq!(
+            claude_dir(os("cfg"), os("/Users/ana")),
+            Some(aqui.join("cfg"))
+        );
     }
 
     #[test]
