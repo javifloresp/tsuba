@@ -231,7 +231,13 @@ pub fn dossier_permisos(
             off: None,
             menu: Vec::new(),
         };
-        (vec![boton], t("antes-nota"))
+        // Con la copia que se queda, fuera de Tsuba algo suyo sigue cambiando: la nota no puede decir que ya no.
+        let nota = if hay.antes.copia_queda.is_some() {
+            "antes-nota-copia"
+        } else {
+            "antes-nota"
+        };
+        (vec![boton], t(nota))
     } else {
         (Vec::new(), String::new())
     };
@@ -1260,9 +1266,21 @@ mod tests {
             "{:?}",
             d.code
         );
-        hay(
+        // La nota del botón no dice que fuera de Tsuba ya nada cambia: la copia sigue.
+        assert_eq!(
+            d.hint,
+            "se respalda antes; la copia sigue mientras la llamen"
+        );
+        let en = hay(
             "// ~/.local/bin/tsuba-agentes stays: a PermissionRequest hook calls it",
             Tone::Dim,
+        );
+        assert_eq!(en.hint, "backed up first; the copy stays while it's called");
+        // Sin la copia que se queda, la de siempre.
+        let todo = hay("- ~/.local/bin/tsuba-agentes", Tone::Dim);
+        assert_eq!(
+            todo.hint,
+            "se respalda antes; fuera de Tsuba ya nada cambia"
         );
         hay(
             "// quedó a medias: ~/.claude/skills/tsuba-taisho",

@@ -193,6 +193,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "se respalda antes; fuera de Tsuba ya nada cambia",
         "backed up first; nothing changes outside Tsuba anymore",
     ),
+    (
+        "antes-nota-copia",
+        "se respalda antes; la copia sigue mientras la llamen",
+        "backed up first; the copy stays while it's called",
+    ),
     ("linea", "Línea de estado", "Status line"),
     ("linea-tsuba", "la lee Tsuba", "read by Tsuba"),
     ("linea-claude", "la de Claude Code", "Claude Code's own"),
