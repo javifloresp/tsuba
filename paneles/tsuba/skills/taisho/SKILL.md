@@ -1,5 +1,5 @@
 ---
-name: tsuba-taisho
+name: taisho
 description: Úsalo cuando la persona pida que esta sesión dirija uno o varios planes, o que tome el mando de otra. Dice cómo repartir, avisar y pasar el mando. No lo ofrezcas si no lo pidió.
 ---
 

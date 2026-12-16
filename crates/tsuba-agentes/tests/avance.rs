@@ -457,7 +457,7 @@ fn the_examples_of_the_docs_run() {
     for (que, texto) in [
         (
             "el skill",
-            include_str!("../../../skills/tsuba-avance/SKILL.md"),
+            include_str!("../../../paneles/tsuba/skills/avance/SKILL.md"),
         ),
         ("docs/plugins.md", include_str!("../../../docs/plugins.md")),
     ] {

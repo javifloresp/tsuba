@@ -1,5 +1,5 @@
 ---
-name: tsuba-avance
+name: avance
 description: Úsalo cuando corras un plan de varias tareas (con subagentes o en esta sesión) y quieras que la persona vea en Tsuba en qué va, sin preguntar. Dice cómo avisar cada cambio con `tsuba-agentes avance`. Si la persona te pidió dirigir varios planes, usa tsuba-taisho.
 ---
 

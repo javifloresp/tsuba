@@ -1,0 +1,152 @@
+//! El plugin de Claude Code de Tsuba (`paneles/tsuba`): su nombre y versión, sus hooks, sus skills y sus novedades.
+//! Solo lee archivos del repo; no corre nada.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+/// `paneles/tsuba` del repo. `CARGO_MANIFEST_DIR` solo vale aquí, en pruebas: nunca en el binario.
+fn plugin() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../paneles/tsuba")
+}
+
+fn json(ruta: &str) -> Value {
+    let ruta = plugin().join(ruta);
+    let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+    serde_json::from_str(&texto).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()))
+}
+
+/// El matcher de las preguntas, el de `instalar::QUESTIONS`.
+const QUESTIONS: &str = "AskUserQuestion|ExitPlanMode";
+
+/// El comando de cada hook: con `TSUBA_AGENTES`, el subcomando con `--plugin`; sin ella, se traga el stdin y sale.
+fn command(sub: &str) -> String {
+    format!(
+        "if [ -n \"${{TSUBA_AGENTES-}}\" ]; then exec \"$TSUBA_AGENTES\" {sub} --plugin; else cat >/dev/null; fi"
+    )
+}
+
+#[test]
+fn the_plugin_is_named_tsuba_with_our_version() {
+    let manifiesto = json(".claude-plugin/plugin.json");
+    assert_eq!(manifiesto["name"], "tsuba", "{manifiesto}");
+    assert_eq!(
+        manifiesto["version"],
+        env!("CARGO_PKG_VERSION"),
+        "{manifiesto}"
+    );
+    let descripcion = manifiesto["description"].as_str().unwrap_or_default();
+    assert!(
+        !descripcion.is_empty() && !descripcion.contains('\n'),
+        "{manifiesto}"
+    );
+}
+
+#[test]
+fn the_hooks_are_today_s_with_the_guard() {
+    let archivo = json("hooks/hooks.json");
+    let hooks = archivo["hooks"]
+        .as_object()
+        .unwrap_or_else(|| panic!("sin «hooks»: {archivo}"));
+
+    // (evento, sub, matcher, timeout, async). Ninguno más: lo comprueba la cuenta del final.
+    let esperados: [(&str, &str, Option<&str>, u64, bool); 8] = [
+        ("PermissionRequest", "pide", None, 600, false),
+        ("PreToolUse", "pregunta", Some(QUESTIONS), 600, false),
+        ("PostToolUse", "contestada", Some(QUESTIONS), 600, false),
+        ("PreToolUse", "dentro", None, 10, true),
+        ("PostToolUse", "dentro", None, 10, true),
+        ("SubagentStart", "dentro", None, 10, true),
+        ("SubagentStop", "dentro", None, 10, true),
+        ("SessionStart", "inicio", None, 10, false),
+    ];
+
+    let mut vistos = Vec::new();
+    for (evento, entradas) in hooks {
+        for entrada in entradas
+            .as_array()
+            .unwrap_or_else(|| panic!("{evento}: {entradas}"))
+        {
+            let matcher = entrada.get("matcher").and_then(Value::as_str);
+            for hook in entrada["hooks"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{evento}: {entrada}"))
+            {
+                assert_eq!(hook["type"], "command", "{evento}: {hook}");
+                let comando = hook["command"].as_str().unwrap_or_default();
+                let esperado = esperados
+                    .iter()
+                    .find(|(e, sub, ..)| *e == evento && comando == command(sub))
+                    .unwrap_or_else(|| panic!("{evento}: hook que no va: {hook}"));
+                let (_, sub, quiere_matcher, timeout, asincrono) = *esperado;
+                assert_eq!(matcher, quiere_matcher, "{evento} {sub}: {entrada}");
+                assert_eq!(hook["timeout"].as_u64(), Some(timeout), "{evento} {sub}");
+                assert_eq!(
+                    hook.get("async").and_then(Value::as_bool).unwrap_or(false),
+                    asincrono,
+                    "{evento} {sub}: {hook}"
+                );
+                vistos.push((evento.as_str(), sub));
+            }
+        }
+    }
+    let mut vistos_ordenados = vistos.clone();
+    vistos_ordenados.sort();
+    vistos_ordenados.dedup();
+    assert_eq!(
+        vistos.len(),
+        vistos_ordenados.len(),
+        "repetidos: {vistos:?}"
+    );
+    assert_eq!(vistos.len(), esperados.len(), "{vistos:?}");
+}
+
+#[test]
+fn each_skill_is_named_like_its_folder() {
+    let skills = plugin().join("skills");
+    for nombre in ["taisho", "avance", "pagina"] {
+        let ruta = skills.join(nombre).join("SKILL.md");
+        let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+        let frontmatter = texto
+            .strip_prefix("---\n")
+            .and_then(|resto| resto.split("\n---\n").next())
+            .unwrap_or_else(|| panic!("{nombre}: sin frontmatter"));
+        let name = frontmatter
+            .lines()
+            .find_map(|l| l.strip_prefix("name:"))
+            .map(str::trim);
+        assert_eq!(name, Some(nombre), "{nombre}: {frontmatter}");
+    }
+    let viejos: Vec<_> = fs::read_dir(&skills)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("tsuba-"))
+        .collect();
+    assert!(viejos.is_empty(), "{viejos:?}");
+}
+
+#[test]
+fn the_news_have_this_version() {
+    let ruta = plugin().join("NOVEDADES.md");
+    let texto = fs::read_to_string(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()));
+    let mut secciones: Vec<(String, usize)> = Vec::new();
+    for linea in texto.lines() {
+        if let Some(version) = linea.strip_prefix("## ") {
+            secciones.push((version.trim().to_owned(), 0));
+        } else if let Some((_, renglones)) = secciones.last_mut()
+            && !linea.trim().is_empty()
+        {
+            *renglones += 1;
+        }
+    }
+    assert!(
+        secciones
+            .iter()
+            .any(|(v, n)| v == env!("CARGO_PKG_VERSION") && *n > 0),
+        "{secciones:?}"
+    );
+    for (version, renglones) in &secciones {
+        assert!(*renglones <= 5, "{version}: {renglones} renglones");
+    }
+}
