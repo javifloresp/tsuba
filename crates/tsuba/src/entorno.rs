@@ -556,7 +556,8 @@ print -r -- "path=$PATH"
         // frente, sin repetir (`typeset -U path`); tiene compinit, su historial, sus plugins de Claude y un hook que
         // vuelve a poner una carpeta suya delante antes de cada prompt (como mise o direnv). Su prompt enseña la
         // primera carpeta del `path`.
-        archivo(&home.join(".zshenv"), "export A=1\n");
+        // Su `.zshenv` guarda su `$0`, que debe ser el de fuera de Tsuba (el de la shell, no el del archivo).
+        archivo(&home.join(".zshenv"), "export A=1 CERO=$0\n");
         archivo(&home.join(".zprofile"), "path=(~/fake/bin $path)\n");
         archivo(
             &home.join(".zshrc"),
@@ -631,11 +632,11 @@ print -r -- "path=$PATH"
             &home,
             &entorno,
             false,
-            r#"print -r -- "A=$A zdotdir=${ZDOTDIR-sin} hook=${+functions[_tsuba_al_frente]}""#,
+            r#"print -r -- "A=$A cero=$CERO zdotdir=${ZDOTDIR-sin} hook=${+functions[_tsuba_al_frente]}""#,
         )
         .unwrap()
         .0;
-        assert_eq!(salida.trim(), "A=1 zdotdir=sin hook=0");
+        assert_eq!(salida.trim(), "A=1 cero=/bin/zsh zdotdir=sin hook=0");
     }
 
     #[test]
