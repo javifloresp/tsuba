@@ -1,0 +1,3 @@
+#!/bin/sh
+# Solo para este repo: se activa con `git config core.hooksPath scripts/hooks`.
+exec "$(git rev-parse --show-toplevel)/scripts/no-publicar.sh"

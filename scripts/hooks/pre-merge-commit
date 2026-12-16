@@ -1,0 +1,4 @@
+#!/bin/sh
+# Solo para este repo: se activa con `git config core.hooksPath scripts/hooks`. Un `git merge` que no choca no pasa por
+# pre-commit: aquí se revisa lo que trae, con autor y committer, igual que en pre-commit.
+exec "$(git rev-parse --show-toplevel)/scripts/no-publicar.sh"

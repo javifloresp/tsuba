@@ -1,0 +1,4 @@
+#!/bin/sh
+# Solo para este repo: se activa con `git config core.hooksPath scripts/hooks`. Revisa el mensaje del commit con la
+# misma lista que pre-commit.
+exec "$(git rev-parse --show-toplevel)/scripts/no-publicar.sh" --mensaje "$1"
