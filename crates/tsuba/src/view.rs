@@ -9,6 +9,7 @@ use tsuba_plugin::RunState;
 use crate::ajustes;
 use crate::app::{App, Message};
 use crate::bindings::Os;
+use crate::brillo::Tinta;
 use crate::cajon::carpeta;
 use crate::chrome::{BAR, FOOT};
 use crate::dividers::Dividers;
@@ -94,17 +95,23 @@ impl App {
             .iter()
             .map(|&t| self.agente_de(&self.tabs[t]))
             .collect();
-        // El haz de la activa va en la placa si la placa dibuja su ficha; si no, en una pastilla como las demás.
+        // La tinta de la activa va en la placa, a la mitad, si la placa dibuja su ficha; si no, en la fila y entera,
+        // como las demás.
         let pagina = self.pagina_en_la_placa();
-        let haz = self.tabs.get(self.active).and_then(|tab| self.haz_de(tab));
+        let tinta = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| self.tinta_de(tab));
         let en_la_placa =
-            haz.is_some() && frame::camino_de_la_ficha(self.window, slide, pagina).is_some();
-        let haz = haz.filter(|_| en_la_placa);
+            tinta.is_some() && frame::camino_de_la_ficha(self.window, slide, pagina).is_some();
+        let tinta = tinta.filter(|_| en_la_placa).map(Tinta::mitad);
         let brillos: Vec<_> = fila
             .iter()
             .map(|&t| {
                 let en_la_placa = t == self.active && en_la_placa;
-                (!en_la_placa).then(|| self.haz_de(&self.tabs[t])).flatten()
+                (!en_la_placa)
+                    .then(|| self.tinta_de(&self.tabs[t]))
+                    .flatten()
             })
             .collect();
         let controls = self.controles(&geometry);
@@ -124,7 +131,7 @@ impl App {
             opacity: self.opacidad(),
             tab: slide,
             pagina,
-            haz,
+            tinta,
             chrome: self.chrome,
             controls,
             os: self.os,
@@ -447,7 +454,7 @@ mod tests {
             opacity,
             tab,
             pagina: None,
-            haz: None,
+            tinta: None,
             chrome: Chrome::new(Size::ZERO, Os::Linux),
             controls: Vec::new(),
             os: Os::Linux,

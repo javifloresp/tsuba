@@ -8,7 +8,7 @@ use iced::{Point, Rectangle, Renderer, Size, Theme, mouse};
 
 use crate::app::Message;
 use crate::bindings::Os;
-use crate::brillo::{self, Haz};
+use crate::brillo::{self, Tinta};
 use crate::chrome::{AXIS, BAR, Chrome, PANEL_GAP, RAIL};
 use crate::layout::Rect;
 use crate::look::{self, marco, terminal};
@@ -20,7 +20,7 @@ const BORDER_W: f32 = 1.0;
 /// Radio de las esquinas de la terminal.
 pub(crate) const TERMINAL_RADIUS: f32 = 10.0;
 /// Dónde empieza la ficha activa: llega hasta la terminal, con `AXIS` a media altura.
-const TAB_TOP: f32 = 2.0 * AXIS - BAR;
+pub(crate) const TAB_TOP: f32 = 2.0 * AXIS - BAR;
 /// Radio con que la ficha activa se abre hacia la terminal, abajo a cada lado.
 pub(crate) const TAB_FLARE: f32 = 6.0;
 
@@ -202,9 +202,10 @@ fn paneles_y_ficha(
     ]
 }
 
-/// El camino del haz de la ficha activa `tab` (`brillo`): solo su borde, abierto, del pie de su curva izquierda (o de su
-/// orilla, si de ese lado no hay curva) al de la derecha, sin bajar por el panel. Es el mismo tramo que dibuja la placa.
-/// `None` donde la placa no dibuja la ficha: sin ficha, de ancho 0 o donde no cabe.
+/// La forma de la ficha activa `tab`, la que tiñe su tinta (`brillo`): su borde, del pie de su curva izquierda (o de su
+/// orilla, si de ese lado no hay curva) al de la derecha, cerrado por la orilla de arriba del panel, sin bajar por él.
+/// Es el mismo borde que dibuja la placa. `None` donde la placa no dibuja la ficha: sin ficha, de ancho 0 o donde no
+/// cabe.
 pub(crate) fn camino_de_la_ficha(
     size: Size,
     tab: Option<(f32, f32)>,
@@ -219,6 +220,7 @@ pub(crate) fn camino_de_la_ficha(
     }
     Some(Path::new(|b| {
         borde_de_la_ficha(b, tab, at.y, lados(&at, tab), Builder::move_to);
+        b.close();
     }))
 }
 
@@ -310,8 +312,8 @@ pub struct Plate {
     pub tab: Option<(f32, f32)>,
     /// La página de la pestaña, si se ve.
     pub pagina: Option<Lado>,
-    /// El haz de la activa si su agente trabaja: va por el borde de su ficha (`camino_de_la_ficha`).
-    pub haz: Option<Haz>,
+    /// La tinta de la activa, ya a la mitad, si su agente la da: rellena su ficha (`camino_de_la_ficha`).
+    pub tinta: Option<Tinta>,
     pub chrome: Chrome,
     pub controls: Vec<Rect>,
     pub os: Os,
@@ -352,18 +354,30 @@ impl canvas::Program<Message> for Plate {
                 ..terminal(self.opacity).into()
             },
         );
-        if let Some(haz) = self.haz
-            && let Some(camino) = camino_de_la_ficha(size, self.tab, self.pagina)
+        let mut capas = vec![frame.into_geometry()];
+        // La tinta de la activa, en su propia geometría (`brillo::pintar`), entre los tonos y el borde. El barrido va
+        // de pie a pie de las curvas de la ficha, a todo el alto: solo la ficha está en la forma.
+        if let Some(tinta) = self.tinta
+            && let Some((x, w)) = self.tab
+            && let Some(forma) = camino_de_la_ficha(size, self.tab, self.pagina)
         {
-            brillo::pintar(&mut frame, &camino, haz);
+            let caja = Rectangle {
+                x: x - TAB_FLARE,
+                y: 0.0,
+                width: w + 2.0 * TAB_FLARE,
+                height: size.height,
+            };
+            capas.extend(brillo::pintar(renderer, size, &forma, caja, tinta));
         }
-        frame.stroke(
+        let mut borde = canvas::Frame::new(renderer, size);
+        borde.stroke(
             &polygon(&outline(size, BORDER_W / 2.0)),
             Stroke::default()
                 .with_color(look::borde())
                 .with_width(BORDER_W),
         );
-        vec![frame.into_geometry()]
+        capas.push(borde.into_geometry());
+        capas
     }
 
     /// Solo pone un cursor sobre los bordes de redimensionar; las capas de arriba ganan si ponen el suyo (`Stack`
