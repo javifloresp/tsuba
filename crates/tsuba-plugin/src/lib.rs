@@ -4,6 +4,7 @@
 //! Los nombres en JSON van en `snake_case`: los tipos de mensaje (`"t"`), `RunState`, `BlockedKind`, `Anchor`,
 //! `Tone`, `Slot`, `Load`, `Block`, `Clase`, `AgentKind` y `Way`.
 
+pub mod agente;
 pub mod pagina;
 pub mod paneles;
 pub mod socket;

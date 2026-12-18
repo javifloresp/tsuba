@@ -7,31 +7,8 @@ use iced::{Color, Element, Point, Rectangle, Renderer, Size, Theme, mouse};
 use crate::app::Message;
 use crate::icons::{icon, logo};
 use crate::look::{self, fade};
-use crate::salir::es_version;
-
-/// Un agente que Tsuba reconoce por su programa.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Agente {
-    Claude,
-    Codex,
-    Antigravity,
-    Gemini,
-    OpenCode,
-}
-
-impl Agente {
-    /// El del programa en primer plano `programa`. Claude también se llama como su versión («2.1.341»).
-    pub fn de(programa: &str) -> Option<Agente> {
-        match programa {
-            "claude" => Some(Agente::Claude),
-            "codex" => Some(Agente::Codex),
-            "agy" | "antigravity" => Some(Agente::Antigravity),
-            "gemini" => Some(Agente::Gemini),
-            "opencode" => Some(Agente::OpenCode),
-            p => es_version(p).then_some(Agente::Claude),
-        }
-    }
-}
+// La lista de agentes vive en `tsuba-plugin`, para que la compartan los demás crates.
+pub use tsuba_plugin::agente::Agente;
 
 /// La marca de una ficha, de `lado` px: el logo de su agente o, sin agente, una terminal. Claude va en su color y los
 /// demás en `color`.
