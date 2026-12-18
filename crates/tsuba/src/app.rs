@@ -56,7 +56,7 @@ use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::{Marco, Slide};
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
-use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
+use crate::notice::{CONFIRM_WINDOW, Notice, Pending, vista_de_copia};
 use crate::palette::Palette;
 use crate::panel_proyecto::PanelProyecto;
 use crate::plan_vista::Vista;
@@ -225,6 +225,12 @@ pub enum Message {
     /// widget tomó el clic, el clic no arrastra la ventana (`input::press_zone`).
     Pointer(mouse::Event, event::Status),
     Pasted(Option<String>),
+    /// Volvió lo que había en el portapapeles antes de la copia de un programa (`App::copia_de_programa`): se escribe
+    /// `texto` y el aviso ofrece volver a `previo`.
+    CopiaLista {
+        texto: String,
+        previo: Option<String>,
+    },
     BlinkTick,
     RenameInput(String),
     /// Lo pegado en el campo del nombre: no pasa por el filtro de ⌘ (`App::typed`).
@@ -551,6 +557,29 @@ impl Slot {
             self.title = after_refresh(self.title.take(), self.pane.busy().is_none());
         }
     }
+}
+
+/// `plantilla` con cada clave de `valores` («{texto}») en su lugar, en una sola pasada: lo que trae un valor (el texto o
+/// el título que mandó un programa) no se vuelve a sustituir.
+fn rellenar(plantilla: &str, valores: &[(&str, &str)]) -> String {
+    let mut lleno = String::with_capacity(plantilla.len());
+    let mut resto = plantilla;
+    while let Some(i) = resto.find('{') {
+        lleno.push_str(&resto[..i]);
+        resto = &resto[i..];
+        match valores.iter().find(|(clave, _)| resto.starts_with(clave)) {
+            Some((clave, valor)) => {
+                lleno.push_str(valor);
+                resto = &resto[clave.len()..];
+            }
+            None => {
+                lleno.push('{');
+                resto = &resto[1..];
+            }
+        }
+    }
+    lleno.push_str(resto);
+    lleno
 }
 
 /// Si hay que preguntarle al sistema por la carpeta de un panel: solo si su shell no avisó la suya con OSC 7.
@@ -1310,6 +1339,22 @@ impl App {
                 px,
             } => self.wheel(pane, delta, cell, px),
             Message::Pointer(ev, status) => return self.pointer(ev, status),
+            Message::CopiaLista { texto, previo } => {
+                let vista = vista_de_copia(&texto, self.lang);
+                self.notice = Some(Notice {
+                    text: rellenar(
+                        crate::idioma::t(self.lang, "copia-hecha"),
+                        &[
+                            ("{atajo}", shortcut(self.os, Action::Deshacer)),
+                            ("{texto}", &vista),
+                        ],
+                    ),
+                    pending: Pending::DeshacerCopia { previo },
+                    until: self.now + CONFIRM_WINDOW,
+                    action: Some(Action::Deshacer),
+                });
+                return iced::clipboard::write(texto);
+            }
             // Un pegado que se pidió antes de abrir la paleta no llega con ella arriba: pegar es de las acciones que
             // espera (Ruling R6).
             Message::Pasted(_) if self.capa_con_teclas() => {}
@@ -1609,6 +1654,55 @@ impl App {
         Subscription::batch(subs)
     }
 
+    /// Un programa del panel `id` copió `texto` (OSC 52): nunca en silencio. Desde el panel con foco se copia, después
+    /// de leer lo que había para que el aviso pueda devolverlo (`Message::CopiaLista`); desde otro, el aviso pide
+    /// permiso con ⌘C y, si vence, no se copia nada.
+    pub(crate) fn copia_de_programa(
+        &mut self,
+        id: PaneId,
+        texto: String,
+        con_foco: bool,
+        now: Instant,
+    ) -> Task<Message> {
+        if texto.is_empty() {
+            return Task::none();
+        }
+        if con_foco {
+            return iced::clipboard::read().map(move |previo| Message::CopiaLista {
+                texto: texto.clone(),
+                previo,
+            });
+        }
+        // El título lo pone el programa (OSC 0/2): pasa por la misma limpieza que el texto. Sin él, o si no queda nada,
+        // el nombre de su pestaña.
+        let limpio = |s: &str| Some(vista_de_copia(s, self.lang)).filter(|v| !v.is_empty());
+        let quien = self
+            .panes
+            .get(&id)
+            .and_then(|s| s.title.as_ref())
+            .and_then(|t| limpio(&t.text))
+            .or_else(|| {
+                let tab = self.tabs.iter().find(|t| t.root.leaves().contains(&id))?;
+                limpio(&self.label_of(tab))
+            })
+            .unwrap_or_else(|| "shell".into());
+        let vista = vista_de_copia(&texto, self.lang);
+        self.notice = Some(Notice {
+            text: rellenar(
+                crate::idioma::t(self.lang, "copia-pide"),
+                &[
+                    ("{atajo}", shortcut(self.os, Action::Copy)),
+                    ("{quien}", &quien),
+                    ("{texto}", &vista),
+                ],
+            ),
+            pending: Pending::PermitirCopia { texto },
+            until: now + CONFIRM_WINDOW,
+            action: Some(Action::Copy),
+        });
+        Task::none()
+    }
+
     // --- Despertar ---
 
     fn wake(&mut self) -> Task<Message> {
@@ -1626,6 +1720,8 @@ impl App {
         let mut lost = false;
         // Los paneles que avisaron algo: su carpeta o su primer plano pudieron cambiar (`tell_where`).
         let mut moved = Vec::new();
+        // Lo que copiaron los programas, por panel.
+        let mut copias = Vec::new();
         // El panel cuyo OSC 7 vuelve a leer la rama del pie: el que tiene el foco en la pestaña activa.
         let focus = self.tabs.get(self.active).map(|t| t.focus);
         let owner = self.pane_owner;
@@ -1652,9 +1748,10 @@ impl App {
                             self.branch.reread();
                         }
                     }
-                    Event::Clipboard(text) | Event::Copied(text) => {
-                        tasks.push(iced::clipboard::write(text));
-                    }
+                    // Lo que copió la persona (la selección, «Copiar» de un bloque) va sin aviso.
+                    Event::Copied(text) => tasks.push(iced::clipboard::write(text)),
+                    // Lo que copió un programa (OSC 52), con aviso (`App::copia_de_programa`), cuando suelte `panes`.
+                    Event::Clipboard(text) => copias.push((id, text)),
                     Event::PasteRejected(text) => {
                         self.notice = Some(Notice {
                             text: format!(
@@ -1701,6 +1798,10 @@ impl App {
                     failed = failed.or(slot.pane.failure());
                 }
             }
+        }
+        // Antes de cerrar los que salieron: el aviso lleva el título del panel.
+        for (id, text) in copias {
+            tasks.push(self.copia_de_programa(id, text, focus == Some(id), now));
         }
         // Los paneles nuevos ya no van a `tsuba-sesion`, y el pie lo dice.
         self.session_lost(lost);
