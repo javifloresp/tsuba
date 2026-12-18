@@ -46,13 +46,13 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     // La sección Temas.
     (
         "cuantos-temas",
-        "{n} de ~/.config/raccoon/themes + hueso de fábrica",
-        "{n} from ~/.config/raccoon/themes + built-in hueso",
+        "{n} temas + hueso de fábrica · los tuyos en ~/.config/tsuba/themes",
+        "{n} themes + built-in hueso · yours in ~/.config/tsuba/themes",
     ),
     (
         "solo-hueso",
-        "hueso de fábrica · ~/.config/raccoon/themes no tiene temas",
-        "built-in hueso · no themes in ~/.config/raccoon/themes",
+        "hueso de fábrica · ~/.config/tsuba/themes no tiene temas",
+        "built-in hueso · no themes in ~/.config/tsuba/themes",
     ),
     ("oscuros", "Oscuros", "Dark"),
     ("claros", "Claros", "Light"),

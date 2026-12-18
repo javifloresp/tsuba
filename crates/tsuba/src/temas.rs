@@ -1,7 +1,9 @@
-//! Los temas que se pueden elegir: hueso, el de la app, y los de Raccoon (diseño «Temas y Aspecto», §5).
+//! Los temas que se pueden elegir: hueso, el de fábrica; los doce que vienen dentro de la app, y los de la carpeta de
+//! la persona (diseño «Los temas viajan dentro de la app»).
 //!
-//! La carpeta es de Raccoon: aquí solo se lee. Se lee cada vez, sin vigilarla (T4).
+//! La carpeta solo se lee, cada vez y sin vigilarla (T4). Un archivo suyo con el nombre de uno de la app gana.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +15,22 @@ use crate::tema::{self, Paleta, Tema};
 
 /// El nombre del tema de la app. Un `hueso.toml` de la carpeta no cuenta.
 pub const HUESO: &str = "hueso";
+
+/// Los temas que vienen dentro de la app, por nombre: el texto de su archivo (`crates/tsuba/temas`).
+pub const DE_LA_APP: [(&str, &str); 12] = [
+    ("apache", include_str!("../temas/apache.toml")),
+    ("apple-dark", include_str!("../temas/apple-dark.toml")),
+    ("apple-light", include_str!("../temas/apple-light.toml")),
+    ("aztlan", include_str!("../temas/aztlan.toml")),
+    ("cutlass", include_str!("../temas/cutlass.toml")),
+    ("graphite", include_str!("../temas/graphite.toml")),
+    ("impala", include_str!("../temas/impala.toml")),
+    ("placa", include_str!("../temas/placa.toml")),
+    ("sumi", include_str!("../temas/sumi.toml")),
+    ("terciopelo", include_str!("../temas/terciopelo.toml")),
+    ("timbre", include_str!("../temas/timbre.toml")),
+    ("whittier", include_str!("../temas/whittier.toml")),
+];
 
 /// Un tema de la lista.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,24 +71,35 @@ impl Fallo {
     }
 }
 
-/// La carpeta de temas de Raccoon: `~/.config/raccoon/themes`.
+/// La carpeta de temas de la persona: `~/.config/tsuba/themes`, junto a `tsuba.toml`.
 pub fn dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/raccoon/themes")
+    crate::config::config_dir().join("themes")
 }
 
-/// Hueso y los temas de `dir`, por nombre. Sin carpeta, solo hueso.
+/// Hueso y luego, por nombre, los de la app y los de `dir`. Uno de `dir` con el nombre de uno de la app lo reemplaza,
+/// aunque no se pueda leer. Sin carpeta, hueso y los de la app.
 pub fn lista(dir: &Path) -> Vec<Entrada> {
+    let mut temas: BTreeMap<String, Result<Paleta, String>> = DE_LA_APP
+        .iter()
+        .map(|(nombre, texto)| ((*nombre).to_owned(), tema::leer(texto)))
+        .collect();
     let archivos = fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut temas: Vec<Entrada> = archivos.filter_map(|a| entrada(&a.path())).collect();
-    temas.sort_by(|a, b| a.nombre.cmp(&b.nombre));
-    temas.insert(
-        0,
-        Entrada {
-            nombre: HUESO.to_owned(),
-            paleta: Ok(paleta_de_hueso()),
-        },
+    temas.extend(
+        archivos
+            .filter_map(|a| entrada(&a.path()))
+            .map(|e| (e.nombre, e.paleta)),
     );
-    temas
+    let hueso = Entrada {
+        nombre: HUESO.to_owned(),
+        paleta: Ok(paleta_de_hueso()),
+    };
+    std::iter::once(hueso)
+        .chain(
+            temas
+                .into_iter()
+                .map(|(nombre, paleta)| Entrada { nombre, paleta }),
+        )
+        .collect()
 }
 
 /// El tema del archivo `path`; `None` si no es uno: otra extensión, oculto, algo que no es un archivo, o hueso.
@@ -156,14 +185,64 @@ pub(crate) mod tests {
         lista.iter().map(|e| e.nombre.as_str()).collect()
     }
 
+    /// Los de la app, en orden.
+    const LOS_12: [&str; 12] = [
+        "apache",
+        "apple-dark",
+        "apple-light",
+        "aztlan",
+        "cutlass",
+        "graphite",
+        "impala",
+        "placa",
+        "sumi",
+        "terciopelo",
+        "timbre",
+        "whittier",
+    ];
+
+    /// Hueso y luego `nombres`, en ese orden.
+    fn con_hueso<'a>(nombres: &[&'a str]) -> Vec<&'a str> {
+        std::iter::once(HUESO)
+            .chain(nombres.iter().copied())
+            .collect()
+    }
+
     #[test]
-    fn lists_raccoon_themes_with_hueso_first() {
+    fn the_app_brings_its_twelve() {
+        let lista = lista(Path::new("/no/existe"));
+        assert_eq!(nombres(&lista), con_hueso(&LOS_12));
+        assert!(
+            lista.iter().all(|e| e.paleta.is_ok()),
+            "todos se leen: {lista:?}"
+        );
+    }
+
+    #[test]
+    fn the_apps_themes_keep_their_colors() {
+        let mut vistos = 0;
+        for (nombre, texto) in DE_LA_APP {
+            if !crate::tema::tests::TEMAS.iter().any(|t| t.0 == nombre) {
+                continue;
+            }
+            let paleta = crate::tema::leer(texto).expect(nombre);
+            assert_eq!(
+                Tema::de(&paleta),
+                crate::tema::tests::tema(nombre),
+                "{nombre}"
+            );
+            vistos += 1;
+        }
+        assert_eq!(vistos, 12, "los doce están en la tabla de los colores");
+    }
+
+    #[test]
+    fn lists_the_apps_and_the_folders_with_hueso_first() {
         let dir = carpeta(
             "lista",
             &[
-                ("timbre.toml", TIMBRE),
-                ("aztlan.toml", AZTLAN),
-                ("apache.toml", AZTLAN),
+                ("babel.toml", TIMBRE),
+                ("zocalo.toml", AZTLAN),
                 // El de la app gana.
                 ("hueso.toml", TIMBRE),
                 // Lo que no es un tema.
@@ -174,7 +253,10 @@ pub(crate) mod tests {
         );
         fs::create_dir(dir.join("carpeta.toml")).unwrap();
         let lista = lista(&dir);
-        assert_eq!(nombres(&lista), ["hueso", "apache", "aztlan", "timbre"]);
+        let mut esperada = LOS_12.to_vec();
+        esperada.extend(["babel", "zocalo"]);
+        esperada.sort();
+        assert_eq!(nombres(&lista), con_hueso(&esperada));
         assert_eq!(lista[0].tema(), Some(Tema::hueso()), "el de la app");
         for e in &lista[1..] {
             let paleta = e.paleta.as_ref().expect("se lee");
@@ -189,8 +271,53 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn no_folder_is_only_hueso() {
-        assert_eq!(nombres(&lista(Path::new("/no/existe"))), ["hueso"]);
+    fn a_user_file_replaces_the_apps_by_name() {
+        let timbre = crate::tema::leer(TIMBRE).unwrap();
+        let dir = carpeta("reemplaza", &[("aztlan.toml", TIMBRE)]);
+        let lista_ = lista(&dir);
+        assert_eq!(nombres(&lista_), con_hueso(&LOS_12), "no se repite");
+        let aztlan = lista_.iter().find(|e| e.nombre == "aztlan").unwrap();
+        assert_eq!(aztlan.paleta, Ok(timbre));
+        // Aunque esté roto.
+        fs::write(dir.join("aztlan.toml"), SIN_PRIMARY).unwrap();
+        let lista_ = lista(&dir);
+        assert_eq!(nombres(&lista_), con_hueso(&LOS_12));
+        let aztlan = lista_.iter().find(|e| e.nombre == "aztlan").unwrap();
+        assert!(aztlan.paleta.is_err());
+        assert_eq!(
+            elegido(Some("aztlan"), &dir),
+            Err(Fallo::NoSeLee("aztlan".to_owned()))
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_user_file_adds_to_the_list() {
+        let dir = carpeta("suma", &[("babel.toml", AZTLAN)]);
+        let lista = lista(&dir);
+        assert_eq!(lista.len(), 14);
+        let mut esperada = LOS_12.to_vec();
+        esperada.push("babel");
+        esperada.sort();
+        assert_eq!(nombres(&lista), con_hueso(&esperada));
+        let babel = lista.iter().find(|e| e.nombre == "babel").unwrap();
+        assert_eq!(babel.paleta, crate::tema::leer(AZTLAN));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_user_file_does_not_hide_the_apps() {
+        let dir = carpeta("no-tapa", &[("roto.toml", "[colors")]);
+        let lista = lista(&dir);
+        let roto = lista.iter().find(|e| e.nombre == "roto").unwrap();
+        assert!(roto.paleta.is_err());
+        let sanos: Vec<&str> = lista
+            .iter()
+            .filter(|e| e.paleta.is_ok())
+            .map(|e| e.nombre.as_str())
+            .collect();
+        assert_eq!(sanos, con_hueso(&LOS_12));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -214,7 +341,8 @@ pub(crate) mod tests {
             .map(|e| e.nombre.as_str())
             .collect();
         assert_eq!(rotos, ["binario", "no-toml", "perdido", "sin-primary"]);
-        assert_eq!(lista.len(), 7);
+        // Hueso, los doce de la app (aztlan es el de la carpeta), el enlace y los cuatro rotos.
+        assert_eq!(lista.len(), 1 + 12 + 1 + 4);
         assert!(
             lista.iter().all(|e| e.tema().is_some() == e.paleta.is_ok()),
             "uno roto no tiene tema que poner"
@@ -251,11 +379,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_folder_is_raccoons() {
+    fn the_folder_is_tsubas() {
+        let dir = dir();
+        assert!(dir.ends_with("tsuba/themes"), "{}", dir.display());
         assert!(
-            dir().ends_with(".config/raccoon/themes"),
+            !dir.to_string_lossy().contains("raccoon"),
             "{}",
-            dir().display()
+            dir.display()
+        );
+        // La misma base que `tsuba.toml`: `$XDG_CONFIG_HOME` si es una ruta absoluta; si no, `~/.config`.
+        let casa = Some(std::ffi::OsStr::new("/casa"));
+        let base =
+            |xdg: Option<&str>| crate::config::config_dir_de(xdg.map(std::ffi::OsStr::new), casa);
+        assert_eq!(
+            base(Some("/xdg")).join("themes"),
+            Path::new("/xdg/tsuba/themes")
+        );
+        for otra in [None, Some(""), Some("relativa")] {
+            assert_eq!(
+                base(otra).join("themes"),
+                Path::new("/casa/.config/tsuba/themes"),
+                "{otra:?}"
+            );
+        }
+        assert_eq!(
+            crate::config::config_path().parent(),
+            Some(crate::config::config_dir().as_path())
         );
     }
 }

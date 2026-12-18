@@ -1,0 +1,25 @@
+
+[colors.bright]
+black = '#a8a8a8'
+red = '#ff8a80'
+green = '#7ed492'
+yellow = '#f2b56b'
+blue = '#8fc4ff'
+
+[colors.cursor]
+cursor = '#f0883e'
+text = '#1a1206'
+
+[colors.normal]
+red = '#ff8a80'
+green = '#7ed492'
+yellow = '#f2b56b'
+blue = '#8fc4ff'
+
+[colors.primary]
+background = '#0f0f10'
+foreground = '#ededed'
+
+[colors.selection]
+background = '#292929'
+text = '#ededed'

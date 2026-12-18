@@ -1,5 +1,6 @@
 //! La configuración del usuario: `~/.config/tsuba/tsuba.toml`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -341,16 +342,27 @@ impl Escritor {
 /// Tamaños de fuente aceptados, en puntos. Fuera de este rango la rejilla queda ilegible o con muy pocas celdas.
 pub const SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 
-/// `$XDG_CONFIG_HOME/tsuba/tsuba.toml`, o `~/.config/tsuba/tsuba.toml` si la variable no está o no es una ruta
-/// absoluta (así lo pide la especificación de XDG).
+/// `$XDG_CONFIG_HOME/tsuba/tsuba.toml`, o `~/.config/tsuba/tsuba.toml` (`config_dir`).
 pub fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+    config_dir().join("tsuba.toml")
+}
+
+/// La carpeta de configuración de Tsuba: la de `tsuba.toml` y la de los temas de la persona.
+pub fn config_dir() -> PathBuf {
+    config_dir_de(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// `$XDG_CONFIG_HOME/tsuba`, o `~/.config/tsuba` si la variable no está o no es una ruta absoluta (así lo pide la
+/// especificación de XDG).
+pub fn config_dir_de(xdg: Option<&OsStr>, home: Option<&OsStr>) -> PathBuf {
+    let base = xdg
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        });
-    base.join("tsuba").join("tsuba.toml")
+        .unwrap_or_else(|| PathBuf::from(home.unwrap_or_default()).join(".config"));
+    base.join("tsuba")
 }
 
 /// La carpeta de estado de Tsuba, la de esta build (`tsuba_sesion::state_dir`): `$XDG_STATE_HOME/tsuba` o

@@ -1,0 +1,32 @@
+
+[colors.bright]
+black = '#8e8b83'
+red = '#d26e54'
+green = '#8daa6b'
+yellow = '#cfae63'
+blue = '#7f9db0'
+magenta = '#b07a92'
+cyan = '#86b3a8'
+white = '#cfcbc0'
+
+[colors.cursor]
+cursor = '#ece7da'
+text = '#1c1c1a'
+
+[colors.normal]
+black = '#34332f'
+red = '#d26e54'
+green = '#8daa6b'
+yellow = '#cfae63'
+blue = '#7f9db0'
+magenta = '#b07a92'
+cyan = '#86b3a8'
+white = '#cfcbc0'
+
+[colors.primary]
+background = '#1c1c1a'
+foreground = '#ece7da'
+
+[colors.selection]
+background = '#2a2926'
+text = '#ece7da'

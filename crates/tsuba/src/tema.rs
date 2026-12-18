@@ -347,10 +347,10 @@ pub(crate) mod tests {
     use super::*;
     use crate::look;
 
-    /// Los temas de Javier menos hueso, el de fábrica, copiados de `~/.config/raccoon/themes` el 11-dic: el nombre;
+    /// Los temas de Javier menos hueso, el de fábrica, copiados de la carpeta de temas de Raccoon el 11-dic: el nombre;
     /// fondo, tinta, cursor, letra del cursor, fondo y letra de la selección; los ocho normales, y los ocho brillantes.
     /// Un «-» es un color que el archivo no trae.
-    const TEMAS: [(&str, &str, &str, &str); 13] = [
+    pub(crate) const TEMAS: [(&str, &str, &str, &str); 13] = [
         (
             "apache",
             "#140b09 #f6e7d2 #e2321c #fff4e6 #3a231c #f6e7d2",

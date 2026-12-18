@@ -103,7 +103,7 @@ pub(super) const ARTE: [f32; 3] = [0.86, 30.0, 40.0];
 pub(super) const ARTE_ALPHA: f32 = 0.4;
 const PALABRA_TEMAS: &str = "CHROMA";
 const KANJI: &str = "色";
-const CARPETA: &str = "~/.config/raccoon/themes";
+const CARPETA: &str = "~/.config/tsuba/themes";
 /// El `scrollable` de la galería.
 const GALERIA_ID: &str = "ajustes-temas";
 
@@ -232,8 +232,9 @@ impl App {
     pub(crate) fn temas_leidos(&mut self, cartas: Vec<Carta>) -> Task<Message> {
         let temas = &mut self.ajustes.temas;
         temas.cartas = cartas;
-        // Raccoon reescribe sus archivos: si cambió el del tema puesto, la app va con él. El nombre es el mismo, así
-        // que no se guarda. Uno roto o borrado deja los colores que había; uno en espera (T14) todavía no es el puesto.
+        // La persona puede reescribir su archivo: si cambió el del tema puesto, la app va con él. El nombre es el
+        // mismo, así que no se guarda. Uno roto o borrado deja los colores que había; uno en espera (T14) todavía no
+        // es el puesto.
         let puesto = temas.cartas.iter().find(|c| c.nombre == temas.elegido);
         let nuevo = puesto
             .and_then(|c| c.tema)
@@ -835,6 +836,12 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Solo la carta de hueso, como si los demás se hubieran borrado: la app siempre trae los suyos.
+    fn solo_hueso() -> Vec<Carta> {
+        let todas = leer(Path::new(""));
+        todas.into_iter().filter(|c| c.nombre == HUESO).collect()
+    }
+
     /// Las catorce y, en su lugar, una que no se pudo leer.
     fn con_una_rota() -> Vec<Carta> {
         let mut cartas = catorce();
@@ -1039,7 +1046,7 @@ pub(crate) mod tests {
         }
         assert!(hay(
             &ts,
-            "13 de ~/.config/raccoon/themes + hueso de fábrica"
+            "13 temas + hueso de fábrica · los tuyos en ~/.config/tsuba/themes"
         ));
         // Sumi es hueso con otro nombre.
         assert!(hay(&ts, " = hueso"));
@@ -1409,7 +1416,7 @@ pub(crate) mod tests {
         let _ = app.update(en(id, Message::Key(flecha(Named::ArrowRight))));
         assert_eq!(app.ajustes.temas.elegido, "apache");
         // Y si ya solo queda hueso, van a él.
-        let _ = app.update(Message::TemasLeidos(leer(Path::new(""))));
+        let _ = app.update(Message::TemasLeidos(solo_hueso()));
         let _ = app.update(en(id, Message::Key(flecha(Named::ArrowRight))));
         assert_eq!(app.ajustes.temas.elegido, "hueso");
     }
@@ -1441,7 +1448,7 @@ pub(crate) mod tests {
         let dir = carpeta("reescrito", &[("aztlan.toml", AZTLAN)]);
         let (mut app, id, paletas) = con_aztlan(leer(&dir));
         let guardado = anota(&mut app);
-        // Raccoon lo reescribe, ahora en claro.
+        // La persona lo reescribe, ahora en claro.
         let claro = "[colors.primary]\nbackground = '#fdf8d8'\nforeground = '#232429'\n";
         std::fs::write(dir.join("aztlan.toml"), claro).unwrap();
         let nuevo = Tema::de(&crate::tema::leer(claro).unwrap());
@@ -1459,6 +1466,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn deleting_the_users_file_goes_back_to_the_apps() {
+        let _hueso = Hueso;
+        let claro = "[colors.primary]\nbackground = '#fdf8d8'\nforeground = '#232429'\n";
+        let dir = carpeta("vuelve", &[("aztlan.toml", claro)]);
+        let (mut app, id, paletas) = con_aztlan(leer(&dir));
+        let guardado = anota(&mut app);
+        assert_eq!(look::tema(), Tema::de(&crate::tema::leer(claro).unwrap()));
+        // Sin su archivo, aztlan es el que trae la app.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = app.update(Message::TemasLeidos(leer(&dir)));
+        let de_la_app = tema("aztlan");
+        assert_eq!(look::tema(), de_la_app);
+        assert_eq!(app.tema_iced(id), de_la_app.para_iced());
+        assert_eq!(app.ajustes.temas.elegido, "aztlan");
+        assert!(eventually(|| paletas().len() == 3), "las terminales");
+        assert_eq!(paletas()[2], de_la_app.rejilla);
+        // El nombre no cambió: no hay nada que guardar.
+        let _ = app.asentar_aspecto();
+        assert_eq!(guardado(), []);
+    }
+
+    #[test]
     fn an_unchanged_or_broken_file_sends_nothing() {
         let _hueso = Hueso;
         let dir = carpeta("sin-cambio", &[("aztlan.toml", AZTLAN)]);
@@ -1470,8 +1499,10 @@ pub(crate) mod tests {
         std::fs::write(dir.join("aztlan.toml"), SIN_PRIMARY).unwrap();
         let _ = app.update(Message::TemasLeidos(leer(&dir)));
         assert_eq!(look::tema(), aztlan, "roto");
+        // Borrado: aztlan también viene en la app, así que se quita a mano, como uno que no viene en ella.
         std::fs::remove_dir_all(&dir).unwrap();
-        let _ = app.update(Message::TemasLeidos(leer(&dir)));
+        let sin_aztlan = leer(&dir).into_iter().filter(|c| c.nombre != "aztlan");
+        let _ = app.update(Message::TemasLeidos(sin_aztlan.collect()));
         assert_eq!(look::tema(), aztlan, "borrado");
         assert_eq!(app.ajustes.temas.elegido, "aztlan");
         assert_eq!(guardado(), []);
@@ -1787,8 +1818,14 @@ pub(crate) mod tests {
                 .collect(),
             _ => Vec::new(),
         };
-        let esperada = [("hueso", true), ("aztlan", true), ("roto", false)]
-            .map(|(n, se_lee)| (n.to_owned(), se_lee));
+        // Hueso, los doce de la app (aztlan es el de la carpeta) y el roto en su lugar.
+        let mut esperada: Vec<(String, bool)> = temas::DE_LA_APP
+            .iter()
+            .map(|(n, _)| ((*n).to_owned(), true))
+            .chain([("roto".to_owned(), false)])
+            .collect();
+        esperada.sort();
+        esperada.insert(0, (HUESO.to_owned(), true));
         // Al llegar a ella, y al abrir los ajustes en ella; en otra, no.
         assert_eq!(lee(app.update(Message::AjustesElegir(lugar(ID)))), esperada);
         assert_eq!(lee(app.update(Message::AjustesElegir(lugar("fuente")))), []);
@@ -1812,13 +1849,19 @@ pub(crate) mod tests {
         }
         assert!(app.ajustes.dossiers.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
-        // Sin carpeta, solo hueso, y lo dice.
+        // Sin carpeta, hueso y los doce de la app, y lo dice.
         let cartas = leer(&dir);
-        assert_eq!(cartas.len(), 1);
+        assert_eq!(cartas.len(), 13);
         let _ = app.update(Message::TemasLeidos(cartas));
         assert!(hay(
             &textos(&app),
-            "hueso de fábrica · ~/.config/raccoon/themes no tiene temas"
+            "12 temas + hueso de fábrica · los tuyos en ~/.config/tsuba/themes"
+        ));
+        // Con hueso solo, que ya no sale de leer la carpeta, dice que no hay más.
+        let _ = app.update(Message::TemasLeidos(solo_hueso()));
+        assert!(hay(
+            &textos(&app),
+            "hueso de fábrica · ~/.config/tsuba/themes no tiene temas"
         ));
     }
 
@@ -1830,8 +1873,7 @@ pub(crate) mod tests {
             nombre: format!("tema-{n:02}"),
             tema: Some(tema("aztlan")),
         });
-        let hueso = leer(Path::new("")).into_iter();
-        let id = en_temas(&mut app, hueso.chain(muchas).collect());
+        let id = en_temas(&mut app, solo_hueso().into_iter().chain(muchas).collect());
         let (vista, adentro, corrido) = rueda(&app, Task::none());
         assert!(adentro.height > vista.height && corrido.y == 0.0);
         // La opacidad sigue en la ventana.
@@ -1868,7 +1910,7 @@ pub(crate) mod tests {
             &[
                 "Temas",
                 "色 · ASPECTO",
-                "14 de ~/.config/raccoon/themes + hueso de fábrica",
+                "14 temas + hueso de fábrica · los tuyos en ~/.config/tsuba/themes",
                 "OSCUROS",
                 "CLAROS",
                 "no se pudo leer",
@@ -1888,7 +1930,7 @@ pub(crate) mod tests {
             &[
                 "Themes",
                 "色 · APPEARANCE",
-                "14 from ~/.config/raccoon/themes + built-in hueso",
+                "14 themes + built-in hueso · yours in ~/.config/tsuba/themes",
                 "DARK",
                 "LIGHT",
                 "couldn't be read",
@@ -1917,6 +1959,26 @@ pub(crate) mod tests {
         if let Ok(nombre) = std::env::var("TSUBA_TEMA") {
             let _ = app.update(Message::ElegirTema(nombre));
         }
+        let _ = app.update(Message::Frame(app.now + LENTO));
+        ::image::save_buffer(
+            out,
+            &render(vista_de(&app), TAMANO),
+            TAMANO.width as u32,
+            TAMANO.height as u32,
+            ::image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+    }
+
+    /// `TSUBA_TEMAS_PNG=galeria.png cargo test -p tsuba --bin tsuba paints_the_built_in_gallery -- --ignored`: la
+    /// sección con lo que trae la app sin carpeta de temas, como en una Mac recién instalada.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_built_in_gallery() {
+        let _hueso = Hueso;
+        let out = std::env::var("TSUBA_TEMAS_PNG").expect("falta TSUBA_TEMAS_PNG");
+        let mut app = with_tabs(&["a"], 0);
+        en_temas(&mut app, leer(Path::new("")));
         let _ = app.update(Message::Frame(app.now + LENTO));
         ::image::save_buffer(
             out,
