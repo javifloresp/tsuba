@@ -59,6 +59,79 @@ const XTVERSION: &str = concat!("tsuba ", env!("CARGO_PKG_VERSION"));
 /// OSC 7501 y de los avisos.
 const TITLE_MAX_CHARS: usize = 256;
 
+/// Los eventos que caben en una tanda y los que pueden esperar a la app sin leer. De los que pasan, solo se rescata el
+/// último estado (`keep_last`): una salida cualquiera (un `cat` de un archivo) no puede llenar la memoria con avisos.
+pub(crate) const EVENTS_CAP: usize = 1024;
+
+/// Lo más que se rescata pasado el tope (`keep_last`).
+pub(crate) const RESCUED_MAX: usize = 64;
+
+/// Pasado el tope, guarda en `rescued` lo que dice cómo quedó el panel, para que una avalancha no se lleve justo el
+/// último «te espera» o «terminó»: el último `Title`, el último `Pwd`, el último `ProgramStatus` de cada id, los
+/// `ProgramStatusClear` que siguen valiendo, el último `CommandEnd` (con él la app cierra los estados del comando) y
+/// el último `Notify` (con él termina Codex si no tiene rollout). Lo demás se pierde (`worth_keeping`). Cada uno va al
+/// final, así lo rescatado conserva su orden. Con más de `RESCUED_MAX` se va el estado o borrado más viejo: con tantos
+/// ids distintos, alguno puede volver a su valor de antes de la avalancha.
+pub(crate) fn keep_last(rescued: &mut Vec<Event>, event: Event) {
+    match &event {
+        Event::Title(_) => rescued.retain(|e| !matches!(e, Event::Title(_))),
+        Event::Pwd(_) => rescued.retain(|e| !matches!(e, Event::Pwd(_))),
+        Event::CommandEnd { .. } => rescued.retain(|e| !matches!(e, Event::CommandEnd { .. })),
+        Event::Notify { .. } => rescued.retain(|e| !matches!(e, Event::Notify { .. })),
+        // Solo el estado anterior del mismo id: un borrado de antes sigue valiendo para los que cuelgan de él.
+        Event::ProgramStatus { id, .. } => {
+            rescued.retain(|e| !matches!(e, Event::ProgramStatus { id: other, .. } if other == id))
+        }
+        // Lo que este borrado cubre ya no hace falta: ni los estados ni los borrados de ese id o de los que
+        // cuelgan de él.
+        Event::ProgramStatusClear { id } => rescued.retain(|e| {
+            let covered = match e {
+                Event::ProgramStatus { id: other, .. }
+                | Event::ProgramStatusClear { id: other } => under(other, id),
+                _ => false,
+            };
+            !covered
+        }),
+        _ => return,
+    }
+    debug_assert!(worth_keeping(&event));
+    rescued.push(event);
+    if rescued.len() > RESCUED_MAX
+        && let Some(oldest) = rescued.iter().position(|e| status_id(e).is_some())
+    {
+        rescued.remove(oldest);
+    }
+}
+
+/// Si `event` dice algo de cómo quedó el panel y se rescata pasado el tope (`keep_last`).
+fn worth_keeping(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Title(_)
+            | Event::Pwd(_)
+            | Event::CommandEnd { .. }
+            | Event::Notify { .. }
+            | Event::ProgramStatus { .. }
+            | Event::ProgramStatusClear { .. }
+    )
+}
+
+/// El id de un estado o de un borrado.
+fn status_id(event: &Event) -> Option<&String> {
+    match event {
+        Event::ProgramStatus { id, .. } | Event::ProgramStatusClear { id } => Some(id),
+        _ => None,
+    }
+}
+
+/// Si `id` es `of` o cuelga de él (`of/…`), como lo borra la app. El vacío los cubre a todos.
+fn under(id: &str, of: &str) -> bool {
+    of.is_empty()
+        || id
+            .strip_prefix(of)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// El userdata de los callbacks. `Vt` es su dueño y lo mantiene en el mismo lugar del heap.
 pub(crate) struct Effects {
     /// Respuestas pendientes para el PTY, en el orden en que llegaron.
@@ -78,6 +151,25 @@ impl Effects {
             size,
             held: false,
         }
+    }
+
+    /// Agrega `event`. Pasados `EVENTS_CAP` en la tanda, solo rescata el último estado (`keep_last`), detrás de los
+    /// demás. Una campana justo detrás de otra no agrega nada: un archivo con megas de BEL sería un evento por byte.
+    pub(crate) fn push(&mut self, event: Event) {
+        if event == Event::Bell && self.events.last() == Some(&Event::Bell) {
+            return;
+        }
+        if self.events.len() < EVENTS_CAP {
+            self.events.push(event);
+            return;
+        }
+        // Antes de mover nada: con megas de BEL esto corre por cada byte.
+        if !worth_keeping(&event) {
+            return;
+        }
+        let mut rescued = self.events.split_off(EVENTS_CAP);
+        keep_last(&mut rescued, event);
+        self.events.append(&mut rescued);
     }
 }
 
@@ -184,7 +276,7 @@ unsafe extern "C" fn write_pty(
 }
 
 unsafe extern "C" fn bell(_: ffi::GhosttyTerminal, userdata: *mut c_void) {
-    unsafe { effects(userdata).events.push(Event::Bell) }
+    unsafe { effects(userdata).push(Event::Bell) }
 }
 
 unsafe extern "C" fn xtversion(_: ffi::GhosttyTerminal, _: *mut c_void) -> ffi::GhosttyString {
@@ -202,14 +294,14 @@ unsafe extern "C" fn xtversion(_: ffi::GhosttyTerminal, _: *mut c_void) -> ffi::
 
 unsafe extern "C" fn title_changed(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
     let title = cap_text(unsafe { terminal_string(terminal, ffi::GHOSTTY_TERMINAL_DATA_TITLE) });
-    unsafe { effects(userdata).events.push(Event::Title(title)) }
+    unsafe { effects(userdata).push(Event::Title(title)) }
 }
 
 unsafe extern "C" fn pwd_changed(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
     // Vacío o sin decodificar no avisa: decode_file_uri devuelve None para los dos.
     let uri = unsafe { terminal_string(terminal, ffi::GHOSTTY_TERMINAL_DATA_PWD) };
     if let Some(pwd) = decode_file_uri(uri) {
-        unsafe { effects(userdata).events.push(Event::Pwd(pwd)) }
+        unsafe { effects(userdata).push(Event::Pwd(pwd)) }
     }
 }
 
@@ -274,7 +366,7 @@ unsafe extern "C" fn clipboard_write(
     let Some(reply) = write.reply else { return };
     let result = match unsafe { clipboard_text(write) } {
         Ok(text) => {
-            unsafe { effects(userdata).events.push(Event::Clipboard(text)) };
+            unsafe { effects(userdata).push(Event::Clipboard(text)) };
             ffi::GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
         }
         Err(result) => result,
@@ -303,7 +395,7 @@ unsafe extern "C" fn desktop_notification(
         title: cap_text(unsafe { bytes(&n.title) }),
         body: cap_text(unsafe { bytes(&n.body) }),
     };
-    unsafe { effects(userdata).events.push(event) }
+    unsafe { effects(userdata).push(event) }
 }
 
 /// OSC 7501. Con este callback y `write_pty` instalados, libghostty contesta solo la pregunta
@@ -325,11 +417,7 @@ unsafe extern "C" fn program_status(
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED => RunState::Blocked,
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_ERROR => RunState::Error,
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_CLEAR => {
-            unsafe {
-                effects(userdata)
-                    .events
-                    .push(Event::ProgramStatusClear { id })
-            };
+            unsafe { effects(userdata).push(Event::ProgramStatusClear { id }) };
             return;
         }
         // Un estado de una versión más nueva: no se adivina qué es.
@@ -350,7 +438,7 @@ unsafe extern "C" fn program_status(
         title: cap_text(unsafe { bytes(&r.title) }),
         message: cap_text(unsafe { bytes(&r.message) }),
     };
-    unsafe { effects(userdata).events.push(event) }
+    unsafe { effects(userdata).push(event) }
 }
 
 /// OSC 133. Solo avisa el fin de un comando; los otros pasos no los usa nadie todavía.
@@ -366,7 +454,7 @@ unsafe extern "C" fn semantic_prompt(
         return;
     }
     let exit = e.has_exit_code.then_some(e.exit_code);
-    unsafe { effects(userdata).events.push(Event::CommandEnd { exit }) }
+    unsafe { effects(userdata).push(Event::CommandEnd { exit }) }
 }
 
 /// Solo el portapapeles estándar y texto plano (o sin mime). Vaciarlo tampoco se permite.
@@ -536,6 +624,131 @@ mod tests {
                 Event::Bell,
             ]
         );
+    }
+
+    #[test]
+    fn consecutive_bells_are_one_event() {
+        let mut vt = vt();
+        vt.write(b"\x07\x07\x07\x1b]2;a\x07\x07\x07");
+        assert_eq!(
+            vt.take_events(),
+            vec![Event::Bell, Event::Title("a".into()), Event::Bell]
+        );
+    }
+
+    #[test]
+    fn events_per_batch_are_capped() {
+        let mut vt = vt();
+        // OSC 52: no dice cómo quedó el panel, así que pasado el tope no se rescata.
+        vt.write(&b"\x1b]52;c;aG9sYQ==\x07".repeat(EVENTS_CAP + 10));
+        assert_eq!(vt.take_events().len(), EVENTS_CAP);
+    }
+
+    fn status(id: &str, state: RunState) -> Event {
+        Event::ProgramStatus {
+            id: id.into(),
+            app: String::new(),
+            state,
+            kind: BlockedKind::None,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        }
+    }
+
+    fn clear(id: &str) -> Event {
+        Event::ProgramStatusClear { id: id.into() }
+    }
+
+    #[test]
+    fn past_the_cap_the_last_state_survives() {
+        let mut vt = vt();
+        vt.write(&b"\x1b]9;x\x07".repeat(EVENTS_CAP));
+        vt.write(
+            b"\x1b]2;a\x07\x1b]2;b\x07\x1b]7;file:///tmp\x07\
+              \x1b]7501;state=working:id=x\x07\x1b]7501;state=blocked:id=x\x07\
+              \x1b]7501;state=working:id=y\x07\x1b]7501;state=clear:id=y\x07\
+              \x1b]133;D;0\x07\x07\x1b]9;tarde\x07",
+        );
+        let events = vt.take_events();
+        assert_eq!(
+            events[EVENTS_CAP..],
+            [
+                Event::Title("b".into()),
+                Event::Pwd("/tmp".into()),
+                status("x", RunState::Blocked),
+                clear("y"),
+                Event::CommandEnd { exit: Some(0) },
+                Event::Notify {
+                    title: String::new(),
+                    body: "tarde".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clear_takes_its_children_with_it() {
+        let mut rescued = Vec::new();
+        for event in [
+            status("a", RunState::Working),
+            status("a/b", RunState::Working),
+            status("ab", RunState::Working),
+            clear("x/y"),
+            Event::Title("t".into()),
+            clear("a"),
+        ] {
+            keep_last(&mut rescued, event);
+        }
+        // «ab» no cuelga de «a»: solo `a/…`.
+        let title = Event::Title("t".into());
+        let ab = status("ab", RunState::Working);
+        assert_eq!(
+            rescued,
+            [ab.clone(), clear("x/y"), title.clone(), clear("a")]
+        );
+        keep_last(&mut rescued, clear("x"));
+        assert_eq!(rescued, [ab, title.clone(), clear("a"), clear("x")]);
+        keep_last(&mut rescued, clear(""));
+        assert_eq!(rescued, [title, clear("")]);
+    }
+
+    #[test]
+    fn a_status_keeps_the_clear_before_it() {
+        // El borrado de antes sigue valiendo para los hijos (o para todos): el estado nuevo no lo quita.
+        for id in ["", "a"] {
+            let mut rescued = Vec::new();
+            keep_last(&mut rescued, clear(id));
+            keep_last(&mut rescued, status(id, RunState::Working));
+            assert_eq!(rescued, [clear(id), status(id, RunState::Working)]);
+        }
+    }
+
+    #[test]
+    fn past_the_cap_the_last_notice_survives() {
+        // Codex sin rollout avisa que terminó con OSC 9 (`tsuba-agentes`, estado.rs).
+        let mut vt = vt();
+        vt.write(&b"\x1b]2;t\x07".repeat(EVENTS_CAP));
+        vt.write(b"\x1b]9;uno\x07\x1b]9;listo\x07");
+        let events = vt.take_events();
+        assert_eq!(
+            events[EVENTS_CAP..],
+            [Event::Notify {
+                title: String::new(),
+                body: "listo".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn rescued_state_is_bounded() {
+        let mut rescued = Vec::new();
+        for i in 0..200 {
+            keep_last(&mut rescued, status(&i.to_string(), RunState::Working));
+        }
+        assert_eq!(rescued.len(), RESCUED_MAX);
+        assert_eq!(rescued.last(), Some(&status("199", RunState::Working)));
+        assert_eq!(rescued.first(), Some(&status("136", RunState::Working)));
     }
 
     #[test]

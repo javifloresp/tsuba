@@ -3,19 +3,20 @@
 //! El lector del PTY corre en su propio hilo y le pasa bytes por el mismo canal por donde llegan
 //! las órdenes de la app (`Cmd`), así que todo entra en orden. Lo que va al PTY (lo tecleado, lo
 //! pegado y las respuestas del terminal) sale, también en orden, por el canal de otro hilo que
-//! escribe (`pty_writer`): este hilo nunca se bloquea escribiendo. Si lo hiciera, un pegado
+//! escribe (`pty_io::pty_writer`): este hilo nunca se bloquea escribiendo. Si lo hiciera, un pegado
 //! grande hacia `cat` se trabaría: este hilo esperando a que `cat` lea, `cat` esperando a que
 //! alguien lea lo que devuelve, y el lector con la cola llena esperando a este hilo.
 //!
 //! El hilo parsea siempre; solo el panel activo arma filas y manda `Frame`, con un tope de
 //! `FRAMES_IN_FLIGHT` sin leer. Si ya están esos no vuelve a leer filas: libghostty guarda lo sucio
-//! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` van
-//! sin límite, porque no se puede perder ninguno.
+//! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` tienen
+//! su tope (`EVENTS_CAP` por tanda y sin leer), para que una salida cualquiera no llene la memoria: pasado él, de los
+//! del terminal solo se rescata el último estado (`effects::keep_last`), que espera en el hilo hasta que haya lugar o
+//! termine el programa. Los que pidió la persona (`Copied`, `PasteRejected`) van siempre.
 //!
 //! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
 //! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
 
-use std::io::Write;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{MasterPty, PtySize};
 
 use crate::cell::{Cell, Cursor, Scrollbar};
-use crate::effects::Event;
+use crate::effects::{EVENTS_CAP, Event, keep_last};
 use crate::input::PasteRejected;
 use crate::msg::{Cmd, Frame, Waker};
 use crate::vt::{GridSize, Vt};
@@ -86,6 +87,19 @@ pub mod timers {
     pub static SYNC_TIMES: Samples = Samples::new();
 }
 
+/// Lo que va hacia el programa. `Input` es lo que teclea o pega la persona y nunca se tira; `Reply` es lo que contesta
+/// el terminal (y el ratón, el foco y las flechas de la rueda en la pantalla alterna), que pasado `REPLIES_CAP` sin
+/// escribir se tira.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ToPty {
+    Input(Vec<u8>),
+    Reply(Vec<u8>),
+}
+
+/// Bytes de `ToPty::Reply` que pueden esperar al escritor. Un programa normal contesta unos cientos; con más, no está
+/// leyendo, y una salida que pregunta sin parar no puede llenar la memoria con respuestas.
+pub(crate) const REPLIES_CAP: usize = 64 * 1024;
+
 pub(crate) enum ToWorker {
     Bytes(Vec<u8>),
     /// El lector llegó al final: lo que haya antes en el canal es lo último.
@@ -100,6 +114,10 @@ pub(crate) struct Counters {
     pub queued: Arc<AtomicUsize>,
     /// Cuadros que el hilo mandó y la `Pane` todavía no lee.
     pub unread: Arc<AtomicUsize>,
+    /// Eventos que el hilo mandó y la `Pane` todavía no lee.
+    pub events: Arc<AtomicUsize>,
+    /// Bytes de `ToPty::Reply` que el hilo mandó y el escritor todavía no escribe.
+    pub replies: Arc<AtomicUsize>,
     /// Ya entró a `vt` todo lo que el proceso escribió, y lo que salió de ahí ya está en los canales.
     pub drained: Arc<AtomicBool>,
 }
@@ -111,22 +129,6 @@ pub(crate) struct Links {
     pub events: Sender<Event>,
     pub waker: Waker,
     pub counters: Counters,
-}
-
-/// El hilo que escribe al PTY, en el orden en que llegan los bloques. Termina cuando se cierra el
-/// canal (se fue el hilo del panel) o falla una escritura (el proceso cerró la terminal). Si se
-/// bloquea porque el programa no lee, se suelta cuando el programa muere y la terminal se cierra,
-/// que es lo que hace `Drop` de `Pane`.
-pub(crate) fn pty_writer(rx: Receiver<Vec<u8>>, mut writer: Box<dyn Write + Send>) {
-    for bytes in rx {
-        if writer
-            .write_all(&bytes)
-            .and_then(|()| writer.flush())
-            .is_err()
-        {
-            return;
-        }
-    }
 }
 
 pub(crate) fn pty_size(size: GridSize) -> PtySize {
@@ -141,8 +143,8 @@ pub(crate) fn pty_size(size: GridSize) -> PtySize {
 pub(crate) struct Worker {
     vt: Vt,
     master: Box<dyn MasterPty + Send>,
-    /// Hacia `pty_writer`.
-    pty: Sender<Vec<u8>>,
+    /// Hacia `pty_io::pty_writer`.
+    pty: Sender<ToPty>,
     links: Links,
     active: bool,
     /// Lo último leído de cada fila; de aquí sale el cuadro completo.
@@ -158,6 +160,8 @@ pub(crate) struct Worker {
     scrollbar: Scrollbar,
     /// Desde cuándo el programa retiene el dibujo (modo 2026).
     held_since: Option<Instant>,
+    /// Lo rescatado (`keep_last`) que no cupo en el canal: sale cuando la app lea, o al terminar el programa.
+    waiting: Vec<Event>,
 }
 
 impl Worker {
@@ -165,7 +169,7 @@ impl Worker {
         vt: Vt,
         rows: u16,
         master: Box<dyn MasterPty + Send>,
-        pty: Sender<Vec<u8>>,
+        pty: Sender<ToPty>,
         links: Links,
     ) -> Worker {
         Worker {
@@ -181,6 +185,7 @@ impl Worker {
             cursor: None,
             scrollbar: Scrollbar::default(),
             held_since: None,
+            waiting: Vec::new(),
         }
     }
 
@@ -210,7 +215,7 @@ impl Worker {
     /// recibe.
     fn step(&mut self, first: Option<ToWorker>) -> bool {
         let eof = self.drain(first);
-        self.flush_effects();
+        self.flush_effects(eof);
         if eof && self.held_since.take().is_some() {
             // El programa ya no está para soltar el dibujo que retuvo.
             self.vt.release_render_hold();
@@ -227,13 +232,18 @@ impl Worker {
 
     /// Cuánto esperar el siguiente mensaje; `None` es sin límite.
     fn timeout(&self) -> Option<Duration> {
-        if !self.active || (self.pending.is_none() && !self.dirty && !self.full) {
-            return None;
+        let frame = (self.active && (self.pending.is_some() || self.dirty || self.full)).then(
+            || match self.held_since {
+                Some(since) => HOLD_LIMIT.saturating_sub(since.elapsed()),
+                None => RETRY,
+            },
+        );
+        // Con eventos esperando lugar, también oculto: la app los lee sin avisar al hilo.
+        let events = (!self.waiting.is_empty()).then_some(RETRY);
+        match (frame, events) {
+            (Some(frame), Some(events)) => Some(frame.min(events)),
+            (frame, events) => frame.or(events),
         }
-        Some(match self.held_since {
-            Some(since) => HOLD_LIMIT.saturating_sub(since.elapsed()),
-            None => RETRY,
-        })
     }
 
     /// Procesa `first` y lo que ya espere en el canal, hasta `BATCH` bytes o hasta `Eof`. Devuelve si llegó `Eof`.
@@ -274,9 +284,9 @@ impl Worker {
 
     /// Lo que la tanda dejó fuera del dibujo: las respuestas al PTY, los eventos y el estado de la
     /// salida sincronizada.
-    fn flush_effects(&mut self) {
+    fn flush_effects(&mut self, last: bool) {
         self.flush_pty();
-        self.flush_events(None);
+        self.flush_events(None, last);
         if self.vt.render_held() {
             self.held_since.get_or_insert_with(Instant::now);
         } else {
@@ -284,13 +294,25 @@ impl Worker {
         }
     }
 
-    /// Manda los eventos del terminal y, detrás de ellos, `extra`.
-    fn flush_events(&mut self, extra: Option<Event>) {
-        let mut events = self.vt.take_events();
+    /// Manda los eventos del terminal que quepan (`EVENTS_CAP` sin leer), primero los que esperaban, y detrás `extra`,
+    /// que lo pidió la persona y va siempre. De lo que no cabe se rescata el último estado (`keep_last`) para la
+    /// siguiente vuelta. Con `last` (el programa terminó) va todo: quien ve `exited()` ya no espera nada.
+    fn flush_events(&mut self, extra: Option<Event>, last: bool) {
+        let unread = &self.links.counters.events;
+        let mut events = mem::take(&mut self.waiting);
+        events.append(&mut self.vt.take_events());
+        let room = EVENTS_CAP.saturating_sub(unread.load(Ordering::Relaxed));
+        if !last && events.len() > room {
+            for event in events.split_off(room) {
+                keep_last(&mut self.waiting, event);
+            }
+        }
         events.extend(extra);
         if events.is_empty() {
             return;
         }
+        // Antes de mandarlos, para que la `Pane` nunca reste más de lo sumado.
+        unread.fetch_add(events.len(), Ordering::Relaxed);
         for event in events {
             // Sin `Pane` nadie los lee; el hilo termina en cuanto se vaya el lector.
             let _ = self.links.events.send(event);
@@ -298,18 +320,29 @@ impl Worker {
         (self.links.waker)();
     }
 
-    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, pegado, foco).
+    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco, rueda), si cabe: con `REPLIES_CAP`
+    /// bytes sin escribir, el programa no está leyendo y se tira.
     fn flush_pty(&mut self) {
         let bytes = self.vt.take_pty_output();
-        self.send_pty(bytes);
+        if bytes.is_empty() {
+            return;
+        }
+        let replies = &self.links.counters.replies;
+        if replies.load(Ordering::Relaxed) + bytes.len() > REPLIES_CAP {
+            return;
+        }
+        // Antes de mandarlos, para que el escritor nunca reste más de lo sumado.
+        replies.fetch_add(bytes.len(), Ordering::Relaxed);
+        // Si el escritor ya terminó (el proceso cerró la terminal), no hay a quién le llegue.
+        let _ = self.pty.send(ToPty::Reply(bytes));
     }
 
+    /// Manda al PTY lo que tecleó o pegó la persona. Nunca se tira.
     fn send_pty(&mut self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
-        // Si el escritor ya terminó (el proceso cerró la terminal), no hay a quién le llegue.
-        let _ = self.pty.send(bytes);
+        let _ = self.pty.send(ToPty::Input(bytes));
     }
 
     /// Si se está viendo el historial, vuelve al final: lo que se teclea o se pega va al prompt.
@@ -347,7 +380,9 @@ impl Worker {
                         self.send_pty(bytes);
                     }
                     // Detrás de los eventos que la tanda ya produjo, para que lleguen en orden.
-                    Err(PasteRejected) => self.flush_events(Some(Event::PasteRejected(text))),
+                    Err(PasteRejected) => {
+                        self.flush_events(Some(Event::PasteRejected(text)), false)
+                    }
                 }
             }
             Cmd::Focus(gained) => {
@@ -399,7 +434,7 @@ impl Worker {
             }
             Cmd::Copy => {
                 if let Some(text) = self.vt.copy() {
-                    self.flush_events(Some(Event::Copied(text)));
+                    self.flush_events(Some(Event::Copied(text)), false);
                 }
             }
             Cmd::SelectAll => {
@@ -534,7 +569,7 @@ mod tests {
     /// Un `Worker` sin hilo, con su PTY real (sin proceso) y los extremos de sus canales.
     struct Harness {
         worker: Worker,
-        pty: Receiver<Vec<u8>>,
+        pty: Receiver<ToPty>,
         events: Receiver<Event>,
         tx: Sender<ToWorker>,
         frames: Receiver<Frame>,
@@ -619,7 +654,7 @@ mod tests {
             .command(key(Key::A, 0, KeyAction::Press, Some("a")));
         assert!(h.worker.vt.viewport_active());
         assert!(h.worker.dirty, "la vista nueva se tiene que dibujar");
-        assert_eq!(h.pty.try_recv().unwrap(), b"a");
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"a".to_vec()));
     }
 
     #[test]
@@ -674,8 +709,14 @@ mod tests {
         };
         h.worker.command(click(MouseAction::Press));
         h.worker.command(click(MouseAction::Release));
-        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2M");
-        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2m");
+        assert_eq!(
+            h.pty.try_recv().unwrap(),
+            ToPty::Reply(b"\x1b[<0;3;2M".to_vec())
+        );
+        assert_eq!(
+            h.pty.try_recv().unwrap(),
+            ToPty::Reply(b"\x1b[<0;3;2m".to_vec())
+        );
         assert!(!h.worker.vt.viewport_active(), "un clic no baja la vista");
     }
 
@@ -731,7 +772,7 @@ mod tests {
             force: false,
         });
         assert!(h.worker.vt.viewport_active(), "un pegado aceptado baja");
-        assert_eq!(h.pty.try_recv().unwrap(), b"ls");
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"ls".to_vec()));
     }
 
     /// Lo que la app encuentra en los canales la primera vez que la despiertan con `drained` ya marcado.
@@ -861,6 +902,139 @@ mod tests {
         }
         h.unread = Arc::default();
         assert!(!h.worker.step(None));
+    }
+
+    #[test]
+    fn replies_stop_queuing_when_the_program_does_not_read() {
+        let mut h = visible();
+        // Nadie escribe al programa: las respuestas a DA se juntan hasta el tope y las demás se tiran.
+        for _ in 0..10 {
+            h.feed(&b"\x1b[c".repeat(1000));
+            h.steps();
+        }
+        let replies: usize = h
+            .pty
+            .try_iter()
+            .map(|out| match out {
+                ToPty::Reply(bytes) => bytes.len(),
+                ToPty::Input(_) => panic!("el programa no tecleó nada"),
+            })
+            .sum();
+        assert!(replies > 0 && replies <= REPLIES_CAP, "{replies} bytes");
+        // Lo tecleado nunca se tira.
+        h.worker.command(Cmd::Input(b"a".to_vec()));
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"a".to_vec()));
+        // Cuando el escritor vacía, vuelven a salir.
+        h.worker.links.counters.replies.store(0, Ordering::Relaxed);
+        h.feed(b"\x1b[c");
+        h.steps();
+        assert!(matches!(h.pty.try_recv(), Ok(ToPty::Reply(_))));
+    }
+
+    #[test]
+    fn events_in_flight_are_capped() {
+        use crate::effects::EVENTS_CAP;
+        let mut h = visible();
+        // OSC 52: no dice cómo quedó el panel, así que lo que no cabe se pierde sin rescate.
+        let notices = b"\x1b]52;c;aG9sYQ==\x07".repeat(EVENTS_CAP);
+        // La app no lee: la segunda tanda ya no cabe.
+        for _ in 0..2 {
+            h.feed(&notices);
+            h.steps();
+        }
+        let first: Vec<Event> = h.events.try_iter().collect();
+        assert_eq!(first.len(), EVENTS_CAP);
+        // Lo que pide la persona llega aunque no haya lugar.
+        h.worker.command(Cmd::Paste {
+            text: "ls\n".into(),
+            force: false,
+        });
+        assert_eq!(h.events.try_recv(), Ok(Event::PasteRejected("ls\n".into())));
+        // Al leer, como `Pane::try_events`, vuelve a haber lugar.
+        let events = &h.worker.links.counters.events;
+        events.fetch_sub(events.load(Ordering::Relaxed), Ordering::Relaxed);
+        h.feed(b"\x1b]133;D\x07");
+        h.steps();
+        assert_eq!(
+            h.events.try_iter().collect::<Vec<_>>(),
+            vec![Event::CommandEnd { exit: None }]
+        );
+    }
+
+    #[test]
+    fn the_last_state_waits_for_room_instead_of_being_lost() {
+        use crate::effects::EVENTS_CAP;
+        use tsuba_plugin::RunState;
+        // Oculto, y la app no lee: el último estado espera en el hilo.
+        let mut h = harness();
+        h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
+        h.steps();
+        h.feed(b"\x1b]7501;state=blocked:id=a\x07");
+        h.steps();
+        assert_eq!(h.events.try_iter().count(), EVENTS_CAP);
+        assert!(
+            h.worker.timeout().is_some(),
+            "vuelve a intentar aunque el programa no escriba más"
+        );
+        // La app lee, como `Pane::try_events`, y en la siguiente vuelta sale.
+        let events = &h.worker.links.counters.events;
+        events.fetch_sub(events.load(Ordering::Relaxed), Ordering::Relaxed);
+        assert!(h.worker.step(None));
+        assert!(matches!(
+            h.events.try_recv(),
+            Ok(Event::ProgramStatus {
+                state: RunState::Blocked,
+                ..
+            })
+        ));
+        assert!(h.worker.timeout().is_none(), "ya no espera nada");
+    }
+
+    #[test]
+    fn at_exit_the_held_state_goes_out() {
+        use crate::effects::EVENTS_CAP;
+        use tsuba_plugin::RunState;
+        let mut h = harness();
+        h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
+        h.steps();
+        let end = h.exit(b"\x1b]7501;state=done:id=a\x07");
+        assert!(
+            end.events.iter().any(|e| matches!(
+                e,
+                Event::ProgramStatus {
+                    state: RunState::Done,
+                    ..
+                }
+            )),
+            "el estado final se quedó en el hilo"
+        );
+    }
+
+    #[test]
+    fn at_exit_what_waited_goes_out() {
+        use crate::effects::EVENTS_CAP;
+        use tsuba_plugin::RunState;
+        // El estado llega en una vuelta anterior y se queda esperando lugar; el programa termina sin escribir más.
+        let mut h = harness();
+        h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
+        h.steps();
+        h.feed(b"\x1b]7501;state=blocked:id=a\x07");
+        h.steps();
+        assert!(
+            !h.worker.waiting.is_empty(),
+            "el estado no se quedó esperando"
+        );
+        let end = h.exit(b"");
+        assert!(
+            end.events.iter().any(|e| matches!(
+                e,
+                Event::ProgramStatus {
+                    state: RunState::Blocked,
+                    ..
+                }
+            )),
+            "lo que esperaba no salió al terminar"
+        );
     }
 
     #[test]
