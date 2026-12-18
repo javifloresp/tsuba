@@ -88,7 +88,8 @@ pub mod timers {
 }
 
 /// Lo que va hacia el programa. `Input` es lo que teclea o pega la persona y nunca se tira; `Reply` es lo que contesta
-/// el terminal (y el ratón y el foco), que pasado `REPLIES_CAP` sin escribir se tira.
+/// el terminal (y el ratón, el foco y las flechas de la rueda en la pantalla alterna), que pasado `REPLIES_CAP` sin
+/// escribir se tira.
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToPty {
     Input(Vec<u8>),
@@ -319,7 +320,7 @@ impl Worker {
         (self.links.waker)();
     }
 
-    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco), si cabe: con `REPLIES_CAP` bytes
+    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco, rueda), si cabe: con `REPLIES_CAP` bytes
     /// sin escribir, el programa no está leyendo y se tira.
     fn flush_pty(&mut self) {
         let bytes = self.vt.take_pty_output();

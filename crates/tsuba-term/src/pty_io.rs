@@ -2,8 +2,9 @@
 //! el escritor, que le escribe al programa lo que va hacia él (`ToPty`).
 //!
 //! Los dos esperan con `poll` al maestro, sin bloqueo, y a la parada: el extremo de lectura de un pipe cuyo extremo de
-//! escritura tiene la `Pane`. Al soltarse la `Pane` el pipe se cuelga y los dos terminan aunque el programa no escriba
-//! ni lea nada; con ellos se van sus copias del maestro y, detrás, el hilo del panel con la suya. Así un proceso que
+//! escritura tiene la `Pane`. Al soltarse la `Pane` el pipe se cuelga y el lector termina aunque el programa no escriba
+//! nada; el escritor, si estaba esperando a que el programa lea, también. Sin el lector ni la `Pane` termina el hilo
+//! del panel con su copia del maestro, y al cerrarse su canal, el escritor que no esperaba nada. Así un proceso que
 //! se quedó con la terminal (`cmd & disown`, uno que ignora SIGHUP) no deja vivos hilos, descriptores ni el `Vt`, y
 //! recibe el cuelgue como en cualquier terminal. (macOS ya lo hace solo al morir la shell: revoca la terminal. Linux
 //! no.)
@@ -30,6 +31,8 @@ pub(crate) enum ReadEnd {
     Eof,
     /// Se fue la `Pane` o el hilo del panel: nadie espera nada.
     Stopped,
+    /// Falló `poll`: no se puede seguir leyendo. El panel se da por salido con código desconocido, sin recogerlo.
+    Failed,
 }
 
 /// Una copia de `fd` con CLOEXEC, para que ningún proceso que lance la app la herede.
@@ -68,14 +71,16 @@ pub(crate) fn pty_reader(
             if Arc::strong_count(&queued) == 1 {
                 return ReadEnd::Stopped;
             }
-            if let Ok(Woke::Stop) = wait(None, 0, &stop, 1) {
-                return ReadEnd::Stopped;
+            match wait(None, 0, &stop, 1) {
+                Ok(Woke::Stop) => return ReadEnd::Stopped,
+                Ok(_) => {}
+                Err(_) => return ReadEnd::Failed,
             }
         }
         match wait(Some(&file), libc::POLLIN, &stop, -1) {
             Ok(Woke::Stop) => return ReadEnd::Stopped,
             Ok(_) => {}
-            Err(_) => return ReadEnd::Eof,
+            Err(_) => return ReadEnd::Failed,
         }
         match file.read(&mut buf) {
             Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}

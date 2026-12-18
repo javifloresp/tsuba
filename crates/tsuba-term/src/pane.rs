@@ -213,7 +213,8 @@ impl Pane {
         let (ready_tx, ready_rx) = mpsc::channel();
         let master = pair.master;
         let palette = cfg.palette;
-        // El escritor vive lo que su canal: termina cuando se va el hilo del panel.
+        // El escritor termina cuando se va el hilo del panel (se cierra su canal), cuando falla una
+        // escritura o, si espera a que el programa lea, cuando se suelta la `Pane` (`pty_io`).
         let (pty_tx, pty_rx) = mpsc::channel();
         let replies = counters.replies.clone();
         std::thread::spawn(move || pty_writer(pty_rx, writer_fd, writer_stop, replies));
@@ -270,12 +271,16 @@ impl Pane {
         let exit = Arc::new(OnceLock::new());
         let (reader_child, reader_exit) = (child.clone(), exit.clone());
         std::thread::spawn(move || {
-            if pty_reader(reader_fd, reader_stop, &reader_tx, queued, read) == ReadEnd::Eof {
-                // El hilo despierta a la app al recibir `Eof`: para entonces el código ya está, y la
-                // app no tiene que volver a preguntar.
-                reap(&reader_child, &reader_exit);
-                let _ = reader_tx.send(ToWorker::Eof);
+            match pty_reader(reader_fd, reader_stop, &reader_tx, queued, read) {
+                ReadEnd::Stopped => return,
+                ReadEnd::Eof => reap(&reader_child, &reader_exit),
+                // Sin recogerlo: el programa puede seguir vivo, y `Drop` lo mata al ver el código
+                // desconocido.
+                ReadEnd::Failed => _ = reader_exit.set(EXIT_UNKNOWN),
             }
+            // El hilo despierta a la app al recibir `Eof`: para entonces el código ya está, y la
+            // app no tiene que volver a preguntar.
+            let _ = reader_tx.send(ToWorker::Eof);
         });
 
         Ok(Pane {
@@ -311,7 +316,8 @@ impl Pane {
         merged
     }
 
-    /// Los eventos que llegaron desde la llamada anterior, en orden.
+    /// Los eventos que llegaron desde la llamada anterior, en orden. Pasado el tope (`EVENTS_CAP` sin leer), de los
+    /// del terminal solo llega el último estado (`effects::keep_last`), en cuanto haya lugar.
     pub fn try_events(&self) -> Vec<Event> {
         let events: Vec<Event> = self.events.try_iter().collect();
         self.events_unread
@@ -348,7 +354,8 @@ impl Pane {
     }
 
     /// Lo que hace falta para preguntar `busy` desde otro hilo sin tocar la `Pane`: el pid de la shell y una copia
-    /// del descriptor del PTY. `None` si el proceso ya terminó.
+    /// del descriptor del PTY. `None` si el proceso ya terminó. Mientras viva, el maestro sigue abierto: aunque se
+    /// suelte la `Pane`, quien conserve el esclavo no recibe el cuelgue.
     pub fn foreground(&self) -> Option<Foreground> {
         let shell = self.pid()?;
         let fd = self.master_fd.as_ref()?.try_clone().ok()?;
@@ -426,8 +433,8 @@ fn hang_up(child: &SharedChild, exit: &OnceLock<i32>) {
 impl Drop for Pane {
     fn drop(&mut self) {
         // Al soltar `_stop` (después de esto) el lector y el escritor terminan, y sin ellos ni esta
-        // `Pane` el hilo del panel también: se cierran todas las copias del maestro, aunque otro
-        // proceso conserve el esclavo (`pty_io`). `kill` manda SIGHUP, espera hasta ~250 ms y
+        // `Pane` el hilo del panel también: se cierran sus copias del maestro, aunque otro proceso
+        // conserve el esclavo (`pty_io`). Un `Foreground` que siga vivo retiene la suya. `kill` manda SIGHUP, espera hasta ~250 ms y
         // luego SIGKILL; el `wait` recoge al proceso para no dejar un zombi.
         // `Drop` corre en el hilo de la interfaz, así que esa espera va en un hilo aparte. Si la
         // app sale antes de que termine, no importa: al cerrarse el maestro el proceso recibe
@@ -983,8 +990,8 @@ mod tests {
 
     #[test]
     fn drop_during_paste_reaps_child() {
-        // `sleep` no lee: el escritor se queda bloqueado con la entrada llena. Al soltar la
-        // `Pane` el proceso muere, la terminal se cierra y la escritura falla (EIO).
+        // `sleep` no lee: el escritor se queda esperando con la entrada llena. Al soltar la
+        // `Pane` la parada se cuelga y el escritor termina (`pty_io`); el proceso muere.
         let p = spawn("sleep", &["5"], 80, 24);
         let pid = pid(&p);
         p.send(Cmd::Paste {
