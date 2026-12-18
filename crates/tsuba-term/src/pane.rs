@@ -410,6 +410,19 @@ fn foreground_args(shell: i32, fd: &OwnedFd) -> Option<Vec<String>> {
     proc::process_args(foreground_pgrp(shell, fd)?)
 }
 
+/// Lo que hace `Drop` si el sistema no le da un hilo: SIGHUP al proceso, sin esperar ni recogerlo. Puede quedar un
+/// zombi hasta que salga la app; es mejor que tumbarla con un pánico en `Drop`.
+fn hang_up(child: &SharedChild, exit: &OnceLock<i32>) {
+    // El candado evita que el lector lo recoja entre la consulta y la señal (el pid podría ser ya de otro).
+    let child = lock(child);
+    if exit.get().is_some_and(|&code| code != EXIT_UNKNOWN) {
+        return;
+    }
+    if let Some(pid) = child.process_id() {
+        unsafe { libc::kill(pid as i32, libc::SIGHUP) };
+    }
+}
+
 impl Drop for Pane {
     fn drop(&mut self) {
         // Al soltar `_stop` (después de esto) el lector y el escritor terminan, y sin ellos ni esta
@@ -419,8 +432,9 @@ impl Drop for Pane {
         // `Drop` corre en el hilo de la interfaz, así que esa espera va en un hilo aparte. Si la
         // app sale antes de que termine, no importa: al cerrarse el maestro el proceso recibe
         // SIGHUP de todos modos.
+        // `std::thread::spawn` entra en pánico si el sistema no da el hilo; aquí eso tumbaría la app.
         let (child, exit) = (self.child.clone(), self.exit.clone());
-        std::thread::spawn(move || {
+        let spawned = std::thread::Builder::new().spawn(move || {
             // El candado evita que el lector lo recoja entre la consulta y el `kill`.
             let mut child = lock(&child);
             let reaped = matches!(exit.get(), Some(&code) if code != EXIT_UNKNOWN);
@@ -428,6 +442,9 @@ impl Drop for Pane {
                 let _ = child.wait();
             }
         });
+        if spawned.is_err() {
+            hang_up(&self.child, &self.exit);
+        }
     }
 }
 
@@ -915,6 +932,16 @@ mod tests {
             hung_up,
             "el maestro sigue abierto: el hijo {orphan} no vio el cuelgue"
         );
+    }
+
+    #[test]
+    fn hang_up_signals_without_waiting() {
+        let p = spawn("sleep", &["30"], 20, 4);
+        let start = Instant::now();
+        hang_up(&p.child, &p.exit);
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(20), "hang_up tardó {took:?}");
+        assert!(wait_exit(&p).is_some(), "el proceso no recibió SIGHUP");
     }
 
     #[test]
