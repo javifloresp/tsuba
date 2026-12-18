@@ -13,7 +13,7 @@
 //! su tope (`EVENTS_CAP` por tanda y sin leer), para que una salida cualquiera no llene la memoria: pasado él, de los
 //! del terminal solo se rescata el último estado (`effects::keep_last`), que espera en el hilo hasta que haya lugar o
 //! termine el programa. Los que pidió la persona (`Copied`, `PasteRejected`) van siempre. Antes de todo eso se quitan
-//! los OSC 7501 que no manda el agente en primer plano (`drop_impostors`).
+//! los OSC 7501 que llegan sin un agente en primer plano (`drop_impostors`).
 //!
 //! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
 //! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
@@ -331,9 +331,11 @@ impl Worker {
         (self.links.waker)();
     }
 
-    /// Quita los OSC 7501 que no cuentan (`tsuba_plugin::agente`): un estado solo si lo manda el agente que está en
-    /// primer plano, y un borrado solo si hay un agente ahí. Así ninguna otra salida (un `cat`, un `ssh`, un trabajo de
-    /// fondo) se hace pasar por él. El primer plano se pregunta una vez, y solo si hay alguno.
+    /// Quita los OSC 7501 que no cuentan (`tsuba_plugin::agente`): un estado solo si hay un agente en primer plano y su
+    /// `app` no nombra a otro, y un borrado solo si hay un agente ahí. Así otro programa al frente (un `cat`, un `ssh`)
+    /// no se hace pasar por él. Se mira al líder del grupo en primer plano, no a quién escribe: con un agente al frente,
+    /// un trabajo de fondo lanzado antes o un hijo del agente que escriba en /dev/tty todavía le pone el estado. El
+    /// primer plano se pregunta una vez, y solo si hay alguno.
     fn drop_impostors(&self, events: &mut Vec<Event>) {
         let status = |e: &Event| {
             matches!(

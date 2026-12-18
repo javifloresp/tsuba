@@ -1,5 +1,7 @@
-//! Los agentes que Tsuba reconoce, y cuándo un OSC 7501 cuenta: solo si lo manda el agente que está en primer plano
-//! del panel. Así cualquier salida de la terminal (un `cat`, un `ssh`, un `make`) no puede hacerse pasar por él.
+//! Los agentes que Tsuba reconoce, y cuándo un OSC 7501 cuenta: solo si hay un agente en primer plano del panel. Así
+//! la salida de otro programa al frente (un `cat`, un `ssh`, un `make`) no puede hacerse pasar por él. El límite: se
+//! mira al líder del grupo en primer plano, no a quién escribe; con un agente al frente, un trabajo de fondo lanzado
+//! antes o un hijo del agente que escriba en /dev/tty todavía puede ponerle el estado.
 
 /// Un agente que Tsuba reconoce por su programa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,9 +53,14 @@ pub fn es_version(nombre: &str) -> bool {
             .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Si un estado (OSC 7501) con este `app` cuenta: el agente que dice ser es el que está en primer plano.
+/// Si un estado (OSC 7501) con este `app` cuenta: hay un agente en primer plano y el `app` no nombra a otro. Un `app`
+/// vacío o que no es de ningún agente cuenta, porque no se ha visto qué `app` manda cada agente (Claude 2.1.352 no
+/// manda ninguno): basta con que el que está al frente sea un agente.
 pub fn cuenta_el_estado(app: &str, primer_plano: Option<&str>) -> bool {
-    Agente::de_app(app).is_some_and(|a| primer_plano.and_then(Agente::de) == Some(a))
+    let Some(frente) = primer_plano.and_then(Agente::de) else {
+        return false;
+    };
+    Agente::de_app(app).is_none_or(|a| a == frente)
 }
 
 /// Si un borrado (OSC 7501 `state=clear`) cuenta: hay un agente en primer plano, sea cual sea.
@@ -66,23 +73,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_status_counts_only_from_its_agent_in_front() {
+    fn a_status_counts_only_with_an_agent_in_front_that_it_does_not_contradict() {
         for (app, frente) in [
             ("claude-code", Some("claude")),
             ("claude-code", Some("2.1.352")),
             ("Claude Code", Some("claude")),
             ("codex", Some("codex")),
+            // Sin `app`, o con uno que no nombra a ningún agente: cuenta el que está al frente.
+            ("", Some("claude")),
+            ("", Some("2.1.352")),
+            ("cc", Some("claude")),
         ] {
             assert!(cuenta_el_estado(app, frente), "{app:?} {frente:?}");
         }
         for (app, frente) in [
+            ("codex", Some("claude")),
             ("claude-code", Some("cat")),
             ("claude-code", Some("ssh")),
             ("claude-code", Some("zsh")),
             ("claude-code", None),
+            ("", None),
             ("make", Some("make")),
-            ("", Some("claude")),
-            ("codex", Some("claude")),
         ] {
             assert!(!cuenta_el_estado(app, frente), "{app:?} {frente:?}");
         }
