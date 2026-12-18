@@ -159,6 +159,8 @@ pub struct Pane {
     events: Receiver<Event>,
     /// Los que hay en `frames`, para que el hilo no pase de su tope.
     unread: Arc<AtomicUsize>,
+    /// Los que hay en `events`, por lo mismo.
+    events_unread: Arc<AtomicUsize>,
     drained: Arc<AtomicBool>,
     /// Los bytes que el lector ha leído del programa.
     output: Arc<AtomicU64>,
@@ -296,6 +298,7 @@ impl Pane {
             frames,
             events,
             unread: counters.unread,
+            events_unread: counters.events,
             drained: counters.drained,
             output,
             child,
@@ -324,7 +327,9 @@ impl Pane {
 
     /// Los eventos que llegaron desde la llamada anterior, en orden.
     pub fn try_events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+        let events: Vec<Event> = self.events.try_iter().collect();
+        self.events_unread.fetch_sub(events.len(), Ordering::Relaxed);
+        events
     }
 
     /// Cuántos bytes ha escrito el programa desde que arrancó. Sirve para saber si escribió algo mientras nadie

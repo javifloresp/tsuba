@@ -9,8 +9,9 @@
 //!
 //! El hilo parsea siempre; solo el panel activo arma filas y manda `Frame`, con un tope de
 //! `FRAMES_IN_FLIGHT` sin leer. Si ya están esos no vuelve a leer filas: libghostty guarda lo sucio
-//! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` van
-//! sin límite, porque no se puede perder ninguno.
+//! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` tienen
+//! su tope (`EVENTS_CAP` por tanda y sin leer): pasado él se pierden los del terminal, para que una salida cualquiera
+//! no llene la memoria, pero nunca los que pidió la persona (`Copied`, `PasteRejected`).
 //!
 //! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
 //! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{MasterPty, PtySize};
 
 use crate::cell::{Cell, Cursor, Scrollbar};
-use crate::effects::Event;
+use crate::effects::{EVENTS_CAP, Event};
 use crate::input::PasteRejected;
 use crate::msg::{Cmd, Frame, Waker};
 use crate::vt::{GridSize, Vt};
@@ -100,6 +101,8 @@ pub(crate) struct Counters {
     pub queued: Arc<AtomicUsize>,
     /// Cuadros que el hilo mandó y la `Pane` todavía no lee.
     pub unread: Arc<AtomicUsize>,
+    /// Eventos que el hilo mandó y la `Pane` todavía no lee.
+    pub events: Arc<AtomicUsize>,
     /// Ya entró a `vt` todo lo que el proceso escribió, y lo que salió de ahí ya está en los canales.
     pub drained: Arc<AtomicBool>,
 }
@@ -284,13 +287,19 @@ impl Worker {
         }
     }
 
-    /// Manda los eventos del terminal y, detrás de ellos, `extra`.
+    /// Manda los eventos del terminal que quepan (`EVENTS_CAP` sin leer) y, detrás de ellos, `extra`, que lo pidió la
+    /// persona y va siempre.
     fn flush_events(&mut self, extra: Option<Event>) {
+        let unread = &self.links.counters.events;
+        let room = EVENTS_CAP.saturating_sub(unread.load(Ordering::Relaxed));
         let mut events = self.vt.take_events();
+        events.truncate(room);
         events.extend(extra);
         if events.is_empty() {
             return;
         }
+        // Antes de mandarlos, para que la `Pane` nunca reste más de lo sumado.
+        unread.fetch_add(events.len(), Ordering::Relaxed);
         for event in events {
             // Sin `Pane` nadie los lee; el hilo termina en cuanto se vaya el lector.
             let _ = self.links.events.send(event);
@@ -861,6 +870,38 @@ mod tests {
         }
         h.unread = Arc::default();
         assert!(!h.worker.step(None));
+    }
+
+    #[test]
+    fn events_in_flight_are_capped() {
+        use crate::effects::EVENTS_CAP;
+        let mut h = visible();
+        let ends = b"\x1b]133;D\x07".repeat(EVENTS_CAP);
+        // La app no lee: la segunda tanda ya no cabe.
+        for _ in 0..2 {
+            h.feed(&ends);
+            h.steps();
+        }
+        let first: Vec<Event> = h.events.try_iter().collect();
+        assert_eq!(first.len(), EVENTS_CAP);
+        // Lo que pide la persona llega aunque no haya lugar.
+        h.worker.command(Cmd::Paste {
+            text: "ls\n".into(),
+            force: false,
+        });
+        assert_eq!(
+            h.events.try_recv(),
+            Ok(Event::PasteRejected("ls\n".into()))
+        );
+        // Al leer, como `Pane::try_events`, vuelve a haber lugar.
+        let events = &h.worker.links.counters.events;
+        events.fetch_sub(events.load(Ordering::Relaxed), Ordering::Relaxed);
+        h.feed(b"\x1b]133;D\x07");
+        h.steps();
+        assert_eq!(
+            h.events.try_iter().collect::<Vec<_>>(),
+            vec![Event::CommandEnd { exit: None }]
+        );
     }
 
     #[test]

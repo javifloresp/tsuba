@@ -59,6 +59,10 @@ const XTVERSION: &str = concat!("tsuba ", env!("CARGO_PKG_VERSION"));
 /// OSC 7501 y de los avisos.
 const TITLE_MAX_CHARS: usize = 256;
 
+/// Los eventos que caben en una tanda y los que pueden esperar a la app sin leer. Más se pierden: una salida
+/// cualquiera (un `cat` de un archivo) no puede llenar la memoria con avisos.
+pub(crate) const EVENTS_CAP: usize = 1024;
+
 /// El userdata de los callbacks. `Vt` es su dueño y lo mantiene en el mismo lugar del heap.
 pub(crate) struct Effects {
     /// Respuestas pendientes para el PTY, en el orden en que llegaron.
@@ -77,6 +81,15 @@ impl Effects {
             events: Vec::new(),
             size,
             held: false,
+        }
+    }
+
+    /// Agrega `event`, salvo que la tanda ya traiga `EVENTS_CAP`. Una campana justo detrás de otra no agrega nada:
+    /// un archivo con megas de BEL sería un evento por byte.
+    pub(crate) fn push(&mut self, event: Event) {
+        let repeated_bell = event == Event::Bell && self.events.last() == Some(&Event::Bell);
+        if !repeated_bell && self.events.len() < EVENTS_CAP {
+            self.events.push(event);
         }
     }
 }
@@ -184,7 +197,7 @@ unsafe extern "C" fn write_pty(
 }
 
 unsafe extern "C" fn bell(_: ffi::GhosttyTerminal, userdata: *mut c_void) {
-    unsafe { effects(userdata).events.push(Event::Bell) }
+    unsafe { effects(userdata).push(Event::Bell) }
 }
 
 unsafe extern "C" fn xtversion(_: ffi::GhosttyTerminal, _: *mut c_void) -> ffi::GhosttyString {
@@ -202,14 +215,14 @@ unsafe extern "C" fn xtversion(_: ffi::GhosttyTerminal, _: *mut c_void) -> ffi::
 
 unsafe extern "C" fn title_changed(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
     let title = cap_text(unsafe { terminal_string(terminal, ffi::GHOSTTY_TERMINAL_DATA_TITLE) });
-    unsafe { effects(userdata).events.push(Event::Title(title)) }
+    unsafe { effects(userdata).push(Event::Title(title)) }
 }
 
 unsafe extern "C" fn pwd_changed(terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
     // Vacío o sin decodificar no avisa: decode_file_uri devuelve None para los dos.
     let uri = unsafe { terminal_string(terminal, ffi::GHOSTTY_TERMINAL_DATA_PWD) };
     if let Some(pwd) = decode_file_uri(uri) {
-        unsafe { effects(userdata).events.push(Event::Pwd(pwd)) }
+        unsafe { effects(userdata).push(Event::Pwd(pwd)) }
     }
 }
 
@@ -274,7 +287,7 @@ unsafe extern "C" fn clipboard_write(
     let Some(reply) = write.reply else { return };
     let result = match unsafe { clipboard_text(write) } {
         Ok(text) => {
-            unsafe { effects(userdata).events.push(Event::Clipboard(text)) };
+            unsafe { effects(userdata).push(Event::Clipboard(text)) };
             ffi::GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
         }
         Err(result) => result,
@@ -303,7 +316,7 @@ unsafe extern "C" fn desktop_notification(
         title: cap_text(unsafe { bytes(&n.title) }),
         body: cap_text(unsafe { bytes(&n.body) }),
     };
-    unsafe { effects(userdata).events.push(event) }
+    unsafe { effects(userdata).push(event) }
 }
 
 /// OSC 7501. Con este callback y `write_pty` instalados, libghostty contesta solo la pregunta
@@ -326,9 +339,7 @@ unsafe extern "C" fn program_status(
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_ERROR => RunState::Error,
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_CLEAR => {
             unsafe {
-                effects(userdata)
-                    .events
-                    .push(Event::ProgramStatusClear { id })
+                effects(userdata).push(Event::ProgramStatusClear { id })
             };
             return;
         }
@@ -350,7 +361,7 @@ unsafe extern "C" fn program_status(
         title: cap_text(unsafe { bytes(&r.title) }),
         message: cap_text(unsafe { bytes(&r.message) }),
     };
-    unsafe { effects(userdata).events.push(event) }
+    unsafe { effects(userdata).push(event) }
 }
 
 /// OSC 133. Solo avisa el fin de un comando; los otros pasos no los usa nadie todavía.
@@ -366,7 +377,7 @@ unsafe extern "C" fn semantic_prompt(
         return;
     }
     let exit = e.has_exit_code.then_some(e.exit_code);
-    unsafe { effects(userdata).events.push(Event::CommandEnd { exit }) }
+    unsafe { effects(userdata).push(Event::CommandEnd { exit }) }
 }
 
 /// Solo el portapapeles estándar y texto plano (o sin mime). Vaciarlo tampoco se permite.
@@ -536,6 +547,23 @@ mod tests {
                 Event::Bell,
             ]
         );
+    }
+
+    #[test]
+    fn consecutive_bells_are_one_event() {
+        let mut vt = vt();
+        vt.write(b"\x07\x07\x07\x1b]2;a\x07\x07\x07");
+        assert_eq!(
+            vt.take_events(),
+            vec![Event::Bell, Event::Title("a".into()), Event::Bell]
+        );
+    }
+
+    #[test]
+    fn events_per_batch_are_capped() {
+        let mut vt = vt();
+        vt.write(&b"\x1b]133;D\x07".repeat(EVENTS_CAP + 10));
+        assert_eq!(vt.take_events().len(), EVENTS_CAP);
     }
 
     #[test]
