@@ -770,6 +770,7 @@ impl App {
     pub fn close(&mut self, id: PaneId) {
         self.pane_closed(id);
         self.por_escribir.remove(&id);
+        self.copia_pedida.remove(&id);
         self.layout_changed = true;
         if let Some(slot) = self.panes.get(&id) {
             slot.pane.close();
