@@ -708,7 +708,7 @@ impl Vt {
         pressed: bool,
     ) {
         let size = self.effects().size;
-        // Sin píxeles por celda, libghostty dividiría entre cero.
+        // libghostty rechaza una celda de 0 px y codificaría con el tamaño anterior.
         if size.cell_w == 0 || size.cell_h == 0 {
             return;
         }
@@ -1633,6 +1633,19 @@ mod tests {
         let mut vt = Vt::new(size(20, 10), &HUESO).unwrap();
         vt.write(b"\x1b[?1000h\x1b[?1006h");
         vt
+    }
+
+    /// El invariante sin depender del hardware: en arm64 la conversión satura y las pruebas de
+    /// salida pasarían aun sin el saneo.
+    #[test]
+    fn safe_px_bounds_what_reaches_libghostty() {
+        assert_eq!(safe_px(f32::NAN, 160), 0.0);
+        assert_eq!(safe_px(f32::INFINITY, 160), 160.5);
+        assert_eq!(safe_px(f32::NEG_INFINITY, 160), -0.5);
+        assert_eq!(safe_px(1e9, 160), 160.5);
+        assert_eq!(safe_px(42.0, 160), 42.0);
+        assert_eq!(safe_px(1e30, u32::MAX), 16_777_216.0);
+        assert_eq!(safe_px(1.0, 0), 0.5);
     }
 
     #[test]
