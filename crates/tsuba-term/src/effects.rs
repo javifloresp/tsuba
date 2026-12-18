@@ -520,12 +520,14 @@ pub(crate) fn cap_text(raw: &[u8]) -> String {
 }
 
 /// Los de formato que `char::is_control` deja pasar (dirección, separadores, ancho cero, BOM): la misma
-/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito.
+/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito. El ZWNJ y el ZWJ se quedan,
+/// para que los emoji compuestos no salgan partidos.
 fn es_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
@@ -682,6 +684,15 @@ mod tests {
         // Line and paragraph separators break words like `\n`: they become a space.
         assert_eq!(cap_text("uno\u{2028}dos".as_bytes()), "uno dos");
         assert_eq!(cap_text("uno\u{2029}dos".as_bytes()), "uno dos");
+    }
+
+    #[test]
+    fn texts_keep_compound_emoji() {
+        // ZWJ and ZWNJ join or split letters and emoji, they do not reorder: they stay.
+        assert_eq!(cap_text("👩\u{200D}💻".as_bytes()), "👩\u{200D}💻");
+        assert_eq!(cap_text("a\u{200C}b".as_bytes()), "a\u{200C}b");
+        // The other zero-width and direction marks are still dropped.
+        assert_eq!(cap_text("a\u{200B}b\u{200E}c\u{200F}d".as_bytes()), "abcd");
     }
 
     #[test]

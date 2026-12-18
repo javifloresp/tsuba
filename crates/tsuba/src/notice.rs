@@ -60,11 +60,13 @@ const QUIEN_MAX: usize = 20;
 
 /// Los de formato que `char::is_control` deja pasar y que reordenarían, partirían o esconderían el resto del aviso:
 /// los de dirección (un RLO sin cerrar, la marca árabe), los separadores de línea y párrafo, los de ancho cero y el BOM.
+/// El ZWNJ y el ZWJ (U+200C, U+200D) se quedan: no reordenan, y sin ellos un emoji compuesto sale partido.
 fn es_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
@@ -169,6 +171,15 @@ mod tests {
         assert_eq!(vista_de_copia("a\u{2028}b\u{2029}c\u{061C}d", "es"), "abcd");
         // El tabulador es un espacio, no se pierde.
         assert_eq!(vista_de_copia("a\tb", "es"), "a b");
+    }
+
+    #[test]
+    fn the_copy_view_keeps_compound_emoji() {
+        // El ZWJ y el ZWNJ unen o separan letras y emoji, no reordenan: se quedan.
+        assert_eq!(vista_de_copia("👩\u{200D}💻", "es"), "👩\u{200D}💻");
+        assert_eq!(vista_de_copia("a\u{200C}b", "es"), "a\u{200C}b");
+        // Los demás de ancho cero y de dirección se siguen yendo.
+        assert_eq!(vista_de_copia("a\u{200B}b\u{200E}c\u{200F}d", "es"), "abcd");
     }
 
     #[test]
