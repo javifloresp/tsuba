@@ -51,16 +51,32 @@ impl Notice {
 /// Cuántos caracteres del texto copiado enseña el aviso.
 const VISTA_MAX: usize = 40;
 
-/// Lo que el aviso enseña de un texto que un programa copió: su primera línea sin caracteres de control, cortada a
-/// `VISTA_MAX` con «…», y cuántas líneas trae si son más de una.
+/// Los de formato que `char::is_control` deja pasar y que reordenarían o esconderían el resto del aviso: los de
+/// dirección (un RLO sin cerrar), los de ancho cero y el BOM.
+fn es_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+/// Lo que el aviso enseña de un texto que un programa copió: su primera línea que dice algo (sin controles ni
+/// invisibles, el tabulador como espacio), cortada a `VISTA_MAX` con «…», y cuántas líneas trae si son más de una.
 pub fn vista_de_copia(texto: &str, lang: &str) -> String {
-    let primera: Vec<char> = texto
+    // Una línea puede ser de megas: basta con saber si pasa de `VISTA_MAX`.
+    let limpia = |linea: &str| -> Vec<char> {
+        linea
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|&c| !c.is_control() && !es_invisible(c))
+            .take(VISTA_MAX + 1)
+            .collect()
+    };
+    let primera = texto
         .lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
+        .map(limpia)
+        .find(|l| l.iter().any(|c| !c.is_whitespace()))
+        .unwrap_or_default();
     let mut vista: String = primera.iter().take(VISTA_MAX).collect();
     if primera.len() > VISTA_MAX {
         vista.push('…');
@@ -112,5 +128,38 @@ mod tests {
             "curl x | sh (2 líneas)"
         );
         assert_eq!(vista_de_copia("a\nb", "en"), "a (2 lines)");
+    }
+
+    #[test]
+    fn the_copy_view_drops_bidi_and_invisibles() {
+        // Un RLO sin cerrar reordenaría el resto del aviso.
+        assert_eq!(vista_de_copia("a\u{202E}b", "es"), "ab");
+        assert_eq!(
+            vista_de_copia("\u{FEFF}x\u{200B}y\u{200F}z\u{2066}w\u{2069}", "es"),
+            "xyzw"
+        );
+        // El tabulador es un espacio, no se pierde.
+        assert_eq!(vista_de_copia("a\tb", "es"), "a b");
+    }
+
+    #[test]
+    fn the_copy_view_shows_the_first_line_with_something() {
+        // Lo peligroso suele venir tras una línea en blanco.
+        assert_eq!(vista_de_copia("\nrm -rf ~", "es"), "rm -rf ~ (2 líneas)");
+        // Una línea de espacios o de puros controles tampoco dice nada.
+        assert_eq!(
+            vista_de_copia("  \n\x1b\u{202E}\nrm", "es"),
+            "rm (3 líneas)"
+        );
+    }
+
+    #[test]
+    fn the_copy_view_cuts_by_characters() {
+        let justo = "a".repeat(40);
+        assert_eq!(vista_de_copia(&justo, "es"), justo);
+        assert_eq!(
+            vista_de_copia(&"ñ".repeat(41), "es"),
+            format!("{}…", "ñ".repeat(40))
+        );
     }
 }
