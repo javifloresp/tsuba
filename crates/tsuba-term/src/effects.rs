@@ -499,15 +499,16 @@ pub(crate) unsafe fn terminal_string<'a>(terminal: ffi::GhosttyTerminal, data: i
 }
 
 /// Un texto del programa, cortado a `TITLE_MAX_CHARS` caracteres. Lo que no es UTF-8 queda como U+FFFD.
-/// El tabulador y los saltos de línea pasan a espacio; los demás controles (C0, DEL, C1) y los invisibles
-/// se quitan antes de cortar, para que no cuenten en el tope.
+/// El tabulador, los saltos de línea y los separadores de línea y de párrafo (U+2028, U+2029) pasan a
+/// espacio; los demás controles (C0, DEL, C1) y los invisibles se quitan antes de cortar, para que no
+/// cuenten en el tope.
 pub(crate) fn cap_text(raw: &[u8]) -> String {
-    // 256 caracteres ocupan a lo más 1024 bytes: no hace falta convertir el resto.
-    let head = &raw[..raw.len().min(TITLE_MAX_CHARS * 4)];
-    String::from_utf8_lossy(head)
+    // Se convierte entero: lo que llega ya cabe en el búfer de OSC de libghostty (2048 bytes, osc.zig:361;
+    // ver `title_is_capped`), y cortar antes dejaría que los invisibles gasten el tope o partiría un carácter.
+    String::from_utf8_lossy(raw)
         .chars()
         .map(|c| {
-            if matches!(c, '\t' | '\n' | '\r') {
+            if matches!(c, '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                 ' '
             } else {
                 c
@@ -550,9 +551,10 @@ fn this_host() -> String {
 }
 
 /// Ruta de un URI `file://` de OSC 7, solo si el host es esta máquina: vacío, `localhost` o `host`,
-/// sin distinguir mayúsculas y con o sin dominio (se compara lo que va antes del primer «.»). Un
-/// servidor por ssh o un `cat` de un archivo no mueven así la carpeta del panel; el host no se
-/// decodifica, así que uno con `%XX` no coincide. Luego se decodifican los `%XX` de la ruta. Si no
+/// sin distinguir mayúsculas y con o sin dominio (se compara lo que va antes del primer «.»). Así el
+/// prompt honesto de otra máquina (un servidor por ssh) no mueve la carpeta del panel; un OSC 7 con
+/// host vacío sigue contando, venga de donde venga (un `cat` de un archivo que lo traiga). El host no
+/// se decodifica, así que uno con `%XX` no coincide. Luego se decodifican los `%XX` de la ruta. Si no
 /// es `file://`, si el host es otro, si un `%` está mal formado, si queda un NUL o si el resultado
 /// no es UTF-8, `None`.
 fn decode_file_uri_on(uri: &[u8], host: &str) -> Option<PathBuf> {
@@ -670,6 +672,16 @@ mod tests {
         // The cap counts what is left, not what was removed.
         let long = format!("{}\u{200B}{}", "a".repeat(150), "a".repeat(150));
         assert_eq!(cap_text(long.as_bytes()), "a".repeat(256));
+        // Removed characters do not eat the budget either when they come first (3 bytes each).
+        for n in [300, 400] {
+            let hidden = format!("{}hola", "\u{200B}".repeat(n));
+            assert_eq!(cap_text(hidden.as_bytes()), "hola", "{n}");
+        }
+        // A long legit title still stops at 256 characters.
+        assert_eq!(cap_text("漢".repeat(600).as_bytes()), "漢".repeat(256));
+        // Line and paragraph separators break words like `\n`: they become a space.
+        assert_eq!(cap_text("uno\u{2028}dos".as_bytes()), "uno dos");
+        assert_eq!(cap_text("uno\u{2029}dos".as_bytes()), "uno dos");
     }
 
     #[test]
@@ -928,7 +940,7 @@ mod tests {
         );
         vt.write(b"\x1b]7;\x07");
         assert_eq!(vt.take_events(), vec![]);
-        // From another machine (ssh, a `cat` of a file) the pane's folder does not move.
+        // An honest prompt from another machine (over ssh) names its host: the pane's folder does not move.
         vt.write(b"\x1b]7;file://servidor.empresa.com/etc\x07");
         assert_eq!(vt.take_events(), vec![]);
     }
