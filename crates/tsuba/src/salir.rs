@@ -3196,7 +3196,8 @@ mod tests {
         let (before, _) = t.session();
         let claude = r#"printf "\033]7501;state=done:app=claude-code\007"; read x"#;
         let codex = "while :; do echo turno; sleep 0.05; done";
-        let script = format!("set -m; sh -c '{claude}'; read x; sh -c '{codex}'");
+        let claude = tsuba_term::pruebas::como_agente("claude", claude);
+        let script = format!("set -m; (\n{claude}\n); read x; sh -c '{codex}'");
         let pane = before.spawn(sh(1, &script));
         let sigue = || pane.send(tsuba_term::Cmd::Input(b"\n".to_vec()));
         let mut dicho = Vec::new();

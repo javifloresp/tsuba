@@ -805,9 +805,13 @@ pub(crate) mod tests {
         // Un agente avisó que trabaja y la app se fue.
         let t = Fixture::new();
         let (before, _) = t.session();
+        // Un `claude` de verdad, que sigue en primer plano (`cat` sin `exec`) cuando el panel pregunta quién avisó.
         let agent = before.spawn(sh(
             4,
-            r"printf '\033]7501;state=working:app=claude-code\007'; exec cat",
+            &tsuba_term::pruebas::como_agente(
+                "claude",
+                r"printf '\033]7501;state=working:app=claude-code\007'; cat",
+            ),
         ));
         assert!(eventually(|| agent
             .try_events()

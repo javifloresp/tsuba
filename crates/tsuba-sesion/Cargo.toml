@@ -13,3 +13,4 @@ libc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tsuba-term = { path = "../tsuba-term", features = ["pruebas"] }
