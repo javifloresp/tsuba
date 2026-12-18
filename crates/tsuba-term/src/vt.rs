@@ -708,10 +708,17 @@ impl Vt {
         pressed: bool,
     ) {
         let size = self.effects().size;
+        // Sin píxeles por celda, libghostty dividiría entre cero.
+        if size.cell_w == 0 || size.cell_h == 0 {
+            return;
+        }
+        let screen_width = u32::from(size.cols).saturating_mul(size.cell_w);
+        let screen_height = u32::from(size.rows).saturating_mul(size.cell_h);
+        let (x, y) = (safe_px(x, screen_width), safe_px(y, screen_height));
         let geometry = ffi::GhosttyMouseEncoderSize {
             size: size_of::<ffi::GhosttyMouseEncoderSize>(),
-            screen_width: u32::from(size.cols) * size.cell_w,
-            screen_height: u32::from(size.rows) * size.cell_h,
+            screen_width,
+            screen_height,
             cell_width: size.cell_w,
             cell_height: size.cell_h,
             padding_top: 0,
@@ -1211,6 +1218,21 @@ unsafe extern "C" fn read_text(
     }
 }
 
+/// Tope de la posición: 2^24 es exacto en `f32` y queda lejos de `i32::MAX`.
+const MAX_PX: f32 = 16_777_216.0;
+
+/// Una posición que libghostty convierte a entero sin comportamiento indefinido: su `@intFromFloat`
+/// (ReleaseFast, sin chequeos) corre antes de acotar a la rejilla (`size.zig`, `posToCell`) o sin
+/// acotar (`posToPixels`). Se deja medio píxel por fuera para que lo que estaba fuera de la pantalla
+/// siga fuera (un press ahí no se reporta; un release sí, en el borde) y NaN va a la esquina, para
+/// no tirar un release y dejar un botón apretado.
+fn safe_px(v: f32, extent: u32) -> f32 {
+    if v.is_nan() {
+        return 0.0;
+    }
+    v.clamp(-0.5, (extent as f32).min(MAX_PX) + 0.5)
+}
+
 impl Drop for Vt {
     fn drop(&mut self) {
         self.drop_anchor();
@@ -1596,6 +1618,104 @@ mod tests {
         vt.write(b"\x1b[?1007l");
         vt.wheel(&wheel(-1, (0, 0)));
         assert!(vt.take_pty_output().is_empty());
+    }
+
+    /// Un clic izquierdo con la posición en píxeles a mano (la celda no la usa el codificador).
+    fn left_at(action: MouseAction, px: (f32, f32)) -> MouseInput {
+        MouseInput {
+            px,
+            ..mouse(action, Some(MouseButton::Left), (0, 0), 0, 1)
+        }
+    }
+
+    /// 20 × 10 celdas de 8 × 16: la pantalla mide 160 × 160 px. Con rastreo SGR (1006).
+    fn tracking_sgr() -> Vt {
+        let mut vt = Vt::new(size(20, 10), &HUESO).unwrap();
+        vt.write(b"\x1b[?1000h\x1b[?1006h");
+        vt
+    }
+
+    #[test]
+    fn mouse_nan_px_goes_to_the_corner() {
+        let mut vt = tracking_sgr();
+        vt.mouse(&left_at(MouseAction::Press, (f32::NAN, f32::NAN)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;1;1M");
+        // El release no se tira: el programa se quedaría con el botón apretado.
+        vt.mouse(&left_at(MouseAction::Release, (f32::NAN, f32::NAN)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;1;1m");
+    }
+
+    #[test]
+    fn mouse_infinite_px_stays_outside() {
+        let mut vt = tracking_sgr();
+        // Fuera de la pantalla: el press no se reporta y el release sí, pegado al borde.
+        let out = (f32::INFINITY, f32::NEG_INFINITY);
+        vt.mouse(&left_at(MouseAction::Press, out));
+        assert!(vt.take_pty_output().is_empty());
+        vt.mouse(&left_at(MouseAction::Release, out));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;20;1m");
+    }
+
+    #[test]
+    fn mouse_huge_px_stays_on_the_grid() {
+        let mut vt = tracking_sgr();
+        vt.mouse(&left_at(MouseAction::Press, (1e9, 1e9)));
+        assert!(vt.take_pty_output().is_empty());
+        vt.mouse(&left_at(MouseAction::Release, (1e9, 1e9)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;20;10m");
+        vt.mouse(&left_at(MouseAction::Release, (-1e9, 5e8)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;1;10m");
+    }
+
+    #[test]
+    fn mouse_sgr_pixels_nan_and_huge() {
+        let mut vt = Vt::new(size(20, 10), &HUESO).unwrap();
+        vt.write(b"\x1b[?1000h\x1b[?1016h");
+        vt.mouse(&left_at(MouseAction::Press, (f32::NAN, f32::NAN)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;0;0M");
+        vt.mouse(&left_at(MouseAction::Release, (1e9, -1e9)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;161;-1m");
+    }
+
+    #[test]
+    fn wheel_nan_px_goes_to_the_corner() {
+        let mut vt = tracking_sgr();
+        vt.wheel(&WheelInput {
+            px: (f32::NAN, f32::NAN),
+            ..wheel(-1, (0, 0))
+        });
+        assert_eq!(vt.take_pty_output(), b"\x1b[<64;1;1M");
+        vt.wheel(&WheelInput {
+            px: (f32::INFINITY, 8.0),
+            ..wheel(-1, (0, 0))
+        });
+        assert!(vt.take_pty_output().is_empty(), "fuera de la pantalla");
+    }
+
+    #[test]
+    fn mouse_with_zero_cell_size_sends_nothing() {
+        let mut vt = tracking_sgr();
+        vt.resize(GridSize {
+            cell_w: 0,
+            ..size(20, 10)
+        })
+        .unwrap();
+        vt.mouse(&left_at(MouseAction::Press, (4.0, 8.0)));
+        vt.mouse(&left_at(MouseAction::Release, (4.0, 8.0)));
+        assert!(vt.take_pty_output().is_empty());
+    }
+
+    #[test]
+    fn mouse_with_huge_cell_size_does_not_overflow() {
+        let mut vt = tracking_sgr();
+        vt.resize(GridSize {
+            cell_w: u32::MAX,
+            cell_h: u32::MAX,
+            ..size(20, 10)
+        })
+        .unwrap();
+        vt.mouse(&left_at(MouseAction::Press, (1e9, 1e9)));
+        assert_eq!(vt.take_pty_output(), b"\x1b[<0;1;1M");
     }
 
     #[test]
