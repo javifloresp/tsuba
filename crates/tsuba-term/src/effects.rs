@@ -6,7 +6,6 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::{ptr, slice};
 
 use serde::{Deserialize, Serialize};
@@ -534,22 +533,20 @@ fn es_invisible(c: char) -> bool {
 
 /// Ruta de un URI `file://` de OSC 7 si viene de esta máquina (ver `decode_file_uri_on`).
 pub(crate) fn decode_file_uri(uri: &[u8]) -> Option<PathBuf> {
-    decode_file_uri_on(uri, this_host())
+    decode_file_uri_on(uri, &this_host())
 }
 
-/// Nombre de esta máquina, leído una vez. Si `gethostname` falla o no es UTF-8, vacío: entonces
-/// solo cuentan el host vacío y `localhost`.
-fn this_host() -> &'static str {
-    static HOST: OnceLock<String> = OnceLock::new();
-    HOST.get_or_init(|| {
-        let mut buf = [0u8; 256];
-        // SAFETY: el búfer es nuestro y le pasamos su largo; gethostname no escribe más allá.
-        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-            return String::new();
-        }
-        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        String::from_utf8(buf[..len].to_vec()).unwrap_or_default()
-    })
+/// Nombre de esta máquina, leído en cada OSC 7 y sin guardarlo: en macOS, sin un HostName fijo, cambia
+/// con la red, y las shells nuevas mandan el nombre nuevo. Si `gethostname` falla o no es UTF-8,
+/// vacío: entonces solo cuentan el host vacío y `localhost`.
+fn this_host() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: el búfer es nuestro y le pasamos su largo; gethostname no escribe más allá.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..len].to_vec()).unwrap_or_default()
 }
 
 /// Ruta de un URI `file://` de OSC 7, solo si el host es esta máquina: vacío, `localhost` o `host`,
