@@ -816,6 +816,19 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("abrir-el-plan", "Abrir el plan", "Open the plan"),
     ("abrir-el-tablero", "Abrir el tablero", "Open the board"),
     ("tareas", "tareas", "tasks"),
+    // Lo que copia un programa de la terminal (OSC 52, `notice::vista_de_copia`). `{texto}` es lo copiado, ya recortado;
+    // `{atajo}` el que deshace o permite, y `{quien}` el panel que pide copiar.
+    ("copia-lineas", "({n} líneas)", "({n} lines)"),
+    (
+        "copia-hecha",
+        "Un programa copió «{texto}» · {atajo} deshace",
+        "A program copied «{texto}» · {atajo} undoes",
+    ),
+    (
+        "copia-pide",
+        "«{quien}» quiere copiar «{texto}» · {atajo} para permitir",
+        "«{quien}» wants to copy «{texto}» · {atajo} to allow",
+    ),
 ];
 
 /// El texto de `clave` en `lang` («es» o «en»; otro cuenta como inglés). Una clave que no está es un error del código,
@@ -993,7 +1006,7 @@ mod tests {
             // Lo que se llena va en los dos o en ninguno.
             for hueco in [
                 "{n}", "{t}", "{tema}", "{err}", "{agente}", "{rama}", "{teclas}", "{os}", "{q}",
-                "{plan}", "{viejo}", "{nuevo}", "{nombre}",
+                "{plan}", "{viejo}", "{nuevo}", "{nombre}", "{texto}", "{atajo}", "{quien}",
             ] {
                 assert_eq!(es.contains(hueco), en.contains(hueco), "«{clave}»");
             }
