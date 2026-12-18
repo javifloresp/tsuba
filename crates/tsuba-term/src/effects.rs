@@ -505,6 +505,9 @@ pub(crate) unsafe fn terminal_string<'a>(terminal: ffi::GhosttyTerminal, data: i
 pub(crate) fn cap_text(raw: &[u8]) -> String {
     // Se convierte entero: lo que llega ya cabe en el búfer de OSC de libghostty (2048 bytes, osc.zig:361;
     // ver `title_is_capped`), y cortar antes dejaría que los invisibles gasten el tope o partiría un carácter.
+    // Un ZWJ o ZWNJ solo se queda tras un carácter visible, como en `vista` de `crates/tsuba/src/notice.rs`: suelto
+    // no gasta el tope, y una tira de ellos queda en uno.
+    let mut tras_visible = false;
     String::from_utf8_lossy(raw)
         .chars()
         .map(|c| {
@@ -515,17 +518,27 @@ pub(crate) fn cap_text(raw: &[u8]) -> String {
             }
         })
         .filter(|&c| !c.is_control() && !es_invisible(c))
+        .filter(|&c| {
+            let une = matches!(c, '\u{200C}' | '\u{200D}');
+            let pasa = !une || tras_visible;
+            if pasa {
+                tras_visible = !une && !c.is_whitespace();
+            }
+            pasa
+        })
         .take(TITLE_MAX_CHARS)
         .collect()
 }
 
 /// Los de formato que `char::is_control` deja pasar (dirección, separadores, ancho cero, BOM): la misma
-/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito.
+/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito. El ZWNJ y el ZWJ se quedan,
+/// para que los emoji compuestos no salgan partidos.
 fn es_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
@@ -682,6 +695,34 @@ mod tests {
         // Line and paragraph separators break words like `\n`: they become a space.
         assert_eq!(cap_text("uno\u{2028}dos".as_bytes()), "uno dos");
         assert_eq!(cap_text("uno\u{2029}dos".as_bytes()), "uno dos");
+    }
+
+    #[test]
+    fn texts_keep_compound_emoji() {
+        // ZWJ and ZWNJ join or split letters and emoji, they do not reorder: they stay.
+        assert_eq!(cap_text("👩\u{200D}💻".as_bytes()), "👩\u{200D}💻");
+        assert_eq!(cap_text("a\u{200C}b".as_bytes()), "a\u{200C}b");
+        // The other zero-width and direction marks are still dropped.
+        assert_eq!(cap_text("a\u{200B}b\u{200E}c\u{200F}d".as_bytes()), "abcd");
+    }
+
+    #[test]
+    fn a_joiner_only_counts_after_something_visible() {
+        // With nothing visible before, a ZWJ or ZWNJ is dropped and does not eat the cap.
+        assert_eq!(
+            cap_text(format!("{}x", "\u{200D}".repeat(300)).as_bytes()),
+            "x"
+        );
+        assert_eq!(cap_text("\u{200D}".as_bytes()), "");
+        assert_eq!(cap_text("\u{200C}x".as_bytes()), "x");
+        assert_eq!(cap_text("a \u{200D}b".as_bytes()), "a b");
+        assert_eq!(cap_text("a\n\u{200D}b".as_bytes()), "a b");
+        // A run of them after something visible collapses to one.
+        assert_eq!(
+            cap_text("a\u{200D}\u{200D}\u{200D}b".as_bytes()),
+            "a\u{200D}b"
+        );
+        assert_eq!(cap_text("a\u{200D}\u{200C}b".as_bytes()), "a\u{200D}b");
     }
 
     #[test]
