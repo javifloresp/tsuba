@@ -63,6 +63,55 @@ const TITLE_MAX_CHARS: usize = 256;
 /// cualquiera (un `cat` de un archivo) no puede llenar la memoria con avisos.
 pub(crate) const EVENTS_CAP: usize = 1024;
 
+/// Lo más que se rescata pasado el tope (`keep_last`).
+pub(crate) const RESCUED_MAX: usize = 64;
+
+/// Pasado el tope, guarda en `rescued` lo que dice cómo quedó el panel, para que una avalancha no se lleve justo el
+/// último «te espera»: el último `Title`, el último `Pwd`, el último `ProgramStatus` de cada id, los
+/// `ProgramStatusClear` que siguen valiendo y el último `CommandEnd` (con él la app cierra los estados del comando).
+/// Lo demás se pierde. Cada uno va al final, así lo rescatado conserva su orden. Con más de `RESCUED_MAX` se va el
+/// estado más viejo.
+pub(crate) fn keep_last(rescued: &mut Vec<Event>, event: Event) {
+    match &event {
+        Event::Title(_) => rescued.retain(|e| !matches!(e, Event::Title(_))),
+        Event::Pwd(_) => rescued.retain(|e| !matches!(e, Event::Pwd(_))),
+        Event::CommandEnd { .. } => rescued.retain(|e| !matches!(e, Event::CommandEnd { .. })),
+        Event::ProgramStatus { id, .. } => rescued.retain(|e| status_id(e) != Some(id)),
+        // Lo que este borrado cubre ya no hace falta: ni los estados ni los borrados de ese id o de los que cuelgan de él.
+        Event::ProgramStatusClear { id } => rescued.retain(|e| {
+            let covered = match e {
+                Event::ProgramStatus { id: other, .. }
+                | Event::ProgramStatusClear { id: other } => under(other, id),
+                _ => false,
+            };
+            !covered
+        }),
+        _ => return,
+    }
+    rescued.push(event);
+    if rescued.len() > RESCUED_MAX
+        && let Some(oldest) = rescued.iter().position(|e| status_id(e).is_some())
+    {
+        rescued.remove(oldest);
+    }
+}
+
+/// El id de un estado o de un borrado.
+fn status_id(event: &Event) -> Option<&String> {
+    match event {
+        Event::ProgramStatus { id, .. } | Event::ProgramStatusClear { id } => Some(id),
+        _ => None,
+    }
+}
+
+/// Si `id` es `of` o cuelga de él (`of/…`), como lo borra la app. El vacío los cubre a todos.
+fn under(id: &str, of: &str) -> bool {
+    of.is_empty()
+        || id
+            .strip_prefix(of)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// El userdata de los callbacks. `Vt` es su dueño y lo mantiene en el mismo lugar del heap.
 pub(crate) struct Effects {
     /// Respuestas pendientes para el PTY, en el orden en que llegaron.
@@ -84,13 +133,19 @@ impl Effects {
         }
     }
 
-    /// Agrega `event`, salvo que la tanda ya traiga `EVENTS_CAP`. Una campana justo detrás de otra no agrega nada:
-    /// un archivo con megas de BEL sería un evento por byte.
+    /// Agrega `event`. Pasados `EVENTS_CAP` en la tanda, solo rescata el último estado (`keep_last`), detrás de los
+    /// demás. Una campana justo detrás de otra no agrega nada: un archivo con megas de BEL sería un evento por byte.
     pub(crate) fn push(&mut self, event: Event) {
-        let repeated_bell = event == Event::Bell && self.events.last() == Some(&Event::Bell);
-        if !repeated_bell && self.events.len() < EVENTS_CAP {
-            self.events.push(event);
+        if event == Event::Bell && self.events.last() == Some(&Event::Bell) {
+            return;
         }
+        if self.events.len() < EVENTS_CAP {
+            self.events.push(event);
+            return;
+        }
+        let mut rescued = self.events.split_off(EVENTS_CAP);
+        keep_last(&mut rescued, event);
+        self.events.append(&mut rescued);
     }
 }
 
@@ -560,8 +615,85 @@ mod tests {
     #[test]
     fn events_per_batch_are_capped() {
         let mut vt = vt();
-        vt.write(&b"\x1b]133;D\x07".repeat(EVENTS_CAP + 10));
+        // Avisos: no dicen cómo quedó el panel, así que pasado el tope no se rescatan.
+        vt.write(&b"\x1b]9;x\x07".repeat(EVENTS_CAP + 10));
         assert_eq!(vt.take_events().len(), EVENTS_CAP);
+    }
+
+    fn status(id: &str, state: RunState) -> Event {
+        Event::ProgramStatus {
+            id: id.into(),
+            app: String::new(),
+            state,
+            kind: BlockedKind::None,
+            progress: None,
+            title: String::new(),
+            message: String::new(),
+        }
+    }
+
+    fn clear(id: &str) -> Event {
+        Event::ProgramStatusClear { id: id.into() }
+    }
+
+    #[test]
+    fn past_the_cap_the_last_state_survives() {
+        let mut vt = vt();
+        vt.write(&b"\x1b]9;x\x07".repeat(EVENTS_CAP));
+        vt.write(
+            b"\x1b]2;a\x07\x1b]2;b\x07\x1b]7;file:///tmp\x07\
+              \x1b]7501;state=working:id=x\x07\x1b]7501;state=blocked:id=x\x07\
+              \x1b]7501;state=working:id=y\x07\x1b]7501;state=clear:id=y\x07\
+              \x1b]133;D;0\x07\x07\x1b]9;tarde\x07",
+        );
+        let events = vt.take_events();
+        assert_eq!(
+            events[EVENTS_CAP..],
+            [
+                Event::Title("b".into()),
+                Event::Pwd("/tmp".into()),
+                status("x", RunState::Blocked),
+                clear("y"),
+                Event::CommandEnd { exit: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clear_takes_its_children_with_it() {
+        let mut rescued = Vec::new();
+        for event in [
+            status("a", RunState::Working),
+            status("a/b", RunState::Working),
+            status("ab", RunState::Working),
+            clear("x/y"),
+            Event::Title("t".into()),
+            clear("a"),
+        ] {
+            keep_last(&mut rescued, event);
+        }
+        // «ab» no cuelga de «a»: solo `a/…`.
+        let title = Event::Title("t".into());
+        let ab = status("ab", RunState::Working);
+        assert_eq!(
+            rescued,
+            [ab.clone(), clear("x/y"), title.clone(), clear("a")]
+        );
+        keep_last(&mut rescued, clear("x"));
+        assert_eq!(rescued, [ab, title.clone(), clear("a"), clear("x")]);
+        keep_last(&mut rescued, clear(""));
+        assert_eq!(rescued, [title, clear("")]);
+    }
+
+    #[test]
+    fn rescued_state_is_bounded() {
+        let mut rescued = Vec::new();
+        for i in 0..200 {
+            keep_last(&mut rescued, status(&i.to_string(), RunState::Working));
+        }
+        assert_eq!(rescued.len(), RESCUED_MAX);
+        assert_eq!(rescued.last(), Some(&status("199", RunState::Working)));
+        assert_eq!(rescued.first(), Some(&status("136", RunState::Working)));
     }
 
     #[test]
