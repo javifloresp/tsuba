@@ -2,10 +2,12 @@
 //! su ficha, en canvas. En la activa rellena la forma de su ficha en la placa (`frame::camino_de_la_ficha`) con la
 //! mitad de tinta; en las demás, la ficha de la fila (`pildora`), en una capa debajo de las fichas (`Tintas`).
 //!
-//! El reloj de cada ficha (`Brillo`) da su tinta (`Tinta`): un color sólido por estado que se mueve a su modo, con los
-//! keyframes del boceto (`barre`, `late` y `llena` en `pestana-movimiento.html`). Trabaja barre la ficha, te espera y
-//! el error laten, y terminó la llena una vez y se apaga. Las fichas en el mismo estado van con un solo reloj.
+//! El reloj de cada ficha (`Brillo`) da su tinta (`Tinta`): un color sólido por estado que respira, sube y baja sin
+//! moverse de lugar (`respiro`). Cada estado a su ritmo: te espera y el error, rápido, de urgencia; trabaja, más
+//! despacio; terminó, el más tranquilo, y hasta que entras a su pestaña (`App::tabs_seen`). Las fichas con el mismo
+//! ritmo van en fase: todas cuentan desde el mismo origen.
 
+use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Path};
@@ -25,31 +27,22 @@ pub(crate) const SE_VA: Duration = Duration::from_millis(500);
 /// Cada cuánto se redibuja mientras solo brilla algo: menos de 30 veces por segundo, no un cuadro por refresco.
 pub(crate) const CUADRO: Duration = Duration::from_millis(34);
 
-/// Lo que tarda «trabaja» en barrer la ficha: la llena desde la izquierda y la vacía hacia la derecha.
-pub(crate) const BARRE: Duration = Duration::from_millis(3000);
-/// Cada cuánto late «te espera»: dos golpes por ciclo.
-pub(crate) const LATE: Duration = Duration::from_millis(2400);
-/// Lo que tarda «terminó» en llenar la ficha.
-pub(crate) const LLENA: Duration = Duration::from_millis(500);
-/// Cuándo ya se apagó «terminó», contado desde que terminó.
-pub(crate) const TERMINA: Duration = Duration::from_millis(2000);
+/// Un respiro de «te espera» y del error: el más rápido, de urgencia.
+pub(crate) const RESPIRA_ESPERA: Duration = Duration::from_millis(900);
+/// Un respiro de «trabaja»: más lento que «te espera» y más rápido que «terminó».
+pub(crate) const RESPIRA_TRABAJA: Duration = Duration::from_millis(1800);
+/// Un respiro de «terminó»: el más tranquilo.
+pub(crate) const RESPIRA_TERMINO: Duration = Duration::from_millis(3500);
 
-/// La tinta de «trabaja».
-const TINTA_TRABAJA: f32 = 0.14;
+/// La tinta de «trabaja» y de «terminó» al respirar: de la menor a la mayor.
+const TINTA_TRANQUILA: (f32, f32) = (0.04, 0.18);
+/// La tinta de «te espera» y del error al respirar: de la menor a la mayor.
+const TINTA_URGENTE: (f32, f32) = (0.06, 0.28);
+/// La tinta quieta de «trabaja» y de «terminó», con «reducir».
+const QUIETA_TRANQUILA: f32 = 0.14;
 /// La tinta quieta de «te espera» y del error, con «reducir»: el mismo 16 % del fondo ámbar de la barra
 /// (`look::fondo_ambar`, en look.rs). Si cambia uno, que cambie el otro.
-const TINTA_QUIETA: f32 = 0.16;
-/// La tinta de «terminó» al llenarse.
-const TINTA_TERMINO: f32 = 0.2;
-/// Los keyframes de `late`: (fase, alfa). Golpes al 6 % y al 20 % del ciclo; entre ellos y en reposo, abajo.
-const GOLPES: [(f32, f32); 6] = [
-    (0.0, 0.06),
-    (0.06, 0.26),
-    (0.13, 0.06),
-    (0.20, 0.26),
-    (0.30, 0.06),
-    (1.0, 0.06),
-];
+const QUIETA_URGENTE: f32 = 0.16;
 
 /// La fase de `pasado` en un ciclo de `ciclo`, en [0, 1).
 fn fase(pasado: Duration, ciclo: Duration) -> f32 {
@@ -58,58 +51,15 @@ fn fase(pasado: Duration, ciclo: Duration) -> f32 {
     (resto as f32 / ciclo.as_nanos() as f32).rem_euclid(1.0)
 }
 
-/// La curva de `barre`: `cubic-bezier(0.65, 0, 0.35, 1)`.
-fn curva_barre(t: f32) -> f32 {
-    look::cubic_bezier(0.65, 0.0, 0.35, 1.0, t)
-}
-
-/// La curva de `late`: `ease-out` de CSS.
-fn curva_late(t: f32) -> f32 {
-    look::cubic_bezier(0.0, 0.0, 0.58, 1.0, t)
-}
-
-/// La curva de `llena`: `cubic-bezier(0.22, 0.61, 0.36, 1)`.
-fn curva_llena(t: f32) -> f32 {
-    look::cubic_bezier(0.22, 0.61, 0.36, 1.0, t)
-}
-
-/// Qué parte del ancho de la ficha va teñida tras `pasado` barriendo, `(desde, hasta)` en fracciones de 0 a 1: en la
-/// primera mitad del ciclo se llena desde la izquierda y en la segunda se vacía hacia la derecha.
-pub(crate) fn barrido(pasado: Duration) -> (f32, f32) {
-    let p = fase(pasado, BARRE);
-    if p < 0.5 {
-        (0.0, curva_barre(p / 0.5))
-    } else {
-        (curva_barre((p - 0.5) / 0.5), 1.0)
-    }
-}
-
-/// El alfa de «te espera» tras `pasado`: entre los keyframes de `GOLPES`, con `ease-out` en cada tramo.
-pub(crate) fn latido(pasado: Duration) -> f32 {
-    let p = fase(pasado, LATE);
-    for par in GOLPES.windows(2) {
-        let ((p0, a0), (p1, a1)) = (par[0], par[1]);
-        if p < p1 {
-            return a0 + (a1 - a0) * curva_late((p - p0) / (p1 - p0));
-        }
-    }
-    GOLPES[0].1
-}
-
-/// «Terminó» tras `pasado`: `(hasta, alfa)`. Llena la ficha desde la izquierda en `LLENA` y se apaga hasta `TERMINA`;
-/// desde ahí, nada.
-pub(crate) fn llenado(pasado: Duration) -> Option<(f32, f32)> {
-    if pasado < LLENA {
-        Some((
-            curva_llena(pasado.as_secs_f32() / LLENA.as_secs_f32()),
-            TINTA_TERMINO,
-        ))
-    } else if pasado < TERMINA {
-        let t = (pasado - LLENA).as_secs_f32() / (TERMINA - LLENA).as_secs_f32();
-        Some((1.0, TINTA_TERMINO * (1.0 - curva_llena(t))))
-    } else {
-        None
-    }
+/// El alfa de `tinte` tras `pasado` respirando: sube y baja suave, en coseno, de su menor al empezar el ciclo a su
+/// mayor a la mitad.
+pub(crate) fn respiro(tinte: Tinte, pasado: Duration) -> f32 {
+    let (ciclo, (bajo, alto)) = match tinte {
+        Tinte::Espera | Tinte::Error => (RESPIRA_ESPERA, TINTA_URGENTE),
+        Tinte::Trabaja => (RESPIRA_TRABAJA, TINTA_TRANQUILA),
+        Tinte::Termino => (RESPIRA_TERMINO, TINTA_TRANQUILA),
+    };
+    bajo + (alto - bajo) * (1.0 - (TAU * fase(pasado, ciclo)).cos()) / 2.0
 }
 
 /// Qué dice la tinta de una ficha.
@@ -121,14 +71,11 @@ pub(crate) enum Tinte {
     Termino,
 }
 
-/// La tinta de una ficha en un instante: su color, cuánto se ve, y desde y hasta dónde del ancho va teñida (en
-/// fracciones de 0 a 1).
+/// La tinta de una ficha en un instante: su color y cuánto se ve.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tinta {
     pub(crate) color: Color,
     pub(crate) alfa: f32,
-    pub(crate) desde: f32,
-    pub(crate) hasta: f32,
 }
 
 impl Tinta {
@@ -141,11 +88,11 @@ impl Tinta {
     }
 }
 
-/// El reloj de la tinta de una pestaña: su tinte, desde cuándo corre su movimiento y cuánto se ve. Aparece en `ENTRA`
-/// y se va en `SE_VA`; al cambiar de tinte no vuelve a entrar. «Terminó» nace entero y se va solo en `TERMINA`.
+/// El reloj de la tinta de una pestaña: su tinte, desde cuándo respira y cuánto se ve. Aparece en `ENTRA` y se va en
+/// `SE_VA`; al cambiar de tinte no vuelve a entrar.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Brillo {
-    tinte: Tinte,
+    pub(crate) tinte: Tinte,
     origen: Instant,
     alfa: Tramo,
 }
@@ -156,10 +103,9 @@ fn dura(dura: Duration, reducir: bool) -> Duration {
 }
 
 impl Brillo {
-    /// Uno de `tinte` cuyo movimiento corre desde `origen`, que empieza a aparecer en `now`. «Terminó» ya está entero.
+    /// Uno de `tinte` que respira desde `origen` y empieza a aparecer en `now`.
     pub(crate) fn nace(tinte: Tinte, origen: Instant, now: Instant, reducir: bool) -> Brillo {
-        let entero = if tinte == Tinte::Termino { 1.0 } else { 0.0 };
-        let mut alfa = Tramo::new(entero).con(ease);
+        let mut alfa = Tramo::new(0.0).con(ease);
         alfa.ir(1.0, dura(ENTRA, reducir), now);
         Brillo {
             tinte,
@@ -189,8 +135,8 @@ impl Brillo {
         }
     }
 
-    /// La tinta en `now`, ya por lo que se ve. Con «reducir», trabaja y te espera quedan quietas y enteras, y terminó
-    /// no tiñe. El color se lee del tema aquí: puede cambiar mientras dura.
+    /// La tinta en `now`, ya por lo que se ve. Con «reducir», quieta: la tranquila o la urgente. El color se lee del
+    /// tema aquí: puede cambiar mientras dura.
     pub(crate) fn tinta(&self, now: Instant, reducir: bool) -> Tinta {
         let pasado = now.saturating_duration_since(self.origen);
         let color = match self.tinte {
@@ -199,31 +145,20 @@ impl Brillo {
             Tinte::Error => look::peligro(),
             Tinte::Termino => look::verde(),
         };
-        let (alfa, (desde, hasta)) = match self.tinte {
-            Tinte::Trabaja if reducir => (TINTA_TRABAJA, (0.0, 1.0)),
-            Tinte::Trabaja => (TINTA_TRABAJA, barrido(pasado)),
-            Tinte::Espera | Tinte::Error if reducir => (TINTA_QUIETA, (0.0, 1.0)),
-            Tinte::Espera | Tinte::Error => (latido(pasado), (0.0, 1.0)),
-            Tinte::Termino => {
-                let (hasta, alfa) = llenado(pasado).filter(|_| !reducir).unwrap_or((1.0, 0.0));
-                (alfa, (0.0, hasta))
-            }
+        let alfa = match self.tinte {
+            Tinte::Trabaja | Tinte::Termino if reducir => QUIETA_TRANQUILA,
+            Tinte::Espera | Tinte::Error if reducir => QUIETA_URGENTE,
+            tinte => respiro(tinte, pasado),
         };
         Tinta {
             color,
             alfa: alfa * self.alfa.at(now),
-            desde,
-            hasta,
         }
     }
 
-    /// Si ya se fue: «terminó», desde `TERMINA` después de su origen; los demás, si van a nada y llegaron.
+    /// Si ya se fue: va a nada y llegó.
     pub(crate) fn se_fue(&self, now: Instant) -> bool {
-        if self.tinte == Tinte::Termino {
-            now.saturating_duration_since(self.origen) >= TERMINA
-        } else {
-            self.alfa.destino() == 0.0 && !self.alfa.moving(now)
-        }
+        self.alfa.destino() == 0.0 && !self.alfa.moving(now)
     }
 }
 
@@ -241,20 +176,20 @@ pub(crate) enum Ritmo {
 impl App {
     /// Tras cada mensaje: nace el brillo de la pestaña cuyo agente da un tinte, sigue el de las que ya lo tenían y se
     /// quita el que ya se fue. El tinte sale del estado más urgente (`tab_badge`): `Working` trabaja, `Blocked` espera y
-    /// `Error` es error. Al pasar a `Done` con un brillo, «terminó» lo llena una vez (con «reducir», se quita); sin
-    /// brillo, nada. Lo que nace o cambia de tinte toma el origen común: el de un brillo vivo que no es «terminó», o
-    /// `now` si no hay ninguno. Así las fichas en el mismo estado van en fase.
+    /// `Error` es error. Al pasar a `Done` con un brillo, respira «terminó» hasta que entras a su pestaña
+    /// (`App::tabs_seen`); en la activa no, que ya la estás viendo: se quita. Sin brillo, nada. Lo que nace o cambia de
+    /// tinte toma el origen común: el de un brillo vivo, o `now` si no hay ninguno. Así las fichas con el mismo ritmo
+    /// van en fase.
     pub(crate) fn brillos(&mut self) {
-        let (now, reducir) = (self.now, self.reducir);
+        let (now, reducir, activa) = (self.now, self.reducir, self.active);
         let estados: Vec<Option<RunState>> =
             self.tabs.iter().map(|tab| self.tab_badge(tab)).collect();
         let origen = self
             .tabs
             .iter()
-            .filter_map(|tab| tab.brillo.as_ref())
-            .find(|b| b.tinte != Tinte::Termino)
+            .find_map(|tab| tab.brillo.as_ref())
             .map_or(now, |b| b.origen);
-        for (tab, estado) in self.tabs.iter_mut().zip(estados) {
+        for (t, (tab, estado)) in self.tabs.iter_mut().zip(estados).enumerate() {
             let tinte = match estado {
                 Some(RunState::Working) => Some(Tinte::Trabaja),
                 Some(RunState::Blocked) => Some(Tinte::Espera),
@@ -264,10 +199,12 @@ impl App {
             match &mut tab.brillo {
                 None => tab.brillo = tinte.map(|t| Brillo::nace(t, origen, now, reducir)),
                 Some(brillo) if tinte.is_some() => brillo.sigue(tinte, origen, now, reducir),
-                // «Terminó» sigue hasta que se va solo.
+                // «Terminó» sigue hasta que entras.
                 Some(brillo) if brillo.tinte == Tinte::Termino => {}
-                Some(_) if estado == Some(RunState::Done) => {
-                    tab.brillo = (!reducir).then(|| Brillo::nace(Tinte::Termino, now, now, false));
+                // En la activa se quita: si se apagara poco a poco, al salir de ella mientras tanto se pondría verde.
+                Some(_) if estado == Some(RunState::Done) && t == activa => tab.brillo = None,
+                Some(brillo) if estado == Some(RunState::Done) => {
+                    brillo.sigue(Some(Tinte::Termino), origen, now, reducir);
                 }
                 Some(brillo) => brillo.sigue(None, origen, now, reducir),
             }
@@ -313,26 +250,19 @@ pub(crate) fn pildora(r: Rectangle) -> Path {
     Path::rounded_rectangle(r.position(), r.size(), MARCO_RADIO.into())
 }
 
-/// `forma` rellena con `tinta` en un lienzo de `lienzo`, solo en la franja de `caja` que va teñida: de `desde` a
-/// `hasta` de su ancho, a todo su alto, y sin salir del lienzo. Sin alfa o sin franja, nada. Va en su propia geometría,
-/// con la franja de límite: `Frame::with_clip` no sirve, porque tiny-skia pega lo dibujado sin recortarlo, y el límite
+/// `forma` rellena con `tinta` en un lienzo de `lienzo`, sin salir de él. Sin alfa, nada. Va en su propia geometría,
+/// con el lienzo de límite: `Frame::with_clip` no sirve, porque tiny-skia pega lo dibujado sin recortarlo, y el límite
 /// de una geometría sí lo recortan tiny-skia y wgpu. Se dibuja en las coordenadas del lienzo.
 pub(crate) fn pintar(
     renderer: &Renderer,
     lienzo: Size,
     forma: &Path,
-    caja: Rectangle,
     tinta: Tinta,
 ) -> Option<canvas::Geometry> {
-    let franja = Rectangle {
-        x: caja.x + tinta.desde * caja.width,
-        y: caja.y,
-        width: (tinta.hasta - tinta.desde) * caja.width,
-        height: caja.height,
+    if tinta.alfa <= 0.0 {
+        return None;
     }
-    .intersection(&Rectangle::with_size(lienzo))
-    .filter(|_| tinta.alfa > 0.0)?;
-    let mut frame = canvas::Frame::with_bounds(renderer, franja);
+    let mut frame = canvas::Frame::new(renderer, lienzo);
     frame.fill(forma, fade(tinta.color, tinta.alfa));
     Some(frame.into_geometry())
 }
@@ -354,7 +284,7 @@ impl canvas::Program<Message> for Tintas {
     ) -> Vec<canvas::Geometry> {
         self.0
             .iter()
-            .filter_map(|&(r, tinta)| pintar(renderer, bounds.size(), &pildora(r), r, tinta))
+            .filter_map(|&(r, tinta)| pintar(renderer, bounds.size(), &pildora(r), tinta))
             .collect()
     }
 }
@@ -418,15 +348,11 @@ mod tests {
         )
     }
 
-    /// `INK` al 50 %, de `desde` a `hasta`.
-    fn franja(desde: f32, hasta: f32) -> Tinta {
-        Tinta {
-            color: INK,
-            alfa: 0.5,
-            desde,
-            hasta,
-        }
-    }
+    /// `INK` al 50 %.
+    const ENTERA: Tinta = Tinta {
+        color: INK,
+        alfa: 0.5,
+    };
 
     fn placa(tinta: Option<Tinta>) -> Vec<u8> {
         let plate = Plate {
@@ -488,7 +414,7 @@ mod tests {
 
     #[test]
     fn the_tint_follows_the_pill_and_stays_inside() {
-        let pixels = tenida(franja(0.0, 1.0));
+        let pixels = tenida(ENTERA);
         let en = |x: f32, y: f32| px(&pixels, 120.0, x, y);
         let centro = en(FICHA.x + FICHA.width / 2.0, FICHA.y + FICHA.height / 2.0);
         assert!(is(centro, sobre(INK, 0.5, NEGRO)), "{centro:?}");
@@ -509,27 +435,12 @@ mod tests {
                 }
             }
         }
-        // Sin alfa, o sin ancho, no pinta nada.
+        // Sin alfa no pinta nada.
         let nada = |pixels: Vec<u8>| pixels.chunks(4).all(|p| p[..3] == [0, 0, 0]);
         assert!(nada(tenida(Tinta {
             alfa: 0.0,
-            ..franja(0.0, 1.0)
+            ..ENTERA
         })));
-        assert!(nada(tenida(franja(0.5, 0.5))));
-    }
-
-    #[test]
-    fn the_sweep_is_clipped() {
-        let medio = FICHA.y + FICHA.height / 2.0;
-        let cuarto = FICHA.x + FICHA.width / 4.0;
-        let tres_cuartos = FICHA.x + FICHA.width * 3.0 / 4.0;
-        let tinta = sobre(INK, 0.5, NEGRO);
-        let izquierda = tenida(franja(0.0, 0.5));
-        assert!(is(px(&izquierda, 120.0, cuarto, medio), tinta));
-        assert!(is(px(&izquierda, 120.0, tres_cuartos, medio), NEGRO));
-        let derecha = tenida(franja(0.5, 1.0));
-        assert!(is(px(&derecha, 120.0, cuarto, medio), NEGRO));
-        assert!(is(px(&derecha, 120.0, tres_cuartos, medio), tinta));
     }
 
     #[test]
@@ -537,24 +448,14 @@ mod tests {
         let (x, w) = (300.0, 120.0);
         let sin = placa(None);
         let en = |pixels: &[u8], x: f32, y: f32| px(pixels, 1078.0, x, y);
-        // La caja del barrido va de pie a pie de las dos curvas: su mitad izquierda es la mitad izquierda de la ficha.
-        let con = placa(Some(Tinta {
-            color: INK,
-            alfa: 0.5,
-            desde: 0.0,
-            hasta: 0.5,
-        }));
+        // Toda la ficha, de orilla a orilla, y nada fuera de ella ni en la terminal: de la orilla del panel (y = BAR)
+        // hacia abajo, igual.
+        let con = placa(Some(ENTERA));
         let y = TAB_TOP + 2.0;
-        let (izquierda, derecha) = (x + w / 4.0, x + w * 3.0 / 4.0);
-        let fondo = |x| color(en(&sin, x, y));
-        assert!(is(
-            en(&con, izquierda, y),
-            sobre(INK, 0.5, fondo(izquierda))
-        ));
-        assert_eq!(en(&con, derecha, y), en(&sin, derecha, y));
-        // Toda la ficha, y nada fuera de ella ni en la terminal: de la orilla del panel (y = BAR) hacia abajo, igual.
-        let con = placa(Some(franja(0.0, 1.0)));
-        assert!(is(en(&con, derecha, y), sobre(INK, 0.5, fondo(derecha))));
+        for x in [x + w / 4.0, x + w * 3.0 / 4.0] {
+            let fondo = color(en(&sin, x, y));
+            assert!(is(en(&con, x, y), sobre(INK, 0.5, fondo)), "{x}");
+        }
         let (ancho, alto) = (1078usize, 811usize);
         for fila in 0..alto {
             for col in 0..ancho {
@@ -582,53 +483,50 @@ mod tests {
         app.tabs[tab].brillo.as_ref().expect("brilla")
     }
 
-    #[test]
-    fn the_sweep_fills_then_empties_to_the_right() {
-        let cerca =
-            |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-3 && (b - d).abs() < 1e-3;
-        assert_eq!(barrido(Duration::ZERO), (0.0, 0.0));
-        for (n, esperado) in [(750, (0.0, 0.5)), (1500, (0.0, 1.0)), (2250, (0.5, 1.0))] {
-            assert!(cerca(barrido(ms(n)), esperado), "{n}: {:?}", barrido(ms(n)));
+    fn cerca(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    /// Que `tinte` respire cada `ciclo` de `bajo` a `alto`: lo menor al empezar el ciclo, lo mayor a la mitad, a medio
+    /// camino en los cuartos; sube toda la primera mitad y baja toda la segunda, en su lugar y sin saltos.
+    fn respira_cada(tinte: Tinte, ciclo: u64, (bajo, alto): (f32, f32)) {
+        let a = |n| respiro(tinte, ms(n));
+        let medio = (bajo + alto) / 2.0;
+        for (n, esperado) in [
+            (0, bajo),
+            (ciclo / 4, medio),
+            (ciclo / 2, alto),
+            (ciclo * 3 / 4, medio),
+            (ciclo, bajo),
+        ] {
+            assert!(cerca(a(n), esperado), "{tinte:?} en {n}: {}", a(n));
         }
-        // Justo antes de la mitad ya va entera desde la izquierda; justo después empieza a vaciarse por la izquierda.
-        assert!(cerca(barrido(ms(1499)), (0.0, 1.0)));
-        assert_eq!(barrido(BARRE), (0.0, 0.0));
-        for n in (0..10_000).step_by(37).chain([86_400_000 + 1499]) {
-            let (desde, hasta) = barrido(ms(n));
+        let paso = ciclo / 36;
+        for n in (0..ciclo / 2 - paso).step_by(paso as usize) {
+            assert!(a(n + paso) > a(n), "{tinte:?} sube en {n}");
+            let m = ciclo / 2 + n;
+            assert!(a(m + paso) < a(m), "{tinte:?} baja en {m}");
+        }
+        // Nunca sale de su menor y su mayor, tampoco tras un día.
+        for n in (0..10_000).step_by(37).chain([86_400_000 + 449]) {
+            let x = a(n);
             assert!(
-                (0.0..=1.0).contains(&desde) && (0.0..=1.0).contains(&hasta) && desde <= hasta,
-                "{n}: {desde} {hasta}"
+                (bajo - 1e-4..=alto + 1e-4).contains(&x),
+                "{tinte:?} en {n}: {x}"
             );
         }
     }
 
     #[test]
-    fn waiting_beats_twice_every_2_4_s() {
-        for (n, a) in [
-            (0, 0.06),
-            (144, 0.26),
-            (312, 0.06),
-            (480, 0.26),
-            (720, 0.06),
-            (1200, 0.06),
-        ] {
-            assert!((latido(ms(n)) - a).abs() < 1e-3, "{n}: {}", latido(ms(n)));
-        }
-        // Sube en el primer golpe.
-        assert!(latido(ms(50)) > latido(Duration::ZERO));
-        assert!(latido(ms(100)) > latido(ms(50)));
-        assert_eq!(latido(LATE), latido(Duration::ZERO));
-    }
-
-    #[test]
-    fn done_fills_once_and_fades_by_two_seconds() {
-        assert_eq!(llenado(Duration::ZERO), Some((0.0, 0.2)));
-        assert_eq!(llenado(LLENA), Some((1.0, 0.2)));
-        let (hasta, alfa) = llenado(ms(1999)).unwrap();
-        assert_eq!(hasta, 1.0);
-        assert!((0.0..0.01).contains(&alfa), "{alfa}");
-        assert_eq!(llenado(TERMINA), None);
-        assert_eq!(llenado(ms(5000)), None);
+    fn each_state_breathes_at_its_own_pace() {
+        // Te espera y el error, los más rápidos y con más tinta; trabaja, más despacio; terminó, el más tranquilo.
+        respira_cada(Tinte::Espera, 900, (0.06, 0.28));
+        respira_cada(Tinte::Error, 900, (0.06, 0.28));
+        respira_cada(Tinte::Trabaja, 1800, (0.04, 0.18));
+        respira_cada(Tinte::Termino, 3500, (0.04, 0.18));
+        assert_eq!(RESPIRA_ESPERA, ms(900));
+        assert_eq!(RESPIRA_TRABAJA, ms(1800));
+        assert_eq!(RESPIRA_TERMINO, ms(3500));
     }
 
     #[test]
@@ -641,15 +539,15 @@ mod tests {
         assert_eq!(brillo(&app, 1).tinte, Tinte::Trabaja);
         let tinta = |app: &App, t| brillo(app, 1).tinta(t, false);
         assert_eq!(tinta(&app, t0).alfa, 0.0);
-        assert!((tinta(&app, t0 + ms(300)).alfa - 0.14 * ease(0.5)).abs() < 1e-3);
-        assert_eq!(tinta(&app, t0 + ENTRA).alfa, 0.14);
+        let respira = |n| respiro(Tinte::Trabaja, ms(n));
+        assert!((tinta(&app, t0 + ms(300)).alfa - respira(300) * ease(0.5)).abs() < 1e-4);
+        // Respira desde que nació: entera, en su punto del ciclo.
+        assert_eq!(tinta(&app, t0 + ENTRA).alfa, respira(600));
+        assert!(cerca(tinta(&app, t0 + ms(900)).alfa, 0.18));
+        assert!(cerca(tinta(&app, t0 + ms(1800)).alfa, 0.04));
         assert_eq!(tinta(&app, t0 + ENTRA).color, look::trabajando());
-        // Barre desde que nació.
-        let t = tinta(&app, t0 + ms(750));
-        assert_eq!((t.desde, t.hasta), barrido(ms(750)));
-        // Un mensaje que no es `Frame` puede dejar `now` antes del origen: no barre hacia atrás.
-        let t = tinta(&app, t0 - ms(5));
-        assert_eq!((t.desde, t.hasta), (0.0, 0.0));
+        // Un mensaje que no es `Frame` puede dejar `now` antes del origen: no respira hacia atrás.
+        assert_eq!(tinta(&app, t0 - ms(5)).alfa, 0.0);
         let _ = app.update(Message::Frame(t0 + ENTRA));
         assert_eq!(app.tinta_de(&app.tabs[1]), Some(tinta(&app, t0 + ENTRA)));
         assert_eq!(app.ritmo(), Ritmo::Brillo);
@@ -665,8 +563,6 @@ mod tests {
         let tinta = Tinta {
             color: look::ambar(),
             alfa: 0.26,
-            desde: 0.25,
-            hasta: 1.0,
         };
         assert_eq!(
             tinta.mitad(),
@@ -678,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_beats_in_amber_and_error_in_red() {
+    fn waiting_breathes_fast_in_amber_and_error_in_red() {
         let mut app = with_tabs(&["a", "b"], 0);
         let t0 = app.now + ms(10);
         marca(&mut app, 101, RunState::Working, t0);
@@ -691,21 +587,23 @@ mod tests {
         for t in [t1, t1 + ms(144), t1 + ms(500), t1 + ms(2000)] {
             let tinta = b.tinta(t, false);
             assert_eq!(tinta.color, look::ambar());
-            assert_eq!(tinta.alfa, latido(t - b.origen));
-            assert_eq!((tinta.desde, tinta.hasta), (0.0, 1.0));
+            assert_eq!(tinta.alfa, respiro(Tinte::Espera, t - b.origen));
         }
-        assert_eq!(app.ritmo(), Ritmo::Brillo, "late: sigue el reloj");
+        // El reloj es el de `t0`: a 450 ms de un ciclo de 900, lo mayor; al empezar otro, lo menor.
+        assert!(cerca(b.tinta(t0 + ms(1350), false).alfa, 0.28));
+        assert!(cerca(b.tinta(t0 + ms(1800), false).alfa, 0.06));
+        assert_eq!(app.ritmo(), Ritmo::Brillo, "respira: sigue el reloj");
         let t2 = t1 + ms(500);
         marca(&mut app, 101, RunState::Error, t2);
         let b = brillo(&app, 1);
         assert_eq!(b.tinte, Tinte::Error);
         let tinta = b.tinta(t2 + ms(300), false);
         assert_eq!(tinta.color, look::peligro());
-        assert_eq!(tinta.alfa, latido(t2 + ms(300) - b.origen));
+        assert_eq!(tinta.alfa, respiro(Tinte::Error, t2 + ms(300) - b.origen));
     }
 
     #[test]
-    fn tabs_in_the_same_state_beat_in_phase() {
+    fn tabs_in_the_same_state_breathe_in_phase() {
         let mut app = with_tabs(&["a", "b", "c"], 0);
         let t0 = app.now + ms(10);
         marca(&mut app, 101, RunState::Blocked, t0);
@@ -720,7 +618,23 @@ mod tests {
     }
 
     #[test]
-    fn done_fires_once_and_stops_asking_for_frames() {
+    fn tabs_that_finished_at_different_times_breathe_in_phase() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        let t0 = app.now + ms(10);
+        marca(&mut app, 101, RunState::Working, t0);
+        marca(&mut app, 102, RunState::Working, t0 + ms(400));
+        marca(&mut app, 101, RunState::Done, t0 + ms(1000));
+        marca(&mut app, 102, RunState::Done, t0 + ms(2300));
+        let (b1, b2) = (brillo(&app, 1), brillo(&app, 2));
+        assert_eq!((b1.tinte, b2.tinte), (Tinte::Termino, Tinte::Termino));
+        for n in (0..8000).step_by(61) {
+            let t = t0 + ms(2300) + ms(n);
+            assert_eq!(b1.tinta(t, false), b2.tinta(t, false), "{n}");
+        }
+    }
+
+    #[test]
+    fn done_breathes_in_green_until_you_enter_the_tab() {
         let mut app = with_tabs(&["a", "b"], 0);
         let t0 = app.now + ms(10);
         marca(&mut app, 101, RunState::Working, t0);
@@ -728,47 +642,78 @@ mod tests {
         marca(&mut app, 101, RunState::Done, t1);
         let b = brillo(&app, 1);
         assert_eq!(b.tinte, Tinte::Termino);
-        assert_eq!(b.origen, t1);
-        assert_eq!(
-            b.tinta(t1, false),
-            Tinta {
-                color: look::verde(),
-                alfa: 0.2,
-                desde: 0.0,
-                hasta: 0.0
-            }
-        );
-        assert_eq!(b.tinta(t1 + LLENA, false).hasta, 1.0);
-        // Ni otro cuadro ni cambiar de pestaña lo vuelven a disparar.
-        let _ = app.update(Message::Frame(t1 + ms(1000)));
-        assert_eq!(brillo(&app, 1).origen, t1);
+        // En verde, con el reloj común: el de cuando empezó a trabajar.
+        assert_eq!(b.origen, t0);
+        let tinta = b.tinta(t1, false);
+        assert_eq!(tinta.color, look::verde());
+        assert_eq!(tinta.alfa, respiro(Tinte::Termino, t1 - t0));
+        // Sigue respirando pasados los 2 s, y los 20.
+        for n in [2000, 5000, 20_000] {
+            let _ = app.update(Message::Frame(t1 + ms(n)));
+            assert_eq!(brillo(&app, 1).tinte, Tinte::Termino, "{n}");
+        }
+        // Lo menor y lo mayor de su ciclo de 3,5 s.
+        let b = brillo(&app, 1);
+        assert!(cerca(b.tinta(t0 + ms(35_000), false).alfa, 0.04));
+        assert!(cerca(b.tinta(t0 + ms(36_750), false).alfa, 0.18));
         assert_eq!(app.ritmo(), Ritmo::Brillo);
+        assert!(!app.moving(), "respirar no pide cuadros enteros");
+        // Entrar a su pestaña la quita, y ya no pide cuadros.
         let _ = app.update(Message::SelectTab(1));
-        assert_eq!(brillo(&app, 1).origen, t1);
-        let _ = app.update(Message::Frame(t1 + TERMINA));
+        assert!(app.tabs[1].brillo.is_none());
+        assert_eq!(app.tinta_de(&app.tabs[1]), None);
+        let _ = app.update(Message::Frame(t1 + ms(21_000)));
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // No vuelve: ni con otros cuadros ni al salir de ella, aunque su agente siga en «terminó».
+        let _ = app.update(Message::SelectTab(0));
+        let _ = app.update(Message::Frame(t1 + ms(22_000)));
         assert!(app.tabs[1].brillo.is_none());
         assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // Hasta el siguiente «terminó».
+        marca(&mut app, 101, RunState::Working, t1 + ms(23_000));
+        marca(&mut app, 101, RunState::Done, t1 + ms(25_000));
+        assert_eq!(brillo(&app, 1).tinte, Tinte::Termino);
         // Una pestaña que ya nace terminada no se tiñe.
-        marca(&mut app, 100, RunState::Done, t1 + TERMINA + ms(10));
+        let mut app = with_tabs(&["a", "b"], 0);
+        let t = app.now + ms(10);
+        marca(&mut app, 101, RunState::Done, t);
+        assert!(app.tabs[1].brillo.is_none());
+    }
+
+    #[test]
+    fn done_on_the_active_tab_is_not_tinted() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let t0 = app.now + ms(10);
+        marca(&mut app, 100, RunState::Working, t0);
+        assert_eq!(brillo(&app, 0).tinte, Tinte::Trabaja);
+        // Termina con su pestaña al frente: ya la estás viendo. Se quita en el mismo cuadro, sin verde.
+        let t1 = t0 + ms(2000);
+        marca(&mut app, 100, RunState::Done, t1);
+        assert!(app.tabs[0].brillo.is_none());
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // Y al salir de ella enseguida tampoco aparece.
+        let _ = app.update(Message::SelectTab(1));
+        let _ = app.update(Message::Frame(t1 + ms(100)));
         assert!(app.tabs[0].brillo.is_none());
     }
 
     #[test]
-    fn a_short_pause_does_not_restart_the_sweep() {
+    fn a_short_pause_does_not_restart_the_breath() {
         let mut app = with_tabs(&["a", "b"], 0);
         let t0 = app.now + ms(10);
         marca(&mut app, 101, RunState::Working, t0);
         marca(&mut app, 101, RunState::Idle, t0 + ms(1000));
         let alfa = |app: &App, t| brillo(app, 1).tinta(t, false).alfa;
         let llevaba = alfa(&app, t0 + ms(1200));
-        assert!(0.0 < llevaba && llevaba < 0.14, "{llevaba}");
+        let respira = |n| respiro(Tinte::Trabaja, ms(n));
+        assert!(0.0 < llevaba && llevaba < respira(1200), "{llevaba}");
         marca(&mut app, 101, RunState::Working, t0 + ms(1200));
         assert!((alfa(&app, t0 + ms(1200)) - llevaba).abs() < 1e-4);
-        assert!(alfa(&app, t0 + ms(1300)) > llevaba, "vuelve a subir");
-        assert_eq!(alfa(&app, t0 + ms(1200) + ENTRA), 0.14);
+        // Vuelve a subir hacia donde va el respiro, en el mismo ciclo: el reloj no volvió a empezar.
+        let sube = |n| alfa(&app, t0 + ms(n)) / respira(n);
+        assert!(sube(1300) > llevaba / respira(1200), "vuelve a subir");
+        assert_eq!(alfa(&app, t0 + ms(1200) + ENTRA), respira(1800));
         assert_eq!(brillo(&app, 1).origen, t0);
-        let t = brillo(&app, 1).tinta(t0 + ms(1500), false);
-        assert_eq!((t.desde, t.hasta), barrido(ms(1500)));
     }
 
     #[test]
@@ -858,22 +803,21 @@ mod tests {
         let medio = t0 + ENTRA / 2;
         let _ = app.update(Message::Frame(medio));
         let alfa = |app: &App, t| brillo(app, 1).tinta(t, false).alfa;
-        assert!((alfa(&app, medio) - 0.14 * ease(0.5)).abs() < 1e-3);
+        let respira = |t: Instant| respiro(Tinte::Trabaja, t - t0);
+        assert!((alfa(&app, medio) - respira(medio) * ease(0.5)).abs() < 1e-4);
         let _ = app.handle(Message::SeVe(false));
         assert_eq!(app.ritmo(), Ritmo::Quieto);
-        // Pasa tiempo tapada: un barrido que se congelara al taparse quedaría 50 ms atrás al volver.
+        // Pasa tiempo tapada: un respiro que se congelara al taparse quedaría 50 ms atrás al volver.
         let _ = app.update(Message::Frame(medio + ms(50)));
         let _ = app.handle(Message::SeVe(true));
         assert_eq!(app.ritmo(), Ritmo::Brillo);
         // Al volver, el alfa sigue donde iba, sin saltos: el mismo en `medio` y luego sube hasta entero.
         let vuelve = medio + ms(150);
         let _ = app.update(Message::Frame(vuelve));
-        assert!((alfa(&app, medio) - 0.14 * ease(0.5)).abs() < 1e-3);
-        assert!((alfa(&app, vuelve) - 0.14 * ease(450.0 / 600.0)).abs() < 1e-3);
-        let _ = app.update(Message::Frame(t0 + ms(2250)));
-        let tinta = brillo(&app, 1).tinta(t0 + ms(2250), false);
-        assert_eq!(tinta.alfa, 0.14);
-        assert_eq!((tinta.desde, tinta.hasta), barrido(ms(2250)));
+        assert!((alfa(&app, medio) - respira(medio) * ease(0.5)).abs() < 1e-4);
+        assert!((alfa(&app, vuelve) - respira(vuelve) * ease(450.0 / 600.0)).abs() < 1e-4);
+        let _ = app.update(Message::Frame(t0 + ms(2700)));
+        assert!(cerca(alfa(&app, t0 + ms(2700)), 0.18));
     }
 
     #[test]
@@ -906,12 +850,7 @@ mod tests {
         let t0 = app.now + ms(10);
         marca(&mut app, 101, RunState::Working, t0);
         marca(&mut app, 102, RunState::Blocked, t0);
-        let quieta = |color, alfa| Tinta {
-            color,
-            alfa,
-            desde: 0.0,
-            hasta: 1.0,
-        };
+        let quieta = |color, alfa| Tinta { color, alfa };
         for n in [0, 144, 750, 2250, 5000] {
             let t = t0 + ms(n);
             assert_eq!(
@@ -931,10 +870,19 @@ mod tests {
             brillo(&app, 2).tinta(t0 + ms(500), true),
             quieta(look::peligro(), 0.16)
         );
-        // Terminar no llena nada: se quita en el mismo cuadro.
+        // Terminar queda quieto en verde hasta que entras.
         marca(&mut app, 101, RunState::Done, t0 + ms(10));
-        assert!(app.tabs[1].brillo.is_none());
+        for n in [10, 500, 3000, 20_000] {
+            let _ = app.update(Message::Frame(t0 + ms(n)));
+            assert_eq!(
+                brillo(&app, 1).tinta(t0 + ms(n), true),
+                quieta(look::verde(), 0.14),
+                "{n}"
+            );
+        }
         assert_eq!(app.ritmo(), Ritmo::Quieto);
+        let _ = app.update(Message::SelectTab(1));
+        assert!(app.tabs[1].brillo.is_none());
     }
 
     /// Las fichas de `app` en la fila quieta, en px de la ventana.
@@ -1112,30 +1060,36 @@ mod tests {
         let t1 = t0 + ms(1000);
         marca(&mut app, 101, RunState::Done, t1);
         assert_eq!(brillo(&app, 1).tinte, Tinte::Termino);
-        // Vuelve a trabajar mientras «terminó» sigue vivo: barre con el reloj de la 2, no con el de «terminó».
+        // Vuelve a trabajar mientras «terminó» sigue vivo: respira en fase con la 2, que nunca dejó de trabajar.
         marca(&mut app, 101, RunState::Working, t1 + ms(300));
         let b = brillo(&app, 1);
         assert_eq!(b.tinte, Tinte::Trabaja);
         assert_eq!(b.origen, brillo(&app, 2).origen);
         assert_eq!(b.origen, t0);
-        // Y ya no se va en `TERMINA`: sigue mientras trabaja.
-        assert!(!b.se_fue(t1 + TERMINA));
-        let _ = app.update(Message::Frame(t1 + TERMINA + ms(10)));
+        let t = t1 + ms(5000);
+        assert_eq!(b.tinta(t, false), brillo(&app, 2).tinta(t, false));
+        // Y sigue mientras trabaja.
+        let _ = app.update(Message::Frame(t));
         assert_eq!(brillo(&app, 1).tinte, Tinte::Trabaja);
     }
 
-    /// Cuatro pestañas teñidas, a 3x:
+    /// Los cuatro estados en cinco pestañas, a 3x:
     /// `TSUBA_PESTANA_PNG=pestanas.png cargo test -p tsuba --bin tsuba paints_the_tinted_tabs -- --ignored`. La
-    /// activa trabaja a mitad del barrido; las otras: una espera en un golpe, otra con error y otra terminó hace 300 ms.
+    /// activa trabaja (a la mitad, en la placa); las otras: una te espera, otra con error, otra terminó y otra trabaja.
+    /// En un instante con todas bien teñidas: los tres ritmos no llegan juntos a lo más alto.
     #[test]
     #[ignore = "escribe un PNG para verlo a ojo"]
     fn paints_the_tinted_tabs() {
         const ZOOM: u32 = 3;
         crate::palette::tests::space_mono();
         let out = std::env::var("TSUBA_PESTANA_PNG").expect("falta TSUBA_PESTANA_PNG");
-        let mut app = with_tabs(&["caja", "pagos", "recibos", "docs"], 0);
+        let mut app = with_tabs(&["caja", "pagos", "recibos", "docs", "api"], 0);
         app.reducir = false;
-        for (tab, programa) in app.tabs.iter().zip(["claude", "codex", "gemini", "claude"]) {
+        for (tab, programa) in app
+            .tabs
+            .iter()
+            .zip(["claude", "codex", "gemini", "claude", "codex"])
+        {
             app.told.insert(tab.focus, (None, Some(programa.into())));
         }
         let t0 = app.now + ms(10);
@@ -1144,12 +1098,14 @@ mod tests {
             (101, RunState::Blocked),
             (102, RunState::Error),
             (103, RunState::Working),
+            (104, RunState::Working),
         ] {
             app.badges.insert(pane, ("agentes".into(), state));
         }
         let _ = app.update(Message::Frame(t0));
-        // 9750 ms: el barrido va a la mitad (750 de 3000) y el latido en su golpe (150 de 2400).
-        let t = t0 + ms(9750);
+        // 103 200 ms: te espera a 600 de 900 (22,5 %), trabaja a 600 de 1800 (14,5 %) y terminó a 1700 de 3500
+        // (17,9 %, casi lo más alto).
+        let t = t0 + ms(103_200);
         marca(&mut app, 103, RunState::Done, t - ms(300));
         let _ = app.update(Message::Frame(t));
         assert_eq!(brillo(&app, 3).tinte, Tinte::Termino);

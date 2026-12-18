@@ -355,19 +355,12 @@ impl canvas::Program<Message> for Plate {
             },
         );
         let mut capas = vec![frame.into_geometry()];
-        // La tinta de la activa, en su propia geometría (`brillo::pintar`), entre los tonos y el borde. El barrido va
-        // de pie a pie de las curvas de la ficha, a todo el alto: solo la ficha está en la forma.
+        // La tinta de la activa, en su propia geometría (`brillo::pintar`), entre los tonos y el borde: solo la ficha
+        // está en la forma.
         if let Some(tinta) = self.tinta
-            && let Some((x, w)) = self.tab
             && let Some(forma) = camino_de_la_ficha(size, self.tab, self.pagina)
         {
-            let caja = Rectangle {
-                x: x - TAB_FLARE,
-                y: 0.0,
-                width: w + 2.0 * TAB_FLARE,
-                height: size.height,
-            };
-            capas.extend(brillo::pintar(renderer, size, &forma, caja, tinta));
+            capas.extend(brillo::pintar(renderer, size, &forma, tinta));
         }
         let mut borde = canvas::Frame::new(renderer, size);
         borde.stroke(

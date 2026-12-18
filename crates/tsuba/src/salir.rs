@@ -34,6 +34,7 @@ use tsuba_term::Event;
 
 use crate::app::{App, Message};
 use crate::backend::Terminals;
+use crate::brillo::Tinte;
 use crate::dossier::{
     LABEL as VALOR_CHICO, ROTULO, ROW_H, SEC_BOTTOM, SEC_LABEL_H, SEC_TOP, VALOR, VALOR_H,
     con_halo_fuerte, cortados, enmascarado, fantasma, fila, linea, rotulo, seccion,
@@ -1082,13 +1083,14 @@ impl App {
         }
     }
 
-    /// Las pestañas de estos paneles ya se vieron: pierden su «NUEVO».
+    /// Las pestañas de estos paneles ya se vieron: pierden su «NUEVO» y la tinta de «terminó» (`brillo`).
     pub(crate) fn tabs_seen(&mut self, panes: [Option<PaneId>; 2]) {
         for id in panes.into_iter().flatten() {
-            if let Some(tab) = self.tabs.iter().find(|t| t.root.leaves().contains(&id)) {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.leaves().contains(&id)) {
                 for leaf in tab.root.leaves() {
                     self.nuevos.remove(&leaf);
                 }
+                tab.brillo = tab.brillo.filter(|b| b.tinte != Tinte::Termino);
             }
         }
     }
