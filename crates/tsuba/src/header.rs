@@ -1767,8 +1767,6 @@ pub(crate) mod tests {
         let entera = Tinta {
             color: INK,
             alfa: 0.5,
-            desde: 0.0,
-            hasta: 1.0,
         };
         let dibuja = |brillos: &[Option<Tinta>]| {
             render(
