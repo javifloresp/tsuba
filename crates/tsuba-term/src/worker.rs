@@ -12,7 +12,8 @@
 //! entre escrituras, y el siguiente envío lleva todo lo que cambió mientras tanto. Los `Event` tienen
 //! su tope (`EVENTS_CAP` por tanda y sin leer), para que una salida cualquiera no llene la memoria: pasado él, de los
 //! del terminal solo se rescata el último estado (`effects::keep_last`), que espera en el hilo hasta que haya lugar o
-//! termine el programa. Los que pidió la persona (`Copied`, `PasteRejected`) van siempre.
+//! termine el programa. Los que pidió la persona (`Copied`, `PasteRejected`) van siempre. Antes de todo eso se quitan
+//! los OSC 7501 que no manda el agente en primer plano (`drop_impostors`).
 //!
 //! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
 //! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
@@ -24,11 +25,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use portable_pty::{MasterPty, PtySize};
+use tsuba_plugin::agente::{cuenta_el_borrado, cuenta_el_estado};
 
 use crate::cell::{Cell, Cursor, Scrollbar};
 use crate::effects::{EVENTS_CAP, Event, keep_last};
 use crate::input::PasteRejected;
 use crate::msg::{Cmd, Frame, Waker};
+use crate::proc;
 use crate::vt::{GridSize, Vt};
 
 /// Cuadros que pueden esperar a la app. Más no sirve: la app junta los pendientes y dibuja uno.
@@ -162,6 +165,9 @@ pub(crate) struct Worker {
     held_since: Option<Instant>,
     /// Lo rescatado (`keep_last`) que no cupo en el canal: sale cuando la app lea, o al terminar el programa.
     waiting: Vec<Event>,
+    /// Solo en pruebas: el programa en primer plano, en vez de preguntarle al PTY. `None` pregunta.
+    #[cfg(test)]
+    fake_foreground: Option<Option<String>>,
 }
 
 impl Worker {
@@ -186,6 +192,8 @@ impl Worker {
             scrollbar: Scrollbar::default(),
             held_since: None,
             waiting: Vec::new(),
+            #[cfg(test)]
+            fake_foreground: None,
         }
     }
 
@@ -300,7 +308,10 @@ impl Worker {
     fn flush_events(&mut self, extra: Option<Event>, last: bool) {
         let unread = &self.links.counters.events;
         let mut events = mem::take(&mut self.waiting);
-        events.append(&mut self.vt.take_events());
+        // Lo rescatado ya pasó por aquí; lo nuevo, antes de contar el lugar.
+        let mut fresh = self.vt.take_events();
+        self.drop_impostors(&mut fresh);
+        events.append(&mut fresh);
         let room = EVENTS_CAP.saturating_sub(unread.load(Ordering::Relaxed));
         if !last && events.len() > room {
             for event in events.split_off(room) {
@@ -318,6 +329,37 @@ impl Worker {
             let _ = self.links.events.send(event);
         }
         (self.links.waker)();
+    }
+
+    /// Quita los OSC 7501 que no cuentan (`tsuba_plugin::agente`): un estado solo si lo manda el agente que está en
+    /// primer plano, y un borrado solo si hay un agente ahí. Así ninguna otra salida (un `cat`, un `ssh`, un trabajo de
+    /// fondo) se hace pasar por él. El primer plano se pregunta una vez, y solo si hay alguno.
+    fn drop_impostors(&self, events: &mut Vec<Event>) {
+        let status = |e: &Event| {
+            matches!(
+                e,
+                Event::ProgramStatus { .. } | Event::ProgramStatusClear { .. }
+            )
+        };
+        if !events.iter().any(status) {
+            return;
+        }
+        let front = self.foreground_program();
+        let front = front.as_deref();
+        events.retain(|e| match e {
+            Event::ProgramStatus { app, .. } => cuenta_el_estado(app, front),
+            Event::ProgramStatusClear { .. } => cuenta_el_borrado(front),
+            _ => true,
+        });
+    }
+
+    /// El nombre del programa en primer plano del PTY, como lo muestra `ps -o comm`.
+    fn foreground_program(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake_foreground {
+            return fake.clone();
+        }
+        proc::process_name(proc::foreground_pgrp(self.master.as_raw_fd()?)?)
     }
 
     /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco, rueda), si cabe: con `REPLIES_CAP`
@@ -967,9 +1009,10 @@ mod tests {
         use tsuba_plugin::RunState;
         // Oculto, y la app no lee: el último estado espera en el hilo.
         let mut h = harness();
+        h.worker.fake_foreground = Some(Some("claude".into()));
         h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
         h.steps();
-        h.feed(b"\x1b]7501;state=blocked:id=a\x07");
+        h.feed(b"\x1b]7501;state=blocked:id=a:app=claude-code\x07");
         h.steps();
         assert_eq!(h.events.try_iter().count(), EVENTS_CAP);
         assert!(
@@ -995,9 +1038,10 @@ mod tests {
         use crate::effects::EVENTS_CAP;
         use tsuba_plugin::RunState;
         let mut h = harness();
+        h.worker.fake_foreground = Some(Some("claude".into()));
         h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
         h.steps();
-        let end = h.exit(b"\x1b]7501;state=done:id=a\x07");
+        let end = h.exit(b"\x1b]7501;state=done:id=a:app=claude-code\x07");
         assert!(
             end.events.iter().any(|e| matches!(
                 e,
@@ -1016,9 +1060,10 @@ mod tests {
         use tsuba_plugin::RunState;
         // El estado llega en una vuelta anterior y se queda esperando lugar; el programa termina sin escribir más.
         let mut h = harness();
+        h.worker.fake_foreground = Some(Some("claude".into()));
         h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
         h.steps();
-        h.feed(b"\x1b]7501;state=blocked:id=a\x07");
+        h.feed(b"\x1b]7501;state=blocked:id=a:app=claude-code\x07");
         h.steps();
         assert!(
             !h.worker.waiting.is_empty(),
@@ -1035,6 +1080,52 @@ mod tests {
             )),
             "lo que esperaba no salió al terminar"
         );
+    }
+
+    #[test]
+    fn a_status_from_a_program_that_is_not_the_agent_is_dropped() {
+        use tsuba_plugin::RunState;
+        let osc = b"\x1b]7501;state=blocked:app=claude-code\x07\x1b]7501;state=clear\x07\
+                    \x1b]9;hola\x07\x1b]2;t\x07";
+        let others = vec![
+            Event::Notify {
+                title: String::new(),
+                body: "hola".into(),
+            },
+            Event::Title("t".into()),
+        ];
+        let mut h = harness();
+        // Un `cat` que muestra un archivo, o nadie en primer plano: el estado y el borrado no llegan; lo demás sí.
+        for frente in [Some("cat"), None] {
+            h.worker.fake_foreground = Some(frente.map(Into::into));
+            h.feed(osc);
+            h.steps();
+            assert_eq!(
+                h.events.try_iter().collect::<Vec<_>>(),
+                others,
+                "{frente:?}"
+            );
+        }
+        // Con Claude en primer plano llega todo, en orden.
+        h.worker.fake_foreground = Some(Some("claude".into()));
+        h.feed(osc);
+        h.steps();
+        let events: Vec<Event> = h.events.try_iter().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::ProgramStatus {
+                        state: RunState::Blocked,
+                        ..
+                    },
+                    Event::ProgramStatusClear { .. },
+                    ..
+                ]
+            ),
+            "{events:?}"
+        );
+        assert_eq!(events[2..], others);
     }
 
     #[test]
