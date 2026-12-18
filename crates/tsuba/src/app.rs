@@ -602,8 +602,8 @@ pub struct App {
     /// Las franjas de `window`: se recalculan cuando cambia.
     pub chrome: Chrome,
     pub window_focused: bool,
-    /// Si la ventana principal se ve: ni tapada del todo ni minimizada. Sin ella el brillo no pide cuadros
-    /// (`App::ritmo`). `true` al arrancar; al volver, el haz sigue en fase porque gira con el reloj.
+    /// Si la ventana principal se ve: ni tapada del todo ni minimizada. Sin ella la tinta de las fichas no pide
+    /// cuadros (`App::ritmo`). `true` al arrancar; al volver, la tinta sigue en fase porque se mueve con el reloj.
     pub(crate) se_ve: bool,
     /// La carpeta de la persona: en las pestañas se ve como «~».
     pub home: Option<PathBuf>,
@@ -1593,7 +1593,7 @@ impl App {
             subs.push(time::every(Duration::from_secs(1)).map(|_| Message::Hace));
         }
         // Cuadros solo mientras algo se mueve: cada `Frame` es un mensaje, y tras cada mensaje iced vuelve a pedir un
-        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Si solo brilla alguna ficha, a `CUADRO`: el haz no necesita
+        // cuadro (iced_winit 0.14.1, lib.rs:1215-1255). Si solo se tiñe alguna ficha, a `CUADRO`: la tinta no necesita
         // uno por refresco. Mientras se mide, sin parar y solo los de la pantalla: sin esto el intervalo entre cuadros
         // no mide nada, y con los del brillo mezclados lo mediría mal.
         let ritmo = self.ritmo();
