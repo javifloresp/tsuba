@@ -499,13 +499,36 @@ pub(crate) unsafe fn terminal_string<'a>(terminal: ffi::GhosttyTerminal, data: i
 }
 
 /// Un texto del programa, cortado a `TITLE_MAX_CHARS` caracteres. Lo que no es UTF-8 queda como U+FFFD.
+/// El tabulador y los saltos de línea pasan a espacio; los demás controles (C0, DEL, C1) y los invisibles
+/// se quitan antes de cortar, para que no cuenten en el tope.
 pub(crate) fn cap_text(raw: &[u8]) -> String {
     // 256 caracteres ocupan a lo más 1024 bytes: no hace falta convertir el resto.
     let head = &raw[..raw.len().min(TITLE_MAX_CHARS * 4)];
     String::from_utf8_lossy(head)
         .chars()
+        .map(|c| {
+            if matches!(c, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|&c| !c.is_control() && !es_invisible(c))
         .take(TITLE_MAX_CHARS)
         .collect()
+}
+
+/// Los de formato que `char::is_control` deja pasar (dirección, separadores, ancho cero, BOM): la misma
+/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito.
+fn es_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// Ruta de un URI `file://` de OSC 7: se salta el host y se decodifican los `%XX`. Si no es
@@ -594,6 +617,26 @@ mod tests {
         // Más de 2048 bytes ni llega: libghostty descarta el OSC entero (osc.zig:361 y 799).
         vt.write(&osc2(&"a".repeat(10_000)));
         assert_eq!(vt.take_events(), vec![]);
+    }
+
+    #[test]
+    fn texts_lose_controls_and_invisibles() {
+        // ESC, BEL, DEL and the C1 CSI (U+009B) are dropped.
+        assert_eq!(cap_text(b"a\x1b[31mb\x07c\x7fd\xc2\x9be"), "a[31mbcde");
+        assert_eq!(cap_text("uno\ndos\ttres\r".as_bytes()), "uno dos tres ");
+        assert_eq!(
+            cap_text("abc\u{202E}def\u{200B}g\u{2066}h\u{FEFF}".as_bytes()),
+            "abcdefgh"
+        );
+        assert_eq!(cap_text("ñandú 🦀 漢字".as_bytes()), "ñandú 🦀 漢字");
+
+        let mut vt = vt();
+        vt.write(&osc2("ab\u{202E}cd"));
+        assert_eq!(vt.take_events(), vec![Event::Title("abcd".into())]);
+
+        // The cap counts what is left, not what was removed.
+        let long = format!("{}\u{200B}{}", "a".repeat(150), "a".repeat(150));
+        assert_eq!(cap_text(long.as_bytes()), "a".repeat(256));
     }
 
     #[test]
