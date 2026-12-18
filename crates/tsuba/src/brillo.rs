@@ -1016,10 +1016,11 @@ mod tests {
     #[test]
     fn the_tint_goes_under_the_text() {
         crate::palette::tests::space_mono();
-        let mut app = with_tabs(&["agente", "b"], 0);
+        let mut app = with_tabs(&["agente", "agente"], 0);
         app.reducir = true;
         let t = app.now + ms(10);
         marca(&mut app, 100, RunState::Working, t);
+        marca(&mut app, 101, RunState::Working, t);
         let (con, sin) = con_y_sin(&mut app);
         assert_ne!(con, sin, "se tiñe");
         let [r, g, b, _] = look::tinta().into_rgba8();
@@ -1033,6 +1034,26 @@ mod tests {
             n += 1;
         }
         assert!(n > 0, "la ficha al frente tiene letra en `look::tinta`");
+        // La ficha 1 va en la fila, no en la placa: su tinta la pone el encabezado, debajo de las fichas. Sin el marco
+        // encima, su letra va en `look::apagado`; a escala 1 ningún px la cubre entero, así que cuenta el que queda a
+        // un redondeo de ella, y ese conserva su color con la tinta. Si las tintas subieran sobre las fichas en el
+        // `stack` del encabezado, se teñiría.
+        let (x, w) = fichas(&app)[1];
+        let y = app.chrome.header.y + PILL_Y;
+        let ancho = app.window.width;
+        let mut n = 0;
+        for fila in y as usize..(y + PILL_H) as usize {
+            for col in x as usize..(x + w) as usize {
+                let (c, f) = (col as f32, fila as f32);
+                let s = px(&sin, ancho, c, f);
+                if is(s, look::apagado()) {
+                    let p = px(&con, ancho, c, f);
+                    assert!(is(p, color(s)), "({c}, {f}): {p:?} en vez de {s:?}");
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 0, "la ficha en la fila tiene letra en `look::apagado`");
     }
 
     #[test]
