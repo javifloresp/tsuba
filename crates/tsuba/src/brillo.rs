@@ -4,7 +4,7 @@
 //!
 //! El reloj de cada ficha (`Brillo`) da su tinta (`Tinta`): un color sólido por estado que respira, sube y baja sin
 //! moverse de lugar (`respiro`). Cada estado a su ritmo: te espera y el error, rápido, de urgencia; trabaja, más
-//! despacio; terminó, el más tranquilo, y hasta que entras a su pestaña (`App::tabs_seen`). Las fichas con el mismo
+//! despacio; terminó, el más tranquilo, y hasta que ves su pestaña (`App::brillos`). Las fichas con el mismo
 //! ritmo van en fase: todas cuentan desde el mismo origen.
 
 use std::f32::consts::TAU;
@@ -176,12 +176,13 @@ pub(crate) enum Ritmo {
 impl App {
     /// Tras cada mensaje: nace el brillo de la pestaña cuyo agente da un tinte, sigue el de las que ya lo tenían y se
     /// quita el que ya se fue. El tinte sale del estado más urgente (`tab_badge`): `Working` trabaja, `Blocked` espera y
-    /// `Error` es error. Al pasar a `Done` con un brillo, respira «terminó» hasta que entras a su pestaña
-    /// (`App::tabs_seen`); en la activa no, que ya la estás viendo: se quita. Sin brillo, nada. Lo que nace o cambia de
-    /// tinte toma el origen común: el de un brillo vivo, o `now` si no hay ninguno. Así las fichas con el mismo ritmo
-    /// van en fase.
+    /// `Error` es error. Al pasar a `Done` con un brillo, respira «terminó» hasta que lo ves: su pestaña al frente con la
+    /// ventana con foco. Si queda al frente sin foco (estás en otra app), espera a que vuelvas. Sin brillo, nada. Lo que
+    /// nace o cambia de tinte toma el origen común: el de un brillo vivo, o `now` si no hay ninguno. Así las fichas con
+    /// el mismo ritmo van en fase.
     pub(crate) fn brillos(&mut self) {
-        let (now, reducir, activa) = (self.now, self.reducir, self.active);
+        let (now, reducir) = (self.now, self.reducir);
+        let vista = self.window_focused.then_some(self.active);
         let estados: Vec<Option<RunState>> =
             self.tabs.iter().map(|tab| self.tab_badge(tab)).collect();
         let origen = self
@@ -199,16 +200,20 @@ impl App {
             match &mut tab.brillo {
                 None => tab.brillo = tinte.map(|t| Brillo::nace(t, origen, now, reducir)),
                 Some(brillo) if tinte.is_some() => brillo.sigue(tinte, origen, now, reducir),
-                // «Terminó» sigue hasta que entras.
+                // «Terminó» sigue hasta que lo ves.
                 Some(brillo) if brillo.tinte == Tinte::Termino => {}
-                // En la activa se quita: si se apagara poco a poco, al salir de ella mientras tanto se pondría verde.
-                Some(_) if estado == Some(RunState::Done) && t == activa => tab.brillo = None,
                 Some(brillo) if estado == Some(RunState::Done) => {
                     brillo.sigue(Some(Tinte::Termino), origen, now, reducir);
                 }
                 Some(brillo) => brillo.sigue(None, origen, now, reducir),
             }
-            if tab.brillo.as_ref().is_some_and(|b| b.se_fue(now)) {
+            // Se quita el que ya se fue, y «terminó» si ya lo ves: también el que acaba de terminar al frente.
+            let visto = |b: &Brillo| b.tinte == Tinte::Termino && vista == Some(t);
+            if tab
+                .brillo
+                .as_ref()
+                .is_some_and(|b| b.se_fue(now) || visto(b))
+            {
                 tab.brillo = None;
             }
         }
@@ -695,6 +700,57 @@ mod tests {
         let _ = app.update(Message::SelectTab(1));
         let _ = app.update(Message::Frame(t1 + ms(100)));
         assert!(app.tabs[0].brillo.is_none());
+    }
+
+    #[test]
+    fn done_that_becomes_active_without_focus_waits_for_the_window() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let t0 = app.now + ms(10);
+        marca(&mut app, 101, RunState::Working, t0);
+        marca(&mut app, 101, RunState::Done, t0 + ms(1000));
+        assert_eq!(brillo(&app, 1).tinte, Tinte::Termino);
+        // Mientras estás en otra app se cierra la activa, y «b», que terminó, queda al frente: no la has visto.
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        assert!(!app.window_focused);
+        let _ = app.update(Message::CloseTab(100));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.active, 0);
+        let _ = app.update(Message::Frame(t0 + ms(3000)));
+        assert_eq!(brillo(&app, 0).tinte, Tinte::Termino, "espera a la ventana");
+        // Al volver a la ventana la ves: se quita.
+        let _ = app.update(Message::Window(window::Event::Focused));
+        assert!(app.tabs[0].brillo.is_none());
+        let _ = app.update(Message::Frame(t0 + ms(10_000)));
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
+        // Lo mismo si termina al frente mientras estás en otra app: verde hasta que vuelves.
+        marca(&mut app, 101, RunState::Working, t0 + ms(11_000));
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        marca(&mut app, 101, RunState::Done, t0 + ms(12_000));
+        assert_eq!(brillo(&app, 0).tinte, Tinte::Termino);
+        let _ = app.update(Message::Window(window::Event::Focused));
+        assert!(app.tabs[0].brillo.is_none());
+    }
+
+    #[test]
+    fn entering_one_done_tab_leaves_the_others_green() {
+        let mut app = with_tabs(&["a", "b", "c"], 0);
+        let t0 = app.now + ms(10);
+        marca(&mut app, 101, RunState::Working, t0);
+        marca(&mut app, 102, RunState::Working, t0);
+        marca(&mut app, 101, RunState::Done, t0 + ms(1000));
+        marca(&mut app, 102, RunState::Done, t0 + ms(1000));
+        // De la 0 a la 2: la 2 se quita y la 1, que no viste, sigue en verde.
+        let _ = app.update(Message::SelectTab(2));
+        assert!(app.tabs[2].brillo.is_none());
+        assert_eq!(brillo(&app, 1).tinte, Tinte::Termino);
+        let _ = app.update(Message::Frame(t0 + ms(5000)));
+        assert_eq!(brillo(&app, 1).tinte, Tinte::Termino);
+        assert_eq!(app.ritmo(), Ritmo::Brillo);
+        // Y se quita al entrar a ella. Pasado el deslizar de la ficha, nada pide cuadros.
+        let _ = app.update(Message::SelectTab(1));
+        assert!(app.tabs[1].brillo.is_none());
+        let _ = app.update(Message::Frame(t0 + ms(10_000)));
+        assert_eq!(app.ritmo(), Ritmo::Quieto);
     }
 
     #[test]
