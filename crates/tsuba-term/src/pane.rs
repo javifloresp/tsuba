@@ -211,7 +211,8 @@ impl Pane {
         let palette = cfg.palette;
         // El escritor vive lo que su canal: termina cuando se va el hilo del panel.
         let (pty_tx, pty_rx) = mpsc::channel();
-        std::thread::spawn(move || pty_writer(pty_rx, writer));
+        let replies = counters.replies.clone();
+        std::thread::spawn(move || pty_writer(pty_rx, writer, replies));
         std::thread::spawn(move || match Vt::new(size, &palette) {
             Ok(vt) => {
                 let _ = ready_tx.send(Ok(()));

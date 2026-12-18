@@ -87,6 +87,18 @@ pub mod timers {
     pub static SYNC_TIMES: Samples = Samples::new();
 }
 
+/// Lo que va hacia el programa. `Input` es lo que teclea o pega la persona y nunca se tira; `Reply` es lo que contesta
+/// el terminal (y el ratón y el foco), que pasado `REPLIES_CAP` sin escribir se tira.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ToPty {
+    Input(Vec<u8>),
+    Reply(Vec<u8>),
+}
+
+/// Bytes de `ToPty::Reply` que pueden esperar al escritor. Un programa normal contesta unos cientos; con más, no está
+/// leyendo, y una salida que pregunta sin parar no puede llenar la memoria con respuestas.
+pub(crate) const REPLIES_CAP: usize = 64 * 1024;
+
 pub(crate) enum ToWorker {
     Bytes(Vec<u8>),
     /// El lector llegó al final: lo que haya antes en el canal es lo último.
@@ -103,6 +115,8 @@ pub(crate) struct Counters {
     pub unread: Arc<AtomicUsize>,
     /// Eventos que el hilo mandó y la `Pane` todavía no lee.
     pub events: Arc<AtomicUsize>,
+    /// Bytes de `ToPty::Reply` que el hilo mandó y el escritor todavía no escribe.
+    pub replies: Arc<AtomicUsize>,
     /// Ya entró a `vt` todo lo que el proceso escribió, y lo que salió de ahí ya está en los canales.
     pub drained: Arc<AtomicBool>,
 }
@@ -120,14 +134,25 @@ pub(crate) struct Links {
 /// canal (se fue el hilo del panel) o falla una escritura (el proceso cerró la terminal). Si se
 /// bloquea porque el programa no lee, se suelta cuando el programa muere y la terminal se cierra,
 /// que es lo que hace `Drop` de `Pane`.
-pub(crate) fn pty_writer(rx: Receiver<Vec<u8>>, mut writer: Box<dyn Write + Send>) {
-    for bytes in rx {
+pub(crate) fn pty_writer(
+    rx: Receiver<ToPty>,
+    mut writer: Box<dyn Write + Send>,
+    replies: Arc<AtomicUsize>,
+) {
+    for out in rx {
+        let (bytes, reply) = match out {
+            ToPty::Input(bytes) => (bytes, false),
+            ToPty::Reply(bytes) => (bytes, true),
+        };
         if writer
             .write_all(&bytes)
             .and_then(|()| writer.flush())
             .is_err()
         {
             return;
+        }
+        if reply {
+            replies.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
     }
 }
@@ -145,7 +170,7 @@ pub(crate) struct Worker {
     vt: Vt,
     master: Box<dyn MasterPty + Send>,
     /// Hacia `pty_writer`.
-    pty: Sender<Vec<u8>>,
+    pty: Sender<ToPty>,
     links: Links,
     active: bool,
     /// Lo último leído de cada fila; de aquí sale el cuadro completo.
@@ -168,7 +193,7 @@ impl Worker {
         vt: Vt,
         rows: u16,
         master: Box<dyn MasterPty + Send>,
-        pty: Sender<Vec<u8>>,
+        pty: Sender<ToPty>,
         links: Links,
     ) -> Worker {
         Worker {
@@ -307,18 +332,29 @@ impl Worker {
         (self.links.waker)();
     }
 
-    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, pegado, foco).
+    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco), si cabe: con `REPLIES_CAP` bytes
+    /// sin escribir, el programa no está leyendo y se tira.
     fn flush_pty(&mut self) {
         let bytes = self.vt.take_pty_output();
-        self.send_pty(bytes);
+        if bytes.is_empty() {
+            return;
+        }
+        let replies = &self.links.counters.replies;
+        if replies.load(Ordering::Relaxed) + bytes.len() > REPLIES_CAP {
+            return;
+        }
+        // Antes de mandarlos, para que el escritor nunca reste más de lo sumado.
+        replies.fetch_add(bytes.len(), Ordering::Relaxed);
+        // Si el escritor ya terminó (el proceso cerró la terminal), no hay a quién le llegue.
+        let _ = self.pty.send(ToPty::Reply(bytes));
     }
 
+    /// Manda al PTY lo que tecleó o pegó la persona. Nunca se tira.
     fn send_pty(&mut self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
-        // Si el escritor ya terminó (el proceso cerró la terminal), no hay a quién le llegue.
-        let _ = self.pty.send(bytes);
+        let _ = self.pty.send(ToPty::Input(bytes));
     }
 
     /// Si se está viendo el historial, vuelve al final: lo que se teclea o se pega va al prompt.
@@ -543,7 +579,7 @@ mod tests {
     /// Un `Worker` sin hilo, con su PTY real (sin proceso) y los extremos de sus canales.
     struct Harness {
         worker: Worker,
-        pty: Receiver<Vec<u8>>,
+        pty: Receiver<ToPty>,
         events: Receiver<Event>,
         tx: Sender<ToWorker>,
         frames: Receiver<Frame>,
@@ -628,7 +664,7 @@ mod tests {
             .command(key(Key::A, 0, KeyAction::Press, Some("a")));
         assert!(h.worker.vt.viewport_active());
         assert!(h.worker.dirty, "la vista nueva se tiene que dibujar");
-        assert_eq!(h.pty.try_recv().unwrap(), b"a");
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"a".to_vec()));
     }
 
     #[test]
@@ -683,8 +719,14 @@ mod tests {
         };
         h.worker.command(click(MouseAction::Press));
         h.worker.command(click(MouseAction::Release));
-        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2M");
-        assert_eq!(h.pty.try_recv().unwrap(), b"\x1b[<0;3;2m");
+        assert_eq!(
+            h.pty.try_recv().unwrap(),
+            ToPty::Reply(b"\x1b[<0;3;2M".to_vec())
+        );
+        assert_eq!(
+            h.pty.try_recv().unwrap(),
+            ToPty::Reply(b"\x1b[<0;3;2m".to_vec())
+        );
         assert!(!h.worker.vt.viewport_active(), "un clic no baja la vista");
     }
 
@@ -740,7 +782,7 @@ mod tests {
             force: false,
         });
         assert!(h.worker.vt.viewport_active(), "un pegado aceptado baja");
-        assert_eq!(h.pty.try_recv().unwrap(), b"ls");
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"ls".to_vec()));
     }
 
     /// Lo que la app encuentra en los canales la primera vez que la despiertan con `drained` ya marcado.
@@ -870,6 +912,33 @@ mod tests {
         }
         h.unread = Arc::default();
         assert!(!h.worker.step(None));
+    }
+
+    #[test]
+    fn replies_stop_queuing_when_the_program_does_not_read() {
+        let mut h = visible();
+        // Nadie escribe al programa: las respuestas a DA se juntan hasta el tope y las demás se tiran.
+        for _ in 0..10 {
+            h.feed(&b"\x1b[c".repeat(1000));
+            h.steps();
+        }
+        let replies: usize = h
+            .pty
+            .try_iter()
+            .map(|out| match out {
+                ToPty::Reply(bytes) => bytes.len(),
+                ToPty::Input(_) => panic!("el programa no tecleó nada"),
+            })
+            .sum();
+        assert!(replies > 0 && replies <= REPLIES_CAP, "{replies} bytes");
+        // Lo tecleado nunca se tira.
+        h.worker.command(Cmd::Input(b"a".to_vec()));
+        assert_eq!(h.pty.try_recv().unwrap(), ToPty::Input(b"a".to_vec()));
+        // Cuando el escritor vacía, vuelven a salir.
+        h.worker.links.counters.replies.store(0, Ordering::Relaxed);
+        h.feed(b"\x1b[c");
+        h.steps();
+        assert!(matches!(h.pty.try_recv(), Ok(ToPty::Reply(_))));
     }
 
     #[test]
