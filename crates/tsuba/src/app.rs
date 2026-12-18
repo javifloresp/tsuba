@@ -1673,6 +1673,14 @@ impl App {
                 previo,
             });
         }
+        // Si su panel vuelve a pedir mientras su aviso sigue, el aviso no se renueva: vence a su hora y no se copia.
+        // Si no, un programa que pide cada 2 s lo dejaría vivo siempre y un ⌘C para la selección sería un «sí».
+        if let Some(n) = &self.notice
+            && matches!(n.pending, Pending::PermitirCopia { pane, .. } if pane == id)
+            && now < n.until
+        {
+            return Task::none();
+        }
         // El nombre que Javier le puso a su pestaña; si no, el título del panel, que lo pone el programa (OSC 0/2);
         // si no, lo que dice su ficha. Todo pasa por la misma limpieza que el texto, más corto: el aviso no se come
         // el atajo.
@@ -1694,7 +1702,7 @@ impl App {
                     ("{texto}", &vista),
                 ],
             ),
-            pending: Pending::PermitirCopia { texto },
+            pending: Pending::PermitirCopia { pane: id, texto },
             until: now + CONFIRM_WINDOW,
             action: Some(Action::Copy),
         });

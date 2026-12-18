@@ -22,8 +22,9 @@ pub enum Pending {
         pane: PaneId,
         text: String,
     },
-    /// Un programa de un panel sin foco quiso copiar `texto`; se copia si la persona lo permite.
+    /// Un programa de `pane`, sin foco, quiso copiar `texto`; se copia si la persona lo permite.
     PermitirCopia {
+        pane: PaneId,
         texto: String,
     },
     /// Un programa copió; deshacer devuelve el portapapeles a `previo` (`None` si estaba vacío).

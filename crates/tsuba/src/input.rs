@@ -197,7 +197,9 @@ impl App {
             // Con un programa de otro panel esperando permiso, ⌘C copia lo suyo; si no, la selección. El texto viene en
             // el aviso: vale aunque su panel ya se haya cerrado.
             Action::Copy => {
-                if let Some(Pending::PermitirCopia { texto }) = self.confirmed(Action::Copy, now) {
+                if let Some(Pending::PermitirCopia { texto, .. }) =
+                    self.confirmed(Action::Copy, now)
+                {
                     return iced::clipboard::read().map(move |previo| Message::CopiaLista {
                         texto: texto.clone(),
                         previo,
@@ -1305,6 +1307,8 @@ fn press(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::Physical;
     use tsuba_sesion::FromSession;
@@ -1571,7 +1575,13 @@ mod tests {
         let otro = app.tabs[1].focus;
         let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
         let n = app.notice.as_ref().expect("aviso que pide permiso");
-        assert_eq!(n.pending, Pending::PermitirCopia { texto: "x".into() });
+        assert_eq!(
+            n.pending,
+            Pending::PermitirCopia {
+                pane: otro,
+                texto: "x".into()
+            }
+        );
         assert_eq!(n.action, Some(Action::Copy));
         assert!(n.text.contains("«b»"), "{}", n.text);
         assert!(n.text.contains("«x»"), "{}", n.text);
@@ -1580,6 +1590,57 @@ mod tests {
             "{}",
             n.text
         );
+    }
+
+    /// El texto del permiso pendiente, sin mirar de qué panel es.
+    fn pide(app: &App) -> Option<(&str, Instant)> {
+        match app.notice.as_ref()? {
+            Notice {
+                pending: Pending::PermitirCopia { texto, .. },
+                until,
+                ..
+            } => Some((texto, *until)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_pane_that_insists_does_not_renew_its_request() {
+        // Un programa que pide cada ~2 s dejaría el aviso vivo siempre, y un ⌘C para la selección sería un «sí». La
+        // primera vez se pidió hace 4 s (ya venció) y la segunda hace 2, dentro de la primera ventana.
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let otro = app.tabs[1].focus;
+        let t0 = Instant::now() - Duration::from_secs(4);
+        let _ = app.copia_de_programa(otro, "x".into(), false, t0);
+        let _ = app.copia_de_programa(otro, "y".into(), false, t0 + Duration::from_secs(2));
+        assert_eq!(pide(&app), Some(("x", t0 + CONFIRM_WINDOW)));
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("«x»")));
+        let _ = app.update(atajo(app.os, "c"));
+        assert_eq!(copias(&app, pane), 1, "⌘C copió la selección, no «y»");
+    }
+
+    #[test]
+    fn a_pane_asks_again_once_its_request_expired() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let otro = app.tabs[1].focus;
+        let t0 = app.now;
+        let _ = app.copia_de_programa(otro, "x".into(), false, t0);
+        let t1 = t0 + CONFIRM_WINDOW;
+        let _ = app.copia_de_programa(otro, "y".into(), false, t1);
+        assert_eq!(pide(&app), Some(("y", t1 + CONFIRM_WINDOW)));
+    }
+
+    #[test]
+    fn another_pane_replaces_the_request() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b", "c"], 0);
+        let (b, c) = (app.tabs[1].focus, app.tabs[2].focus);
+        let t0 = app.now;
+        let _ = app.copia_de_programa(b, "x".into(), false, t0);
+        let t1 = t0 + Duration::from_secs(1);
+        let _ = app.copia_de_programa(c, "y".into(), false, t1);
+        assert_eq!(pide(&app), Some(("y", t1 + CONFIRM_WINDOW)));
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("«c»")));
     }
 
     #[test]
@@ -1718,7 +1779,13 @@ mod tests {
         let _ = app.update(Message::Window(window::Event::Unfocused));
         manda(&mut app, &t, id, tsuba_term::Event::Clipboard("x".into()));
         let n = app.notice.as_ref().expect("aviso que pide permiso");
-        assert_eq!(n.pending, Pending::PermitirCopia { texto: "x".into() });
+        assert_eq!(
+            n.pending,
+            Pending::PermitirCopia {
+                pane: id,
+                texto: "x".into()
+            }
+        );
         // Con el foco de vuelta, el panel con foco copia: el aviso llega con el portapapeles anterior.
         app.notice = None;
         let _ = app.update(Message::Window(window::Event::Focused));
@@ -1742,7 +1809,13 @@ mod tests {
         let _ = app.copia_de_programa(id, "z".into(), false, app.now);
         manda(&mut app, &t, id, tsuba_term::Event::Copied("mío".into()));
         let n = app.notice.as_ref().expect("el permiso sigue");
-        assert_eq!(n.pending, Pending::PermitirCopia { texto: "z".into() });
+        assert_eq!(
+            n.pending,
+            Pending::PermitirCopia {
+                pane: id,
+                texto: "z".into()
+            }
+        );
     }
 
     #[test]
@@ -1761,11 +1834,14 @@ mod tests {
             "sin nombre, el título: {}",
             n.text
         );
+        // Cada pedido con el aviso anterior ya ido: el mismo panel no renueva el suyo.
+        app.notice = None;
         app.tabs[0].name = Some("notas".into());
         let _ = app.copia_de_programa(id, "x".into(), false, app.now);
         let n = app.notice.as_ref().expect("aviso que pide permiso");
         assert!(n.text.starts_with("«notas»"), "{}", n.text);
         // Un nombre en blanco no cuenta.
+        app.notice = None;
         app.tabs[0].name = Some("  ".into());
         let _ = app.copia_de_programa(id, "x".into(), false, app.now);
         let n = app.notice.as_ref().expect("aviso que pide permiso");
