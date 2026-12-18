@@ -91,10 +91,21 @@ fn vista(texto: &str, lang: &str, max: usize) -> String {
     // Los espacios del principio se quitan antes del corte, para que no escondan el comando. Una línea puede ser de
     // megas: basta con saber si pasa de `max`.
     let limpia = |linea: &str| -> Vec<char> {
+        // Un ZWJ o ZWNJ solo se queda tras un carácter visible: suelto no haría que la línea diga algo ni gastaría
+        // el tope, y una tira de ellos queda en uno.
+        let mut tras_visible = false;
         linea
             .chars()
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|&c| !c.is_control() && !es_invisible(c))
+            .filter(|&c| {
+                let une = matches!(c, '\u{200C}' | '\u{200D}');
+                let pasa = !une || tras_visible;
+                if pasa {
+                    tras_visible = !une && !c.is_whitespace();
+                }
+                pasa
+            })
             .skip_while(|c| c.is_whitespace())
             .take(max + 1)
             .collect()
@@ -180,6 +191,36 @@ mod tests {
         assert_eq!(vista_de_copia("a\u{200C}b", "es"), "a\u{200C}b");
         // Los demás de ancho cero y de dirección se siguen yendo.
         assert_eq!(vista_de_copia("a\u{200B}b\u{200E}c\u{200F}d", "es"), "abcd");
+    }
+
+    #[test]
+    fn a_joiner_only_counts_after_something_visible() {
+        // Sin nada visible antes, un ZWJ o ZWNJ no hace que la línea diga algo ni gasta el tope.
+        assert_eq!(
+            vista_de_copia("\u{200D}\nrm -rf ~", "es"),
+            "rm -rf ~ (2 líneas)"
+        );
+        assert_eq!(
+            vista_de_copia("\u{200C}\nrm -rf ~", "es"),
+            "rm -rf ~ (2 líneas)"
+        );
+        assert_eq!(
+            vista_de_copia(&format!("{}rm", "\u{200D}".repeat(50)), "es"),
+            "rm"
+        );
+        assert_eq!(
+            vista_de_quien(&format!("{}rm", "\u{200D}".repeat(50)), "es"),
+            "rm"
+        );
+        assert_eq!(vista_de_copia("  \u{200D}rm", "es"), "rm");
+        // Un título de solo ZWJ queda vacío: el aviso cae a la pestaña o a «shell».
+        assert_eq!(vista_de_quien("\u{200D}", "es"), "");
+        // Una tira de ellos tras algo visible queda en uno.
+        assert_eq!(
+            vista_de_copia("a\u{200D}\u{200D}\u{200D}b", "es"),
+            "a\u{200D}b"
+        );
+        assert_eq!(vista_de_copia("a\u{200D}\u{200C}b", "es"), "a\u{200D}b");
     }
 
     #[test]
