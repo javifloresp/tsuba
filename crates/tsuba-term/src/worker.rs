@@ -3,7 +3,7 @@
 //! El lector del PTY corre en su propio hilo y le pasa bytes por el mismo canal por donde llegan
 //! las órdenes de la app (`Cmd`), así que todo entra en orden. Lo que va al PTY (lo tecleado, lo
 //! pegado y las respuestas del terminal) sale, también en orden, por el canal de otro hilo que
-//! escribe (`pty_writer`): este hilo nunca se bloquea escribiendo. Si lo hiciera, un pegado
+//! escribe (`pty_io::pty_writer`): este hilo nunca se bloquea escribiendo. Si lo hiciera, un pegado
 //! grande hacia `cat` se trabaría: este hilo esperando a que `cat` lea, `cat` esperando a que
 //! alguien lea lo que devuelve, y el lector con la cola llena esperando a este hilo.
 //!
@@ -16,7 +16,6 @@
 //! Cuando el programa termina, lo último que dibujó sale aunque pase del tope, y solo después se
 //! marca la salida (`drained`): quien ve `Pane::exited()` ya tiene todo en los canales.
 
-use std::io::Write;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -130,33 +129,6 @@ pub(crate) struct Links {
     pub counters: Counters,
 }
 
-/// El hilo que escribe al PTY, en el orden en que llegan los bloques. Termina cuando se cierra el
-/// canal (se fue el hilo del panel) o falla una escritura (el proceso cerró la terminal). Si se
-/// bloquea porque el programa no lee, se suelta cuando el programa muere y la terminal se cierra,
-/// que es lo que hace `Drop` de `Pane`.
-pub(crate) fn pty_writer(
-    rx: Receiver<ToPty>,
-    mut writer: Box<dyn Write + Send>,
-    replies: Arc<AtomicUsize>,
-) {
-    for out in rx {
-        let (bytes, reply) = match out {
-            ToPty::Input(bytes) => (bytes, false),
-            ToPty::Reply(bytes) => (bytes, true),
-        };
-        if writer
-            .write_all(&bytes)
-            .and_then(|()| writer.flush())
-            .is_err()
-        {
-            return;
-        }
-        if reply {
-            replies.fetch_sub(bytes.len(), Ordering::Relaxed);
-        }
-    }
-}
-
 pub(crate) fn pty_size(size: GridSize) -> PtySize {
     PtySize {
         rows: size.rows,
@@ -169,7 +141,7 @@ pub(crate) fn pty_size(size: GridSize) -> PtySize {
 pub(crate) struct Worker {
     vt: Vt,
     master: Box<dyn MasterPty + Send>,
-    /// Hacia `pty_writer`.
+    /// Hacia `pty_io::pty_writer`.
     pty: Sender<ToPty>,
     links: Links,
     active: bool,
@@ -958,10 +930,7 @@ mod tests {
             text: "ls\n".into(),
             force: false,
         });
-        assert_eq!(
-            h.events.try_recv(),
-            Ok(Event::PasteRejected("ls\n".into()))
-        );
+        assert_eq!(h.events.try_recv(), Ok(Event::PasteRejected("ls\n".into())));
         // Al leer, como `Pane::try_events`, vuelve a haber lugar.
         let events = &h.worker.links.counters.events;
         events.fetch_sub(events.load(Ordering::Relaxed), Ordering::Relaxed);

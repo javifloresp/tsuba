@@ -8,6 +8,7 @@ mod msg;
 mod palette;
 mod pane;
 pub mod proc;
+mod pty_io;
 mod vt;
 mod worker;
 

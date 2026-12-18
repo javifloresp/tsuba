@@ -5,8 +5,7 @@
 //! app le habla con `send(Cmd)` y, cuando el `Waker` la despierta, recoge con `try_frame` y
 //! `try_events` lo que el hilo dejó. Un panel oculto solo parsea.
 
-use std::io::{ErrorKind, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -20,14 +19,9 @@ use crate::effects::Event;
 use crate::msg::{Cmd, Frame, Waker};
 use crate::palette::Palette;
 use crate::proc;
+use crate::pty_io::{ReadEnd, dup_cloexec, pty_reader, pty_writer, set_nonblocking};
 use crate::vt::{GridSize, Vt, VtError};
-use crate::worker::{Counters, Links, ToWorker, Worker, pty_size, pty_writer};
-
-/// Bytes que el lector puede adelantar al parser antes de esperar. Así un flujo sin fin no llena
-/// la memoria: el proceso se bloquea al escribir, como en cualquier terminal. Las órdenes de la
-/// app van en la misma cola, detrás de estos bytes: con 2 MiB un `Activate` espera unos 8 ms en
-/// un panel con carga.
-const QUEUE_CAP: usize = 2 * 1024 * 1024;
+use crate::worker::{Counters, Links, ToWorker, Worker, pty_size};
 
 pub(crate) static OPENPTY: Mutex<()> = Mutex::new(());
 
@@ -170,6 +164,8 @@ pub struct Pane {
     /// Copia propia del maestro para preguntar el grupo en primer plano; el original se va al
     /// hilo. `OwnedFd` la cierra al soltar la `Pane`.
     master_fd: Option<OwnedFd>,
+    /// El extremo de escritura de la parada: al soltarse, el lector y el escritor terminan (`pty_io`).
+    _stop: OwnedFd,
 }
 
 impl Pane {
@@ -183,14 +179,22 @@ impl Pane {
                 .openpty(pty_size(size))
                 .map_err(pty_err)?
         };
-        let writer = pair.master.take_writer().map_err(pty_err)?;
-        let mut reader = pair.master.try_clone_reader().map_err(pty_err)?;
-        // Con CLOEXEC para que ningún proceso que lance la app herede el maestro: mientras alguien
-        // lo tenga abierto, el programa del panel no recibe SIGHUP al cerrarlo.
-        let master_fd = pair.master.as_raw_fd().and_then(|fd| {
-            let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
-            (dup >= 0).then(|| unsafe { OwnedFd::from_raw_fd(dup) })
-        });
+        // El lector y el escritor esperan con `poll` (`pty_io`): el maestro va sin bloqueo, y cada uno con su copia.
+        // Con CLOEXEC para que ningún proceso que lance la app herede el maestro: mientras alguien lo tenga abierto,
+        // el programa del panel no recibe SIGHUP al cerrarlo.
+        let raw = pair
+            .master
+            .as_raw_fd()
+            .ok_or_else(|| PaneError::Pty("el maestro no tiene descriptor".into()))?;
+        set_nonblocking(raw).map_err(pty_err)?;
+        let reader_fd = dup_cloexec(raw).map_err(pty_err)?;
+        let writer_fd = dup_cloexec(raw).map_err(pty_err)?;
+        let master_fd = dup_cloexec(raw).ok();
+        // La parada: al soltarse la `Pane` se cierra `stop` y el lector y el escritor se van (`pty_io`). `pipe` ya la
+        // abre con CLOEXEC: si el programa heredara el extremo de escritura, nunca se colgaría.
+        let (stop_rx, stop) = std::io::pipe().map_err(pty_err)?;
+        let (reader_stop, stop): (OwnedFd, OwnedFd) = (stop_rx.into(), stop.into());
+        let writer_stop = reader_stop.try_clone().map_err(pty_err)?;
 
         let (tx, rx) = mpsc::channel();
         let (frame_tx, frames) = mpsc::channel();
@@ -212,7 +216,7 @@ impl Pane {
         // El escritor vive lo que su canal: termina cuando se va el hilo del panel.
         let (pty_tx, pty_rx) = mpsc::channel();
         let replies = counters.replies.clone();
-        std::thread::spawn(move || pty_writer(pty_rx, writer, replies));
+        std::thread::spawn(move || pty_writer(pty_rx, writer_fd, writer_stop, replies));
         std::thread::spawn(move || match Vt::new(size, &palette) {
             Ok(vt) => {
                 let _ = ready_tx.send(Ok(()));
@@ -266,32 +270,12 @@ impl Pane {
         let exit = Arc::new(OnceLock::new());
         let (reader_child, reader_exit) = (child.clone(), exit.clone());
         std::thread::spawn(move || {
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                // Si el parser va atrás, espera. Si la `Pane` y el hilo ya no están, nadie va a
-                // vaciar la cola.
-                while queued.load(Ordering::Relaxed) >= QUEUE_CAP {
-                    if Arc::strong_count(&queued) == 1 {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                match reader.read(&mut buf) {
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        queued.fetch_add(n, Ordering::Relaxed);
-                        read.fetch_add(n as u64, Ordering::Relaxed);
-                        if reader_tx.send(ToWorker::Bytes(buf[..n].to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                }
+            if pty_reader(reader_fd, reader_stop, &reader_tx, queued, read) == ReadEnd::Eof {
+                // El hilo despierta a la app al recibir `Eof`: para entonces el código ya está, y la
+                // app no tiene que volver a preguntar.
+                reap(&reader_child, &reader_exit);
+                let _ = reader_tx.send(ToWorker::Eof);
             }
-            // El hilo despierta a la app al recibir `Eof`: para entonces el código ya está, y la
-            // app no tiene que volver a preguntar.
-            reap(&reader_child, &reader_exit);
-            let _ = reader_tx.send(ToWorker::Eof);
         });
 
         Ok(Pane {
@@ -305,6 +289,7 @@ impl Pane {
             child,
             exit,
             master_fd,
+            _stop: stop,
         })
     }
 
@@ -329,7 +314,8 @@ impl Pane {
     /// Los eventos que llegaron desde la llamada anterior, en orden.
     pub fn try_events(&self) -> Vec<Event> {
         let events: Vec<Event> = self.events.try_iter().collect();
-        self.events_unread.fetch_sub(events.len(), Ordering::Relaxed);
+        self.events_unread
+            .fetch_sub(events.len(), Ordering::Relaxed);
         events
     }
 
@@ -426,9 +412,10 @@ fn foreground_args(shell: i32, fd: &OwnedFd) -> Option<Vec<String>> {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        // Al morir el proceso se cierra el esclavo: el lector termina y, sin él ni esta `Pane`, el
-        // hilo del panel también. `kill` manda SIGHUP, espera hasta ~250 ms y luego SIGKILL; el
-        // `wait` recoge al proceso para no dejar un zombi.
+        // Al soltar `_stop` (después de esto) el lector y el escritor terminan, y sin ellos ni esta
+        // `Pane` el hilo del panel también: se cierran todas las copias del maestro, aunque otro
+        // proceso conserve el esclavo (`pty_io`). `kill` manda SIGHUP, espera hasta ~250 ms y
+        // luego SIGKILL; el `wait` recoge al proceso para no dejar un zombi.
         // `Drop` corre en el hilo de la interfaz, así que esa espera va en un hilo aparte. Si la
         // app sale antes de que termine, no importa: al cerrarse el maestro el proceso recibe
         // SIGHUP de todos modos.
@@ -448,6 +435,7 @@ impl Drop for Pane {
 mod tests {
     use super::*;
     use crate::palette::HUESO;
+    use crate::pty_io::QUEUE_CAP;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -886,6 +874,47 @@ mod tests {
             r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         });
         assert!(gone, "el proceso {pid} sigue vivo o es un zombi");
+    }
+
+    #[test]
+    fn closing_a_hidden_pane_frees_it_even_if_a_child_keeps_the_terminal() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file =
+            std::env::temp_dir().join(format!("tsuba-huerfano-{}-{nanos}", std::process::id()));
+        // El hijo ignora SIGHUP y lee la terminal (por el 3: sin control de trabajos, `&` le pone /dev/null en la
+        // entrada); la shell se va con el `kill` de `Drop`. Solo un cuelgue del maestro lo despierta.
+        let script = format!(
+            r#"exec 3<&0; (trap '' HUP; exec cat <&3 >/dev/null 2>&1) & echo $! > '{}'; exec sleep 30"#,
+            file.display()
+        );
+        let waker: Waker = Arc::new(|| {});
+        let p = Pane::spawn(config("sh", &["-c", &script], 20, 4), waker.clone()).unwrap();
+        let mut orphan = None;
+        eventually(Duration::from_secs(2), || {
+            orphan = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok());
+            orphan.is_some()
+        });
+        let _ = std::fs::remove_file(&file);
+        let orphan = orphan.expect("el hijo no dijo su pid");
+        drop(p);
+        let freed = eventually(Duration::from_secs(2), || Arc::strong_count(&waker) == 1);
+        let hung_up = eventually(Duration::from_secs(2), || {
+            let r = unsafe { libc::kill(orphan, 0) };
+            r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        });
+        if !hung_up {
+            unsafe { libc::kill(orphan, libc::SIGKILL) };
+        }
+        assert!(freed, "el hilo del panel o el lector siguen vivos");
+        assert!(
+            hung_up,
+            "el maestro sigue abierto: el hijo {orphan} no vio el cuelgue"
+        );
     }
 
     #[test]

@@ -338,9 +338,7 @@ unsafe extern "C" fn program_status(
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED => RunState::Blocked,
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_ERROR => RunState::Error,
         ffi::GHOSTTY_PROGRAM_STATUS_STATE_CLEAR => {
-            unsafe {
-                effects(userdata).push(Event::ProgramStatusClear { id })
-            };
+            unsafe { effects(userdata).push(Event::ProgramStatusClear { id }) };
             return;
         }
         // Un estado de una versión más nueva: no se adivina qué es.
