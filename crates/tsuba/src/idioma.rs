@@ -819,6 +819,8 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     // Lo que copia un programa de la terminal (OSC 52, `notice::vista_de_copia`). `{texto}` es lo copiado, ya recortado;
     // `{atajo}` el que deshace o permite, y `{quien}` el panel que pide copiar.
     ("copia-lineas", "({n} líneas)", "({n} lines)"),
+    // `Action::Deshacer`: no está en el buscador, pero toda acción tiene nombre (`finder::name`).
+    ("deshacer-la-copia", "Deshacer la copia", "Undo the copy"),
     (
         "copia-hecha",
         "Un programa copió «{texto}» · {atajo} deshace",

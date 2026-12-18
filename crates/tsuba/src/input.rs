@@ -195,6 +195,8 @@ impl App {
             Action::ClearHistory => self.send_to(self.focused, Cmd::ClearHistory),
             Action::SelectAll => self.send_to(self.focused, Cmd::SelectAll),
             Action::Copy => self.send_to(self.focused, Cmd::Copy),
+            // Por ahora no hace nada; deshará la copia que anuncia el aviso del portapapeles.
+            Action::Deshacer => return Task::none(),
             Action::Paste => {
                 if let Some(Pending::Paste { pane, text }) = self.confirmed(Action::Paste, now) {
                     self.send_to(Some(pane), Cmd::Paste { text, force: true });
@@ -664,6 +666,7 @@ pub fn shortcut(os: Os, action: Action) -> &'static str {
         Action::ClearHistory => ("Cmd+Shift+K", "Ctrl+Shift+K"),
         Action::SelectAll => ("Cmd+A", "Ctrl+Shift+A"),
         Action::Copy => ("Cmd+C", "Ctrl+Shift+C"),
+        Action::Deshacer => ("Cmd+Z", "Ctrl+Shift+Z"),
         Action::Paste => ("Cmd+V", "Ctrl+Shift+V"),
         Action::ClosePane => ("Cmd+W", "Ctrl+Shift+W"),
         Action::Quit => ("Cmd+Q", "Ctrl+Shift+Q"),
