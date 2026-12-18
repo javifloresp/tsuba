@@ -867,7 +867,7 @@ pub struct App {
     pub(crate) reducir: bool,
     /// El tema activo como lo usa iced (`Tema::para_iced`): iced lo pide tras cada mensaje, y armarlo cuesta.
     iced: Theme,
-    /// La carpeta de los temas de Raccoon. Las pruebas, sin la de quien las corre.
+    /// La carpeta de temas de la persona (`temas::dir`). Las pruebas, sin la de quien las corre.
     pub(crate) temas_dir: PathBuf,
     /// El hilo que guarda en `tsuba.toml` lo que se elige en Ajustes. Las pruebas no guardan nada salvo que pongan el
     /// suyo.

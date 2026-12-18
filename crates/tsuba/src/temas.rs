@@ -219,7 +219,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_apps_themes_are_the_raccoon_colors() {
+    fn the_apps_themes_keep_their_colors() {
         let mut vistos = 0;
         for (nombre, texto) in DE_LA_APP {
             if !crate::tema::tests::TEMAS.iter().any(|t| t.0 == nombre) {

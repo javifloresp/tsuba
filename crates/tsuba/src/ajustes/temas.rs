@@ -233,7 +233,8 @@ impl App {
         let temas = &mut self.ajustes.temas;
         temas.cartas = cartas;
         // La persona puede reescribir su archivo: si cambió el del tema puesto, la app va con él. El nombre es el
-        // mismo, así que no se guarda. Uno roto o borrado deja los colores que había; uno en espera (T14) todavía no es el puesto.
+        // mismo, así que no se guarda. Uno roto o borrado deja los colores que había; uno en espera (T14) todavía no
+        // es el puesto.
         let puesto = temas.cartas.iter().find(|c| c.nombre == temas.elegido);
         let nuevo = puesto
             .and_then(|c| c.tema)
@@ -1447,7 +1448,7 @@ pub(crate) mod tests {
         let dir = carpeta("reescrito", &[("aztlan.toml", AZTLAN)]);
         let (mut app, id, paletas) = con_aztlan(leer(&dir));
         let guardado = anota(&mut app);
-        // Raccoon lo reescribe, ahora en claro.
+        // La persona lo reescribe, ahora en claro.
         let claro = "[colors.primary]\nbackground = '#fdf8d8'\nforeground = '#232429'\n";
         std::fs::write(dir.join("aztlan.toml"), claro).unwrap();
         let nuevo = Tema::de(&crate::tema::leer(claro).unwrap());
@@ -1460,6 +1461,28 @@ pub(crate) mod tests {
         assert!(eventually(|| paletas().len() == 3), "las terminales");
         assert_eq!(paletas()[2], nuevo.rejilla);
         // El nombre no cambió: no hay nada que guardar, ni ahora ni al cerrar.
+        let _ = app.asentar_aspecto();
+        assert_eq!(guardado(), []);
+    }
+
+    #[test]
+    fn deleting_the_users_file_goes_back_to_the_apps() {
+        let _hueso = Hueso;
+        let claro = "[colors.primary]\nbackground = '#fdf8d8'\nforeground = '#232429'\n";
+        let dir = carpeta("vuelve", &[("aztlan.toml", claro)]);
+        let (mut app, id, paletas) = con_aztlan(leer(&dir));
+        let guardado = anota(&mut app);
+        assert_eq!(look::tema(), Tema::de(&crate::tema::leer(claro).unwrap()));
+        // Sin su archivo, aztlan es el que trae la app.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = app.update(Message::TemasLeidos(leer(&dir)));
+        let de_la_app = tema("aztlan");
+        assert_eq!(look::tema(), de_la_app);
+        assert_eq!(app.tema_iced(id), de_la_app.para_iced());
+        assert_eq!(app.ajustes.temas.elegido, "aztlan");
+        assert!(eventually(|| paletas().len() == 3), "las terminales");
+        assert_eq!(paletas()[2], de_la_app.rejilla);
+        // El nombre no cambió: no hay nada que guardar.
         let _ = app.asentar_aspecto();
         assert_eq!(guardado(), []);
     }
