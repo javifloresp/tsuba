@@ -9,6 +9,9 @@ use crate::idioma::t;
 /// Cuánto espera un aviso la segunda pulsación.
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
+/// Cuánto espera un panel para volver a pedir copiar cuando nadie contestó su aviso.
+pub const PAUSA_COPIA: Duration = Duration::from_secs(30);
+
 /// Lo que se hace si la persona confirma.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {

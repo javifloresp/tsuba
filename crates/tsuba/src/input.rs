@@ -197,9 +197,10 @@ impl App {
             // Con un programa de otro panel esperando permiso, ⌘C copia lo suyo; si no, la selección. El texto viene en
             // el aviso: vale aunque su panel ya se haya cerrado.
             Action::Copy => {
-                if let Some(Pending::PermitirCopia { texto, .. }) =
+                if let Some(Pending::PermitirCopia { pane, texto }) =
                     self.confirmed(Action::Copy, now)
                 {
+                    self.copia_pedida.remove(&pane);
                     return iced::clipboard::read().map(move |previo| Message::CopiaLista {
                         texto: texto.clone(),
                         previo,
@@ -1621,14 +1622,60 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_asks_again_once_its_request_expired() {
+    fn a_pane_left_unanswered_waits_30_seconds() {
+        // Si no, un programa que pide cada segundo abre otro aviso apenas vence el anterior. Se pidió hace 40 s: el
+        // aviso ya venció y `Expire` lo quita.
         let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
         let otro = app.tabs[1].focus;
-        let t0 = app.now;
+        let t0 = Instant::now() - Duration::from_secs(40);
         let _ = app.copia_de_programa(otro, "x".into(), false, t0);
-        let t1 = t0 + CONFIRM_WINDOW;
-        let _ = app.copia_de_programa(otro, "y".into(), false, t1);
+        let _ = app.update(Message::Expire);
+        assert!(app.notice.is_none(), "venció sin respuesta");
+        let vence = t0 + CONFIRM_WINDOW;
+        let _ = app.copia_de_programa(otro, "y".into(), false, vence);
+        let _ = app.copia_de_programa(otro, "y".into(), false, vence + Duration::from_secs(29));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+        let t1 = vence + Duration::from_secs(30);
+        let _ = app.copia_de_programa(otro, "z".into(), false, t1);
+        assert_eq!(pide(&app), Some(("z", t1 + CONFIRM_WINDOW)));
+    }
+
+    #[test]
+    fn the_pause_is_only_for_the_pane_that_asked() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b", "c"], 0);
+        let (b, c) = (app.tabs[1].focus, app.tabs[2].focus);
+        let t0 = Instant::now() - Duration::from_secs(10);
+        let _ = app.copia_de_programa(b, "x".into(), false, t0);
+        let _ = app.update(Message::Expire);
+        let t1 = t0 + Duration::from_secs(5);
+        let _ = app.copia_de_programa(c, "y".into(), false, t1);
         assert_eq!(pide(&app), Some(("y", t1 + CONFIRM_WINDOW)));
+    }
+
+    #[test]
+    fn a_request_replaced_by_another_pane_also_waits() {
+        // Dos programas por turnos (A, B, A…) dejarían el aviso arriba siempre: el de A nunca llega a vencer.
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b", "c"], 0);
+        let (b, c) = (app.tabs[1].focus, app.tabs[2].focus);
+        let t0 = app.now;
+        let _ = app.copia_de_programa(b, "x".into(), false, t0);
+        let t1 = t0 + Duration::from_secs(1);
+        let _ = app.copia_de_programa(c, "y".into(), false, t1);
+        let t2 = t0 + CONFIRM_WINDOW + Duration::from_secs(1);
+        let _ = app.copia_de_programa(b, "z".into(), false, t2);
+        assert_eq!(pide(&app), Some(("y", t1 + CONFIRM_WINDOW)));
+    }
+
+    #[test]
+    fn allowing_a_request_does_not_pause_its_pane() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let _ = app.update(atajo(app.os, "c"));
+        assert!(app.notice.is_none(), "⌘C lo permitió");
+        let now = app.now;
+        let _ = app.copia_de_programa(otro, "y".into(), false, now);
+        assert_eq!(pide(&app), Some(("y", now + CONFIRM_WINDOW)));
     }
 
     #[test]
@@ -1834,16 +1881,15 @@ mod tests {
             "sin nombre, el título: {}",
             n.text
         );
-        // Cada pedido con el aviso anterior ya ido: el mismo panel no renueva el suyo.
-        app.notice = None;
+        // Cada pedido después de la pausa del anterior: el mismo panel no vuelve a pedir antes.
+        let despues = CONFIRM_WINDOW + crate::notice::PAUSA_COPIA;
         app.tabs[0].name = Some("notas".into());
-        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now + despues);
         let n = app.notice.as_ref().expect("aviso que pide permiso");
         assert!(n.text.starts_with("«notas»"), "{}", n.text);
         // Un nombre en blanco no cuenta.
-        app.notice = None;
         app.tabs[0].name = Some("  ".into());
-        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now + despues * 2);
         let n = app.notice.as_ref().expect("aviso que pide permiso");
         assert!(n.text.starts_with("«vim»"), "{}", n.text);
     }

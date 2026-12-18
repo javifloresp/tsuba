@@ -56,7 +56,7 @@ use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::{Marco, Slide};
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
-use crate::notice::{CONFIRM_WINDOW, Notice, Pending, vista_de_copia, vista_de_quien};
+use crate::notice::{CONFIRM_WINDOW, Notice, PAUSA_COPIA, Pending, vista_de_copia, vista_de_quien};
 use crate::palette::Palette;
 use crate::panel_proyecto::PanelProyecto;
 use crate::plan_vista::Vista;
@@ -856,6 +856,8 @@ pub struct App {
     pub(crate) mesas_al_salir: bool,
     /// Lo que espera a la shell de cada panel recién abierto para escribirse, sin Enter (`tab_life::PorEscribir`).
     pub(crate) por_escribir: HashMap<PaneId, crate::tab_life::PorEscribir>,
+    /// Cuándo vence el último aviso con que cada panel pidió copiar (`copia_de_programa`); ⌘C lo borra al permitirlo.
+    pub(crate) copia_pedida: HashMap<PaneId, Instant>,
     /// La ventana de ajustes y sus secciones (`ajustes.rs`).
     pub(crate) ajustes: Ajustes,
     /// El idioma de la interfaz nueva, «es» o «en» (`idioma.rs`): el de las variables al arrancar y el del sistema en
@@ -1095,6 +1097,7 @@ impl App {
             mesa_de: HashMap::new(),
             mesas_al_salir: false,
             por_escribir: HashMap::new(),
+            copia_pedida: HashMap::new(),
             ajustes: Ajustes::default(),
             // Las pruebas, en español y sin mirar el sistema; la app, lo que digan las variables mientras llega el
             // del sistema.
@@ -1673,11 +1676,13 @@ impl App {
                 previo,
             });
         }
-        // Si su panel vuelve a pedir mientras su aviso sigue, el aviso no se renueva: vence a su hora y no se copia.
-        // Si no, un programa que pide cada 2 s lo dejaría vivo siempre y un ⌘C para la selección sería un «sí».
-        if let Some(n) = &self.notice
-            && matches!(n.pending, Pending::PermitirCopia { pane, .. } if pane == id)
-            && now < n.until
+        // Un panel que ya pidió no vuelve a pedir mientras su aviso sigue (no se renueva: vence a su hora) ni
+        // `PAUSA_COPIA` después, si nadie le contestó: venció o lo tapó otro. Si no, un programa que pide cada segundo,
+        // o dos por turnos, dejarían el aviso arriba siempre y un ⌘C para la selección sería un «sí».
+        if self
+            .copia_pedida
+            .get(&id)
+            .is_some_and(|&vence| now < vence + PAUSA_COPIA)
         {
             return Task::none();
         }
@@ -1706,6 +1711,7 @@ impl App {
             until: now + CONFIRM_WINDOW,
             action: Some(Action::Copy),
         });
+        self.copia_pedida.insert(id, now + CONFIRM_WINDOW);
         Task::none()
     }
 
