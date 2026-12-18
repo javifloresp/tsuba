@@ -2106,13 +2106,20 @@ impl App {
     /// El prompt de la shell, en los colores del tema (`prompt::escribir`). En este hilo, para que el último tema gane: son
     /// unos KB y nada más se espera al elegir uno. Las pruebas no lo escriben, como tampoco `tsuba.toml`.
     fn vestir_prompt(&self) {
-        let (false, Some(config)) = (cfg!(test), self.temas_dir.parent()) else {
+        if cfg!(test) {
             return;
-        };
+        }
         let destino = config::state_dir().join(prompt::ARCHIVO);
-        if let Err(err) = prompt::escribir(&config.join(prompt::ARCHIVO), &destino, &look::tema()) {
+        if let Err(err) = prompt::escribir(&Self::molde_del_prompt(), &destino, &look::tema()) {
             eprintln!("tsuba: el prompt no siguió al tema: {err}");
         }
+    }
+
+    /// El molde de oh-my-posh: `~/.config/raccoon/prompt.omp.json`.
+    fn molde_del_prompt() -> PathBuf {
+        // Se queda en la carpeta de Raccoon hasta que el diseño «sin Raccoon» lo mueva.
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        home.join(".config/raccoon").join(prompt::ARCHIVO)
     }
 
     /// El tema con el que iced pinta lo que la app no pinta, en todas las ventanas.

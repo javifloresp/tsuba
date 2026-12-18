@@ -1,0 +1,35 @@
+# Picked by eye from the photo: the candy red of the body is the accent, the flames are the red, the
+# orange and the yellow, the chrome is the blue, the cyan and the white, and the grass is the green.
+# The photo has no magenta: the shade of the body is the one there is.
+
+[colors.bright]
+black = '#9c8676'
+blue = '#a9c0cc'
+cyan = '#c3d8dc'
+green = '#8db552'
+magenta = '#d13a26'
+red = '#f27a22'
+white = '#f1eee9'
+yellow = '#ffd15c'
+
+[colors.cursor]
+cursor = '#e2321c'
+text = '#fff4e6'
+
+[colors.normal]
+black = '#2b1a15'
+blue = '#8fa9b8'
+cyan = '#a9c4c9'
+green = '#6e9a3c'
+magenta = '#b32416'
+red = '#e2321c'
+white = '#d4d7d9'
+yellow = '#f4b23a'
+
+[colors.primary]
+background = '#140b09'
+foreground = '#f6e7d2'
+
+[colors.selection]
+background = '#3a231c'
+text = '#f6e7d2'
