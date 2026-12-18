@@ -93,6 +93,8 @@ fn main() -> iced::Result {
             text_color: theme.palette().text,
         })
         .subscription(App::subscription)
+        // Sin MSAA: iced hace una pasada de toda la ventana por cada capa con figuras, y a 6K eran 40 ms de GPU por cuadro.
+        .antialiasing(false)
         .font(look::SPACE_MONO)
         .font(look::FRAUNCES)
         .font(look::FRAUNCES_ITALIC)
