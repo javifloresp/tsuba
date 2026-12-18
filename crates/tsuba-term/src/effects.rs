@@ -59,25 +59,31 @@ const XTVERSION: &str = concat!("tsuba ", env!("CARGO_PKG_VERSION"));
 /// OSC 7501 y de los avisos.
 const TITLE_MAX_CHARS: usize = 256;
 
-/// Los eventos que caben en una tanda y los que pueden esperar a la app sin leer. Más se pierden: una salida
-/// cualquiera (un `cat` de un archivo) no puede llenar la memoria con avisos.
+/// Los eventos que caben en una tanda y los que pueden esperar a la app sin leer. De los que pasan, solo se rescata el
+/// último estado (`keep_last`): una salida cualquiera (un `cat` de un archivo) no puede llenar la memoria con avisos.
 pub(crate) const EVENTS_CAP: usize = 1024;
 
 /// Lo más que se rescata pasado el tope (`keep_last`).
 pub(crate) const RESCUED_MAX: usize = 64;
 
 /// Pasado el tope, guarda en `rescued` lo que dice cómo quedó el panel, para que una avalancha no se lleve justo el
-/// último «te espera»: el último `Title`, el último `Pwd`, el último `ProgramStatus` de cada id, los
-/// `ProgramStatusClear` que siguen valiendo y el último `CommandEnd` (con él la app cierra los estados del comando).
-/// Lo demás se pierde. Cada uno va al final, así lo rescatado conserva su orden. Con más de `RESCUED_MAX` se va el
-/// estado más viejo.
+/// último «te espera» o «terminó»: el último `Title`, el último `Pwd`, el último `ProgramStatus` de cada id, los
+/// `ProgramStatusClear` que siguen valiendo, el último `CommandEnd` (con él la app cierra los estados del comando) y
+/// el último `Notify` (con él termina Codex si no tiene rollout). Lo demás se pierde (`worth_keeping`). Cada uno va al
+/// final, así lo rescatado conserva su orden. Con más de `RESCUED_MAX` se va el estado o borrado más viejo: con tantos
+/// ids distintos, alguno puede volver a su valor de antes de la avalancha.
 pub(crate) fn keep_last(rescued: &mut Vec<Event>, event: Event) {
     match &event {
         Event::Title(_) => rescued.retain(|e| !matches!(e, Event::Title(_))),
         Event::Pwd(_) => rescued.retain(|e| !matches!(e, Event::Pwd(_))),
         Event::CommandEnd { .. } => rescued.retain(|e| !matches!(e, Event::CommandEnd { .. })),
-        Event::ProgramStatus { id, .. } => rescued.retain(|e| status_id(e) != Some(id)),
-        // Lo que este borrado cubre ya no hace falta: ni los estados ni los borrados de ese id o de los que cuelgan de él.
+        Event::Notify { .. } => rescued.retain(|e| !matches!(e, Event::Notify { .. })),
+        // Solo el estado anterior del mismo id: un borrado de antes sigue valiendo para los que cuelgan de él.
+        Event::ProgramStatus { id, .. } => {
+            rescued.retain(|e| !matches!(e, Event::ProgramStatus { id: other, .. } if other == id))
+        }
+        // Lo que este borrado cubre ya no hace falta: ni los estados ni los borrados de ese id o de los que
+        // cuelgan de él.
         Event::ProgramStatusClear { id } => rescued.retain(|e| {
             let covered = match e {
                 Event::ProgramStatus { id: other, .. }
@@ -88,12 +94,26 @@ pub(crate) fn keep_last(rescued: &mut Vec<Event>, event: Event) {
         }),
         _ => return,
     }
+    debug_assert!(worth_keeping(&event));
     rescued.push(event);
     if rescued.len() > RESCUED_MAX
         && let Some(oldest) = rescued.iter().position(|e| status_id(e).is_some())
     {
         rescued.remove(oldest);
     }
+}
+
+/// Si `event` dice algo de cómo quedó el panel y se rescata pasado el tope (`keep_last`).
+fn worth_keeping(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Title(_)
+            | Event::Pwd(_)
+            | Event::CommandEnd { .. }
+            | Event::Notify { .. }
+            | Event::ProgramStatus { .. }
+            | Event::ProgramStatusClear { .. }
+    )
 }
 
 /// El id de un estado o de un borrado.
@@ -141,6 +161,10 @@ impl Effects {
         }
         if self.events.len() < EVENTS_CAP {
             self.events.push(event);
+            return;
+        }
+        // Antes de mover nada: con megas de BEL esto corre por cada byte.
+        if !worth_keeping(&event) {
             return;
         }
         let mut rescued = self.events.split_off(EVENTS_CAP);
@@ -615,8 +639,8 @@ mod tests {
     #[test]
     fn events_per_batch_are_capped() {
         let mut vt = vt();
-        // Avisos: no dicen cómo quedó el panel, así que pasado el tope no se rescatan.
-        vt.write(&b"\x1b]9;x\x07".repeat(EVENTS_CAP + 10));
+        // OSC 52: no dice cómo quedó el panel, así que pasado el tope no se rescata.
+        vt.write(&b"\x1b]52;c;aG9sYQ==\x07".repeat(EVENTS_CAP + 10));
         assert_eq!(vt.take_events().len(), EVENTS_CAP);
     }
 
@@ -655,6 +679,10 @@ mod tests {
                 status("x", RunState::Blocked),
                 clear("y"),
                 Event::CommandEnd { exit: Some(0) },
+                Event::Notify {
+                    title: String::new(),
+                    body: "tarde".into()
+                },
             ]
         );
     }
@@ -683,6 +711,33 @@ mod tests {
         assert_eq!(rescued, [ab, title.clone(), clear("a"), clear("x")]);
         keep_last(&mut rescued, clear(""));
         assert_eq!(rescued, [title, clear("")]);
+    }
+
+    #[test]
+    fn a_status_keeps_the_clear_before_it() {
+        // El borrado de antes sigue valiendo para los hijos (o para todos): el estado nuevo no lo quita.
+        for id in ["", "a"] {
+            let mut rescued = Vec::new();
+            keep_last(&mut rescued, clear(id));
+            keep_last(&mut rescued, status(id, RunState::Working));
+            assert_eq!(rescued, [clear(id), status(id, RunState::Working)]);
+        }
+    }
+
+    #[test]
+    fn past_the_cap_the_last_notice_survives() {
+        // Codex sin rollout avisa que terminó con OSC 9 (`tsuba-agentes`, estado.rs).
+        let mut vt = vt();
+        vt.write(&b"\x1b]2;t\x07".repeat(EVENTS_CAP));
+        vt.write(b"\x1b]9;uno\x07\x1b]9;listo\x07");
+        let events = vt.take_events();
+        assert_eq!(
+            events[EVENTS_CAP..],
+            [Event::Notify {
+                title: String::new(),
+                body: "listo".into()
+            }]
+        );
     }
 
     #[test]

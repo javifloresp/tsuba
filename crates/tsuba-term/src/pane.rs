@@ -333,8 +333,8 @@ impl Pane {
 
     /// Código de salida, una vez que el proceso terminó y todo lo que escribió ya se puede recoger con `try_frame` y
     /// `try_events`. Quien suelta el panel al verlo salido pregunta primero y recoge después; al revés, lo último puede
-    /// llegar entre las dos cosas. Es `-1` si la terminal se cerró pero el proceso no se dejó recoger en 2 s. El
-    /// `Waker` avisa cuando cambia.
+    /// llegar entre las dos cosas. Es `-1` si la terminal se cerró pero el proceso no se dejó recoger en 2 s, o si
+    /// falló la espera del lector (`poll`) y ya no se puede leer. El `Waker` avisa cuando cambia.
     pub fn exited(&self) -> Option<i32> {
         if !self.drained.load(Ordering::Acquire) {
             return None;
@@ -432,10 +432,12 @@ fn hang_up(child: &SharedChild, exit: &OnceLock<i32>) {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        // Al soltar `_stop` (después de esto) el lector y el escritor terminan, y sin ellos ni esta
-        // `Pane` el hilo del panel también: se cierran sus copias del maestro, aunque otro proceso
-        // conserve el esclavo (`pty_io`). Un `Foreground` que siga vivo retiene la suya. `kill` manda SIGHUP, espera hasta ~250 ms y
-        // luego SIGKILL; el `wait` recoge al proceso para no dejar un zombi.
+        // Al soltar `_stop` (después de esto) el lector termina, y el escritor si esperaba a que el
+        // programa leyera. Sin el lector ni esta `Pane` termina el hilo del panel, y al cerrarse su
+        // canal, el escritor que no esperaba nada: se cierran sus copias del maestro aunque otro
+        // proceso conserve el esclavo (`pty_io`). Un `Foreground` que siga vivo retiene la suya.
+        // `kill` manda SIGHUP, espera hasta ~250 ms y luego SIGKILL; el `wait` recoge al proceso
+        // para no dejar un zombi.
         // `Drop` corre en el hilo de la interfaz, así que esa espera va en un hilo aparte. Si la
         // app sale antes de que termine, no importa: al cerrarse el maestro el proceso recibe
         // SIGHUP de todos modos.

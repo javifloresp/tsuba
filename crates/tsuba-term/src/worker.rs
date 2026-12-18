@@ -320,8 +320,8 @@ impl Worker {
         (self.links.waker)();
     }
 
-    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco, rueda), si cabe: con `REPLIES_CAP` bytes
-    /// sin escribir, el programa no está leyendo y se tira.
+    /// Manda al PTY lo que el terminal dejó pendiente (respuestas, ratón, foco, rueda), si cabe: con `REPLIES_CAP`
+    /// bytes sin escribir, el programa no está leyendo y se tira.
     fn flush_pty(&mut self) {
         let bytes = self.vt.take_pty_output();
         if bytes.is_empty() {
@@ -935,8 +935,8 @@ mod tests {
     fn events_in_flight_are_capped() {
         use crate::effects::EVENTS_CAP;
         let mut h = visible();
-        // Avisos: no dicen cómo quedó el panel, así que lo que no cabe se pierde sin rescate.
-        let notices = b"\x1b]9;x\x07".repeat(EVENTS_CAP);
+        // OSC 52: no dice cómo quedó el panel, así que lo que no cabe se pierde sin rescate.
+        let notices = b"\x1b]52;c;aG9sYQ==\x07".repeat(EVENTS_CAP);
         // La app no lee: la segunda tanda ya no cabe.
         for _ in 0..2 {
             h.feed(&notices);
@@ -1007,6 +1007,33 @@ mod tests {
                 }
             )),
             "el estado final se quedó en el hilo"
+        );
+    }
+
+    #[test]
+    fn at_exit_what_waited_goes_out() {
+        use crate::effects::EVENTS_CAP;
+        use tsuba_plugin::RunState;
+        // El estado llega en una vuelta anterior y se queda esperando lugar; el programa termina sin escribir más.
+        let mut h = harness();
+        h.feed(&b"\x1b]133;D\x07".repeat(EVENTS_CAP));
+        h.steps();
+        h.feed(b"\x1b]7501;state=blocked:id=a\x07");
+        h.steps();
+        assert!(
+            !h.worker.waiting.is_empty(),
+            "el estado no se quedó esperando"
+        );
+        let end = h.exit(b"");
+        assert!(
+            end.events.iter().any(|e| matches!(
+                e,
+                Event::ProgramStatus {
+                    state: RunState::Blocked,
+                    ..
+                }
+            )),
+            "lo que esperaba no salió al terminar"
         );
     }
 
