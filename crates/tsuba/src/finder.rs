@@ -104,6 +104,7 @@ pub fn name(action: Action, lang: &str) -> &'static str {
         Action::Focus(Toward::Right) => "Foco a la derecha",
         Action::Zoom => "Zoom al panel",
         Action::Copy => "Copiar",
+        Action::Deshacer => t(lang, "deshacer-la-copia"),
         Action::Paste => "Pegar",
         Action::SelectAll => "Seleccionar el panel completo",
         Action::ClearHistory => "Limpiar lo que pasó",
@@ -613,6 +614,7 @@ pub(crate) mod tests {
             Action::Worktrees,
             Action::Proyecto,
             Action::Atajos,
+            Action::Deshacer,
         ];
         let tabs = (1..=9).map(Action::GoToTab);
         for os in [Os::Mac, Os::Linux] {

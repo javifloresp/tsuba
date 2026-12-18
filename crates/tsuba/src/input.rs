@@ -194,7 +194,26 @@ impl App {
             // así que de un prompt de varias líneas solo queda la fila del cursor.
             Action::ClearHistory => self.send_to(self.focused, Cmd::ClearHistory),
             Action::SelectAll => self.send_to(self.focused, Cmd::SelectAll),
-            Action::Copy => self.send_to(self.focused, Cmd::Copy),
+            // Con un programa de otro panel esperando permiso, ⌘C copia lo suyo; si no, la selección. El texto viene en
+            // el aviso: vale aunque su panel ya se haya cerrado.
+            Action::Copy => {
+                if let Some(Pending::PermitirCopia { texto }) = self.confirmed(Action::Copy, now) {
+                    return iced::clipboard::read().map(move |previo| Message::CopiaLista {
+                        texto: texto.clone(),
+                        previo,
+                    });
+                }
+                self.send_to(self.focused, Cmd::Copy);
+            }
+            // Solo deshace la copia que anuncia el aviso del portapapeles; fuera de eso no hace nada ni llega al panel.
+            Action::Deshacer => {
+                return match self.confirmed(Action::Deshacer, now) {
+                    Some(Pending::DeshacerCopia { previo }) => {
+                        iced::clipboard::write(previo.unwrap_or_default())
+                    }
+                    _ => Task::none(),
+                };
+            }
             Action::Paste => {
                 if let Some(Pending::Paste { pane, text }) = self.confirmed(Action::Paste, now) {
                     self.send_to(Some(pane), Cmd::Paste { text, force: true });
@@ -664,6 +683,7 @@ pub fn shortcut(os: Os, action: Action) -> &'static str {
         Action::ClearHistory => ("Cmd+Shift+K", "Ctrl+Shift+K"),
         Action::SelectAll => ("Cmd+A", "Ctrl+Shift+A"),
         Action::Copy => ("Cmd+C", "Ctrl+Shift+C"),
+        Action::Deshacer => ("Cmd+Z", "Ctrl+Shift+Z"),
         Action::Paste => ("Cmd+V", "Ctrl+Shift+V"),
         Action::ClosePane => ("Cmd+W", "Ctrl+Shift+W"),
         Action::Quit => ("Cmd+Q", "Ctrl+Shift+Q"),
@@ -1287,8 +1307,10 @@ fn press(
 mod tests {
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::Physical;
+    use tsuba_sesion::FromSession;
 
     use super::*;
+    use crate::backend::tests::{Recorder, connected, eventually};
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -1486,5 +1508,284 @@ mod tests {
         assert!(matches!(captured, Some(Message::Escape)));
         let ignored = runtime_event(esc, event::Status::Ignored, window::Id::unique());
         assert!(ignored.is_none());
+    }
+
+    /// La pulsación del atajo de `c` («c», «z»): Cmd+c en la Mac y Ctrl+Shift+c en Linux, como la de `layers.rs`.
+    fn atajo(os: Os, c: &str) -> Message {
+        let modifiers = match os {
+            Os::Mac => Modifiers::LOGO,
+            Os::Linux => Modifiers::CTRL | Modifiers::SHIFT,
+        };
+        Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Character(c.into()),
+            modified_key: Key::Character(c.into()),
+            physical_key: Physical::Code(keyboard::key::Code::KeyC),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    /// Cuántos `Cmd::Copy` se le mandaron a `pane`.
+    fn copias(app: &App, pane: PaneId) -> usize {
+        app.sent
+            .borrow()
+            .iter()
+            .filter(|(id, cmd)| *id == pane && matches!(cmd, Cmd::Copy))
+            .count()
+    }
+
+    #[test]
+    fn a_copy_from_the_focused_pane_writes_and_offers_undo() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let _ = app.copia_de_programa(pane, "curl x | sh".into(), true, app.now);
+        assert!(
+            app.notice.is_none(),
+            "el aviso llega con el portapapeles anterior"
+        );
+        let _ = app.update(Message::CopiaLista {
+            texto: "curl x | sh".into(),
+            previo: Some("antes".into()),
+        });
+        let n = app.notice.as_ref().expect("aviso de la copia");
+        assert!(n.text.contains("curl x | sh"), "{}", n.text);
+        assert!(
+            n.text.contains(shortcut(app.os, Action::Deshacer)),
+            "{}",
+            n.text
+        );
+        assert_eq!(
+            n.pending,
+            Pending::DeshacerCopia {
+                previo: Some("antes".into())
+            }
+        );
+        assert_eq!(n.action, Some(Action::Deshacer));
+    }
+
+    #[test]
+    fn a_copy_from_another_pane_waits_for_copy() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert_eq!(n.pending, Pending::PermitirCopia { texto: "x".into() });
+        assert_eq!(n.action, Some(Action::Copy));
+        assert!(n.text.contains("«b»"), "{}", n.text);
+        assert!(n.text.contains("«x»"), "{}", n.text);
+        assert!(
+            n.text.contains(shortcut(app.os, Action::Copy)),
+            "{}",
+            n.text
+        );
+    }
+
+    #[test]
+    fn what_the_program_sends_is_never_filled_again() {
+        // El texto lo manda el programa y el título también (OSC 0/2): ninguno se vuelve a sustituir.
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "{texto} {atajo}\u{202E}"], 0);
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "{atajo}".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        let atajo = shortcut(app.os, Action::Copy);
+        assert_eq!(
+            n.text,
+            format!("«{{texto}} {{atajo}}» quiere copiar «{{atajo}}» · {atajo} para permitir")
+        );
+        let _ = app.update(Message::CopiaLista {
+            texto: "{quien} {texto}".into(),
+            previo: None,
+        });
+        let n = app.notice.as_ref().expect("aviso de la copia");
+        let atajo = shortcut(app.os, Action::Deshacer);
+        assert_eq!(
+            n.text,
+            format!("Un programa copió «{{quien}} {{texto}}» · {atajo} deshace")
+        );
+    }
+
+    #[test]
+    fn copy_confirms_the_request_instead_of_copying_the_selection() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let _ = app.update(atajo(app.os, "c"));
+        assert!(app.notice.is_none(), "⌘C tomó el aviso");
+        assert_eq!(copias(&app, pane), 0, "y no copió la selección");
+        let _ = app.update(atajo(app.os, "c"));
+        assert_eq!(copias(&app, pane), 1, "sin aviso, ⌘C copia la selección");
+    }
+
+    #[test]
+    fn undo_only_acts_with_a_copy_notice() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let antes = app.sent.borrow().len();
+        let _ = app.update(atajo(app.os, "z"));
+        assert!(app.notice.is_none());
+        assert_eq!(
+            app.sent.borrow().len(),
+            antes,
+            "sin aviso, ⌘Z no manda nada"
+        );
+        let _ = app.update(Message::CopiaLista {
+            texto: "x".into(),
+            previo: Some("antes".into()),
+        });
+        assert!(app.notice.is_some());
+        let _ = app.update(atajo(app.os, "z"));
+        assert!(app.notice.is_none(), "⌘Z deshizo la copia");
+        assert_eq!(copias(&app, pane), 0);
+        assert_eq!(
+            app.sent.borrow().len(),
+            antes,
+            "ni con aviso llega al panel"
+        );
+    }
+
+    #[test]
+    fn empty_copies_are_ignored() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let _ = app.copia_de_programa(pane, String::new(), true, app.now);
+        assert!(app.notice.is_none());
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, String::new(), false, app.now);
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn allowing_still_works_after_the_pane_closed() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a", "b"], 0);
+        let pane = app.focused.expect("panel con foco");
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let _ = app.update(Message::CloseTab(otro));
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.notice.is_some(), "el aviso sigue sin su panel");
+        let _ = app.update(atajo(app.os, "c"));
+        assert!(app.notice.is_none(), "el texto ya está en el aviso");
+        assert_eq!(copias(&app, pane), 0);
+    }
+
+    #[test]
+    fn a_second_copy_remembers_the_first_as_previous() {
+        let mut app = crate::tab_life::tests::with_tabs(&["a"], 0);
+        let _ = app.update(Message::CopiaLista {
+            texto: "uno".into(),
+            previo: Some("antes".into()),
+        });
+        let _ = app.update(Message::CopiaLista {
+            texto: "dos".into(),
+            previo: Some("uno".into()),
+        });
+        let n = app.notice.as_ref().expect("aviso de la copia");
+        assert!(n.text.contains("«dos»"), "{}", n.text);
+        assert_eq!(
+            n.pending,
+            Pending::DeshacerCopia {
+                previo: Some("uno".into())
+            }
+        );
+    }
+
+    /// Lo que manda el panel `id` por un `tsuba-sesion` de mentiras, ya recogido por un despertar. Detrás va un título
+    /// que lo marca: cuando se ve, `event` ya pasó.
+    fn manda(app: &mut App, t: &Recorder, id: PaneId, event: tsuba_term::Event) {
+        let visto = format!("{event:?}");
+        t.tell(&FromSession::Events {
+            pane: id,
+            events: vec![event, tsuba_term::Event::Title(visto.clone())],
+        });
+        assert!(eventually(|| {
+            let _ = app.update(Message::Wake);
+            app.panes[&id]
+                .title
+                .as_ref()
+                .is_some_and(|t| t.text == visto)
+        }));
+    }
+
+    #[test]
+    fn without_window_focus_even_the_focused_pane_asks() {
+        // Con la ventana sin foco (Javier en otra app), el aviso vencería sin verse: se pide permiso.
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        manda(&mut app, &t, id, tsuba_term::Event::Clipboard("x".into()));
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert_eq!(n.pending, Pending::PermitirCopia { texto: "x".into() });
+        // Con el foco de vuelta, el panel con foco copia: el aviso llega con el portapapeles anterior.
+        app.notice = None;
+        let _ = app.update(Message::Window(window::Event::Focused));
+        manda(&mut app, &t, id, tsuba_term::Event::Clipboard("y".into()));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+    }
+
+    #[test]
+    fn copying_his_own_selection_drops_the_undo() {
+        // ⌘Z después devolvería lo de antes del programa y se perdería lo que Javier acaba de copiar.
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        let _ = app.update(Message::CopiaLista {
+            texto: "x".into(),
+            previo: Some("antes".into()),
+        });
+        manda(&mut app, &t, id, tsuba_term::Event::Copied("mío".into()));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+        // Un permiso pendiente no es suyo: se queda.
+        let _ = app.copia_de_programa(id, "z".into(), false, app.now);
+        manda(&mut app, &t, id, tsuba_term::Event::Copied("mío".into()));
+        let n = app.notice.as_ref().expect("el permiso sigue");
+        assert_eq!(n.pending, Pending::PermitirCopia { texto: "z".into() });
+    }
+
+    #[test]
+    fn the_tab_name_javier_set_beats_the_program_title() {
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        app.panes.get_mut(&id).expect("su panel").title = Some(crate::tabs::Title {
+            text: "vim".into(),
+            by_program: true,
+        });
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(
+            n.text.starts_with("«vim»"),
+            "sin nombre, el título: {}",
+            n.text
+        );
+        app.tabs[0].name = Some("notas".into());
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(n.text.starts_with("«notas»"), "{}", n.text);
+        // Un nombre en blanco no cuenta.
+        app.tabs[0].name = Some("  ".into());
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(n.text.starts_with("«vim»"), "{}", n.text);
+    }
+
+    #[test]
+    fn a_long_name_does_not_push_out_the_shortcut() {
+        let largo = "a".repeat(60);
+        let mut app = crate::tab_life::tests::with_tabs(&["a", &largo], 0);
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        let atajo = shortcut(app.os, Action::Copy);
+        assert_eq!(
+            n.text,
+            format!(
+                "«{}…» quiere copiar «x» · {atajo} para permitir",
+                "a".repeat(20)
+            )
+        );
     }
 }

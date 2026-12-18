@@ -34,6 +34,9 @@ pub enum Action {
     ClearHistory,
     SelectAll,
     Copy,
+    /// Deshace la última copia de un programa (OSC 52) mientras su aviso está a la vista: Cmd+Z en la Mac,
+    /// Ctrl+Shift+Z en Linux. No va en la lista de atajos: solo lo ofrece el aviso.
+    Deshacer,
     Paste,
     ClosePane,
     Quit,
@@ -86,6 +89,7 @@ impl Action {
             | Action::Split(_)
             | Action::Focus(_)
             | Action::Zoom
+            | Action::Deshacer
             | Action::Quit
             | Action::RenameTab
             | Action::Find
@@ -277,6 +281,7 @@ fn lookup(os: Os, mods: u8, key: Pressed) -> Option<Bound> {
         (Mac, CMD_SHIFT, Char('k')) | (Linux, CTRL_SHIFT, Char('k')) => Action::ClearHistory,
         (Mac, CMD, Char('a')) | (Linux, CTRL_SHIFT, Char('a')) => Action::SelectAll,
         (Mac, CMD, Char('c')) | (Linux, CTRL_SHIFT, Char('c')) => Action::Copy,
+        (Mac, CMD, Char('z')) | (Linux, CTRL_SHIFT, Char('z')) => Action::Deshacer,
         (Mac, CMD, Char('v')) | (Linux, CTRL_SHIFT, Char('v')) => Action::Paste,
         (Mac, CMD, Char('w')) | (Linux, CTRL_SHIFT, Char('w')) => Action::ClosePane,
         (Mac, CMD, Char('q')) | (Linux, CTRL_SHIFT, Char('q')) => Action::Quit,
@@ -510,6 +515,7 @@ mod tests {
         );
         assert_eq!(press(&mut b, ch("a"), CTRL_SHIFT), act(Action::SelectAll));
         assert_eq!(press(&mut b, ch("c"), CTRL_SHIFT), act(Action::Copy));
+        assert_eq!(press(&mut b, ch("z"), CTRL_SHIFT), act(Action::Deshacer));
         assert_eq!(press(&mut b, ch("v"), CTRL_SHIFT), act(Action::Paste));
         assert_eq!(press(&mut b, ch("w"), CTRL_SHIFT), act(Action::ClosePane));
         assert_eq!(press(&mut b, ch("q"), CTRL_SHIFT), act(Action::Quit));
@@ -543,6 +549,9 @@ mod tests {
         assert_eq!(press(&mut b, ch("k"), CMD_SHIFT), act(Action::ClearHistory));
         assert_eq!(press(&mut b, ch("a"), CMD), act(Action::SelectAll));
         assert_eq!(press(&mut b, ch("c"), CMD), act(Action::Copy));
+        // Deshacer es del aviso del portapapeles: no toca el panel.
+        assert_eq!(press(&mut b, ch("z"), CMD), act(Action::Deshacer));
+        assert!(!Action::Deshacer.on_pane());
         assert_eq!(press(&mut b, ch("v"), CMD), act(Action::Paste));
         assert_eq!(press(&mut b, ch("w"), CMD), act(Action::ClosePane));
         assert_eq!(press(&mut b, ch("q"), CMD), act(Action::Quit));
@@ -785,6 +794,7 @@ mod tests {
         Action::ClearHistory => [Action::ClearHistory],
         Action::SelectAll => [Action::SelectAll],
         Action::Copy => [Action::Copy],
+        Action::Deshacer => [Action::Deshacer],
         Action::Paste => [Action::Paste],
         Action::ClosePane => [Action::ClosePane],
         Action::Quit => [Action::Quit],
@@ -845,6 +855,11 @@ mod tests {
                 let tecla = shortcut(os, accion);
                 if (os, accion) == (Os::Linux, Action::Pagina) {
                     assert_eq!(tecla, "");
+                    continue;
+                }
+                // Deshacer solo lo ofrece el aviso del portapapeles: no va en la lista.
+                if accion == Action::Deshacer {
+                    assert!(!listadas.iter().any(|l| l.eq_ignore_ascii_case(tecla)));
                     continue;
                 }
                 assert!(
