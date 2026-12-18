@@ -51,6 +51,9 @@ impl Notice {
 /// Cuántos caracteres del texto copiado enseña el aviso.
 const VISTA_MAX: usize = 40;
 
+/// Cuántos del panel que pide copiar: con el texto y el atajo, el aviso cabe en el pie.
+const QUIEN_MAX: usize = 20;
+
 /// Los de formato que `char::is_control` deja pasar y que reordenarían, partirían o esconderían el resto del aviso:
 /// los de dirección (un RLO sin cerrar, la marca árabe), los separadores de línea y párrafo, los de ancho cero y el BOM.
 fn es_invisible(c: char) -> bool {
@@ -68,15 +71,26 @@ fn es_invisible(c: char) -> bool {
 /// invisibles, el tabulador como espacio, sin los espacios del principio), cortada a `VISTA_MAX` con «…», y cuántas
 /// líneas trae si son más de una. Si ninguna dice algo, solo cuántas líneas trae.
 pub fn vista_de_copia(texto: &str, lang: &str) -> String {
+    vista(texto, lang, VISTA_MAX)
+}
+
+/// Lo que el aviso enseña del panel que pide copiar (su pestaña o su título): como `vista_de_copia`, cortado a
+/// `QUIEN_MAX`.
+pub fn vista_de_quien(texto: &str, lang: &str) -> String {
+    vista(texto, lang, QUIEN_MAX)
+}
+
+/// `vista_de_copia`, cortada a `max`.
+fn vista(texto: &str, lang: &str, max: usize) -> String {
     // Los espacios del principio se quitan antes del corte, para que no escondan el comando. Una línea puede ser de
-    // megas: basta con saber si pasa de `VISTA_MAX`.
+    // megas: basta con saber si pasa de `max`.
     let limpia = |linea: &str| -> Vec<char> {
         linea
             .chars()
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|&c| !c.is_control() && !es_invisible(c))
             .skip_while(|c| c.is_whitespace())
-            .take(VISTA_MAX + 1)
+            .take(max + 1)
             .collect()
     };
     let primera = texto
@@ -84,8 +98,8 @@ pub fn vista_de_copia(texto: &str, lang: &str) -> String {
         .map(limpia)
         .find(|l| !l.is_empty())
         .unwrap_or_default();
-    let mut vista: String = primera.iter().take(VISTA_MAX).collect();
-    if primera.len() > VISTA_MAX {
+    let mut vista: String = primera.iter().take(max).collect();
+    if primera.len() > max {
         vista.push('…');
     }
     let lineas = texto.lines().count();

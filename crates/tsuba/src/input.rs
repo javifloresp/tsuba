@@ -1307,8 +1307,10 @@ fn press(
 mod tests {
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::Physical;
+    use tsuba_sesion::FromSession;
 
     use super::*;
+    use crate::backend::tests::{Recorder, connected, eventually};
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -1687,6 +1689,103 @@ mod tests {
             Pending::DeshacerCopia {
                 previo: Some("uno".into())
             }
+        );
+    }
+
+    /// Lo que manda el panel `id` por un `tsuba-sesion` de mentiras, ya recogido por un despertar. Detrás va un título
+    /// que lo marca: cuando se ve, `event` ya pasó.
+    fn manda(app: &mut App, t: &Recorder, id: PaneId, event: tsuba_term::Event) {
+        let visto = format!("{event:?}");
+        t.tell(&FromSession::Events {
+            pane: id,
+            events: vec![event, tsuba_term::Event::Title(visto.clone())],
+        });
+        assert!(eventually(|| {
+            let _ = app.update(Message::Wake);
+            app.panes[&id]
+                .title
+                .as_ref()
+                .is_some_and(|t| t.text == visto)
+        }));
+    }
+
+    #[test]
+    fn without_window_focus_even_the_focused_pane_asks() {
+        // Con la ventana sin foco (Javier en otra app), el aviso vencería sin verse: se pide permiso.
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        manda(&mut app, &t, id, tsuba_term::Event::Clipboard("x".into()));
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert_eq!(n.pending, Pending::PermitirCopia { texto: "x".into() });
+        // Con el foco de vuelta, el panel con foco copia: el aviso llega con el portapapeles anterior.
+        app.notice = None;
+        let _ = app.update(Message::Window(window::Event::Focused));
+        manda(&mut app, &t, id, tsuba_term::Event::Clipboard("y".into()));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+    }
+
+    #[test]
+    fn copying_his_own_selection_drops_the_undo() {
+        // ⌘Z después devolvería lo de antes del programa y se perdería lo que Javier acaba de copiar.
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        let _ = app.update(Message::CopiaLista {
+            texto: "x".into(),
+            previo: Some("antes".into()),
+        });
+        manda(&mut app, &t, id, tsuba_term::Event::Copied("mío".into()));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+        // Un permiso pendiente no es suyo: se queda.
+        let _ = app.copia_de_programa(id, "z".into(), false, app.now);
+        manda(&mut app, &t, id, tsuba_term::Event::Copied("mío".into()));
+        let n = app.notice.as_ref().expect("el permiso sigue");
+        assert_eq!(n.pending, Pending::PermitirCopia { texto: "z".into() });
+    }
+
+    #[test]
+    fn the_tab_name_javier_set_beats_the_program_title() {
+        let t = Recorder::new();
+        let mut app = connected(Ok(t.session()));
+        let id = app.tabs[0].focus;
+        app.panes.get_mut(&id).expect("su panel").title = Some(crate::tabs::Title {
+            text: "vim".into(),
+            by_program: true,
+        });
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(
+            n.text.starts_with("«vim»"),
+            "sin nombre, el título: {}",
+            n.text
+        );
+        app.tabs[0].name = Some("notas".into());
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(n.text.starts_with("«notas»"), "{}", n.text);
+        // Un nombre en blanco no cuenta.
+        app.tabs[0].name = Some("  ".into());
+        let _ = app.copia_de_programa(id, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        assert!(n.text.starts_with("«vim»"), "{}", n.text);
+    }
+
+    #[test]
+    fn a_long_name_does_not_push_out_the_shortcut() {
+        let largo = "a".repeat(60);
+        let mut app = crate::tab_life::tests::with_tabs(&["a", &largo], 0);
+        let otro = app.tabs[1].focus;
+        let _ = app.copia_de_programa(otro, "x".into(), false, app.now);
+        let n = app.notice.as_ref().expect("aviso que pide permiso");
+        let atajo = shortcut(app.os, Action::Copy);
+        assert_eq!(
+            n.text,
+            format!(
+                "«{}…» quiere copiar «x» · {atajo} para permitir",
+                "a".repeat(20)
+            )
         );
     }
 }

@@ -56,7 +56,7 @@ use crate::menu::DelMenu;
 use crate::metrics::Metrics;
 use crate::motion::{Marco, Slide};
 use crate::nombre_y_cara::{Campo, Edicion, PestanaCara};
-use crate::notice::{CONFIRM_WINDOW, Notice, Pending, vista_de_copia};
+use crate::notice::{CONFIRM_WINDOW, Notice, Pending, vista_de_copia, vista_de_quien};
 use crate::palette::Palette;
 use crate::panel_proyecto::PanelProyecto;
 use crate::plan_vista::Vista;
@@ -1654,9 +1654,9 @@ impl App {
         Subscription::batch(subs)
     }
 
-    /// Un programa del panel `id` copió `texto` (OSC 52): nunca en silencio. Desde el panel con foco se copia, después
-    /// de leer lo que había para que el aviso pueda devolverlo (`Message::CopiaLista`); desde otro, el aviso pide
-    /// permiso con ⌘C y, si vence, no se copia nada.
+    /// Un programa del panel `id` copió `texto` (OSC 52): nunca en silencio. Desde el panel con foco, con la ventana
+    /// también con foco (`con_foco`), se copia, después de leer lo que había para que el aviso pueda devolverlo
+    /// (`Message::CopiaLista`); si no, el aviso pide permiso con ⌘C y, si vence, no se copia nada.
     pub(crate) fn copia_de_programa(
         &mut self,
         id: PaneId,
@@ -1673,18 +1673,16 @@ impl App {
                 previo,
             });
         }
-        // El título lo pone el programa (OSC 0/2): pasa por la misma limpieza que el texto. Sin él, o si no queda nada,
-        // el nombre de su pestaña.
-        let limpio = |s: &str| Some(vista_de_copia(s, self.lang)).filter(|v| !v.is_empty());
-        let quien = self
-            .panes
-            .get(&id)
-            .and_then(|s| s.title.as_ref())
-            .and_then(|t| limpio(&t.text))
-            .or_else(|| {
-                let tab = self.tabs.iter().find(|t| t.root.leaves().contains(&id))?;
-                limpio(&self.label_of(tab))
-            })
+        // El nombre que Javier le puso a su pestaña; si no, el título del panel, que lo pone el programa (OSC 0/2);
+        // si no, lo que dice su ficha. Todo pasa por la misma limpieza que el texto, más corto: el aviso no se come
+        // el atajo.
+        let limpio = |s: &str| Some(vista_de_quien(s, self.lang)).filter(|v| !v.is_empty());
+        let tab = self.tabs.iter().find(|t| t.root.leaves().contains(&id));
+        let quien = tab
+            .and_then(|t| t.name.as_deref())
+            .and_then(limpio)
+            .or_else(|| limpio(&self.panes.get(&id)?.title.as_ref()?.text))
+            .or_else(|| limpio(&self.label_of(tab?)))
             .unwrap_or_else(|| "shell".into());
         let vista = vista_de_copia(&texto, self.lang);
         self.notice = Some(Notice {
@@ -1748,8 +1746,18 @@ impl App {
                             self.branch.reread();
                         }
                     }
-                    // Lo que copió la persona (la selección, «Copiar» de un bloque) va sin aviso.
-                    Event::Copied(text) => tasks.push(iced::clipboard::write(text)),
+                    // Lo que copió la persona (la selección, «Copiar» de un bloque) va sin aviso. Tumba el de deshacer
+                    // una copia: ⌘Z después devolvería lo de antes del programa y se perdería lo suyo.
+                    Event::Copied(text) => {
+                        if self
+                            .notice
+                            .as_ref()
+                            .is_some_and(|n| matches!(n.pending, Pending::DeshacerCopia { .. }))
+                        {
+                            self.notice = None;
+                        }
+                        tasks.push(iced::clipboard::write(text));
+                    }
                     // Lo que copió un programa (OSC 52), con aviso (`App::copia_de_programa`), cuando suelte `panes`.
                     Event::Clipboard(text) => copias.push((id, text)),
                     Event::PasteRejected(text) => {
@@ -1799,9 +1807,11 @@ impl App {
                 }
             }
         }
-        // Antes de cerrar los que salieron: el aviso lleva el título del panel.
+        // Antes de cerrar los que salieron: el aviso lleva el título del panel. Con la ventana sin foco (Javier en otra
+        // app) el aviso vencería sin verse: también el panel con foco pide permiso.
         for (id, text) in copias {
-            tasks.push(self.copia_de_programa(id, text, focus == Some(id), now));
+            let con_foco = focus == Some(id) && self.window_focused;
+            tasks.push(self.copia_de_programa(id, text, con_foco, now));
         }
         // Los paneles nuevos ya no van a `tsuba-sesion`, y el pie lo dice.
         self.session_lost(lost);
