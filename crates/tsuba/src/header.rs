@@ -20,7 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::agente_dibujo::{Agente, marca};
 use crate::app::Message;
-use crate::brillo::{Anillos, Haz};
+use crate::brillo::{Tinta, Tintas};
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
 use crate::layout::Rect;
@@ -33,8 +33,6 @@ use crate::tocable::{self, FONDO_ENCIMA, Tocable};
 pub const MARCO_RADIO: f32 = 6.0;
 /// Alto de una ficha; la fila va centrada en `AXIS`. La forma de la activa es más alta (`frame::Plate`).
 pub const PILL_H: f32 = 26.0;
-/// Lo que el aro del haz de una ficha va por fuera de ella (`brillo::pastilla`): su trazo de 1 px, a medio px.
-const ARO_AFUERA: f32 = 1.0;
 /// Dónde empieza la fila, desde arriba del encabezado: las fichas, la marca y el `+` van a esa altura.
 pub const PILL_Y: f32 = AXIS - PILL_H / 2.0;
 /// Lado de cada ranura: la del estado a la izquierda y la de la × a la derecha.
@@ -420,8 +418,8 @@ pub struct HeaderState<'a> {
     pub badges: &'a [Option<RunState>],
     /// El agente de cada pestaña, en su orden, si corre alguno (`App::agente_de`).
     pub agentes: &'a [Option<Agente>],
-    /// El haz de cada ficha de la fila, en su orden, si va en una pastilla (`brillo::Anillos`).
-    pub brillos: &'a [Option<Haz>],
+    /// La tinta de cada ficha de la fila, en su orden, si se tiñe en ella (`brillo::Tintas`).
+    pub brillos: &'a [Option<Tinta>],
     /// La ficha que se lleva con el mouse: va encima de las demás, que pasan por debajo.
     pub levantada: Option<usize>,
     /// La pestaña que se renombra y lo escrito hasta ahora.
@@ -438,9 +436,9 @@ pub struct HeaderState<'a> {
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, y encima los aros del haz de las que trabajan (`brillo::Anillos`, cada uno en su lienzo) y la línea
-/// de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide prestado nada
-/// a `state`: la fila se calcula en cada vista y no vive tanto como ella.
+/// `state.layout`, debajo de ellas la tinta de las que la llevan (`brillo::Tintas`, cada una en su lienzo) y encima la
+/// línea de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide
+/// prestado nada a `state`: la fila se calcula en cada vista y no vive tanto como ella.
 ///
 /// Una ficha va en tinta mientras la forma de la activa (`frame::Plate`) cubre su centro, también al deslizarse. Las
 /// demás suben un escalón con lo que el marco cubre de ellas (`encendida`): su letra de `apagado` a `suave` y su ×
@@ -555,16 +553,16 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .align_y(Center))
     .position(at(brand_x));
 
-    // Cada aro en su lienzo, del tamaño de lo que se ve de su ficha más el px que el aro va por fuera: lo que la
-    // levantada tapa de una ficha tampoco lleva aro. El lienzo lo recorta igual en wgpu y en tiny-skia.
-    let anillos: Vec<Element<'a, Message>> = geometry
+    // Cada tinta en su lienzo, del tamaño de lo que se ve de su ficha: lo que la levantada tapa de una ficha tampoco
+    // se tiñe. El lienzo no recorta lo que dibuja; la recorta a él `brillo::pintar`, igual en wgpu y en tiny-skia.
+    let tintas: Vec<Element<'a, Message>> = geometry
         .xs
         .iter()
         .zip(&geometry.widths)
         .zip(state.brillos)
         .enumerate()
-        .filter_map(|(i, ((&x, &width), haz))| {
-            let haz = (*haz)?;
+        .filter_map(|(i, ((&x, &width), tinta))| {
+            let tinta = (*tinta)?;
             let (x0, x1) = match arriba {
                 Some((lx, lw)) if state.levantada != Some(i) => {
                     a_la_vista((x, x + width), (lx, lx + lw))
@@ -574,20 +572,17 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
             if x1 <= x0 {
                 return None;
             }
-            // Por el lado que tapa la levantada, el aro se corta en su orilla.
-            let izquierda = if x0 == x { x0 - ARO_AFUERA } else { x0 };
-            let derecha = if x1 == x + width { x1 + ARO_AFUERA } else { x1 };
             let r = Rectangle {
-                x: x - izquierda,
-                y: ARO_AFUERA,
+                x: x - x0,
+                y: 0.0,
                 width,
                 height: PILL_H,
             };
             Some(
-                pin(canvas_widget(Anillos(vec![(r, haz)]))
-                    .width(derecha - izquierda)
-                    .height(PILL_H + 2.0 * ARO_AFUERA))
-                .position(Point::new(izquierda - header.x, PILL_Y - ARO_AFUERA))
+                pin(canvas_widget(Tintas(vec![(r, tinta)]))
+                    .width(x1 - x0)
+                    .height(PILL_H))
+                .position(at(x0))
                 .into(),
             )
         })
@@ -596,11 +591,12 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         brand_end: brand_x + brand_w - header.x,
     };
     // El tamaño va en el `stack` mismo: si no, lo toma de su primera capa, la marca, y las de encima (las
-    // fichas, el `+` y la línea) quedan recortadas al final de ella.
+    // tintas, las fichas, el `+` y la línea) quedan recortadas al final de ella. Las tintas van debajo de las fichas:
+    // el texto y la × quedan encima.
     stack![
         items,
+        stack(tintas).width(Fill).height(Fill),
         stack(fichas).width(Fill).height(Fill),
-        stack(anillos).width(Fill).height(Fill),
         canvas_widget(lines).width(Fill).height(Fill),
     ]
     .width(header.w)
@@ -1757,22 +1753,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_lifted_ficha_covers_the_rings_under_it() {
+    fn the_lifted_ficha_covers_the_tints_under_it() {
         crate::palette::tests::space_mono();
         let chrome = chrome(Os::Mac);
         let advance = crate::font::ui_advance();
         let labels = ["htop", "nvim", "cargo"].map(str::to_owned);
         let mut row = layout(&labels, &[], None, &chrome, advance, &Growth::default());
-        // La 1, levantada, tapa la mitad izquierda de la 2, que trabaja. Con «reducir» su aro va entero.
+        // La 1, levantada, tapa la mitad izquierda de la 2, que se tiñe entera.
         row.xs[1] = row.xs[2] - row.widths[1] / 2.0;
         let (lx, lw) = (row.xs[1], row.widths[1]);
         let (x2, w2) = (row.xs[2], row.widths[2]);
         assert!(lx + lw < x2 + w2, "la 2 se ve en parte");
-        let quieto = Haz {
-            giro: None,
-            alfa: 1.0,
+        let entera = Tinta {
+            color: INK,
+            alfa: 0.5,
+            desde: 0.0,
+            hasta: 1.0,
         };
-        let dibuja = |brillos: &[Option<Haz>]| {
+        let dibuja = |brillos: &[Option<Tinta>]| {
             render(
                 header(HeaderState {
                     layout: &row,
@@ -1792,25 +1790,22 @@ pub(crate) mod tests {
             )
         };
         let sin = dibuja(&[]);
-        let con = dibuja(&[None, None, Some(quieto)]);
+        let con = dibuja(&[None, None, Some(entera)]);
         let (w, hx) = (chrome.header.w, chrome.header.x);
         let en = |pixels: &[u8], x: f32, y: f32| px(pixels, w, x - hx, y);
-        // Sobre la levantada no pasa el aro de la 2: ni por su orilla de arriba ni por la de abajo.
+        // Bajo la levantada no se tiñe la 2: arriba y abajo de la fila, lejos del texto.
         for col in (lx.ceil() as usize)..((lx + lw).floor() as usize) {
-            for fila in [PILL_Y - 1.0, PILL_Y + PILL_H] {
+            for fila in [PILL_Y + 2.0, PILL_Y + PILL_H - 3.0] {
                 let c = col as f32;
                 assert_eq!(en(&con, c, fila), en(&sin, c, fila), "({col}, {fila})");
             }
         }
-        // Lo que se ve de la 2 sí lo lleva: arriba, a tres cuartos de su ancho.
-        let (x, y) = ((x2 + w2 * 0.75).floor(), PILL_Y - 1.0);
+        // Lo que se ve de la 2 sí: arriba, a tres cuartos de su ancho.
+        let (x, y) = ((x2 + w2 * 0.75).floor(), PILL_Y + 2.0);
         let p = en(&con, x, y);
         let fondo = en(&sin, x, y);
         let fondo = Color::from_rgb8(fondo[0], fondo[1], fondo[2]);
-        assert!(
-            is(p, look::sobre(INK, crate::brillo::QUIETO, fondo)),
-            "{p:?}"
-        );
+        assert!(is(p, look::sobre(INK, 0.5, fondo)), "{p:?}");
     }
 
     #[test]
