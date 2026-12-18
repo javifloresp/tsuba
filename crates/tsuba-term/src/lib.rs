@@ -8,6 +8,9 @@ mod msg;
 mod palette;
 mod pane;
 pub mod proc;
+/// Ayudas para las pruebas, aquí y en otros crates (feature `pruebas`).
+#[cfg(any(test, feature = "pruebas"))]
+pub mod pruebas;
 mod pty_io;
 mod vt;
 mod worker;

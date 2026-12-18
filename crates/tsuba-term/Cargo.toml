@@ -17,6 +17,8 @@ tsuba-plugin = { path = "../tsuba-plugin" }
 [features]
 # Cronómetros del hilo del panel para la medición de cuadros (`tsuba/medir`). Sin ella no se compila nada de eso.
 medir = []
+# `pruebas::como_agente`, para que las pruebas de otros crates pongan un agente de verdad en primer plano.
+pruebas = []
 
 [dev-dependencies]
 proptest.workspace = true

@@ -845,6 +845,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::thread::JoinHandle;
 
+    use tsuba_term::pruebas::como_agente;
     use tsuba_term::{BlockedKind, Frame, GridSize, HUESO};
 
     use super::*;
@@ -1132,9 +1133,10 @@ mod tests {
         let t = Fixture::new();
         let (app, _) = t.welcome();
         let flag = t.flag("listo");
-        let script = format!(
-            r"{AWAIT_FLAG}; printf '\033]2;cargo\007\033]9;terminó\007\033]7501;state=done:app=cargo\007'; exec cat"
-        );
+        // `cat` sin `exec`: Claude sigue en primer plano cuando el hilo del panel pregunta quién mandó el 7501.
+        let script = as_claude(&format!(
+            r"{AWAIT_FLAG}; printf '\033]2;cargo\007\033]9;terminó\007\033]7501;state=done:app=claude-code\007'; cat"
+        ));
         app.spawn(1, &script, &flag);
         app.detach();
         std::fs::write(&flag, "").unwrap();
@@ -1146,7 +1148,7 @@ mod tests {
             p.status,
             vec![Event::ProgramStatus {
                 id: String::new(),
-                app: "cargo".into(),
+                app: "claude-code".into(),
                 state: RunState::Done,
                 kind: BlockedKind::None,
                 progress: None,
@@ -1666,10 +1668,20 @@ mod tests {
         format!(r#"while [ ! -e "$1.{step}" ]; do sleep 0.02; done"#)
     }
 
-    /// Un comando que la shell del panel corre en primer plano. Solo él con control de trabajos: si no, cada `sleep` de
-    /// `awaits` sería otro.
+    /// `script` corre en un proceso `claude` de verdad (`como_agente`), con el mismo `$1` que el panel: así cuenta lo que
+    /// avisa (un OSC 7501 solo vale si viene del agente en primer plano). Como acaba en `exec`, lo que siga no corre.
+    fn as_claude(script: &str) -> String {
+        let script = format!(r#"set -- "$TSUBA_PASO"; {script}"#);
+        format!(
+            "export TSUBA_PASO=\"$1\"\n{}",
+            como_agente("claude", &script)
+        )
+    }
+
+    /// Un comando que la shell del panel corre en primer plano, en una subshell. Solo él con control de trabajos: si no,
+    /// cada `sleep` de `awaits` sería otro.
     fn in_front(script: &str) -> String {
-        format!(r#"set -m; sh -c '{script}' sh "$1"; set +m"#)
+        format!("set -m; (\n{script}\n); set +m")
     }
 
     /// Los estados del panel 1 que trae el saludo.
@@ -1701,12 +1713,14 @@ mod tests {
         let agent = format!("{}; {}", says(state), awaits("fin"));
         [
             (
-                format!("{}; exec cat", in_front(&agent)),
+                format!("{}; exec cat", in_front(&as_claude(&agent))),
                 |st| has_status(st) && !at_the_shell(st),
                 at_the_shell,
             ),
             (
-                format!(r"{agent}; printf '\033]133;D\007\033]2;fin\007'; exec cat"),
+                as_claude(&format!(
+                    r"{agent}; printf '\033]133;D\007\033]2;fin\007'; exec cat"
+                )),
                 has_status,
                 |st| st.panes[&1].title.as_deref() == Some("fin"),
             ),
@@ -1771,7 +1785,7 @@ mod tests {
         let t = Fixture::new();
         let (app, _) = t.welcome();
         let script = [
-            in_front(&format!("{}; {}", says("done"), awaits("fin"))),
+            in_front(&as_claude(&format!("{}; {}", says("done"), awaits("fin")))),
             awaits("otro"),
             in_front("exec sleep 30"),
         ]
@@ -1794,10 +1808,14 @@ mod tests {
         let t = Fixture::new();
         let (app, _) = t.welcome();
         let script = [
-            in_front(&format!("{}; {}", says("working"), awaits("fin"))),
+            in_front(&as_claude(&format!(
+                "{}; {}",
+                says("working"),
+                awaits("fin")
+            ))),
             awaits("tarde"),
-            says("done"),
-            "exec cat".into(),
+            // `cat` sin `exec`: Claude sigue en primer plano cuando el hilo del panel pregunta quién mandó el 7501.
+            as_claude(&format!("{}; cat", says("done"))),
         ]
         .join("; ");
         app.spawn(1, &script, &t.flag("paso"));
@@ -1825,7 +1843,7 @@ mod tests {
             says("blocked"),
             awaits("editor")
         );
-        app.spawn(1, &in_front(&agent), &t.flag("paso"));
+        app.spawn(1, &in_front(&as_claude(&agent)), &t.flag("paso"));
         t.until(|st| has_status(st) && !at_the_shell(st));
         app.detach();
         for _ in 0..2 {

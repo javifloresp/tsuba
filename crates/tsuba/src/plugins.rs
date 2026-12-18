@@ -2578,11 +2578,11 @@ done
 
     #[test]
     fn what_a_pane_says_tells_the_foreground() {
-        // Un aviso (OSC 9), un estado (OSC 7501) o el fin de un comando (OSC 133;D) de un trabajo de fondo mientras
-        // `sleep` está en primer plano: sin `Refresh` ni vigía, solo `Wake`.
+        // Un aviso (OSC 9) o el fin de un comando (OSC 133;D) de un trabajo de fondo mientras `sleep` está en primer
+        // plano: sin `Refresh` ni vigía, solo `Wake`. Un estado (OSC 7501) de un trabajo de fondo ya no llega: no lo
+        // manda el agente en primer plano (`a_background_job_cannot_pretend_either`, en tsuba-term).
         for (name, osc) in [
             ("fg-notify", r"\033]9;hola\007"),
-            ("fg-status", r"\033]7501;state=working:app=claude-code\007"),
             ("fg-end", r"\033]133;D;0\007"),
         ] {
             let mut app = with_job(name, &format!("(sleep 1; printf '{osc}') & sleep 30"));

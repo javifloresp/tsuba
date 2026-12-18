@@ -499,24 +499,82 @@ pub(crate) unsafe fn terminal_string<'a>(terminal: ffi::GhosttyTerminal, data: i
 }
 
 /// Un texto del programa, cortado a `TITLE_MAX_CHARS` caracteres. Lo que no es UTF-8 queda como U+FFFD.
+/// El tabulador, los saltos de línea y los separadores de línea y de párrafo (U+2028, U+2029) pasan a
+/// espacio; los demás controles (C0, DEL, C1) y los invisibles se quitan antes de cortar, para que no
+/// cuenten en el tope.
 pub(crate) fn cap_text(raw: &[u8]) -> String {
-    // 256 caracteres ocupan a lo más 1024 bytes: no hace falta convertir el resto.
-    let head = &raw[..raw.len().min(TITLE_MAX_CHARS * 4)];
-    String::from_utf8_lossy(head)
+    // Se convierte entero: lo que llega ya cabe en el búfer de OSC de libghostty (2048 bytes, osc.zig:361;
+    // ver `title_is_capped`), y cortar antes dejaría que los invisibles gasten el tope o partiría un carácter.
+    String::from_utf8_lossy(raw)
         .chars()
+        .map(|c| {
+            if matches!(c, '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|&c| !c.is_control() && !es_invisible(c))
         .take(TITLE_MAX_CHARS)
         .collect()
 }
 
-/// Ruta de un URI `file://` de OSC 7: se salta el host y se decodifican los `%XX`. Si no es
-/// `file://`, si un `%` está mal formado, si queda un NUL o si el resultado no es UTF-8, `None`.
+/// Los de formato que `char::is_control` deja pasar (dirección, separadores, ancho cero, BOM): la misma
+/// lista que `es_invisible` de `crates/tsuba/src/notice.rs`, copiada a propósito.
+fn es_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Ruta de un URI `file://` de OSC 7 si viene de esta máquina (ver `decode_file_uri_on`).
 pub(crate) fn decode_file_uri(uri: &[u8]) -> Option<PathBuf> {
+    decode_file_uri_on(uri, &this_host())
+}
+
+/// Nombre de esta máquina, leído en cada OSC 7 y sin guardarlo: en macOS, sin un HostName fijo, cambia
+/// con la red, y las shells nuevas mandan el nombre nuevo. Si `gethostname` falla o no es UTF-8,
+/// vacío: entonces solo cuentan el host vacío y `localhost`.
+fn this_host() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: el búfer es nuestro y le pasamos su largo; gethostname no escribe más allá.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..len].to_vec()).unwrap_or_default()
+}
+
+/// Ruta de un URI `file://` de OSC 7, solo si el host es esta máquina: vacío, `localhost` o `host`,
+/// sin distinguir mayúsculas y con o sin dominio (se compara lo que va antes del primer «.»). Así el
+/// prompt honesto de otra máquina (un servidor por ssh) no mueve la carpeta del panel; un OSC 7 con
+/// host vacío sigue contando, venga de donde venga (un `cat` de un archivo que lo traiga). El host no
+/// se decodifica, así que uno con `%XX` no coincide. Luego se decodifican los `%XX` de la ruta. Si no
+/// es `file://`, si el host es otro, si un `%` está mal formado, si queda un NUL o si el resultado
+/// no es UTF-8, `None`.
+fn decode_file_uri_on(uri: &[u8], host: &str) -> Option<PathBuf> {
     fn hex(b: u8) -> Option<u8> {
         (b as char).to_digit(16).map(|d| d as u8)
     }
+    fn label(h: &[u8]) -> &[u8] {
+        h.split(|&b| b == b'.').next().unwrap_or_default()
+    }
 
     let rest = uri.strip_prefix(b"file://")?;
-    let path = &rest[rest.iter().position(|&b| b == b'/')?..];
+    let slash = rest.iter().position(|&b| b == b'/')?;
+    let (uri_host, path) = rest.split_at(slash);
+    let mine = label(host.as_bytes());
+    let local = uri_host.is_empty()
+        || uri_host.eq_ignore_ascii_case(b"localhost")
+        || (!mine.is_empty() && label(uri_host).eq_ignore_ascii_case(mine));
+    if !local {
+        return None;
+    }
     let mut out = Vec::with_capacity(path.len());
     let mut i = 0;
     while i < path.len() {
@@ -597,16 +655,96 @@ mod tests {
     }
 
     #[test]
+    fn texts_lose_controls_and_invisibles() {
+        // ESC, BEL, DEL and the C1 CSI (U+009B) are dropped.
+        assert_eq!(cap_text(b"a\x1b[31mb\x07c\x7fd\xc2\x9be"), "a[31mbcde");
+        assert_eq!(cap_text("uno\ndos\ttres\r".as_bytes()), "uno dos tres ");
+        assert_eq!(
+            cap_text("abc\u{202E}def\u{200B}g\u{2066}h\u{FEFF}".as_bytes()),
+            "abcdefgh"
+        );
+        assert_eq!(cap_text("ñandú 🦀 漢字".as_bytes()), "ñandú 🦀 漢字");
+
+        let mut vt = vt();
+        vt.write(&osc2("ab\u{202E}cd"));
+        assert_eq!(vt.take_events(), vec![Event::Title("abcd".into())]);
+
+        // The cap counts what is left, not what was removed.
+        let long = format!("{}\u{200B}{}", "a".repeat(150), "a".repeat(150));
+        assert_eq!(cap_text(long.as_bytes()), "a".repeat(256));
+        // Removed characters do not eat the budget either when they come first (3 bytes each).
+        for n in [300, 400] {
+            let hidden = format!("{}hola", "\u{200B}".repeat(n));
+            assert_eq!(cap_text(hidden.as_bytes()), "hola", "{n}");
+        }
+        // A long legit title still stops at 256 characters.
+        assert_eq!(cap_text("漢".repeat(600).as_bytes()), "漢".repeat(256));
+        // Line and paragraph separators break words like `\n`: they become a space.
+        assert_eq!(cap_text("uno\u{2028}dos".as_bytes()), "uno dos");
+        assert_eq!(cap_text("uno\u{2029}dos".as_bytes()), "uno dos");
+    }
+
+    #[test]
     fn pwd_decodes_percent_and_host() {
         assert_eq!(
-            decode_file_uri(b"file://mac.local/Users/j/mi%20repo"),
+            decode_file_uri(b"file://localhost/Users/j/mi%20repo"),
             Some("/Users/j/mi repo".into())
         );
+        assert_eq!(decode_file_uri(b"file://otra-maquina/tmp"), None);
         assert_eq!(decode_file_uri(b"file:///tmp"), Some("/tmp".into()));
         assert_eq!(decode_file_uri(b"file:///a%FF"), None); // no es UTF-8
         assert_eq!(decode_file_uri(b"http://x/y"), None);
         assert_eq!(decode_file_uri(b"file:///a%00b"), None); // NUL
         assert_eq!(decode_file_uri(b"file:///a%2"), None); // % incompleto
+    }
+
+    #[test]
+    fn osc7_only_from_this_machine() {
+        let host = "mac-de-ana.local";
+        for ok in [
+            &b"file:///tmp"[..],
+            b"file://localhost/tmp",
+            b"file://LOCALHOST/tmp",
+            b"file://mac-de-ana.local/tmp",
+            b"file://MAC-DE-ANA/tmp",
+            b"file://mac-de-ana/tmp",
+        ] {
+            assert_eq!(
+                decode_file_uri_on(ok, host),
+                Some("/tmp".into()),
+                "{}",
+                String::from_utf8_lossy(ok)
+            );
+        }
+        for foreign in [
+            &b"file://otra/tmp"[..],
+            b"file://servidor.empresa.com/tmp",
+            b"file://mac-de-ana-2/tmp",
+            b"file://.local/tmp",
+            b"file://mac-de-ana%2Elocal/tmp",
+        ] {
+            assert_eq!(
+                decode_file_uri_on(foreign, host),
+                None,
+                "{}",
+                String::from_utf8_lossy(foreign)
+            );
+        }
+        // Without a machine name (gethostname failed) only empty and localhost count.
+        assert_eq!(decode_file_uri_on(b"file:///tmp", ""), Some("/tmp".into()));
+        assert_eq!(
+            decode_file_uri_on(b"file://localhost/tmp", ""),
+            Some("/tmp".into())
+        );
+        assert_eq!(decode_file_uri_on(b"file://.x/tmp", ""), None);
+        assert_eq!(decode_file_uri_on(b"file://otra/tmp", ""), None);
+    }
+
+    #[test]
+    fn osc7_uses_this_machine_name() {
+        let local = format!("file://{}/tmp", this_host());
+        assert!(!this_host().is_empty());
+        assert_eq!(decode_file_uri(local.as_bytes()), Some("/tmp".into()));
     }
 
     #[test]
@@ -795,12 +933,15 @@ mod tests {
     #[test]
     fn pwd_event() {
         let mut vt = vt();
-        vt.write(b"\x1b]7;file://mac.local/Users/j/mi%20repo\x07");
+        vt.write(b"\x1b]7;file://localhost/Users/j/mi%20repo\x07");
         assert_eq!(
             vt.take_events(),
             vec![Event::Pwd("/Users/j/mi repo".into())]
         );
         vt.write(b"\x1b]7;\x07");
+        assert_eq!(vt.take_events(), vec![]);
+        // An honest prompt from another machine (over ssh) names its host: the pane's folder does not move.
+        vt.write(b"\x1b]7;file://servidor.empresa.com/etc\x07");
         assert_eq!(vt.take_events(), vec![]);
     }
 

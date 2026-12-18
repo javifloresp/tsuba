@@ -461,10 +461,12 @@ impl Drop for Pane {
 mod tests {
     use super::*;
     use crate::palette::HUESO;
+    use crate::pruebas::como_agente;
     use crate::pty_io::QUEUE_CAP;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+    use tsuba_plugin::RunState;
 
     fn size(cols: u16, rows: u16) -> GridSize {
         GridSize {
@@ -815,6 +817,62 @@ mod tests {
                 Event::Title("b".into())
             ]
         );
+    }
+
+    /// Lo que manda Claude Code cuando espera un permiso, y detrás un título que llega siempre.
+    const BLOCKED_THEN_TITLE: &str =
+        r"printf '\033]7501;state=blocked:app=claude-code\007\033]2;fin\007'";
+
+    /// Junta los eventos hasta el título `fin` (o 5 s: la copia de `como_agente` tarda en firmarse).
+    fn events_until_the_title(p: &Pane) -> Vec<Event> {
+        let mut events = Vec::new();
+        eventually(Duration::from_secs(5), || {
+            events.extend(p.try_events());
+            events.contains(&Event::Title("fin".into()))
+        });
+        events
+    }
+
+    #[test]
+    fn a_real_agent_in_front_tells_its_state() {
+        let script = como_agente("claude", &format!("{BLOCKED_THEN_TITLE}; sleep 1"));
+        let p = spawn("sh", &["-c", &script], 20, 4);
+        let events = events_until_the_title(&p);
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::ProgramStatus {
+                        state: RunState::Blocked,
+                        ..
+                    },
+                    Event::Title(_)
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_cat_cannot_pretend_to_be_claude() {
+        let p = spawn(
+            "sh",
+            &["-c", &format!("{BLOCKED_THEN_TITLE}; sleep 1")],
+            20,
+            4,
+        );
+        assert_eq!(events_until_the_title(&p), vec![Event::Title("fin".into())]);
+    }
+
+    #[test]
+    fn a_background_job_cannot_pretend_either() {
+        // El trabajo de fondo sale de Claude, pero cuando escribe, en primer plano ya está `sleep`.
+        let script = como_agente(
+            "claude",
+            &format!("(sleep 0.2; {BLOCKED_THEN_TITLE}) & exec sleep 2"),
+        );
+        let p = spawn("sh", &["-c", &script], 20, 4);
+        assert_eq!(events_until_the_title(&p), vec![Event::Title("fin".into())]);
     }
 
     /// Cuánto tardó, desde `start`, el primer cuadro con `text`; `None` si no llegó antes de `limit`.

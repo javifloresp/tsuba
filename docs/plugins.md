@@ -101,7 +101,7 @@ list = [
 | Una línea | 1 MiB (`MAX_LINE`), sin contar el fin de línea. Una más larga se descarta |
 | La cola de mensajes hacia un plugin | 1 024. Si se llena porque el plugin no lee, los nuevos se descartan y se anota en su registro |
 | Reinicios | Un plugin que muere se reinicia hasta 3 veces por minuto; después queda apagado, con un aviso en el pie |
-| Textos de OSC 7501, 9 y 777 | `title`, `message` y `body` llegan cortados a 256 caracteres |
+| Textos de OSC 7501, 9 y 777 | `title`, `message` y `body` llegan cortados a 256 caracteres, sin controles ni caracteres invisibles o de dirección |
 | Al cerrar | La app manda `bye`, espera a lo más 200 ms y termina los que no salieron |
 
 La app nunca espera a un plugin: lo que manda va a una cola y lo que recibe llega por un canal.
@@ -186,9 +186,10 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 {"t":"focus","pane":"4127-3"}
 ```
 
-**`program_status`.** Un programa del panel avisó su estado por OSC 7501. `app` es quién lo manda, como
-`"claude-code"`; `id` es jerárquico, como `"build/test"`; `state` es un `RunState`, `kind` un `BlockedKind`, y
-`progress` va de 0 a 100 o es `null`.
+**`program_status`.** Un programa del panel avisó su estado por OSC 7501. Solo llega si hay un agente (Claude, Codex,
+Antigravity, Gemini u OpenCode) en primer plano del panel y su `app` no nombra a otro agente. `app` es quién dice
+mandarlo, como `"claude-code"`, y puede venir vacío; `id` es jerárquico, como `"build/test"`; `state` es un `RunState`,
+`kind` un `BlockedKind`, y `progress` va de 0 a 100 o es `null`.
 
 ```json
 {"t":"program_status","pane":"4127-3","id":"s1","app":"claude-code","state":"blocked","kind":"permission","progress":null,"title":"Bash","message":"cargo test"}
