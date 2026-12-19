@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tsuba_term::{Cell, Cursor, Frame, Scrollbar};
+use tsuba_term::{Cell, Colocacion, Cursor, Frame, Scrollbar};
 
 /// Las filas van con su versión: la rejilla solo vuelve a armar las que traen otra. Las filas viejas se quedan
 /// hasta que llega un cuadro completo.
@@ -12,6 +12,8 @@ pub struct Screen {
     pub rows: Vec<(u64, Arc<[Cell]>)>,
     pub cursor: Option<Cursor>,
     pub scrollbar: Scrollbar,
+    /// Las imágenes de kitty que se ven, todas con sus píxeles.
+    pub imagenes: Vec<Colocacion>,
 }
 
 impl Screen {
@@ -30,6 +32,31 @@ impl Screen {
         }
         self.cursor = f.cursor;
         self.scrollbar = f.scrollbar;
+        match f.imagenes {
+            Some(nuevas) => self.imagenes = self.con_pixeles(nuevas),
+            // Un cuadro completo sin lista: el panel no tiene imágenes.
+            None if f.full => self.imagenes.clear(),
+            None => {}
+        }
+    }
+
+    /// `nuevas` con sus píxeles: los que traen, o los que ya se tenían de la misma imagen (el hilo del panel solo los
+    /// manda la primera vez). Una que no trae y no se tenía no se puede dibujar: se deja fuera.
+    fn con_pixeles(&self, nuevas: Vec<Colocacion>) -> Vec<Colocacion> {
+        nuevas
+            .into_iter()
+            .filter_map(|mut c| {
+                if c.imagen.rgba.is_none() {
+                    c.imagen = self
+                        .imagenes
+                        .iter()
+                        .find(|v| v.imagen.generacion == c.imagen.generacion)?
+                        .imagen
+                        .clone();
+                }
+                Some(c)
+            })
+            .collect()
     }
 
     /// Si ya se ve algo: una celda con texto o el cursor fuera de la esquina. Un panel que se activa manda un cuadro
@@ -83,6 +110,7 @@ mod tests {
                 len: 3,
             },
             full,
+            imagenes: None,
         }
     }
 
@@ -131,5 +159,40 @@ mod tests {
         assert_eq!(s.rows.len(), 3);
         assert!(s.rows[1].1.is_empty());
         assert_eq!(s.rows[2].1[0].text, "c");
+    }
+
+    #[test]
+    fn images_keep_the_pixels_already_received() {
+        use tsuba_term::Imagen;
+        let colocada = |generacion, fila, rgba: Option<Arc<[u8]>>| Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion,
+                ancho: 1,
+                alto: 1,
+                rgba,
+            }),
+            col: 0,
+            fila,
+            ancho_px: 8,
+            alto_px: 16,
+            fuente: [0, 0, 1, 1],
+            z: 0,
+        };
+        let mut s = Screen::default();
+        let mut f = frame(vec![], 0, false);
+        f.imagenes = Some(vec![colocada(4, 2, Some(Arc::from([9u8; 4])))]);
+        s.apply(f);
+        // Se movió: llega sin píxeles y se queda con los que ya tenía.
+        let mut f = frame(vec![], 0, false);
+        f.imagenes = Some(vec![colocada(4, 1, None), colocada(5, 0, None)]);
+        s.apply(f);
+        assert_eq!(s.imagenes.len(), 1, "la 5 no tiene píxeles: no se dibuja");
+        assert_eq!(s.imagenes[0].fila, 1);
+        assert_eq!(s.imagenes[0].imagen.rgba.as_deref(), Some(&[9u8; 4][..]));
+        // Un cuadro sin lista las deja; uno completo sin lista las quita.
+        s.apply(frame(vec![], 0, false));
+        assert_eq!(s.imagenes.len(), 1);
+        s.apply(frame(vec![], 0, true));
+        assert!(s.imagenes.is_empty());
     }
 }

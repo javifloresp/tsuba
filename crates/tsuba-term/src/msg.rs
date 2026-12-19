@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, Cursor, Scrollbar};
+use crate::imagenes::{Colocacion, heredar};
 use crate::input::{KeyInput, MouseInput, WheelInput};
 use crate::palette::Palette;
 use crate::vt::GridSize;
@@ -65,15 +66,26 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
     pub scrollbar: Scrollbar,
     pub full: bool,
+    /// Las imágenes de kitty que se ven, si cambiaron: `Some` reemplaza la lista entera (vacía: ya no hay ninguna).
+    /// `None` deja las de antes. Un cuadro completo siempre la trae, con los píxeles de todas, si el panel las tiene
+    /// encendidas.
+    pub imagenes: Option<Vec<Colocacion>>,
 }
 
 impl Frame {
     /// Junta `newer` encima: un cuadro completo reemplaza todo; si no, cada fila nueva pisa la
-    /// anterior, y el cursor y la barra son los de `newer`.
+    /// anterior, y el cursor y la barra son los de `newer`. Una lista de imágenes nueva reemplaza la vieja, pero
+    /// conserva los píxeles que solo traía la vieja: la app todavía no los ha visto.
     pub fn merge(&mut self, newer: Frame) {
         if newer.full {
             *self = newer;
             return;
+        }
+        if let Some(mut nuevas) = newer.imagenes {
+            if let Some(viejas) = &self.imagenes {
+                heredar(viejas, &mut nuevas);
+            }
+            self.imagenes = Some(nuevas);
         }
         for (y, cells) in newer.rows {
             match self.rows.iter_mut().find(|(row, _)| *row == y) {
@@ -119,6 +131,7 @@ mod tests {
 
     fn frame(rows: Vec<(u16, Arc<[Cell]>)>, cursor: Option<Cursor>, full: bool) -> Frame {
         Frame {
+            imagenes: None,
             rows,
             cursor,
             scrollbar: Scrollbar::default(),
@@ -203,6 +216,7 @@ mod tests {
             assert_eq!(back, cmd);
         }
         let f = Frame {
+            imagenes: None,
             rows: vec![(0, row("hola")), (3, row("ñ字"))],
             cursor: cursor(4, 0),
             scrollbar: Scrollbar {
@@ -214,5 +228,36 @@ mod tests {
         };
         let back: Frame = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
         assert_eq!(back, f);
+    }
+
+    #[test]
+    fn merge_keeps_pixels_the_app_has_not_seen() {
+        use crate::imagenes::{Colocacion, Imagen};
+        let colocada = |fila, rgba: Option<Arc<[u8]>>| Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion: 7,
+                ancho: 1,
+                alto: 1,
+                rgba,
+            }),
+            col: 0,
+            fila,
+            ancho_px: 8,
+            alto_px: 16,
+            fuente: [0, 0, 1, 1],
+            z: 0,
+        };
+        let mut a = frame(vec![], None, false);
+        a.imagenes = Some(vec![colocada(0, Some(Arc::from([1u8, 2, 3, 4])))]);
+        // Sin lista, se quedan las de antes.
+        a.merge(frame(vec![], None, false));
+        assert_eq!(a.imagenes.as_ref().map(Vec::len), Some(1));
+        // Una lista nueva sin píxeles (la imagen se movió) se queda con los que traía la vieja.
+        let mut b = frame(vec![], None, false);
+        b.imagenes = Some(vec![colocada(-1, None)]);
+        a.merge(b);
+        let lista = a.imagenes.unwrap();
+        assert_eq!(lista[0].fila, -1);
+        assert_eq!(lista[0].imagen.rgba.as_deref(), Some(&[1u8, 2, 3, 4][..]));
     }
 }

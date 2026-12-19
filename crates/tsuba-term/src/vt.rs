@@ -11,6 +11,7 @@ use smol_str::SmolStr;
 use crate::cell::{Attrs, Cell, Cursor, CursorStyle, Scrollbar, Width};
 use crate::effects::{self, Effects, Event};
 use crate::ffi;
+use crate::imagenes;
 use crate::input::{
     Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton, MouseInput, PasteRejected, WheelInput,
 };
@@ -79,6 +80,9 @@ pub struct Vt {
     /// Se pidió limpiar el historial con el programa a media secuencia: se hace en cuanto la
     /// salida llegue a ground (`write`).
     clear_pending: bool,
+    /// El iterador de las colocaciones de kitty, creado una vez. NULL si el protocolo no está (la biblioteca se
+    /// compiló sin él, o no se pudo encender): entonces no hay imágenes.
+    kitty: ffi::GhosttyKittyGraphicsPlacementIterator,
 }
 
 impl Vt {
@@ -102,6 +106,7 @@ impl Vt {
             anchor: ptr::null_mut(),
             anchor_alt: false,
             clear_pending: false,
+            kitty: ptr::null_mut(),
         };
         // Si algo falla a medias, Drop libera lo que sí se creó (los free aceptan NULL).
         unsafe {
@@ -144,6 +149,13 @@ impl Vt {
                 ptr::null(),
                 &mut vt.mouse_event,
             ))?;
+            // Sin imágenes, el resto del terminal funciona igual: un fallo aquí no es del terminal.
+            if imagenes::encender(vt.terminal)
+                && ffi::ghostty_kitty_graphics_placement_iterator_new(ptr::null(), &mut vt.kitty)
+                    != ffi::GHOSTTY_SUCCESS
+            {
+                vt.kitty = ptr::null_mut();
+            }
         }
         // `ghostty_terminal_new` no recibe el tamaño de la celda; el resize lo deja puesto.
         vt.resize(size)?;
@@ -213,6 +225,19 @@ impl Vt {
 
     fn write_raw(&mut self, bytes: &[u8]) {
         unsafe { ffi::ghostty_terminal_vt_write(self.terminal, bytes.as_ptr(), bytes.len()) }
+    }
+
+    /// Las colocaciones de kitty que se ven ahora, con sus píxeles (`imagenes::leer`). `None` si el protocolo no está
+    /// encendido en este terminal.
+    pub(crate) fn imagenes(
+        &mut self,
+        cache: &mut std::collections::HashMap<u64, (u32, u32, std::sync::Arc<[u8]>)>,
+    ) -> Option<Vec<imagenes::Leida>> {
+        if self.kitty.is_null() {
+            return None;
+        }
+        // SAFETY: el terminal y el iterador son de este `Vt`, y nadie le escribe mientras tanto (`&mut self`).
+        Some(unsafe { imagenes::leer(self.terminal, self.kitty, cache) })
     }
 
     /// Los píxeles de la celda solo sirven para protocolos de imagen y reportes de tamaño.
@@ -1237,6 +1262,7 @@ impl Drop for Vt {
     fn drop(&mut self) {
         self.drop_anchor();
         unsafe {
+            ffi::ghostty_kitty_graphics_placement_iterator_free(self.kitty);
             ffi::ghostty_mouse_event_free(self.mouse_event);
             ffi::ghostty_mouse_encoder_free(self.mouse_encoder);
             ffi::ghostty_key_event_free(self.key_event);

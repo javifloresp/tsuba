@@ -722,3 +722,125 @@ unsafe extern "C" {
         out_consumed: *mut usize,
     ) -> GhosttyResult;
 }
+
+// Imágenes de kitty: lo de `terminal.h`, `sys.h`, `build_info.h` y `kitty_graphics.h` que usa `imagenes`.
+
+/// Recibe un `uint64_t*`: los bytes que puede guardar cada pantalla. Cero apaga el protocolo.
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT: c_int = 15;
+/// Recibe un `bool*`.
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE: c_int = 16;
+/// Recibe un `GhosttyString*`: la única carpeta de donde se leen archivos temporales.
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE: c_int = 17;
+/// Recibe un `bool*`.
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: c_int = 18;
+/// Escribe un `GhosttyKittyGraphics`.
+pub const GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS: c_int = 30;
+
+// build_info.h
+pub const GHOSTTY_BUILD_INFO_KITTY_GRAPHICS: c_int = 2;
+
+// sys.h
+pub const GHOSTTY_SYS_OPT_DECODE_PNG: c_int = 1;
+
+/// Una imagen decodificada: RGBA8, fila por fila, `data` reservado con el asignador que pasa la biblioteca.
+#[repr(C)]
+pub struct GhosttySysImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: *mut u8,
+    pub data_len: usize,
+}
+
+/// `const GhosttyAllocator*`: no se lee, solo se le devuelve a `ghostty_alloc`.
+pub type GhosttyAllocatorRef = *const c_void;
+
+pub type GhosttySysDecodePngFn = unsafe extern "C" fn(
+    userdata: *mut c_void,
+    allocator: GhosttyAllocatorRef,
+    data: *const u8,
+    data_len: usize,
+    out: *mut GhosttySysImage,
+) -> bool;
+
+// kitty_graphics.h
+pub type GhosttyKittyGraphics = *mut c_void;
+pub type GhosttyKittyGraphicsImage = *const c_void;
+pub type GhosttyKittyGraphicsPlacementIterator = *mut c_void;
+
+pub const GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR: c_int = 1;
+pub const GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION: c_int = 2;
+
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID: c_int = 1;
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IS_VIRTUAL: c_int = 3;
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z: c_int = 12;
+
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGB: c_int = 0;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGBA: c_int = 1;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA: c_int = 3;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_GRAY: c_int = 4;
+
+pub const GHOSTTY_KITTY_IMAGE_DATA_WIDTH: c_int = 3;
+pub const GHOSTTY_KITTY_IMAGE_DATA_HEIGHT: c_int = 4;
+pub const GHOSTTY_KITTY_IMAGE_DATA_FORMAT: c_int = 5;
+pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR: c_int = 7;
+pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN: c_int = 8;
+pub const GHOSTTY_KITTY_IMAGE_DATA_GENERATION: c_int = 9;
+
+/// Estructura con tamaño: `size` va puesto antes de la llamada.
+#[repr(C)]
+#[derive(Default)]
+pub struct GhosttyKittyGraphicsPlacementRenderInfo {
+    pub size: usize,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub grid_cols: u32,
+    pub grid_rows: u32,
+    pub viewport_col: i32,
+    pub viewport_row: i32,
+    pub viewport_visible: bool,
+    pub source_x: u32,
+    pub source_y: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+}
+
+unsafe extern "C" {
+    pub fn ghostty_build_info(data: c_int, out: *mut c_void) -> GhosttyResult;
+    pub fn ghostty_sys_set(option: c_int, value: *const c_void) -> GhosttyResult;
+    pub fn ghostty_alloc(allocator: GhosttyAllocatorRef, len: usize) -> *mut u8;
+    pub fn ghostty_kitty_graphics_get(
+        graphics: GhosttyKittyGraphics,
+        data: c_int,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+    pub fn ghostty_kitty_graphics_image(
+        graphics: GhosttyKittyGraphics,
+        image_id: u32,
+    ) -> GhosttyKittyGraphicsImage;
+    pub fn ghostty_kitty_graphics_image_get(
+        image: GhosttyKittyGraphicsImage,
+        data: c_int,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+    pub fn ghostty_kitty_graphics_placement_iterator_new(
+        allocator: *const c_void,
+        out: *mut GhosttyKittyGraphicsPlacementIterator,
+    ) -> GhosttyResult;
+    pub fn ghostty_kitty_graphics_placement_iterator_free(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+    );
+    pub fn ghostty_kitty_graphics_placement_next(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+    ) -> bool;
+    pub fn ghostty_kitty_graphics_placement_get(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        data: c_int,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+    pub fn ghostty_kitty_graphics_placement_render_info(
+        iterator: GhosttyKittyGraphicsPlacementIterator,
+        image: GhosttyKittyGraphicsImage,
+        terminal: GhosttyTerminal,
+        out: *mut GhosttyKittyGraphicsPlacementRenderInfo,
+    ) -> GhosttyResult;
+}
