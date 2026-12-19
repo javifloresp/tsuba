@@ -280,9 +280,14 @@ fn lookup(os: Os, mods: u8, key: Pressed) -> Option<Bound> {
         (_, ALT, Char(c @ ('h' | 'j' | 'k' | 'l'))) => Action::Focus(toward(c)),
         (Mac, CMD_SHIFT, Char('k')) | (Linux, CTRL_SHIFT, Char('k')) => Action::ClearHistory,
         (Mac, CMD, Char('a')) | (Linux, CTRL_SHIFT, Char('a')) => Action::SelectAll,
-        (Mac, CMD, Char('c')) | (Linux, CTRL_SHIFT, Char('c')) => Action::Copy,
+        // Ctrl+Insert y Shift+Insert también: son las que manda Omarchy con Super+C y Super+V.
+        (Mac, CMD, Char('c'))
+        | (Linux, CTRL_SHIFT, Char('c'))
+        | (Linux, CTRL, N(Named::Insert)) => Action::Copy,
         (Mac, CMD, Char('z')) | (Linux, CTRL_SHIFT, Char('z')) => Action::Deshacer,
-        (Mac, CMD, Char('v')) | (Linux, CTRL_SHIFT, Char('v')) => Action::Paste,
+        (Mac, CMD, Char('v'))
+        | (Linux, CTRL_SHIFT, Char('v'))
+        | (Linux, SHIFT, N(Named::Insert)) => Action::Paste,
         (Mac, CMD, Char('w')) | (Linux, CTRL_SHIFT, Char('w')) => Action::ClosePane,
         (Mac, CMD, Char('q')) | (Linux, CTRL_SHIFT, Char('q')) => Action::Quit,
         (Mac, CMD, Char('k')) | (Linux, CTRL_SHIFT, Char('p')) => Action::Find,
@@ -517,6 +522,12 @@ mod tests {
         assert_eq!(press(&mut b, ch("c"), CTRL_SHIFT), act(Action::Copy));
         assert_eq!(press(&mut b, ch("z"), CTRL_SHIFT), act(Action::Deshacer));
         assert_eq!(press(&mut b, ch("v"), CTRL_SHIFT), act(Action::Paste));
+        // Super+C y Super+V de Omarchy llegan como Ctrl+Insert y Shift+Insert.
+        assert_eq!(press(&mut b, named(Named::Insert), CTRL), act(Action::Copy));
+        assert_eq!(
+            press(&mut b, named(Named::Insert), SHIFT),
+            act(Action::Paste)
+        );
         assert_eq!(press(&mut b, ch("w"), CTRL_SHIFT), act(Action::ClosePane));
         assert_eq!(press(&mut b, ch("q"), CTRL_SHIFT), act(Action::Quit));
         // Buscar va en Ctrl+Shift+P: Ctrl+Shift+K ya es limpiar.
