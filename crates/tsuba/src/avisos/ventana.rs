@@ -1,6 +1,9 @@
 //! La ventana de la pila (`iced::window`): se abre con la primera fila, cuelga arriba a la derecha de la pantalla del
 //! puntero bajo la barra de Kandy, cambia de tamaño con la pila y se cierra cuando la pila queda vacía. En la Mac flota
-//! sobre cualquier app sin activar Tsuba ni recibir el teclado (`nativa.rs`); en Linux no se abre.
+//! sobre cualquier app sin activar Tsuba ni recibir el teclado (`nativa.rs`). En Linux, Wayland no deja que una ventana
+//! se ponga sola en un lugar ni encima de las demás: lo hacen las reglas de Hyprland que buscan su título
+//! (`scripts/linux/tsuba.conf`): flotante, fija en todos los escritorios, sin tomar el foco al abrirse y arriba a la
+//! derecha. Al crecer, Hyprland deja quieta su esquina de arriba.
 
 use iced::{Point, Size, Task, window};
 
@@ -37,12 +40,13 @@ pub fn alto_de_la_pila(filas: &[Fila], celda: f32) -> f32 {
     alto.sum::<f32>() + filas.len().saturating_sub(1) as f32 * SEPARACION
 }
 
-/// La ventana, invisible al abrirse: iced la mostraría con `makeKeyAndOrderFront`, que le da el teclado. Se muestra
-/// cuando ya flota (`App::avisos_lista`).
+/// La ventana. En la Mac, invisible al abrirse: iced la mostraría con `makeKeyAndOrderFront`, que le da el teclado; se
+/// muestra cuando ya flota (`App::avisos_lista`). En Linux se ve desde que abre: las reglas de Hyprland la ponen en su
+/// lugar al mostrarse, y una ventana de Wayland que no se muestra no tiene dónde ponerse.
 fn nueva(alto: f32) -> window::Settings {
     window::Settings {
         size: Size::new(ANCHO, alto),
-        visible: false,
+        visible: !cfg!(target_os = "macos"),
         decorations: false,
         resizable: false,
         // Entre una fila y otra se ve lo de atrás.
@@ -53,7 +57,8 @@ fn nueva(alto: f32) -> window::Settings {
     }
 }
 
-/// La vuelve flotante y dice en qué pantalla está el puntero. `None` si no se pudo.
+/// La vuelve flotante y dice en qué pantalla está el puntero. `None` si no se pudo. En Linux flota por las reglas de
+/// Hyprland, que también la ponen en su lugar: la pantalla no se usa (`acomodar`).
 fn preparar(id: window::Id) -> Task<Option<Rect>> {
     #[cfg(target_os = "macos")]
     {
@@ -66,7 +71,12 @@ fn preparar(id: window::Id) -> Task<Option<Rect>> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = id;
-        Task::done(None)
+        Task::done(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }))
     }
 }
 
@@ -89,16 +99,24 @@ fn mostrar(id: window::Id) -> Task<Message> {
 }
 
 /// Cambia el tamaño y luego la mueve: en la Mac el tamaño nuevo crece desde la esquina de abajo, y la de arriba es la
-/// que debe quedarse bajo Kandy.
+/// que debe quedarse bajo Kandy. En Linux solo cambia el tamaño: Wayland no deja mover ventanas, y Hyprland deja quieta
+/// la esquina de arriba.
 fn acomodar<T: Send + 'static>(id: window::Id, pantalla: Rect, alto: f32) -> Task<T> {
-    window::resize(id, Size::new(ANCHO, alto))
-        .chain(window::move_to(id, sitio(pantalla, KANDY, alto)))
+    let tamano = window::resize(id, Size::new(ANCHO, alto));
+    if cfg!(target_os = "macos") {
+        tamano.chain(window::move_to(id, sitio(pantalla, KANDY, alto)))
+    } else {
+        tamano
+    }
 }
 
 impl App {
-    /// Los avisos se pueden mostrar: en la Mac, con `[avisos] mostrar` y si la ventana se pudo hacer flotante.
+    /// Los avisos se pueden mostrar: en la Mac y en Linux, con `[avisos] mostrar` y si la ventana se pudo hacer
+    /// flotante.
     pub(crate) fn avisos_activos(&self) -> bool {
-        cfg!(target_os = "macos") && self.avisos_cfg.mostrar && !self.avisos_rota
+        cfg!(any(target_os = "macos", target_os = "linux"))
+            && self.avisos_cfg.mostrar
+            && !self.avisos_rota
     }
 
     /// Lo que Javier ve: la ventana principal con el foco y el panel enfocado. Con Ajustes al frente, nada.
@@ -238,7 +256,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use iced_runtime::Action as Hace;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use iced_runtime::window::Action as Accion;
     use tsuba_plugin::{AVISOS, Aviso, BotonAviso, Clase, FromPlugin, ToPlugin};
 
@@ -346,7 +364,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_first_row_opens_the_window_and_an_empty_stack_closes_it() {
         let mut app = with_tabs(&["a"], 0);
@@ -370,7 +388,8 @@ mod tests {
                     ANCHO,
                     alto_de_la_pila(&app.avisos_filas, app.celda_de_avisos())
                 ),
-                false
+                // En la Mac se muestra cuando ya flota; en Linux, desde que abre.
+                !cfg!(target_os = "macos")
             )]
         );
         // Otra lista con la misma fila no abre otra ventana.
@@ -385,7 +404,7 @@ mod tests {
         assert_eq!(app.avisos_ventana, None);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn closing_the_floating_window_does_not_close_the_app() {
         let mut app = with_tabs(&["a"], 0);
@@ -401,7 +420,7 @@ mod tests {
         assert_ne!(otra, id);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_window_that_cannot_float_gives_questions_back_to_the_terminal() {
         let mut app = with_tabs(&["a"], 0);
@@ -539,7 +558,7 @@ mod tests {
     }
 
     /// Lo que mandan los widgets de la pila con un clic en `p`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn clic_en_la_pila(app: &App, p: Point) -> Vec<Message> {
         use iced::advanced::layout::{Layout, Limits};
         use iced::advanced::widget::Tree;
@@ -575,7 +594,7 @@ mod tests {
         mandan
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_let_go_aviso_closes_with_x() {
         use crate::avisos::vista::Toque;
@@ -611,7 +630,7 @@ mod tests {
         assert_eq!(app.avisos.esperan(), (0, None));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_guard_counts_from_when_the_window_shows() {
         use crate::avisos::vista::Toque;
@@ -638,7 +657,7 @@ mod tests {
         assert_eq!(soltadas(&app), [(Some("agentes".to_owned()), boton)]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_new_aviso_rings_once_and_never_without_sound() {
         let mut app = with_tabs(&["a"], 0);
