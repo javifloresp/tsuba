@@ -3912,6 +3912,7 @@ dependencies = [
 name = "tsuba-term"
 version = "0.3.0"
 dependencies = [
+ "image",
  "libc",
  "portable-pty",
  "proptest",

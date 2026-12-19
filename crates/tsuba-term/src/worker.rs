@@ -29,6 +29,7 @@ use tsuba_plugin::agente::{cuenta_el_borrado, cuenta_el_estado};
 
 use crate::cell::{Cell, Cursor, Scrollbar};
 use crate::effects::{EVENTS_CAP, Event, keep_last};
+use crate::imagenes::{Enviadas, LIMITE_IMAGEN};
 use crate::input::PasteRejected;
 use crate::msg::{Cmd, Frame, Waker};
 use crate::proc;
@@ -165,6 +166,8 @@ pub(crate) struct Worker {
     held_since: Option<Instant>,
     /// Lo rescatado (`keep_last`) que no cupo en el canal: sale cuando la app lea, o al terminar el programa.
     waiting: Vec<Event>,
+    /// Las imágenes de kitty: lo convertido y lo que ya tiene la app.
+    imagenes: Enviadas,
     /// Solo en pruebas: el programa en primer plano, en vez de preguntarle al PTY. `None` pregunta.
     #[cfg(test)]
     fake_foreground: Option<Option<String>>,
@@ -192,6 +195,7 @@ impl Worker {
             scrollbar: Scrollbar::default(),
             held_since: None,
             waiting: Vec::new(),
+            imagenes: Enviadas::default(),
             #[cfg(test)]
             fake_foreground: None,
         }
@@ -524,6 +528,7 @@ impl Worker {
         let frame = self.sync();
         if !frame.full
             && frame.rows.is_empty()
+            && frame.imagenes.is_none()
             && frame.cursor == self.cursor
             && frame.scrollbar == self.scrollbar
         {
@@ -578,7 +583,13 @@ impl Worker {
                 .map(|(y, cells)| (y as u16, cells.clone()))
                 .collect();
         }
-        self.dirty = false;
+        // Las imágenes se vuelven a leer con cualquier cambio: aunque sean las mismas, la vista pudo moverlas.
+        let (imagenes, falta) = match self.vt.imagenes(&mut self.imagenes.cache) {
+            Some(leidas) => self.imagenes.cuadro(leidas, full, LIMITE_IMAGEN),
+            None => (None, false),
+        };
+        // Lo que no cupo en este cuadro sale en el siguiente.
+        self.dirty = falta;
         // El cursor sale de la copia que acaba de hacer `for_each_dirty_row`; la barra, del
         // terminal en vivo. Por eso van después.
         let frame = Frame {
@@ -586,6 +597,7 @@ impl Worker {
             cursor: self.vt.cursor(),
             scrollbar: self.vt.scrollbar(),
             full,
+            imagenes,
         };
         #[cfg(feature = "medir")]
         timers::SYNC_TIMES.push(start.elapsed());
@@ -1177,5 +1189,126 @@ mod tests {
         let first = h.worker.links.rx.try_recv().unwrap();
         assert!(!h.worker.step(Some(first)), "sin app el hilo termina");
         assert!(h.drained());
+    }
+
+    /// Base64 estándar, con relleno: lo que lleva el cuerpo de una secuencia de kitty.
+    fn base64(bytes: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in bytes.chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+            for i in 0..4 {
+                out.push(if i <= c.len() {
+                    T[(n >> (18 - 6 * i) & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+        }
+        out
+    }
+
+    /// Un PNG de `w`×`h` de un solo color.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 20, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// Las imágenes del último cuadro que trajo lista.
+    fn ultimas(frames: &[Frame]) -> Vec<crate::imagenes::Colocacion> {
+        frames
+            .iter()
+            .rev()
+            .find_map(|f| f.imagenes.clone())
+            .expect("un cuadro con imágenes")
+    }
+
+    #[test]
+    fn a_kitty_png_reaches_the_app_with_its_pixels() {
+        if !crate::imagenes::compiladas() {
+            return;
+        }
+        let mut h = visible();
+        // 16×32 px: dos celdas de ancho y dos de alto (las celdas son de 8×16).
+        let cuerpo = base64(&png(16, 32));
+        h.feed(format!("\x1b_Ga=T,f=100,q=2;{cuerpo}\x1b\\").as_bytes());
+        h.steps();
+        let frames = h.read();
+        let lista = ultimas(&frames);
+        assert_eq!(lista.len(), 1, "{lista:?}");
+        let c = &lista[0];
+        assert_eq!((c.col, c.fila, c.ancho_px, c.alto_px), (0, 0, 16, 32));
+        assert_eq!(c.fuente, [0, 0, 16, 32]);
+        assert_eq!((c.imagen.ancho, c.imagen.alto), (16, 32));
+        let rgba = c
+            .imagen
+            .rgba
+            .as_ref()
+            .expect("la primera vez van los píxeles");
+        assert_eq!(rgba.len(), 16 * 32 * 4);
+        assert_eq!(&rgba[..4], &[200, 30, 20, 255]);
+        // El cursor bajó: la imagen ocupa sus dos filas.
+        let cursor = frames.iter().rev().find_map(|f| f.cursor).unwrap();
+        assert!(cursor.y >= 1, "{cursor:?}");
+
+        // Al bajar una línea la imagen sube, y va sin píxeles: la app ya los tiene.
+        // Las filas que quedan debajo del cursor, más una: la pantalla sube una fila.
+        for _ in cursor.y..4 {
+            h.feed(b"\r\n");
+        }
+        h.steps();
+        let lista = ultimas(&h.read());
+        assert_eq!(lista.len(), 1, "{lista:?}");
+        assert_eq!(lista[0].fila, -1, "{:?}", lista[0]);
+        assert!(lista[0].imagen.rgba.is_none());
+
+        // Al activarse otra vez (cuadro completo) van de nuevo.
+        h.tx.send(ToWorker::Cmd(Cmd::Deactivate)).unwrap();
+        h.tx.send(ToWorker::Cmd(Cmd::Activate)).unwrap();
+        h.steps();
+        let frames = h.read();
+        let completo = frames.iter().find(|f| f.full).expect("un cuadro completo");
+        let lista = completo.imagenes.as_ref().expect("con la lista");
+        assert!(lista.iter().all(|c| c.imagen.rgba.is_some()));
+    }
+
+    #[test]
+    fn a_kitty_png_by_path_is_read_from_the_file() {
+        if !crate::imagenes::compiladas() {
+            return;
+        }
+        let mut h = visible();
+        let ruta = std::env::temp_dir().join(format!("tsuba-kitty-{}.png", std::process::id()));
+        std::fs::write(&ruta, png(24, 16)).unwrap();
+        // Como fastfetch («kitty-direct»): la ruta, y en cuántas celdas va (c y r).
+        let cuerpo = base64(ruta.to_str().unwrap().as_bytes());
+        h.feed(format!("\x1b_Ga=T,f=100,t=f,c=6,r=2,q=2;{cuerpo}\x1b\\").as_bytes());
+        h.steps();
+        let lista = ultimas(&h.read());
+        let _ = std::fs::remove_file(&ruta);
+        assert_eq!(lista.len(), 1, "{lista:?}");
+        let c = &lista[0];
+        // Seis columnas y dos filas de 8×16.
+        assert_eq!((c.ancho_px, c.alto_px), (48, 32));
+        assert_eq!((c.imagen.ancho, c.imagen.alto), (24, 16));
+    }
+
+    #[test]
+    fn without_images_frames_bring_none() {
+        let mut h = visible();
+        h.feed(b"hola");
+        h.steps();
+        let frames = h.read();
+        assert!(!frames.is_empty());
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.imagenes.as_ref().is_none_or(Vec::is_empty))
+        );
     }
 }

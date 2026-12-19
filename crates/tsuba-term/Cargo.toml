@@ -13,6 +13,8 @@ portable-pty.workspace = true
 libc.workspace = true
 # `RunState` y `BlockedKind` de OSC 7501: los mismos tipos que viajan a los plugins.
 tsuba-plugin = { path = "../tsuba-plugin" }
+# El decodificador de PNG de las imágenes de kitty (libghostty-vt no trae uno). La misma versión que usa la app.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [features]
 # Cronómetros del hilo del panel para la medición de cuadros (`tsuba/medir`). Sin ella no se compila nada de eso.

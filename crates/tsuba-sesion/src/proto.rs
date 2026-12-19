@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tsuba_term::{
-    Attrs, Cell, Cmd, Cursor, CursorStyle, Event, Frame, GridSize, Palette, Scrollbar, Width,
+    Attrs, Cell, Cmd, Colocacion, Cursor, CursorStyle, Event, Frame, GridSize, Imagen, Palette,
+    Scrollbar, Width,
 };
 
 /// La versión del protocolo. Va en el saludo de cada lado (`Hello` y `Welcome`) y en el nombre del socket.
@@ -461,6 +462,12 @@ fn greeting(body: &[u8]) -> Result<u32, Bad> {
 // La pantalla en binario (el formato está en docs/sesiones.md). Las banderas de un byte no aceptan bits de más.
 const FRAME_FULL: u8 = 1;
 const FRAME_CURSOR: u8 = 2;
+/// Después de las filas va la lista de imágenes de kitty (`Frame::imagenes`). Un `tsuba-sesion` de antes nunca la pone,
+/// así que una app nueva todavía lee sus pantallas: no cambia la versión.
+const FRAME_IMAGENES: u8 = 4;
+/// Lo menos que ocupa una imagen en el cable (todo menos los píxeles), y cuántas puede traer una pantalla.
+const MIN_IMAGEN: usize = 8 + 4 * 11 + 1;
+pub const FRAME_IMAGENES_MAX: usize = 256;
 const CURSOR_BLINKING: u8 = 1;
 const CURSOR_WIDE: u8 = 2;
 const CELL_WIDTH: u8 = 0b11;
@@ -487,6 +494,9 @@ fn encode_frame(out: &mut Vec<u8>, pane: PaneN, frame: &Frame) {
     }
     if frame.cursor.is_some() {
         flags |= FRAME_CURSOR;
+    }
+    if frame.imagenes.is_some() {
+        flags |= FRAME_IMAGENES;
     }
     out.push(flags);
     if let Some(c) = &frame.cursor {
@@ -537,6 +547,30 @@ fn encode_frame(out: &mut Vec<u8>, pane: PaneN, frame: &Frame) {
             out.extend_from_slice(cell.text.as_bytes());
         }
     }
+    if let Some(imagenes) = &frame.imagenes {
+        varint(out, imagenes.len() as u64);
+        for c in imagenes {
+            let i = &c.imagen;
+            out.extend_from_slice(&i.generacion.to_le_bytes());
+            for n in [i.ancho, i.alto, c.ancho_px, c.alto_px]
+                .into_iter()
+                .chain(c.fuente)
+            {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            for n in [c.col, c.fila, c.z] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            // Los píxeles, si van: ancho × alto × 4 bytes, sin largo aparte.
+            match &i.rgba {
+                Some(rgba) => {
+                    out.push(1);
+                    out.extend_from_slice(rgba);
+                }
+                None => out.push(0),
+            }
+        }
+    }
 }
 
 /// LEB128: siete bits por byte, el más alto dice si sigue otro.
@@ -551,7 +585,7 @@ fn varint(out: &mut Vec<u8>, mut n: u64) {
 fn decode_frame(body: &[u8]) -> Result<(PaneN, Frame), Bad> {
     let mut r = Bytes(body);
     let pane = r.u64()?;
-    let flags = r.flags(FRAME_FULL | FRAME_CURSOR)?;
+    let flags = r.flags(FRAME_FULL | FRAME_CURSOR | FRAME_IMAGENES)?;
     let cursor = if flags & FRAME_CURSOR != 0 {
         let x = r.u16()?;
         let y = r.u16()?;
@@ -592,6 +626,16 @@ fn decode_frame(body: &[u8]) -> Result<(PaneN, Frame), Bad> {
         }
         rows.push((y, Arc::from(cells)));
     }
+    let imagenes = if flags & FRAME_IMAGENES != 0 {
+        let n = r.count(MIN_IMAGEN, FRAME_IMAGENES_MAX)?;
+        let mut lista = Vec::with_capacity(n);
+        for _ in 0..n {
+            lista.push(r.colocacion()?);
+        }
+        Some(lista)
+    } else {
+        None
+    };
     if !r.0.is_empty() {
         return Err(malformed("sobran bytes después de la pantalla"));
     }
@@ -600,6 +644,7 @@ fn decode_frame(body: &[u8]) -> Result<(PaneN, Frame), Bad> {
         cursor,
         scrollbar,
         full: flags & FRAME_FULL != 0,
+        imagenes,
     };
     Ok((pane, frame))
 }
@@ -633,6 +678,50 @@ impl<'a> Bytes<'a> {
 
     fn u64(&mut self) -> Result<u64, Bad> {
         Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    fn u32(&mut self) -> Result<u32, Bad> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn i32(&mut self) -> Result<i32, Bad> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+
+    /// Una imagen de kitty con su lugar. Sus píxeles, si van, miden exactamente ancho × alto × 4: un tamaño falso no
+    /// reserva nada, porque `take` falla antes si no están en el mensaje.
+    fn colocacion(&mut self) -> Result<Colocacion, Bad> {
+        let generacion = self.u64()?;
+        let [ancho, alto, ancho_px, alto_px, fx, fy, fw, fh] = [(); 8].map(|_| self.u32());
+        let (ancho, alto) = (ancho?, alto?);
+        let col = self.i32()?;
+        let fila = self.i32()?;
+        let z = self.i32()?;
+        let rgba = match self.u8()? {
+            0 => None,
+            1 => {
+                let largo = (ancho as usize)
+                    .checked_mul(alto as usize)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| malformed("una imagen demasiado grande"))?;
+                Some(Arc::from(self.take(largo)?))
+            }
+            b => return Err(malformed(format!("una imagen con píxeles {b}"))),
+        };
+        Ok(Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion,
+                ancho,
+                alto,
+                rgba,
+            }),
+            col,
+            fila,
+            ancho_px: ancho_px?,
+            alto_px: alto_px?,
+            fuente: [fx?, fy?, fw?, fh?],
+            z,
+        })
     }
 
     /// Un byte de banderas; un bit fuera de `known` es un error.
@@ -765,6 +854,28 @@ mod tests {
                 len: 24,
             },
             full: true,
+            // Una con sus píxeles y otra que ya se mandó; la segunda subió y se ve a medias.
+            imagenes: Some(vec![
+                colocacion(9, Some(Arc::from(vec![7u8; 2 * 3 * 4])), 4, 0),
+                colocacion(u64::MAX, None, -3, -1),
+            ]),
+        }
+    }
+
+    fn colocacion(generacion: u64, rgba: Option<Arc<[u8]>>, fila: i32, z: i32) -> Colocacion {
+        Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion,
+                ancho: 2,
+                alto: 3,
+                rgba,
+            }),
+            col: 1,
+            fila,
+            ancho_px: 16,
+            alto_px: 48,
+            fuente: [0, 1, 2, 2],
+            z,
         }
     }
 
@@ -985,12 +1096,32 @@ mod tests {
             (0..FRAME_ROWS_MAX as u16, vec(any_cell(), 0..12)).prop_map(|(y, c)| (y, Arc::from(c))),
             0..8,
         );
-        (rows, cursor, any::<[u64; 3]>(), any::<bool>()).prop_map(
-            |(rows, cursor, [total, offset, len], full)| Frame {
+        let imagenes = proptest::option::of(vec(
+            (
+                any::<u64>(),
+                any::<bool>(),
+                any::<(i32, i32, i32)>(),
+                any::<[u32; 4]>(),
+            )
+                .prop_map(|(generacion, con, (col, fila, z), fuente)| Colocacion {
+                    col,
+                    fuente,
+                    ..colocacion(
+                        generacion,
+                        con.then(|| Arc::from(vec![generacion as u8; 2 * 3 * 4])),
+                        fila,
+                        z,
+                    )
+                }),
+            0..4,
+        ));
+        (rows, cursor, any::<[u64; 3]>(), any::<bool>(), imagenes).prop_map(
+            |(rows, cursor, [total, offset, len], full, imagenes)| Frame {
                 rows,
                 cursor,
                 scrollbar: Scrollbar { total, offset, len },
                 full,
+                imagenes,
             },
         )
     }
@@ -1019,6 +1150,7 @@ mod tests {
         let row: Arc<[Cell]> = Arc::from(row);
         Frame {
             rows: (0..60).map(|y| (y, row.clone())).collect(),
+            imagenes: None,
             ..frame()
         }
     }
@@ -1114,10 +1246,13 @@ mod tests {
                 Err(Bad::Malformed(_))
             ));
         }
-        // Una pantalla con una celda imposible.
+        // Una pantalla con una celda imposible: la última, sin imágenes detrás.
         let mut f = encoded(&FromSession::Frame {
             pane: 3,
-            frame: frame(),
+            frame: Frame {
+                imagenes: None,
+                ..frame()
+            },
         });
         let flags = f.len() - 6;
         f[flags] = 0xff;
@@ -1335,5 +1470,20 @@ mod tests {
                 "la doc no muestra {n} con su tipo 0x{kind:02x}"
             );
         }
+    }
+
+    #[test]
+    fn an_image_that_lies_about_its_size_is_rejected() {
+        let m = FromSession::Frame {
+            pane: 1,
+            frame: Frame {
+                imagenes: Some(vec![colocacion(1, Some(Arc::from(vec![0u8; 24])), 0, 0)]),
+                ..frame()
+            },
+        };
+        let mut bytes = encoded(&m);
+        // Le quita el último píxel: los 24 bytes de 2×3 ya no están.
+        bytes.truncate(bytes.len() - 4);
+        assert!(FromSession::decode(&bytes).is_err());
     }
 }

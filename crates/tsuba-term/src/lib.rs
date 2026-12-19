@@ -3,6 +3,7 @@
 mod cell;
 mod effects;
 mod ffi;
+mod imagenes;
 mod input;
 mod msg;
 mod palette;
@@ -17,6 +18,7 @@ mod worker;
 
 pub use cell::{Attrs, Cell, Cursor, CursorStyle, Scrollbar, Width};
 pub use effects::Event;
+pub use imagenes::{Colocacion, Imagen};
 pub use input::{
     Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton, MouseInput, PasteRejected, WheelInput,
 };

@@ -322,7 +322,7 @@ bit de bandera que no está en esta tabla es un error.
 | Campo | Bytes | Qué |
 |---|---|---|
 | `pane` | 8 | `u64` |
-| banderas | 1 | `1`: es completo (`full`, la app tira lo que tenía); `2`: trae cursor |
+| banderas | 1 | `1`: es completo (`full`, la app tira lo que tenía); `2`: trae cursor; `4`: trae imágenes de kitty después de las filas |
 | cursor | 6 | Solo si trae: `x` y `y` (`u16`), estilo (`0` barra, `1` bloque, `2` subrayado, `3` hueco) y banderas (`1` parpadea, `2` sobre la segunda columna de un carácter ancho) |
 | barra | 24 | `total`, `offset` y `len` del historial, en filas (`u64`) |
 | filas | LEB128 | Cuántas siguen |
@@ -343,6 +343,25 @@ Cada celda:
 | `fg` | 3 | RGB, ya resuelto (inverso incluido) |
 | `bg` | 3 | Solo si trae fondo; sin él es el fondo por omisión |
 | texto | LEB128 + n | El cluster en UTF-8; vacío en celdas sin texto |
+
+Si trae imágenes, después de las filas va su lista (`Frame::imagenes`): reemplaza la que tenía la app, y vacía quiere
+decir que ya no se ve ninguna. Son las colocaciones del protocolo de kitty que se ven, a lo más 256. La bandera `4` se
+agregó sin cambiar la versión: un `tsuba-sesion` de antes nunca la pone y la app nueva lee igual sus pantallas.
+
+| Campo | Bytes | Qué |
+|---|---|---|
+| imágenes | LEB128 | Cuántas siguen |
+
+Cada una:
+
+| Campo | Bytes | Qué |
+|---|---|---|
+| generación | 8 | `u64`: la identifica; cambia si la imagen se vuelve a transmitir |
+| ancho, alto | 8 | `u32`: de la imagen, en sus píxeles |
+| ancho y alto en pantalla | 8 | `u32`: en px físicos |
+| pedazo | 16 | `u32` x, y, ancho y alto: lo que se dibuja de la imagen |
+| columna, fila, z | 12 | `i32`: la celda de arriba a la izquierda en la vista (la fila puede ser negativa) y la z (negativa: debajo del texto) |
+| píxeles | 1 + n | `0`: la app ya los tiene, de un cuadro anterior; `1` y ancho × alto × 4 bytes de RGBA8 en sRGB. Van la primera vez que la app ve esa generación y en cada cuadro completo |
 
 ## Ciclo de vida
 
