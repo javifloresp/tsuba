@@ -179,12 +179,20 @@ mod tests {
 
     impl Child {
         fn run(program: &str, args: &[&str]) -> Child {
-            Child(
-                std::process::Command::new(program)
-                    .args(args)
-                    .spawn()
-                    .unwrap(),
-            )
+            let child = std::process::Command::new(program)
+                .args(args)
+                .spawn()
+                .unwrap();
+            // En Linux, recién lanzado, `/proc/<pid>/cmdline` sale vacío un instante (~1 ms): se espera a que se llene.
+            #[cfg(target_os = "linux")]
+            for _ in 0..1000 {
+                let cmdline = std::fs::read(format!("/proc/{}/cmdline", child.id()));
+                if cmdline.is_ok_and(|c| !c.is_empty()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Child(child)
         }
 
         fn pid(&self) -> i32 {

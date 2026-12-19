@@ -790,7 +790,7 @@ pub(crate) mod tests {
 
     fn cmd_comma_opens_once_en(os: Os) {
         let mut app = app();
-        app.os = os;
+        app.en_os(os);
         app.bindings = crate::bindings::Bindings::new(os);
         let task = app.update(Message::Key(cmd_coma(&app)));
         let primera = acciones(hasta_abrir(&mut app, task));
@@ -848,7 +848,7 @@ pub(crate) mod tests {
     #[test]
     fn on_linux_it_opens_within_the_main_windows_monitor() {
         let mut app = app();
-        app.os = Os::Linux;
+        app.en_os(Os::Linux);
         let principal = app.window_id.expect("la principal");
         // Antes de abrir se pregunta por el monitor de la principal: así Hyprland la centra ya con su tamaño.
         let hace = acciones(app.update(Message::AbrirAjustes));
@@ -868,7 +868,7 @@ pub(crate) mod tests {
         assert_eq!(app.ajustes.ventana, Some(id));
         // Sin saber el monitor, el tamaño entero.
         let mut sin = crate::app::tests::app();
-        sin.os = Os::Linux;
+        sin.en_os(Os::Linux);
         let _ = sin.update(Message::AbrirAjustes);
         let hace = acciones(sin.update(Message::AjustesPantalla(None)));
         let id = sin.ajustes.ventana.expect("abierta");
@@ -892,12 +892,12 @@ pub(crate) mod tests {
         };
         // En la Mac ya se acotó al abrir: no se pregunta.
         let mut mac = app();
-        mac.os = Os::Mac;
+        mac.en_os(Os::Mac);
         let id = abierta(&mut mac);
         assert!(!pide_monitor(&abre(&mut mac, id), id));
         // En Linux, de respaldo, se pregunta otra vez por el monitor al abrirse (`on_linux_it_opens_within_the_main_windows_monitor`).
         let mut app = app();
-        app.os = Os::Linux;
+        app.en_os(Os::Linux);
         let id = abierta(&mut app);
         assert!(pide_monitor(&abre(&mut app, id), id));
         // Uno grande no la toca.
@@ -1403,7 +1403,7 @@ pub(crate) mod tests {
             let escs = [Message::Escape, Message::Key(flecha(Named::Escape))];
             for esc in escs {
                 let mut app = app();
-                app.os = os;
+                app.en_os(os);
                 app.bindings = crate::bindings::Bindings::new(os);
                 let id = abierta(&mut app);
                 let _ = app.update(Message::Plugin("github".into(), seccion("github", "")));

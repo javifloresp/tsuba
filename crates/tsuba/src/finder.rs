@@ -493,7 +493,7 @@ pub(crate) mod tests {
             (Os::Mac, "Ctrl+Cmd+P", "Ctrl+Cmd+I"),
             (Os::Linux, "Ctrl+Alt+P", "Ctrl+Alt+I"),
         ] {
-            app.os = os;
+            app.en_os(os);
             assert_eq!(
                 de_github(&app),
                 [

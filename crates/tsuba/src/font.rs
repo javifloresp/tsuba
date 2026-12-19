@@ -32,6 +32,9 @@ pub struct Fonts {
 pub static FONTS: LazyLock<Mutex<Fonts>> = LazyLock::new(|| {
     let (locale, mut db) = FontSystem::new().into_locale_and_db();
     drop_undrawable(&mut db);
+    if let Some(mono) = mono_del_sistema().filter(|name| tiene(&db, name)) {
+        db.set_monospace_family(mono);
+    }
     // Se vuelve a armar el FontSystem para que sus listas de monoespaciadas no guarden las caras quitadas.
     let mut system = FontSystem::new_with_locale_and_db(locale, db);
     if cara(&system, UI_FONT_NAME).is_none() {
@@ -42,6 +45,30 @@ pub static FONTS: LazyLock<Mutex<Fonts>> = LazyLock::new(|| {
         swash: SwashCache::new(),
     })
 });
+
+/// La monoespaciada que eligió el sistema (`fc-match monospace`). cosmic-text pone siempre «Noto Sans Mono», que no
+/// trae cursiva: sin esto, en Linux las cursivas salen derechas aunque la del sistema sí las tenga. En la Mac se queda
+/// como estaba.
+#[cfg(target_os = "linux")]
+fn mono_del_sistema() -> Option<String> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "monospace"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mono_del_sistema() -> Option<String> {
+    None
+}
+
+/// Si hay alguna cara de la familia `name`.
+fn tiene(db: &fontdb::Database, name: &str) -> bool {
+    db.faces()
+        .any(|face| face.families.iter().any(|(family, _)| family == name))
+}
 
 /// Quita las caras que swash no sabe dibujar. En macOS «GB18030 Bitmap» (NISC18030.ttf) es monoespaciada y tiene
 /// los CJK, así que cosmic-text la elige primero para la monoespaciada; pero solo trae mapas de bits de Apple

@@ -442,6 +442,22 @@ mod tests {
         if !hay_emoji() {
             return;
         }
+        // Con una fuente de símbolos que lo traiga (Noto Sans Symbols 2, Font Awesome), sale como texto, y está bien.
+        let fonts = crate::font::FONTS.lock().unwrap();
+        let db = fonts.system.db();
+        let en_texto = db.faces().any(|face| {
+            !face.post_script_name.contains("Emoji")
+                && db
+                    .with_face_data(face.id, |data, i| {
+                        ttf_parser::Face::parse(data, i).is_ok_and(|f| f.glyph_index('🖥').is_some())
+                    })
+                    .unwrap_or(false)
+        });
+        drop(fonts);
+        if en_texto {
+            eprintln!("aviso: una fuente de texto trae «🖥»; la prueba no comprobó nada");
+            return;
+        }
         // «🖥» (U+1F5A5) es de presentación de texto, pero solo la fuente de emoji lo trae: mejor en color que nada.
         let family = FamilyOwned::Name(crate::look::UI_FONT_NAME.into());
         let m = Metrics::new(&family, 13.5, 2.0);

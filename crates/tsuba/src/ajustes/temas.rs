@@ -1270,7 +1270,7 @@ pub(crate) mod tests {
     #[test]
     fn the_blur_sits_beside_the_opacity_on_the_mac() {
         let mut app = app();
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         en_temas(&mut app, catorce());
         let guardado = anota(&mut app);
         let ts = textos(&app);
@@ -1297,7 +1297,7 @@ pub(crate) mod tests {
         assert_eq!((app.blur, guardado()), (0.4, vec![]));
         let _ = app.update(Message::RayaLista);
         assert_eq!(guardado(), [Cambio::Desenfoque(0.4)]);
-        app.os = Os::Linux;
+        app.en_os(Os::Linux);
         assert!(!hay(&textos(&app), "DESENFOQUE"));
     }
 
@@ -1897,6 +1897,8 @@ pub(crate) mod tests {
     fn the_texts_come_in_both_languages() {
         let _hueso = Hueso;
         let mut app = app();
+        // En la Mac, para que salga también el desenfoque.
+        app.en_os(Os::Mac);
         en_temas(&mut app, con_una_rota());
         let _ = app.update(Message::ElegirTema("timbre".into()));
         let hay_todos = |app: &App, lista: &[&str]| {

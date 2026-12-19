@@ -2986,6 +2986,8 @@ pub(crate) mod tests {
     fn clicks_reach_the_plugin() {
         crate::palette::tests::space_mono();
         let mut app = opened(every_kind(), Anchor::Footer);
+        // La paleta, al final, se abre con ⌘K.
+        app.en_os(Os::Mac);
         let at = app.plugin_sheet_rect("uno", "agente").expect("su rect");
         // El chip «Pasos», el último a la derecha.
         let pasos = chip_w("Pasos", app.ui_advance);

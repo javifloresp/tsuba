@@ -320,8 +320,7 @@ mod tests {
         space_mono();
         fraunces();
         let mut app = app();
-        app.os = os;
-        app.bindings = Bindings::new(os);
+        app.en_os(os);
         app.lang = lang;
         app
     }
@@ -802,8 +801,16 @@ mod tests {
             let hasta = (6..14).find(|&dx| !is(en(dx), placa)).expect("la caja");
             assert!(is(en(hasta), orilla), "{:?} y no {orilla:?}", en(hasta));
         }
-        // Con el fondo de la placa: sobre el grabado, una coma sola no se leería.
-        for (_, _, rects) in renglones(&app) {
+        // Con el fondo de la placa: sobre el grabado, una coma sola no se leería. La hoja del sistema en que se corre:
+        // fuera de la Mac, «↩» sale de la fuente de emoji, en color y más ancho que su caja.
+        let aqui = if cfg!(target_os = "macos") {
+            Os::Mac
+        } else {
+            Os::Linux
+        };
+        let (hoja, _) = en_atajos(aqui, "es");
+        let pixels = render(vista_de(&hoja), TAMANO);
+        for (_, _, rects) in renglones(&hoja) {
             // Los que se ven enteros: ni más abajo de la ventana ni en el desvanecido.
             for r in rects[1..].iter().filter(|r| r.y < 555.0) {
                 let p = px(&pixels, TAMANO.width, r.x - 2.0, r.center_y());

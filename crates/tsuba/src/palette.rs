@@ -365,7 +365,7 @@ pub(crate) mod tests {
     use tsuba_term::Cmd;
 
     use super::*;
-    use crate::bindings::{Action, Bindings, Os};
+    use crate::bindings::{Action, Os};
     use crate::finder::{Group, name};
     use crate::header::tests::{headless, render, render_en};
     use crate::input::{por_ventana, runtime_event};
@@ -1066,8 +1066,7 @@ pub(crate) mod tests {
     /// Una app con los atajos de la Mac.
     fn mac(names: &[&str]) -> App {
         let mut app = with_tabs(names, 0);
-        app.os = Os::Mac;
-        app.bindings = Bindings::new(Os::Mac);
+        app.en_os(Os::Mac);
         app
     }
 
@@ -1266,8 +1265,7 @@ pub(crate) mod tests {
         use tsuba_term::{Mods, MouseAction};
         let dir = scratch("below-palette");
         let mut app = with_row("a.rs", &dir);
-        app.os = Os::Mac;
-        app.bindings = Bindings::new(Os::Mac);
+        app.en_os(Os::Mac);
         let _ = app.update(click((0, 0), Mods(Mods::SUPER), MouseAction::Press));
         let _ = app.update(click((0, 0), Mods(Mods::SUPER), MouseAction::Release));
         assert!(matches!(app.layers.top(), Some(Layer::Preview(_))));

@@ -1246,7 +1246,7 @@ pub(crate) mod tests {
     #[test]
     fn with_a_page_it_sits_on_the_terminal() {
         let mut app = mesa(1, VENTANA);
-        app.os = crate::bindings::Os::Mac;
+        app.en_os(crate::bindings::Os::Mac);
         llega(&mut app, 100, Some(plan_7()));
         let sola = app.tarjeta_rect().unwrap();
         let _ = app.action(Action::Pagina);
