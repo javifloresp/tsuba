@@ -85,6 +85,12 @@ use app::App;
 /// y se titula según su id (`App::ventana`, `App::titulo`). Sin ventanas el daemon no sale solo: sale `App::quit`.
 fn main() -> iced::Result {
     iced::daemon(App::new, App::update, App::ventana)
+        // En la Mac, sin esperar a la pantalla: esa espera es en el hilo que atiende el teclado. La imagen no se corta,
+        // porque macOS junta las ventanas antes de mostrarlas. En Linux sí podría cortarse: ahí se espera.
+        .settings(iced::Settings {
+            vsync: cfg!(not(target_os = "macos")),
+            ..iced::Settings::default()
+        })
         .title(App::titulo)
         .theme(App::tema_iced)
         // El fondo lo pone la placa (`frame::Plate`), translúcida: detrás se ve el escritorio.
