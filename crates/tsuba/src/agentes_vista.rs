@@ -22,7 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::app::{App, Message};
 use crate::dossier::{ROTULO, con_halo, con_halo_fuerte, con_halo_heredado, raya, rotulo};
 use crate::header::{cells, cortar, text_width};
-use crate::icons::girado;
+use crate::icons::caret;
 use crate::idioma::t;
 use crate::look::{self, LENTO, MEDIO, UI_FONT, UI_SIZE, fade, sale};
 use crate::motion::{Tramo, paso_con};
@@ -320,12 +320,7 @@ pub(crate) fn a_medias<'a>(
 
 /// La flecha de lo que se abre (`.flecha`): `›` cerrado y hacia abajo abierto, girando con `t`, lo que se ve.
 pub(crate) fn flecha<'a>(t: f32) -> Element<'a, Message> {
-    girado(
-        "caret-down",
-        CHECK_ICONO,
-        look::apagado(),
-        (t - 1.0) * FRAC_PI_2,
-    )
+    caret(CHECK_ICONO, look::apagado(), (t - 1.0) * FRAC_PI_2)
 }
 
 impl App {

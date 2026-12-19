@@ -406,8 +406,6 @@ pub const TEXT_BOLD: Font = Font {
 };
 /// El tamaño del texto de la interfaz, en px lógicos.
 pub const UI_SIZE: f32 = 11.5;
-/// Grosor de los trazos de los íconos: el `+` y la × del encabezado, y los del riel y el pie.
-pub const ICON_W: f32 = 1.25;
 /// Space Mono Regular (OFL 1.1, `assets/fonts/OFL.txt`), de google/fonts `ofl/spacemono`.
 pub static SPACE_MONO: &[u8] = include_bytes!("../assets/fonts/SpaceMono-Regular.ttf");
 /// Fraunces 72pt Regular e Italic (OFL 1.1, `assets/fonts/OFL-Fraunces.txt`): instancias fijas de las variables

@@ -3,19 +3,22 @@
 //! son de github.com/phosphor-icons/core, `assets/regular`, en el commit `0c99124b394356fc8180d3ec020d89625b484a2e`,
 //! cuyo `package.json` dice 2.1.1 (esa versión no tiene etiqueta).
 //!
-//! No pasan por un lector de SVG (la feature `svg` de iced trae resvg y otra versión de png, gif, kurbo y zune;
-//! Ruling R31): de cada archivo se toma el `d` de su único `<path>`, se lee aquí (`parse`) y se rellena en un
-//! `canvas` con la regla «nonzero», sin trazo, como dibuja el navegador un ícono «regular» de Phosphor, que es un
-//! contorno relleno. Los arcos se vuelven curvas cúbicas con lyon, el que ya trae iced para sus `Path`.
+//! Se dibujan como letras de una fuente propia, `assets/fonts/TsubaIconos.ttf`, que arma `scripts/iconos.py` con esos
+//! SVG, los logos de los agentes y los dibujos de Tsuba. Solo la flecha que gira pasa por un `canvas`: se toma el `d` de
+//! su `<path>` y se lee aquí (`parse`), sin la feature `svg` de iced, que trae resvg y otra versión de png, gif, kurbo y
+//! zune (Ruling R31). Los arcos se vuelven curvas cúbicas con lyon, el que ya trae iced para sus `Path`.
 
-use std::sync::LazyLock;
+use std::borrow::Cow;
+use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::{LazyLock, Once};
 
 use iced::widget::canvas::path::lyon_path::geom::{
     Angle, ArcFlags, SvgArc, euclid::default::Vector2D, point,
 };
-use iced::widget::canvas::{self, Fill, Path, fill};
-use iced::widget::space;
-use iced::{Color, Element, Point, Rectangle, Renderer, Theme, mouse};
+use iced::widget::canvas::{self, Path};
+use iced::widget::text::{LineHeight, Wrapping};
+use iced::widget::{space, text};
+use iced::{Color, Element, Font, Point, Rectangle, Renderer, Theme, mouse};
 
 use crate::app::Message;
 
@@ -32,80 +35,131 @@ enum Seg {
     Close,
 }
 
-/// Un ícono por nombre: sus tramos, o `None` si no se pudo leer, y entonces se ve como la caja vacía.
-type Icon = (&'static str, Option<Vec<Seg>>);
+/// Los íconos de Phosphor, en el orden de la fuente (`scripts/iconos.py`).
+const ICONOS: [&str; 22] = [
+    "x",
+    "sign-out",
+    "pulse",
+    "git-pull-request",
+    "record",
+    "git-merge",
+    "check",
+    "git-branch",
+    "terminal-window",
+    "arrow-square-out",
+    "folder",
+    "play",
+    "check-circle",
+    "x-circle",
+    "copy",
+    "plus",
+    "globe",
+    "caret-down",
+    "caret-up",
+    "arrow-left",
+    "arrow-right",
+    "arrow-clockwise",
+];
+/// Los logos de los agentes (Lobe Icons, MIT: `assets/icons/agentes/LICENSE`): siguen a `ICONOS` en la fuente.
+const LOGOS: [&str; 5] = ["claude", "codex", "antigravity", "gemini", "opencode"];
 
-/// Cada ícono se lee una vez.
-static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
-    [
-        ("x", include_str!("../assets/icons/x.svg")),
-        ("sign-out", include_str!("../assets/icons/sign-out.svg")),
-        ("pulse", include_str!("../assets/icons/pulse.svg")),
-        (
-            "git-pull-request",
-            include_str!("../assets/icons/git-pull-request.svg"),
-        ),
-        ("record", include_str!("../assets/icons/record.svg")),
-        ("git-merge", include_str!("../assets/icons/git-merge.svg")),
-        ("check", include_str!("../assets/icons/check.svg")),
-        ("git-branch", include_str!("../assets/icons/git-branch.svg")),
-        (
-            "terminal-window",
-            include_str!("../assets/icons/terminal-window.svg"),
-        ),
-        (
-            "arrow-square-out",
-            include_str!("../assets/icons/arrow-square-out.svg"),
-        ),
-        ("folder", include_str!("../assets/icons/folder.svg")),
-        ("play", include_str!("../assets/icons/play.svg")),
-        (
-            "check-circle",
-            include_str!("../assets/icons/check-circle.svg"),
-        ),
-        ("x-circle", include_str!("../assets/icons/x-circle.svg")),
-        ("copy", include_str!("../assets/icons/copy.svg")),
-        ("plus", include_str!("../assets/icons/plus.svg")),
-        ("globe", include_str!("../assets/icons/globe.svg")),
-        ("caret-down", include_str!("../assets/icons/caret-down.svg")),
-        ("caret-up", include_str!("../assets/icons/caret-up.svg")),
-        ("arrow-left", include_str!("../assets/icons/arrow-left.svg")),
-        (
-            "arrow-right",
-            include_str!("../assets/icons/arrow-right.svg"),
-        ),
-        (
-            "arrow-clockwise",
-            include_str!("../assets/icons/arrow-clockwise.svg"),
-        ),
-    ]
-    .into_iter()
-    .map(|(name, svg)| (name, path_data(svg).and_then(|d| parse(d).ok())))
-    .collect()
-});
+/// Un dibujo de Tsuba (`assets/icons/propios`), por su código en la fuente: siguen a `LOGOS`.
+#[derive(Clone, Copy)]
+pub struct Propio(char);
 
-/// El lado del `viewBox` de los logos de los agentes: `0 0 24 24`.
-const VIEW_AGENTES: f32 = 24.0;
+/// El samurái de la marca, en dos colores: los cuernos, el casco y los colmillos, y la máscara con sus huecos.
+pub const SAMURAI_TINTA: Propio = Propio('\u{e01b}');
+pub const SAMURAI_MASCARA: Propio = Propio('\u{e01c}');
+pub const CAMPANA: Propio = Propio('\u{e01d}');
+pub const ENGRANE: Propio = Propio('\u{e01e}');
+/// `caret-down` acostado: la flecha de lo que está cerrado, quieta.
+const CARET_RIGHT: Propio = Propio('\u{e01f}');
 
-/// Los logos de los agentes (Lobe Icons, MIT: `assets/icons/agentes/LICENSE`). Cada uno se lee una vez.
-static AGENTES: LazyLock<Vec<Icon>> = LazyLock::new(|| {
-    [
-        ("claude", include_str!("../assets/icons/agentes/claude.svg")),
-        ("codex", include_str!("../assets/icons/agentes/codex.svg")),
-        (
-            "antigravity",
-            include_str!("../assets/icons/agentes/antigravity.svg"),
-        ),
-        ("gemini", include_str!("../assets/icons/agentes/gemini.svg")),
-        (
-            "opencode",
-            include_str!("../assets/icons/agentes/opencode.svg"),
-        ),
-    ]
-    .into_iter()
-    .map(|(name, svg)| (name, path_data(svg).and_then(|d| parse(d).ok())))
-    .collect()
-});
+/// La fuente de los íconos (`scripts/iconos.py`). Como letras, el suavizado de sus bordes no depende del de las figuras,
+/// que está apagado (`main.rs`), y no cortan la pasada de la GPU, como sí hace cada capa con un `canvas`.
+static FUENTE: &[u8] = include_bytes!("../assets/fonts/TsubaIconos.ttf");
+const FAMILIA: Font = Font::with_name("Tsuba Iconos");
+
+/// El ícono `name` en una caja de `size` px de lado, de `color`. Un nombre que no está (como uno que manda un plugin y
+/// la app no trae) da la caja vacía.
+pub fn icon<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
+    de_la_lista(&ICONOS, 0, name, size, color)
+}
+
+/// El logo del agente `name`, como `icon`.
+pub fn logo<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
+    de_la_lista(&LOGOS, ICONOS.len(), name, size, color)
+}
+
+/// El dibujo `cual`, como `icon`.
+pub fn propio<'a>(cual: Propio, size: f32, color: Color) -> Element<'a, Message> {
+    letra(cual.0, size, color)
+}
+
+/// La flecha de lo que se abre, girada `giro` radianes sobre su centro, en el sentido del reloj (`rotate` de CSS): con 0
+/// apunta abajo. Quieta, en cualquiera de sus tres lugares, es una letra de la fuente; mientras gira, una figura.
+pub fn caret<'a>(size: f32, color: Color, giro: f32) -> Element<'a, Message> {
+    if giro == 0.0 {
+        return icon("caret-down", size, color);
+    }
+    if giro == PI {
+        return icon("caret-up", size, color);
+    }
+    if giro == -FRAC_PI_2 {
+        return propio(CARET_RIGHT, size, color);
+    }
+    static CARET: LazyLock<Vec<Seg>> = LazyLock::new(|| {
+        path_data(include_str!("../assets/icons/caret-down.svg"))
+            .and_then(|d| parse(d).ok())
+            .unwrap_or_default()
+    });
+    canvas::Canvas::new(Shape {
+        segs: &CARET,
+        color,
+        giro,
+    })
+    .width(size)
+    .height(size)
+    .into()
+}
+
+fn de_la_lista<'a>(
+    lista: &[&str],
+    desde: usize,
+    name: &str,
+    size: f32,
+    color: Color,
+) -> Element<'a, Message> {
+    let codigo = lista
+        .iter()
+        .position(|n| *n == name)
+        .and_then(|i| char::from_u32(0xe000 + (desde + i) as u32));
+    match codigo {
+        Some(c) => letra(c, size, color),
+        None => space().width(size).height(size).into(),
+    }
+}
+
+/// El glifo `c`: su caja mide `size` × `size`, y el renglón también.
+fn letra<'a>(c: char, size: f32, color: Color) -> Element<'a, Message> {
+    // Aquí y no en `main.rs`, para que también la tengan las pruebas.
+    static CARGADA: Once = Once::new();
+    CARGADA.call_once(|| {
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("las fuentes de iced")
+            .load_font(Cow::Borrowed(FUENTE));
+    });
+    text(c)
+        .font(FAMILIA)
+        .size(size)
+        .line_height(LineHeight::Absolute(size.into()))
+        .wrapping(Wrapping::None)
+        .color(color)
+        .width(size)
+        .height(size)
+        .into()
+}
 
 /// El `d` del primer `<path>` de un SVG.
 fn path_data(svg: &str) -> Option<&str> {
@@ -114,62 +168,10 @@ fn path_data(svg: &str) -> Option<&str> {
     Some(&svg[start..start + len])
 }
 
-/// El ícono `name` en una caja de `size` px de lado, relleno de `color`. Un nombre que no está (como uno que manda un
-/// plugin y la app no trae), o uno que no se pudo leer, da la caja vacía.
-pub fn icon<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
-    girado(name, size, color, 0.0)
-}
-
-/// Como `icon`, girado `giro` radianes sobre su centro, en el sentido del reloj (`rotate` de CSS): la flecha de lo que
-/// se abre gira mientras se abre.
-pub fn girado<'a>(name: &str, size: f32, color: Color, giro: f32) -> Element<'a, Message> {
-    de(&ICONS, name, size, color, VIEW, fill::Rule::NonZero, giro)
-}
-
-/// El logo del agente `name`, como `icon`.
-pub fn logo<'a>(name: &str, size: f32, color: Color) -> Element<'a, Message> {
-    // Sus huecos (los ojos de Claude) van en el mismo trazo, sin importar hacia dónde giran.
-    de(
-        &AGENTES,
-        name,
-        size,
-        color,
-        VIEW_AGENTES,
-        fill::Rule::EvenOdd,
-        0.0,
-    )
-}
-
-fn de<'a>(
-    de: &'static [Icon],
-    name: &str,
-    size: f32,
-    color: Color,
-    view: f32,
-    rule: fill::Rule,
-    giro: f32,
-) -> Element<'a, Message> {
-    match de.iter().find(|(n, _)| *n == name) {
-        Some((_, Some(segs))) => canvas::Canvas::new(Shape {
-            segs,
-            color,
-            view,
-            rule,
-            giro,
-        })
-        .width(size)
-        .height(size)
-        .into(),
-        _ => space().width(size).height(size).into(),
-    }
-}
-
-/// Un ícono leído, del color que se pidió, girado `giro` radianes sobre su centro.
+/// Un ícono de Phosphor leído, del color que se pidió, girado `giro` radianes sobre su centro.
 struct Shape {
     segs: &'static [Seg],
     color: Color,
-    view: f32,
-    rule: fill::Rule,
     giro: f32,
 }
 
@@ -185,22 +187,16 @@ impl canvas::Program<Message> for Shape {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let k = bounds.width.min(bounds.height) / self.view;
+        let k = bounds.width.min(bounds.height) / VIEW;
         let (seno, coseno) = self.giro.sin_cos();
-        let c = self.view / 2.0;
+        let c = VIEW / 2.0;
         let path = build(self.segs, |p| {
             // En la pantalla y crece hacia abajo: un giro positivo va con el reloj.
             let (x, y) = (p.x - c, p.y - c);
             let (x, y) = (x * coseno - y * seno + c, x * seno + y * coseno + c);
             Point::new(x * k, y * k)
         });
-        frame.fill(
-            &path,
-            Fill {
-                style: canvas::Style::Solid(self.color),
-                rule: self.rule,
-            },
-        );
+        frame.fill(&path, self.color);
         vec![frame.into_geometry()]
     }
 }
@@ -425,7 +421,7 @@ impl Reader<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use iced::Size;
     use iced::widget::row;
 
@@ -545,8 +541,117 @@ mod tests {
             .count()
     }
 
+    /// Los SVG de los que sale la fuente, en el orden de `ICONOS`.
+    const SVGS: [&str; 22] = [
+        include_str!("../assets/icons/x.svg"),
+        include_str!("../assets/icons/sign-out.svg"),
+        include_str!("../assets/icons/pulse.svg"),
+        include_str!("../assets/icons/git-pull-request.svg"),
+        include_str!("../assets/icons/record.svg"),
+        include_str!("../assets/icons/git-merge.svg"),
+        include_str!("../assets/icons/check.svg"),
+        include_str!("../assets/icons/git-branch.svg"),
+        include_str!("../assets/icons/terminal-window.svg"),
+        include_str!("../assets/icons/arrow-square-out.svg"),
+        include_str!("../assets/icons/folder.svg"),
+        include_str!("../assets/icons/play.svg"),
+        include_str!("../assets/icons/check-circle.svg"),
+        include_str!("../assets/icons/x-circle.svg"),
+        include_str!("../assets/icons/copy.svg"),
+        include_str!("../assets/icons/plus.svg"),
+        include_str!("../assets/icons/globe.svg"),
+        include_str!("../assets/icons/caret-down.svg"),
+        include_str!("../assets/icons/caret-up.svg"),
+        include_str!("../assets/icons/arrow-left.svg"),
+        include_str!("../assets/icons/arrow-right.svg"),
+        include_str!("../assets/icons/arrow-clockwise.svg"),
+    ];
+
+    /// Si `texto` es un ícono: para las pruebas que leen lo que dice una vista.
+    pub(crate) fn es_icono(texto: &str) -> bool {
+        texto.starts_with(|c| ('\u{e000}'..='\u{e01f}').contains(&c))
+    }
+
+    /// `d`, relleno en un `canvas`: como se dibujaban los íconos antes de la fuente.
+    fn figura<'a>(d: &str, giro: f32, lado: f32) -> Element<'a, Message> {
+        canvas::Canvas::new(Shape {
+            segs: parse(d).unwrap().leak(),
+            color: INK,
+            giro,
+        })
+        .width(lado)
+        .height(lado)
+        .into()
+    }
+
+    /// Lo que cambia, en promedio por px y de 0 a 255, entre dos dibujos de `lado` px.
+    fn distancia(a: Element<'_, Message>, b: Element<'_, Message>, lado: f32) -> f32 {
+        let size = Size::new(lado, lado);
+        let (a, b) = (render(a, size), render(b, size));
+        let suma: u32 = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| u32::from(a.abs_diff(*b)))
+            .sum();
+        suma as f32 / (lado * lado * 3.0)
+    }
+
     #[test]
-    fn icons_draw() {
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_the_icons() {
+        let todos = || {
+            let fila = |lado: f32| {
+                row(ICONOS.iter().map(|n| icon(n, lado, INK)))
+                    .extend(LOGOS.iter().map(|n| logo(n, lado, INK)))
+                    .push(propio(CAMPANA, lado, INK))
+                    .push(propio(ENGRANE, lado, INK))
+                    .spacing(6)
+            };
+            iced::widget::column![fila(14.0), fila(18.0), fila(24.0)].spacing(8)
+        };
+        let size = Size::new(880.0, 80.0);
+        let mut tree = iced::advanced::widget::Tree::empty();
+        let pixels =
+            crate::header::tests::render_a(2, &Theme::Dark, &mut tree, todos().into(), size);
+        let ruta = std::env::var("TSUBA_ICONOS_PNG").expect("TSUBA_ICONOS_PNG");
+        ::image::save_buffer(ruta, &pixels, 1760, 160, ::image::ColorType::Rgba8).unwrap();
+    }
+
+    #[test]
+    fn the_font_follows_the_lists() {
+        // Así la encuentra cosmic-text: por su familia. Una que fontdb no acepta se pierde sin avisar, y los íconos
+        // salen de cualquier otra fuente que tenga esos códigos.
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(FUENTE.to_vec());
+        assert_eq!(
+            db.faces().next().expect("fontdb la acepta").families[0].0,
+            "Tsuba Iconos"
+        );
+        let face = ttf_parser::Face::parse(FUENTE, 0).expect("la fuente no se pudo leer");
+        let propios = [
+            ("samurai-tinta", SAMURAI_TINTA),
+            ("samurai-mascara", SAMURAI_MASCARA),
+            ("campana", CAMPANA),
+            ("engrane", ENGRANE),
+            ("caret-right", CARET_RIGHT),
+        ];
+        let nombres: Vec<_> = (ICONOS.iter().chain(&LOGOS).copied())
+            .chain(propios.iter().map(|(n, _)| *n))
+            .collect();
+        // Uno más, el `.notdef`.
+        assert_eq!(usize::from(face.number_of_glyphs()), nombres.len() + 1);
+        for (i, name) in nombres.iter().enumerate() {
+            let c = char::from_u32(0xe000 + i as u32).unwrap();
+            let glifo = face.glyph_index(c).expect(name);
+            assert_eq!(face.glyph_name(glifo), Some(&*name.replace('-', "_")));
+            if let Some((_, propio)) = propios.iter().find(|(n, _)| n == name) {
+                assert_eq!(propio.0, c, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_that_is_not_there_is_an_empty_box() {
         // Un nombre que no está, a la izquierda, y la ×, a la derecha: el primero ocupa su caja y no dibuja nada.
         let pixels = render(
             row![icon("no-existe", 14.0, INK), icon("x", 14.0, INK)].into(),
@@ -554,23 +659,33 @@ mod tests {
         );
         assert_eq!(lit(&pixels, 28, 0, 14), 0, "la caja vacía");
         assert!(lit(&pixels, 28, 14, 28) > 20, "la × se ve en su caja");
-        for (name, _) in ICONS.iter() {
-            let pixels = render(icon(name, 14.0, INK), Size::new(14.0, 14.0));
-            // Los menos, una flecha: un solo trazo.
-            assert!(lit(&pixels, 14, 0, 14) > 15, "{name}");
-            // Relleno, no solo un contorno: a 64 px hay tinta llena de lado a lado de algún trazo.
-            let pixels = render(icon(name, 64.0, INK), Size::new(64.0, 64.0));
-            let full = pixels
-                .chunks(4)
-                .filter(|p| p[..3] == [0xcd, 0xc4, 0xba])
-                .count();
-            assert!(full > 60, "{name}: {full} px llenos");
+    }
+
+    #[test]
+    fn icons_look_like_their_svg() {
+        for (name, svg) in ICONOS.iter().zip(SVGS) {
+            let d = path_data(svg).unwrap();
+            // A 64 px: en chico, la letra acomoda sus rayas rectas a px enteros y la figura no.
+            let lejos = distancia(icon(name, 64.0, INK), figura(d, 0.0, 64.0), 64.0);
+            assert!(lejos < 2.0, "{name}: {lejos}");
         }
     }
 
     #[test]
+    fn the_arrow_rests_where_it_turns() {
+        let d = path_data(SVGS[17]).unwrap();
+        for giro in [0.0, PI, -FRAC_PI_2] {
+            let lejos = distancia(caret(64.0, INK, giro), figura(d, giro, 64.0), 64.0);
+            assert!(lejos < 2.0, "{giro}: {lejos}");
+        }
+        // A medio giro también se dibuja.
+        let pixels = render(caret(64.0, INK, 0.5), Size::new(64.0, 64.0));
+        assert!(lit(&pixels, 64, 0, 64) > 200);
+    }
+
+    #[test]
     fn logos_draw_with_their_holes() {
-        for (name, _) in AGENTES.iter() {
+        for name in LOGOS {
             let pixels = render(logo(name, 14.0, INK), Size::new(14.0, 14.0));
             assert!(lit(&pixels, 14, 0, 14) > 20, "{name}");
         }
@@ -582,14 +697,9 @@ mod tests {
 
     #[test]
     fn the_vendored_icons_are_the_mock_ones() {
-        assert_eq!(ICONS.len(), 22);
-        for &(name, _) in ICONS.iter() {
-            let svg = ICONS.iter().find(|(n, _)| *n == name).map(|(_, s)| s);
-            let mock = MOCK
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, d)| parse(d).unwrap());
-            assert_eq!(svg, Some(&mock), "{name}");
+        for (name, svg) in ICONOS.iter().zip(SVGS) {
+            let mock = MOCK.iter().find(|(n, _)| n == name).map(|(_, d)| *d);
+            assert_eq!(path_data(svg), mock, "{name}");
         }
     }
 
