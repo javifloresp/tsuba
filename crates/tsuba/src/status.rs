@@ -24,12 +24,12 @@ use crate::agentes_vista;
 use crate::app::Message;
 use crate::chrome::{Chrome, PANEL_GAP, RAIL};
 use crate::header::{MIN_CELLS, cells, cortar, state_color, text_width};
-use crate::icons::icon;
+use crate::icons::{ENGRANE, icon};
 use crate::idioma::t;
 use crate::layout::Rect;
 use crate::look::{self, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::plan_vista::{self, NODO, Vista, anillo, hechas, listo, punto};
-use crate::rail::{Glyph, boton, hint};
+use crate::rail::{boton, hint};
 use crate::salir::AlVolver;
 use crate::sheet_spec::{cut, tone};
 use crate::taisho_vista::{self, cuantos, llave, oferta, poco, queda, van};
@@ -696,7 +696,7 @@ pub fn footer<'a>(chrome: &Chrome, pie: Pie<'a>) -> Element<'a, Message> {
         return space().into();
     }
     let settings = container(boton(
-        Glyph::Gear,
+        ENGRANE,
         t(pie.lang, "ajustes"),
         Message::AbrirAjustes,
         pie.reducir,

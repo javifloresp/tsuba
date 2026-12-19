@@ -876,7 +876,7 @@ fn boton<'a>(
 
 /// `boton` con su `Estilo`, que manda `clic`: también el de una sección de la app (`lados.rs`), que no va a ningún
 /// plugin. Sin `responde` (su hoja se va), no responde. El texto va sin color: toma la letra del estado. El ícono, que
-/// es un `canvas`, no la recibe: va en la letra de reposo, fundido con `al` y al 40 % si está apagado.
+/// lleva su color, no la recibe: va en la letra de reposo, fundido con `al` y al 40 % si está apagado.
 pub(super) fn boton_que<'a>(
     b: &Button,
     estilo: Estilo,

@@ -384,8 +384,8 @@ fn peligro<'a>(
     )
 }
 
-/// Un botón con su ícono, si lleva, y su `Estilo`. El texto va sin color: toma la letra del estado. El ícono, que es un
-/// `canvas`, no la recibe: va en la letra de reposo, fundido con `alpha` y al 40 % si está apagado.
+/// Un botón con su ícono, si lleva, y su `Estilo`. El texto va sin color: toma la letra del estado. El ícono, que
+/// lleva su color, no la recibe: va en la letra de reposo, fundido con `alpha` y al 40 % si está apagado.
 fn boton<'a>(
     name: Option<&'static str>,
     label: &'static str,

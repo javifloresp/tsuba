@@ -11,7 +11,7 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Path};
-use iced::{Color, Rectangle, Renderer, Size, Theme, mouse};
+use iced::{Color, Rectangle, Renderer, Theme, mouse};
 use tsuba_plugin::RunState;
 
 use crate::app::{App, Message};
@@ -255,26 +255,26 @@ pub(crate) fn pildora(r: Rectangle) -> Path {
     Path::rounded_rectangle(r.position(), r.size(), MARCO_RADIO.into())
 }
 
-/// `forma` rellena con `tinta` en un lienzo de `lienzo`, sin salir de él. Sin alfa, nada. Va en su propia geometría,
-/// con el lienzo de límite: `Frame::with_clip` no sirve, porque tiny-skia pega lo dibujado sin recortarlo, y el límite
+/// `forma` rellena con `tinta`, sin salir de `limite`, en px del lienzo. Sin alfa, nada. Va en su propia geometría,
+/// con su límite: `Frame::with_clip` no sirve, porque tiny-skia pega lo dibujado sin recortarlo, y el límite
 /// de una geometría sí lo recortan tiny-skia y wgpu. Se dibuja en las coordenadas del lienzo.
 pub(crate) fn pintar(
     renderer: &Renderer,
-    lienzo: Size,
+    limite: Rectangle,
     forma: &Path,
     tinta: Tinta,
 ) -> Option<canvas::Geometry> {
     if tinta.alfa <= 0.0 {
         return None;
     }
-    let mut frame = canvas::Frame::new(renderer, lienzo);
+    let mut frame = canvas::Frame::with_bounds(renderer, limite);
     frame.fill(forma, fade(tinta.color, tinta.alfa));
     Some(frame.into_geometry())
 }
 
-/// Las tintas de las fichas de la fila: cada una, su rect en px del lienzo y su tinta. Van debajo de las fichas, así
-/// que el texto y la × quedan encima. Es inerte: no pone cursor y gana el de la ficha.
-pub(crate) struct Tintas(pub(crate) Vec<(Rectangle, Tinta)>);
+/// Las tintas de las fichas de la fila: de cada una, lo que se ve y su ficha entera, en px del lienzo,
+/// y su tinta. Van debajo de las fichas, así que el texto y la × quedan encima. Es inerte: no pone cursor y gana el de la ficha.
+pub(crate) struct Tintas(pub(crate) Vec<(Rectangle, Rectangle, Tinta)>);
 
 impl canvas::Program<Message> for Tintas {
     type State = ();
@@ -284,12 +284,12 @@ impl canvas::Program<Message> for Tintas {
         _state: &(),
         renderer: &Renderer,
         _theme: &Theme,
-        bounds: Rectangle,
+        _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         self.0
             .iter()
-            .filter_map(|&(r, tinta)| pintar(renderer, bounds.size(), &pildora(r), tinta))
+            .filter_map(|&(visto, r, tinta)| pintar(renderer, visto, &pildora(r), tinta))
             .collect()
     }
 }
@@ -345,7 +345,7 @@ mod tests {
 
     fn tenida(tinta: Tinta) -> Vec<u8> {
         render(
-            canvas(Tintas(vec![(FICHA, tinta)]))
+            canvas(Tintas(vec![(FICHA, FICHA, tinta)]))
                 .width(Fill)
                 .height(Fill)
                 .into(),

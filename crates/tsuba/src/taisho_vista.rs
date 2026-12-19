@@ -2032,6 +2032,9 @@ pub(crate) mod tests {
         }
 
         fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            if crate::icons::tests::es_icono(text) {
+                return;
+            }
             let r = match self.dentro {
                 Some((ventana, desplazado)) => {
                     let r = Rectangle::new(bounds.position() - desplazado, bounds.size());
