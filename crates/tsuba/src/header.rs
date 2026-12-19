@@ -424,7 +424,7 @@ pub struct HeaderState<'a> {
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, debajo de ellas la tinta de las que la llevan (`brillo::Tintas`, cada una en su lienzo) y encima la
+/// `state.layout`, debajo de ellas la tinta de las que la llevan (`brillo::Tintas`, todas en un lienzo) y encima la
 /// línea de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide
 /// prestado nada a `state`: la fila se calcula en cada vista y no vive tanto como ella.
 ///

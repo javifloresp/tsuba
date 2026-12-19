@@ -5,7 +5,7 @@
 
     uv run scripts/iconos.py
 
-Cada ícono es un glifo del tamaño de su caja: a `n` px de letra mide `n` × `n` px. Su código es U+E000 más su lugar en
+Cada ícono es un glifo del tamaño de su caja: a `n` px de letra mide `n` × `n` px. Su código es U+10F000 más su lugar en
 `GLIFOS`, que es el mismo orden que el de `icons.rs` (lo revisa una prueba). Uno nuevo va al final de las dos listas.
 """
 
@@ -65,7 +65,7 @@ for ruta in GLIFOS:
 
 f = FontBuilder(EM, isTTF=True)
 f.setupGlyphOrder([".notdef", *nombres])
-f.setupCharacterMap({0xE000 + i: n for i, n in enumerate(nombres)})
+f.setupCharacterMap({0x10F000 + i: n for i, n in enumerate(nombres)})
 f.setupGlyf(glifos)
 tabla = f.font["glyf"]
 f.setupHorizontalMetrics({n: (EM, getattr(tabla[n], "xMin", 0)) for n in f.font.getGlyphOrder()})

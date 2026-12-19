@@ -9,7 +9,7 @@ publish.workspace = true
 # La versión que ya trae iced: las instancias de la rejilla se suben como bytes.
 bytemuck = { version = "1", features = ["derive"] }
 # `image-without-codecs`: el widget `image` sin los códecs de image; los que hacen falta entran aparte, abajo.
-# `markdown`: la vista previa de los `.md`. Sin `svg`: los íconos se dibujan con `canvas` (`icons.rs`, Ruling R31).
+# `markdown`: la vista previa de los `.md`. Sin `svg`: los íconos son una fuente (`icons.rs`, Ruling R31).
 iced = { version = "0.14", features = ["wgpu", "canvas", "tokio", "advanced", "image-without-codecs", "markdown"] }
 # La que ya trae iced con `markdown`: `md::preparar` acomoda el texto antes de que él lo lea. No entra ningún crate nuevo
 # al lock.

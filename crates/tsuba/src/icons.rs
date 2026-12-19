@@ -68,12 +68,16 @@ const LOGOS: [&str; 5] = ["claude", "codex", "antigravity", "gemini", "opencode"
 pub struct Propio(char);
 
 /// El samurái de la marca, en dos colores: los cuernos, el casco y los colmillos, y la máscara con sus huecos.
-pub const SAMURAI_TINTA: Propio = Propio('\u{e01b}');
-pub const SAMURAI_MASCARA: Propio = Propio('\u{e01c}');
-pub const CAMPANA: Propio = Propio('\u{e01d}');
-pub const ENGRANE: Propio = Propio('\u{e01e}');
+pub const SAMURAI_TINTA: Propio = Propio('\u{10f01b}');
+pub const SAMURAI_MASCARA: Propio = Propio('\u{10f01c}');
+pub const CAMPANA: Propio = Propio('\u{10f01d}');
+pub const ENGRANE: Propio = Propio('\u{10f01e}');
 /// `caret-down` acostado: la flecha de lo que está cerrado, quieta.
-const CARET_RIGHT: Propio = Propio('\u{e01f}');
+const CARET_RIGHT: Propio = Propio('\u{10f01f}');
+
+/// El código del primer ícono. Está al final del área privada, donde no hay nadie: las fuentes de Nerd Fonts usan desde
+/// U+E000 y las de Apple desde U+100000, y un título ajeno con uno de esos códigos saldría con un ícono de aquí.
+const PRIMERO: u32 = 0x10_f000;
 
 /// La fuente de los íconos (`scripts/iconos.py`). Como letras, el suavizado de sus bordes no depende del de las figuras,
 /// que está apagado (`main.rs`), y no cortan la pasada de la GPU, como sí hace cada capa con un `canvas`.
@@ -133,7 +137,7 @@ fn de_la_lista<'a>(
     let codigo = lista
         .iter()
         .position(|n| *n == name)
-        .and_then(|i| char::from_u32(0xe000 + (desde + i) as u32));
+        .and_then(|i| char::from_u32(PRIMERO + (desde + i) as u32));
     match codigo {
         Some(c) => letra(c, size, color),
         None => space().width(size).height(size).into(),
@@ -569,7 +573,7 @@ pub(crate) mod tests {
 
     /// Si `texto` es un ícono: para las pruebas que leen lo que dice una vista.
     pub(crate) fn es_icono(texto: &str) -> bool {
-        texto.starts_with(|c| ('\u{e000}'..='\u{e01f}').contains(&c))
+        texto.starts_with(|c| ('\u{10f000}'..='\u{10f01f}').contains(&c))
     }
 
     /// `d`, relleno en un `canvas`: como se dibujaban los íconos antes de la fuente.
@@ -641,7 +645,7 @@ pub(crate) mod tests {
         // Uno más, el `.notdef`.
         assert_eq!(usize::from(face.number_of_glyphs()), nombres.len() + 1);
         for (i, name) in nombres.iter().enumerate() {
-            let c = char::from_u32(0xe000 + i as u32).unwrap();
+            let c = char::from_u32(PRIMERO + i as u32).unwrap();
             let glifo = face.glyph_index(c).expect(name);
             assert_eq!(face.glyph_name(glifo), Some(&*name.replace('-', "_")));
             if let Some((_, propio)) = propios.iter().find(|(n, _)| n == name) {
