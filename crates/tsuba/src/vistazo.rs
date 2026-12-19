@@ -2112,7 +2112,7 @@ pub(crate) mod tests {
         let id = kiosko_id();
         let mut app = with_projects(&[("k1", &id), ("k2", &id)], 0);
         app.lang = "es";
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         app.home = Some(CASA.into());
         en_carpeta(&mut app, 100, RAIZ);
         en_carpeta(&mut app, 101, WT);
@@ -2182,7 +2182,7 @@ pub(crate) mod tests {
         // Plural, y en inglés; en Linux, la carpeta se abre con lo que la abra.
         dice(&mut app, 101, "claude", TRABAJA, 30);
         app.lang = "en";
-        app.os = Os::Linux;
+        app.en_os(Os::Linux);
         let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
         assert_eq!(
             encabezado(&c),
@@ -2216,7 +2216,7 @@ pub(crate) mod tests {
         let c = app.contenido(&Mira::Carpeta).expect("la carpeta");
         assert_eq!(c.sub, "~/kiosko-api · 1 tab");
         app.lang = "es";
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
 
         // En una carpeta que no es proyecto: solo abrirla.
         app.tabs.push(Tab::new(102, ProyectoId::Sueltas));
@@ -2460,7 +2460,7 @@ pub(crate) mod tests {
     fn the_context_glance_adds_the_plan() {
         let mut app = with_tabs(&["kiosko-api"], 0);
         app.lang = "es";
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         con_avance(&mut app);
         let solo = Contenido::de_plugin("agentes", &de_ctx());
         // Sin plan: solo lo del plugin.
@@ -2501,7 +2501,7 @@ pub(crate) mod tests {
         assert!(m.tareas.is_empty() && m.titulo == solo.titulo);
         // En inglés y en Linux.
         app.lang = "en";
-        app.os = Os::Linux;
+        app.en_os(Os::Linux);
         let c = app.contenido(&ctx()).expect("el ctx");
         assert_eq!(c.cifras.last().map(|(_, v)| v.as_str()), Some("3 of 5"));
         assert_eq!(
@@ -2509,7 +2509,7 @@ pub(crate) mod tests {
             Some(("Open the plan", "Ctrl+Shift+E ›"))
         );
         app.lang = "es";
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
 
         // Con el tablero del taisho en la pestaña, el tablero: el plan no sale.
         let mut tablero = al_mando();

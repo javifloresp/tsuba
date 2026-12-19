@@ -2,7 +2,7 @@
 //! riel, como la columna de ajustes, que cambia de proyecto, abre worktrees y crea uno nuevo. Arriba el buscador «Ir a
 //! proyecto o worktree» con su atajo; luego «01 ABIERTOS» (cada proyecto con su cara chica, su nombre y su estado y,
 //! debajo, con sangría, sus worktrees y «+ nuevo worktree»; al final, «Sueltas», con cuántas pestañas tiene) y
-//! «02 TODOS» (los de la lista que no están abiertos, con cuándo se usaron), y en la Mac, al final, «+ abrir carpeta…». ↑ y ↓ eligen, Enter o un clic hacen lo
+//! «02 TODOS» (los de la lista que no están abiertos, con cuándo se usaron), y al final «+ abrir carpeta…». ↑ y ↓ eligen, Enter o un clic hacen lo
 //! del renglón, y Esc lo cierra. Lo abren ⌘P, el líder y `p`, «Worktrees del proyecto» (con el activo arriba) y el
 //! conteo «+N» del riel. Sin grabado: el cajón es para moverse rápido.
 //!
@@ -268,7 +268,7 @@ pub fn filas(app: &App, buscar: &str) -> Vec<Fila> {
             existe: leidos.is_none_or(|l| !l.faltan.contains(&p.id)),
         });
     }
-    if app.os == Os::Mac && hay(ABRIR) {
+    if hay(ABRIR) {
         filas.push(Fila::AbrirCarpeta);
     }
     filas
@@ -1708,7 +1708,7 @@ mod tests {
             .collect()
     }
 
-    /// Las filas de ahora, sin «+ abrir carpeta…», que solo va en la Mac.
+    /// Las filas de ahora, sin «+ abrir carpeta…», que va siempre al final.
     fn de_proyectos(app: &App) -> Vec<Fila> {
         let mut filas = filas(app, "");
         filas.retain(|f| *f != Fila::AbrirCarpeta);
@@ -1799,10 +1799,10 @@ mod tests {
     }
 
     #[test]
-    fn the_mac_drawer_ends_with_open_folder() {
+    fn the_drawer_ends_with_open_folder() {
         let a = repo_id("a");
         let mut app = with_projects(&[("a1", &a)], 0);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         app.proyectos.tocar(&repo_id("b"), None, ahora());
         let _ = app.action(Action::Cajon);
         listos(&mut app, Leidos::default());
@@ -1827,15 +1827,16 @@ mod tests {
         let _ = app.action(Action::Cajon);
         let _ = app.update(Message::CajonMover(-1));
         assert_eq!(app.proyecto_elegido(), None);
-        app.os = Os::Linux;
-        assert!(!filas(&app, "").contains(&Fila::AbrirCarpeta));
+        // En Linux también: el selector es el de zenity o kdialog.
+        app.en_os(Os::Linux);
+        assert_eq!(filas(&app, "").last(), Some(&Fila::AbrirCarpeta));
     }
 
     #[test]
     fn removing_a_project_asks_first() {
         let (a, b, c) = (repo_id("a"), repo_id("b"), repo_id("c"));
         let mut app = with_projects(&[("a1", &a)], 0);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let now = ahora();
         app.proyectos.tocar(&a, None, now - 10);
         app.proyectos.tocar(&b, None, now - 20);
@@ -2427,8 +2428,7 @@ mod tests {
         // En la app: ⌘P lo abre con el más reciente arriba, y lo cierra.
         let (a, b) = (repo_id("a"), repo_id("b"));
         let mut app = with_projects(&[("a1", &a), ("b1", &b)], 1);
-        app.os = Os::Mac;
-        app.bindings = Bindings::new(Os::Mac);
+        app.en_os(Os::Mac);
         app.proyectos.tocar(&a, None, 20);
         app.proyectos.tocar(&b, None, 10);
         chord(&mut app, "p", Code::KeyP, cmd);
@@ -2467,8 +2467,7 @@ mod tests {
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
         // En Linux, con su tecla.
         app.layers.close(app.now);
-        app.os = Os::Linux;
-        app.bindings = Bindings::new(Os::Linux);
+        app.en_os(Os::Linux);
         chord(&mut app, "o", Code::KeyO, ctrl | shift);
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
     }

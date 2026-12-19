@@ -40,7 +40,8 @@ con más luz en la máscara, que es negra.
 
 Cada clase de aviso suena distinto cuando sale por primera vez (`sonido.rs`). Los tres son grabaciones de Wikimedia
 Commons, recortadas y normalizadas con ffmpeg desde el original: el recorte de cada uno va en su fila, y los tres llevan
-`loudnorm=I=-18:TP=-2`, mono, AAC a 128k. Los originales no van en el repo.
+`loudnorm=I=-18:TP=-2`, mono, AAC a 128k. Los originales no van en el repo. Para Linux, cada m4a va también en Ogg
+Vorbis con el mismo nombre (`ffmpeg -i X.m4a -c:a libvorbis -q:a 5 X.ogg`): `pw-play` no lee AAC.
 
 | Sonido | Grabación | Commons | Licencia | Recorte |
 |---|---|---|---|---|

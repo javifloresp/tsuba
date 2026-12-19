@@ -25,7 +25,7 @@ fn en_ventana(app: &mut App, size: Size) {
 /// Dos pestañas en la Mac, la primera con una página.
 pub(super) fn con_una() -> App {
     let mut app = with_tabs(&["a", "b"], 0);
-    app.os = Os::Mac;
+    app.en_os(Os::Mac);
     en_ventana(&mut app, VENTANA);
     let serie = app.tabs[0].serie;
     let _ = app.update(Message::Pagina(Aviso::Abrir(
@@ -274,7 +274,7 @@ fn the_page_is_its_own_panel_and_the_terminal_ends_where_the_gap_starts() {
 #[test]
 fn without_a_page_everything_is_where_it_was() {
     let mut nunca = with_tabs(&["a", "b"], 0);
-    nunca.os = Os::Mac;
+    nunca.en_os(Os::Mac);
     en_ventana(&mut nunca, VENTANA);
     let mut escondida = con_una();
     let _ = tecla(&mut escondida, "b", CMD_SHIFT);
@@ -413,7 +413,7 @@ fn cmd_click_opens_the_page_on_the_mac_and_the_preview_for_a_line() {
     let casa = scratch("otra-casa");
     let clic = |texto: &str| {
         let mut app = with_row(texto, &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         app.home = Some(casa.clone());
         en_ventana(&mut app, VENTANA);
         let salen = corre(app.update(press((0, 0), mods, MouseAction::Press)));
@@ -484,7 +484,7 @@ fn cmd_shift_b_hides_it_and_brings_it_back() {
     );
     // En Linux no hace nada.
     let mut app = with_tabs(&["a"], 0);
-    app.os = Os::Linux;
+    app.en_os(Os::Linux);
     en_ventana(&mut app, VENTANA);
     let _ = app.action(Action::Pagina);
     assert!(!app.con_pagina());
@@ -778,7 +778,7 @@ fn the_header_button_never_moves_and_the_tabs_leave_its_place() {
     let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
     for n in [1, 4, 30] {
         let mut app = with_tabs(&nombres[..n], 0);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         en_ventana(&mut app, VENTANA);
         let r = boton_en(&app).expect("un clic en él no arrastra la ventana");
         assert_eq!((r.x + r.w, r.y), (VENTANA.width - ABRIR_RIGHT, ABRIR_TOP));
@@ -790,7 +790,7 @@ fn the_header_button_never_moves_and_the_tabs_leave_its_place() {
         assert_eq!(boton_en(&app), Some(r), "abrir el explorador no lo mueve");
     }
     let mut app = with_tabs(&nombres[..2], 0);
-    app.os = Os::Linux;
+    app.en_os(Os::Linux);
     en_ventana(&mut app, VENTANA);
     assert_eq!(boton_en(&app), None);
     assert_eq!(app.chrome_de_las_fichas(), app.chrome);
@@ -1211,7 +1211,7 @@ fn the_header_button_is_off_when_the_page_does_not_fit() {
 fn the_finder_offers_the_page_before_there_is_one() {
     let mut app = with_tabs(&["a"], 0);
     for (os, sale) in [(Os::Mac, true), (Os::Linux, false)] {
-        app.os = os;
+        app.en_os(os);
         let hay = app
             .finder_entries()
             .iter()

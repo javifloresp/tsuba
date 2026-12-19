@@ -1,6 +1,6 @@
 //! El sonido de cada clase de aviso, cuando sale por primera vez (`Pila::recien_vistos`): hyōshigi el permiso,
-//! shakuhachi la pregunta y koto el Terminó. Suenan en la Mac con `NSSound`; en Linux, nada. De dónde sale cada uno y su
-//! licencia: `assets/arte/FUENTES.md`.
+//! shakuhachi la pregunta y koto el Terminó. Suenan en la Mac con `NSSound` (m4a) y en Linux con `pw-play` de PipeWire
+//! (los mismos en Ogg Vorbis: `pw-play` no lee AAC). De dónde sale cada uno y su licencia: `assets/arte/FUENTES.md`.
 
 use tsuba_plugin::Clase;
 
@@ -11,16 +11,29 @@ pub fn cual(nuevos: &[Clase]) -> Option<Clase> {
     nuevos.iter().copied().min_by_key(|&c| urgencia(c))
 }
 
-/// El m4a de cada clase.
+/// El m4a de cada clase, el que suena en la Mac.
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
-    expect(dead_code, reason = "en Linux no suena")
+    expect(dead_code, reason = "en Linux suena el ogg")
 )]
 fn datos(clase: Clase) -> &'static [u8] {
     match clase {
         Clase::Permiso => include_bytes!("../../assets/sonidos/hyoshigi.m4a"),
         Clase::Pregunta => include_bytes!("../../assets/sonidos/pregunta-shakuhachi.m4a"),
         Clase::Termino => include_bytes!("../../assets/sonidos/termino-koto.m4a"),
+    }
+}
+
+/// El mismo sonido en Ogg Vorbis, el que suena en Linux.
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "en la Mac suena el m4a")
+)]
+fn ogg(clase: Clase) -> &'static [u8] {
+    match clase {
+        Clase::Permiso => include_bytes!("../../assets/sonidos/hyoshigi.ogg"),
+        Clase::Pregunta => include_bytes!("../../assets/sonidos/pregunta-shakuhachi.ogg"),
+        Clase::Termino => include_bytes!("../../assets/sonidos/termino-koto.ogg"),
     }
 }
 
@@ -31,7 +44,7 @@ pub fn tocar(clase: Clase) {
     #[cfg(all(target_os = "macos", not(test)))]
     mac::tocar(clase);
     #[cfg(all(not(target_os = "macos"), not(test)))]
-    let _ = clase;
+    linux::tocar(clase);
 }
 
 #[cfg(test)]
@@ -40,7 +53,7 @@ thread_local! {
 }
 
 /// Los que tocó este hilo.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub fn tocados() -> Vec<Clase> {
     TOCADOS.with_borrow(Clone::clone)
 }
@@ -80,6 +93,37 @@ mod mac {
     }
 }
 
+#[cfg(all(not(target_os = "macos"), not(test)))]
+mod linux {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use tsuba_plugin::Clase;
+
+    /// Lo toca `pw-play` leyendo el ogg de su entrada, en un hilo para no esperar a que acabe. Sin PipeWire (no está
+    /// `pw-play`, o falla), no suena: el aviso sale igual.
+    pub(super) fn tocar(clase: Clase) {
+        let _ = std::thread::Builder::new()
+            .name("tsuba-sonido".into())
+            .spawn(move || {
+                let Ok(mut hijo) = Command::new("pw-play")
+                    .arg("-")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    return;
+                };
+                if let Some(mut entrada) = hijo.stdin.take() {
+                    let _ = entrada.write_all(super::ogg(clase));
+                }
+                // Cerrada su entrada, termina al acabar de sonar: se espera para no dejar un proceso zombi.
+                let _ = hijo.wait();
+            });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +146,21 @@ mod tests {
         }
         assert_ne!(datos(Clase::Permiso), datos(Clase::Pregunta));
         assert_ne!(datos(Clase::Pregunta), datos(Clase::Termino));
+    }
+
+    #[test]
+    fn each_class_has_its_ogg_for_linux() {
+        for clase in [Clase::Permiso, Clase::Pregunta, Clase::Termino] {
+            // Un Ogg empieza con «OggS», y el primer paquete de Vorbis dice «vorbis».
+            let datos = ogg(clase);
+            assert_eq!(datos.get(0..4), Some(&b"OggS"[..]), "{clase:?}");
+            assert!(
+                datos.windows(6).take(64).any(|w| w == b"vorbis"),
+                "{clase:?}"
+            );
+        }
+        assert_ne!(ogg(Clase::Permiso), ogg(Clase::Pregunta));
+        assert_ne!(ogg(Clase::Pregunta), ogg(Clase::Termino));
     }
 
     #[test]

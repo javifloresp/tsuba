@@ -472,7 +472,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::app::Seccion;
-    use crate::bindings::{Bindings, Os};
+    use crate::bindings::Os;
     use crate::header::tests::{headless, px};
     use crate::layers::Layer;
     use crate::look::LENTO;
@@ -728,8 +728,7 @@ pub(crate) mod tests {
             (Os::Linux, Modifiers::CTRL | Modifiers::SHIFT),
         ] {
             let mut app = with_projects(&[("a1", &a), ("a2", &a)], 0);
-            app.os = os;
-            app.bindings = Bindings::new(os);
+            app.en_os(os);
             let pane = app.focused.expect("panel con foco");
             fijo(&mut app, &a, leido_de("a"));
             let _ = app.update(Message::PanelNuevo(a.clone()));
@@ -988,8 +987,7 @@ pub(crate) mod tests {
             (Os::Linux, Modifiers::CTRL | Modifiers::SHIFT),
         ] {
             let mut app = with_projects(&[("a1", &a), ("s", &ProyectoId::Sueltas)], 0);
-            app.os = os;
-            app.bindings = Bindings::new(os);
+            app.en_os(os);
             let pane = app.focused.expect("panel con foco");
             let g = || tecla(Key::Character("g".into()), Code::KeyG, mods, None);
             let _ = app.update(g());

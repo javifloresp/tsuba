@@ -1328,7 +1328,7 @@ mod tests {
     use iced::{Point, Size, mouse, window};
 
     use super::*;
-    use crate::bindings::{Action, Bindings, Os};
+    use crate::bindings::{Action, Os};
     use crate::caras::tests::{disk_png, ghost_font_installed};
     use crate::caras::{FACE_PX, Tramador, tramar_genericas};
     use crate::finder::Does;
@@ -1961,8 +1961,7 @@ mod tests {
         let _ = app.update(Message::CloseLayer);
         // En el cajón, ⌘E sobre el proyecto elegido abre su hoja; sobre una suelta, nada.
         for os in [Os::Mac, Os::Linux] {
-            app.os = os;
-            app.bindings = Bindings::new(os);
+            app.en_os(os);
             let _ = app.action(Action::Cajon);
             assert_eq!(app.cajon.chosen, 0, "el primero es A");
             cmd_e(&mut app);

@@ -494,7 +494,7 @@ mod tests {
     use tsuba_term::{Cmd, Mods, MouseButton};
 
     use super::*;
-    use crate::bindings::{Action, Bindings, Os};
+    use crate::bindings::{Action, Os};
     use crate::header::tests::render;
     use crate::header::{Growth, PILL_H, PILL_Y};
     use crate::notice::{CONFIRM_WINDOW, Notice, Pending};
@@ -765,8 +765,7 @@ mod tests {
     /// Con los atajos de `os`, aunque las pruebas corran en otro.
     fn shortcuts_wait_for_the_palette(os: Os) {
         let mut app = with_tabs(&["a", "b"], 0);
-        app.os = os;
-        app.bindings = Bindings::new(os);
+        app.en_os(os);
         let pane = app.focused.expect("panel con foco");
         // Lo que ya recibió el panel, como el foco al elegir su pestaña.
         let before = sent(&app, pane, |_| true);

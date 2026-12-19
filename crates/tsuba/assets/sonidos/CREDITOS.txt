@@ -1,5 +1,5 @@
 Los sonidos de los avisos de Tsuba son grabaciones de Wikimedia Commons, recortadas y
-normalizadas para Tsuba.
+normalizadas para Tsuba. Cada uno va en m4a (la Mac) y en Ogg Vorbis (Linux), el mismo audio.
 
 Permiso (hyoshigi.m4a)
     "Claves.ogg", Wikimedia Commons. Dominio público.

@@ -1093,7 +1093,7 @@ pub(crate) mod tests {
             (Os::Linux, Mods(Mods::CTRL | Mods::SHIFT)),
         ] {
             let mut app = with_row("cat src/a.rs", &dir);
-            app.os = os;
+            app.en_os(os);
             // Sobre la ruta, con la tecla: abre la vista previa, y ni el clic ni su arrastre ni su suelta llegan.
             let _ = app.update(press((6, 0), mods, MouseAction::Press));
             assert!(
@@ -1147,7 +1147,7 @@ pub(crate) mod tests {
             ),
         ] {
             let mut app = with_row("ver https://x.dev/a ya", &dir);
-            app.os = os;
+            app.en_os(os);
             app.opener = |url| ABIERTAS.lock().unwrap().push(url.to_owned());
             for action in [MouseAction::Press, MouseAction::Release] {
                 let _ = app.update(press((8, 0), mods, action));
@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
     fn cmd_double_click_opens_once() {
         let dir = scratch("double");
         let mut app = with_row("cat src/a.rs", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let mods = Mods(Mods::SUPER);
         let nth = |action, n| match press((6, 0), mods, action) {
             Message::Mouse { pane, mut input } => {
@@ -1214,7 +1214,7 @@ pub(crate) mod tests {
         let dir = scratch("late");
         let mut app = with_row("a.rs b.rs", &dir);
         let mods = Mods(Mods::SUPER);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let _ = app.update(press((0, 0), mods, MouseAction::Press));
         let Some(&Layer::Preview(old)) = app.layers.top() else {
             panic!("sin vista previa");
@@ -1263,7 +1263,7 @@ pub(crate) mod tests {
         let w = size.width;
         let dir = scratch("draw");
         let mut app = with_row("ver src/a.rs:3 ya", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         // La letra de la rejilla: Space Mono, que la prueba carga, para no depender de las del sistema.
         app.family = FamilyOwned::Name(crate::look::UI_FONT_NAME.into());
         let _ = app.update(press((6, 0), Mods(Mods::SUPER), MouseAction::Press));
@@ -1359,7 +1359,7 @@ pub(crate) mod tests {
         let w = size.width;
         let dir = scratch("kinds");
         let mut app = with_row("cat leeme.md", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let md = "# hola\n\nun `x` y [enlace](https://a.b)\n\n- uno\n\n> cita\n\n```\nfn a() {}\n```\n\n---\n";
         let gray = || {
             let bytes = png(40, 20);
@@ -1415,7 +1415,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("a.txt"), "hola").unwrap();
         std::fs::write(dir.join("a.png"), png(2, 2)).unwrap();
         let mut app = with_row("a.md", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let _ = app.update(press((0, 0), Mods(Mods::SUPER), MouseAction::Press));
         let Some(&Layer::Preview(id)) = app.layers.top() else {
             panic!("sin vista previa");
@@ -1449,7 +1449,7 @@ pub(crate) mod tests {
         let dir = scratch("empty");
         std::fs::write(dir.join("a.rs"), "").unwrap();
         let mut app = with_row("a.rs", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let _ = app.update(press((0, 0), Mods(Mods::SUPER), MouseAction::Press));
         let Some(&Layer::Preview(id)) = app.layers.top() else {
             panic!("sin vista previa");
@@ -1475,7 +1475,7 @@ pub(crate) mod tests {
     /// Abre con ⌘+clic la vista previa de `a.rs` en la fila `line`, con `n` líneas, y la deja leída.
     fn opened_at(line: u16, n: usize, dir: &Path) -> (App, PreviewId) {
         let mut app = with_row_at("a.rs", usize::from(line), dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let _ = app.update(press((0, line), Mods(Mods::SUPER), MouseAction::Press));
         let Some(&Layer::Preview(id)) = app.layers.top() else {
             panic!("sin vista previa");
@@ -1591,7 +1591,7 @@ pub(crate) mod tests {
         // Ruling R15: el ⌘+clic sobre una ruta con la paleta abierta la cierra y abre la vista previa, sin llegar al PTY.
         let dir = scratch("palette");
         let mut app = with_row("a.rs", &dir);
-        app.os = Os::Mac;
+        app.en_os(Os::Mac);
         let _ = app.update(Message::Key(iced::keyboard::Event::KeyPressed {
             key: iced::keyboard::Key::Character("k".into()),
             modified_key: iced::keyboard::Key::Character("k".into()),
@@ -1759,15 +1759,18 @@ pub(crate) mod tests {
         // respaldo y no de otra monoespaciada.
         let suya = crate::font::mono().expect("hay una monoespaciada");
         assert_eq!(grid_font(&FamilyOwned::Monospace), Font::with_name(suya));
-        // La rejilla sigue pidiendo la monoespaciada, con la celda de siempre: el avance de su «M» y 1.2 de alto.
+        // La rejilla sigue pidiendo la monoespaciada, con la celda de siempre: el avance de su «M» y el renglón que
+        // dice la fuente.
         let app = crate::app::tests::app();
         assert_eq!(app.family, FamilyOwned::Monospace);
         let m = app.metrics;
         let avance = crate::font::advance(&FamilyOwned::Monospace, 13.5);
+        let alto = crate::metrics::Metrics::new(&FamilyOwned::Monospace, 13.5, 1.0).cell_h;
         assert_eq!(
             (m.font_px, m.cell_w, m.cell_h),
-            (13.5, avance.round() as u32, 16)
+            (13.5, avance.round() as u32, alto)
         );
+        assert!((14..=27).contains(&m.cell_h), "{m:?}");
         // Y las dos miden lo mismo: lo que se corta con una cabe con la otra.
         let por_nombre = FamilyOwned::Name(suya.into());
         assert_eq!(crate::font::advance(&por_nombre, 13.5), avance);

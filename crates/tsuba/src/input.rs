@@ -1130,14 +1130,77 @@ fn pick(carpeta: bool) -> iced::futures::channel::oneshot::Receiver<std::path::P
     rx
 }
 
-/// Fuera de la Mac no hay selector, y las pruebas no lo abren: como si se cancelara.
-#[cfg(any(not(target_os = "macos"), test))]
+/// El selector de carpetas en Linux: el de zenity (GTK) o, si no está, el de kdialog (KDE), en otro hilo. Sin ninguno
+/// de los dos, o si se cancela, no trae nada.
+#[cfg(all(target_os = "linux", not(test)))]
+pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    pick_linux(true)
+}
+
+/// El selector de una página (`.html`), como `pick_folder`.
+#[cfg(all(target_os = "linux", not(test)))]
+pub fn pick_page() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    pick_linux(false)
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn pick_linux(carpeta: bool) -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
+    use std::process::{Command, Stdio};
+
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let zenity: Vec<String> = if carpeta {
+        vec!["--file-selection".into(), "--directory".into()]
+    } else {
+        vec![
+            "--file-selection".into(),
+            "--file-filter=*.html *.htm".into(),
+        ]
+    };
+    let kdialog: Vec<String> = if carpeta {
+        vec!["--getexistingdirectory".into(), home.clone()]
+    } else {
+        vec![
+            "--getopenfilename".into(),
+            home.clone(),
+            "*.html *.htm".into(),
+        ]
+    };
+    let _ = std::thread::Builder::new()
+        .name("tsuba-elegir".into())
+        .spawn(move || {
+            for (programa, args) in [("zenity", zenity), ("kdialog", kdialog)] {
+                let Ok(salida) = Command::new(programa)
+                    .args(&args)
+                    .current_dir(&home)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                else {
+                    // No está: el que sigue.
+                    continue;
+                };
+                let elegida = String::from_utf8_lossy(&salida.stdout)
+                    .trim_end_matches('\n')
+                    .to_owned();
+                if salida.status.success() && !elegida.is_empty() {
+                    let _ = tx.send(elegida.into());
+                }
+                // Lo hubo: elegido o cancelado, no se abre otro.
+                return;
+            }
+        });
+    rx
+}
+
+/// Donde no hay selector, y en las pruebas, que no lo abren: como si se cancelara.
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub fn pick_folder() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
     iced::futures::channel::oneshot::channel().1
 }
 
 /// Como `pick_folder`.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub fn pick_page() -> iced::futures::channel::oneshot::Receiver<std::path::PathBuf> {
     iced::futures::channel::oneshot::channel().1
 }

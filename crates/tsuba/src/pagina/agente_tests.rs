@@ -578,7 +578,7 @@ fn a_page_is_checked_and_read_once() {
 fn on_linux_it_only_opens_the_system_browser() {
     static ABIERTAS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut app = with_tabs(&["a"], 0);
-    app.os = Os::Linux;
+    app.en_os(Os::Linux);
     app.opener = |que| ABIERTAS.lock().unwrap().push(que.to_owned());
     let dio = abre(&mut app, 0, "https://x.dev/a");
     assert_eq!(dio, listo("agente-en-el-navegador"));

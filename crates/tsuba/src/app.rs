@@ -886,6 +886,14 @@ pub struct App {
 }
 
 impl App {
+    /// Hace de cuenta que corre en `os`: lo que se ve y los atajos, juntos, para que una prueba de la Mac pase igual en
+    /// Linux.
+    #[cfg(test)]
+    pub(crate) fn en_os(&mut self, os: Os) {
+        self.os = os;
+        self.bindings = Bindings::new(os);
+    }
+
     pub fn new() -> (App, Task<Message>) {
         // Las pruebas no leen la configuración de quien las corre: un tema suyo les cambiaría los colores.
         let leida = if cfg!(test) {

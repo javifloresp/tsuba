@@ -2379,6 +2379,12 @@ pub(crate) mod tests {
 
     #[test]
     fn another_project_starts_at_the_top() {
+        // Con todas las pruebas corriendo, una lectura puede pasar de `FRESCO` antes de acabar y se manda a leer otra
+        // vez: el hilo que la lee necesita un runtime.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _dentro = rt.enter();
         let (a, b) = (repo_id("a"), repo_id("b"));
         let mut app = with_projects(&[("a1", &a), ("b1", &b)], 0);
         ventana(&mut app, 1200.0, 500.0);
