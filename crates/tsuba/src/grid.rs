@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use cosmic_text::FamilyOwned;
 use iced::widget::shader::{self, Viewport};
 use iced::{Point, Rectangle, mouse, wgpu};
-use tsuba_term::{Cell, Cursor, Mods, MouseAction, MouseButton, MouseInput, Palette};
+use tsuba_term::{Cell, Colocacion, Cursor, Mods, MouseAction, MouseButton, MouseInput, Palette};
 
 use crate::app::Message;
 use crate::atlas::{GlyphKey, Packer, Placed};
@@ -168,6 +168,8 @@ impl shader::Program<Message> for GridView<'_> {
             // Clonar las filas solo copia sus `Arc`.
             rows: self.screen.rows.clone(),
             cursor: self.screen.cursor,
+            // También solo copia `Arc`: los píxeles no se clonan.
+            imagenes: self.screen.imagenes.clone(),
             metrics: self.metrics,
             palette: self.palette,
             bg_alpha: self.bg_alpha,
@@ -249,6 +251,7 @@ pub struct GridPrimitive {
     pane: PaneId,
     rows: Vec<(u64, Arc<[Cell]>)>,
     cursor: Option<Cursor>,
+    imagenes: Vec<Colocacion>,
     metrics: Metrics,
     palette: Palette,
     bg_alpha: f32,
@@ -284,6 +287,15 @@ struct GlyphInstance {
     size: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+}
+
+/// Una imagen de kitty: el rectángulo en NDC (izquierda, arriba, derecha, abajo) y el pedazo de la textura, en
+/// coordenadas de 0 a 1. Ya recortada al panel.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+struct ImageInstance {
+    rect: [f32; 4],
+    uv: [f32; 4],
 }
 
 /// El tamaño físico del panel, sin redondear, y el del atlas. Lo comparten las dos tuberías.
@@ -366,6 +378,36 @@ fn glyph_fs(in: GlyphOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Las imágenes de kitty: un rectángulo con su textura. Va aparte de `SHADER` porque su grupo 0 es otro (la textura y
+/// su muestreador, sin `Globals`: el rectángulo llega ya en NDC).
+const IMAGE_SHADER: &str = r#"
+@group(0) @binding(0) var image_tex: texture_2d<f32>;
+@group(0) @binding(1) var image_smp: sampler;
+
+struct ImageOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn image_vs(
+    @builtin(vertex_index) i: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) uv: vec4<f32>,
+) -> ImageOut {
+    let c = vec2<f32>(f32(i & 1u), f32((i >> 1u) & 1u));
+    var out: ImageOut;
+    out.pos = vec4<f32>(mix(rect.xy, rect.zw, c), 0.0, 1.0);
+    out.uv = mix(uv.xy, uv.zw, c);
+    return out;
+}
+
+@fragment
+fn image_fs(in: ImageOut) -> @location(0) vec4<f32> {
+    return textureSample(image_tex, image_smp, in.uv);
+}
+"#;
+
 pub struct GridPipeline {
     quads: wgpu::RenderPipeline,
     glyphs: wgpu::RenderPipeline,
@@ -375,6 +417,21 @@ pub struct GridPipeline {
     /// El cuadro en curso; `trim` lo sube.
     frame: u64,
     grids: HashMap<PaneId, GridGpu>,
+    /// Las imágenes de kitty: su tubería, su grupo, su muestreador (lineal: casi siempre se escalan) y el formato de
+    /// sus texturas, sRGB si la superficie lo es (los píxeles llegan en sRGB).
+    images: wgpu::RenderPipeline,
+    image_layout: wgpu::BindGroupLayout,
+    image_sampler: wgpu::Sampler,
+    image_format: wgpu::TextureFormat,
+    /// Una textura por imagen, por su generación; las compartan los paneles. `trim` suelta las que no se dibujaron.
+    textures: HashMap<u64, ImageTexture>,
+}
+
+/// Una imagen de kitty en la GPU.
+struct ImageTexture {
+    /// Apunta a la textura, que vive mientras él.
+    bind_group: wgpu::BindGroup,
+    last_frame: u64,
 }
 
 /// Lo de un panel en la GPU.
@@ -394,6 +451,10 @@ struct GridGpu {
     /// La generación del atlas con que se armaron las filas.
     generation: u64,
     last_frame: u64,
+    /// Las imágenes de kitty, una instancia por colocación; `image_draws` dice de cuál imagen es cada una y si va
+    /// encima del texto.
+    images: Instances<ImageInstance>,
+    image_draws: Vec<(u64, bool)>,
 }
 
 /// Lo que se armó de una fila: sus quads y sus glifos ya ubicados en el atlas.
@@ -809,6 +870,49 @@ impl shader::Pipeline for GridPipeline {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tsuba.grid.image"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let images = render_pipeline(
+            device,
+            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("tsuba.grid.image"),
+                bind_group_layouts: &[&image_layout],
+                push_constant_ranges: &[],
+            }),
+            &device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("tsuba.grid.image"),
+                source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
+            }),
+            "image",
+            &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+            size_of::<ImageInstance>(),
+            format,
+        );
+        let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tsuba.grid.image"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         GridPipeline {
             quads,
             glyphs,
@@ -817,6 +921,11 @@ impl shader::Pipeline for GridPipeline {
             sampler,
             frame: 0,
             grids: HashMap::new(),
+            images,
+            image_layout,
+            image_sampler,
+            image_format: atlas_format,
+            textures: HashMap::new(),
         }
     }
 
@@ -825,6 +934,7 @@ impl shader::Pipeline for GridPipeline {
     fn trim(&mut self) {
         let frame = self.frame;
         self.grids.retain(|_, g| g.last_frame == frame);
+        self.textures.retain(|_, t| t.last_frame == frame);
         self.frame += 1;
     }
 }
@@ -854,6 +964,8 @@ impl GridGpu {
             built_with: None,
             generation: atlas.generation,
             last_frame: 0,
+            images: Instances::new(device, "tsuba.grid.images"),
+            image_draws: Vec::new(),
         }
     }
 
@@ -884,6 +996,10 @@ impl shader::Primitive for GridPrimitive {
             layout,
             sampler,
             frame,
+            image_layout,
+            image_sampler,
+            image_format,
+            textures,
             ..
         } = p;
         let (m, pal) = (&self.metrics, &self.palette);
@@ -982,10 +1098,50 @@ impl shader::Primitive for GridPrimitive {
             gpu.bind_group = bind_group(device, layout, &gpu.globals, &atlas.view, sampler);
         }
         let scale = viewport.scale_factor();
+        let panel = (bounds.width * scale, bounds.height * scale);
+
+        // Las imágenes se rehacen en cada cuadro: son pocas, y la vista las mueve sin que cambie ninguna fila.
+        let max = device.limits().max_texture_dimension_2d;
+        let mut instances = Vec::with_capacity(self.imagenes.len());
+        gpu.image_draws.clear();
+        for c in &self.imagenes {
+            let i = &c.imagen;
+            let Some(instance) = image_instance(c, m, panel) else {
+                continue;
+            };
+            let texture = match textures.entry(i.generacion) {
+                std::collections::hash_map::Entry::Occupied(t) => t.into_mut(),
+                std::collections::hash_map::Entry::Vacant(nueva) => {
+                    let Some(rgba) = &i.rgba else { continue };
+                    let largo = i.ancho as usize * i.alto as usize * 4;
+                    if i.ancho > max || i.alto > max || rgba.len() != largo {
+                        continue;
+                    }
+                    nueva.insert(ImageTexture {
+                        bind_group: image_texture(
+                            device,
+                            queue,
+                            image_layout,
+                            image_sampler,
+                            *image_format,
+                            i.ancho,
+                            i.alto,
+                            rgba,
+                        ),
+                        last_frame: *frame,
+                    })
+                }
+            };
+            texture.last_frame = *frame;
+            instances.push(instance);
+            gpu.image_draws.push((i.generacion, c.z >= 0));
+        }
+        gpu.images.upload(device, queue, &instances);
+
         let side = atlas.texture.width() as f32;
         let globals = Globals {
             // Sin redondear: es lo que usa Iced para el viewport (`iced_wgpu` lib.rs:551).
-            screen: [bounds.width * scale, bounds.height * scale],
+            screen: [panel.0, panel.1],
             atlas: [side, side],
         };
         queue.write_buffer(&gpu.globals, 0, bytemuck::bytes_of(&globals));
@@ -999,9 +1155,171 @@ impl shader::Primitive for GridPrimitive {
         };
         pass.set_bind_group(0, &gpu.bind_group, &[]);
         gpu.under.draw(pass, &p.quads);
+        // Las de z negativa entre los fondos y el texto; las demás, encima del texto y debajo del cursor.
+        draw_images(p, gpu, pass, false);
+        pass.set_bind_group(0, &gpu.bind_group, &[]);
         gpu.glyphs.draw(pass, &p.glyphs);
+        draw_images(p, gpu, pass, true);
+        pass.set_bind_group(0, &gpu.bind_group, &[]);
         gpu.over.draw(pass, &p.quads);
         true
+    }
+}
+
+/// Las imágenes del panel que van encima del texto (`encima`) o debajo, cada una con su textura.
+fn draw_images(p: &GridPipeline, gpu: &GridGpu, pass: &mut wgpu::RenderPass<'_>, encima: bool) {
+    let mut set = false;
+    for (n, (generacion, arriba)) in gpu.image_draws.iter().enumerate() {
+        let Some(t) = p.textures.get(generacion).filter(|_| *arriba == encima) else {
+            continue;
+        };
+        if !set {
+            pass.set_pipeline(&p.images);
+            pass.set_vertex_buffer(0, gpu.images.buffer.slice(..));
+            set = true;
+        }
+        pass.set_bind_group(0, &t.bind_group, &[]);
+        let n = n as u32;
+        pass.draw(0..4, n..n + 1);
+    }
+}
+
+/// La textura de una imagen y su grupo.
+#[allow(clippy::too_many_arguments)]
+fn image_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    format: wgpu::TextureFormat,
+    ancho: u32,
+    alto: u32,
+    rgba: &[u8],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d {
+        width: ancho,
+        height: alto,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tsuba.grid.image"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(ancho * 4),
+            rows_per_image: Some(alto),
+        },
+        size,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tsuba.grid.image"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+/// Dónde va `c` en el panel de `panel` px físicos, recortada a él: el rectángulo en NDC y el pedazo de su textura.
+/// `None` si no queda nada adentro.
+fn image_instance(c: &Colocacion, m: &Metrics, panel: (f32, f32)) -> Option<ImageInstance> {
+    let i = &c.imagen;
+    if i.ancho == 0 || i.alto == 0 || c.ancho_px == 0 || c.alto_px == 0 {
+        return None;
+    }
+    let x0 = c.col as f32 * m.cell_w as f32;
+    let y0 = c.fila as f32 * m.cell_h as f32;
+    let (w, h) = (c.ancho_px as f32, c.alto_px as f32);
+    let [fx, fy, fw, fh] = c.fuente.map(|v| v as f32);
+    let (iw, ih) = (i.ancho as f32, i.alto as f32);
+    // Lo que se ve, en px del panel, y la parte de la textura que le toca.
+    let (cx0, cy0) = (x0.max(0.0), y0.max(0.0));
+    let (cx1, cy1) = ((x0 + w).min(panel.0), (y0 + h).min(panel.1));
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return None;
+    }
+    let u = |x: f32| (fx + (x - x0) / w * fw) / iw;
+    let v = |y: f32| (fy + (y - y0) / h * fh) / ih;
+    let ndc_x = |x: f32| x / panel.0 * 2.0 - 1.0;
+    let ndc_y = |y: f32| 1.0 - y / panel.1 * 2.0;
+    Some(ImageInstance {
+        rect: [ndc_x(cx0), ndc_y(cy0), ndc_x(cx1), ndc_y(cy1)],
+        uv: [u(cx0), v(cy0), u(cx1), v(cy1)],
+    })
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use tsuba_term::Imagen;
+
+    fn colocada(col: i32, fila: i32) -> Colocacion {
+        Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion: 1,
+                ancho: 100,
+                alto: 50,
+                rgba: None,
+            }),
+            col,
+            fila,
+            ancho_px: 200,
+            alto_px: 100,
+            fuente: [0, 0, 100, 50],
+            z: 0,
+        }
+    }
+
+    fn metrics() -> Metrics {
+        Metrics {
+            font_px: 20.0,
+            cell_w: 10,
+            cell_h: 20,
+            baseline: 15.0,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn an_image_lands_on_its_cell() {
+        let i = image_instance(&colocada(2, 1), &metrics(), (400.0, 200.0)).unwrap();
+        // De (20, 20) a (220, 120) en un panel de 400×200.
+        for (a, b) in i.rect.iter().zip([-0.9, 0.8, 0.1, -0.2]) {
+            assert!((a - b).abs() < 1e-6, "{:?}", i.rect);
+        }
+        assert_eq!(i.uv, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn what_scrolled_up_or_spills_out_is_clipped() {
+        // Subió dos filas: se ven sus últimos 60 de 100 px, y la textura desde el 40 %.
+        let i = image_instance(&colocada(0, -2), &metrics(), (400.0, 200.0)).unwrap();
+        assert_eq!(i.rect[1], 1.0);
+        assert!((i.uv[1] - 0.4).abs() < 1e-6, "{:?}", i.uv);
+        // Se sale por la derecha: se corta en el borde.
+        let i = image_instance(&colocada(30, 0), &metrics(), (400.0, 200.0)).unwrap();
+        assert_eq!(i.rect[2], 1.0);
+        assert!((i.uv[2] - 0.5).abs() < 1e-6, "{:?}", i.uv);
+        // Del todo fuera: nada.
+        assert!(image_instance(&colocada(0, -6), &metrics(), (400.0, 200.0)).is_none());
     }
 }
 
@@ -1027,6 +1345,25 @@ mod tests {
             .collect();
         entries.sort_unstable();
         assert_eq!(entries, ["glyph_fs", "glyph_vs", "quad_fs", "quad_vs"]);
+    }
+
+    /// Lo mismo con el de las imágenes de kitty.
+    #[test]
+    fn image_shader_is_valid_wgsl() {
+        let module = naga::front::wgsl::parse_str(IMAGE_SHADER).expect("el WGSL se lee");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("el WGSL es válido");
+        let mut entries: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        entries.sort_unstable();
+        assert_eq!(entries, ["image_fs", "image_vs"]);
     }
 
     #[test]
@@ -1101,5 +1438,170 @@ mod tests {
         assert_eq!(size_of::<QuadInstance>(), 8 + 8 + 16);
         assert_eq!(size_of::<GlyphInstance>(), 8 + 8 + 8 + 16);
         assert_eq!(size_of::<Globals>(), 16);
+        assert_eq!(size_of::<ImageInstance>(), 16 + 16);
+    }
+
+    /// Con la GPU de verdad y sin ventana: una rejilla con texto y una imagen de kitty encima, dibujada con las
+    /// tuberías de la app en una textura sRGB, como la superficie. Comprueba los píxeles y, con `TSUBA_IMAGENES_PNG`,
+    /// guarda el cuadro para verlo a ojo.
+    #[test]
+    #[ignore = "usa la GPU; escribe un PNG para verlo a ojo"]
+    fn paints_a_kitty_image_with_the_gpu() {
+        use iced::futures::executor::block_on;
+        use tsuba_term::{Attrs, HUESO, Imagen, Width};
+
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) =
+            block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("sin GPU: no se prueba");
+            return;
+        };
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("el dispositivo");
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (w, h) = (448u32, 200u32);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut pipeline = <GridPipeline as shader::Pipeline>::new(&device, &queue, format);
+
+        let metrics = Metrics::new(&FamilyOwned::Monospace, 13.5, 1.0);
+        let row: Arc<[Cell]> = "texto debajo de la imagen ......"
+            .chars()
+            .map(|c| Cell {
+                text: c.to_string().into(),
+                fg: [230, 230, 230],
+                bg: None,
+                attrs: Attrs::default(),
+                width: Width::Narrow,
+                selected: false,
+            })
+            .collect();
+        // Una imagen de 4×2 px: la mitad de arriba roja y la de abajo azul, opaca, en 8 columnas y 3 filas.
+        let rgba: Vec<u8> = (0..8)
+            .flat_map(|p| {
+                if p < 4 {
+                    [220, 30, 20, 255]
+                } else {
+                    [20, 60, 220, 255]
+                }
+            })
+            .collect();
+        let imagen = Colocacion {
+            imagen: Arc::new(Imagen {
+                generacion: 1,
+                ancho: 4,
+                alto: 2,
+                rgba: Some(rgba.into()),
+            }),
+            col: 2,
+            fila: 1,
+            ancho_px: metrics.cell_w * 8,
+            alto_px: metrics.cell_h * 3,
+            fuente: [0, 0, 4, 2],
+            z: 0,
+        };
+        let primitive = GridPrimitive {
+            pane: 1,
+            rows: (0..6).map(|y| (y + 1, row.clone())).collect(),
+            cursor: None,
+            imagenes: vec![imagen],
+            metrics,
+            palette: HUESO,
+            bg_alpha: 1.0,
+            focused: true,
+            cursor_on: true,
+            family: FamilyOwned::Monospace,
+        };
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: w as f32,
+            height: h as f32,
+        };
+        let viewport = Viewport::with_physical_size(iced::Size::new(w, h), 1.0);
+        shader::Primitive::prepare(
+            &primitive,
+            &mut pipeline,
+            &device,
+            &queue,
+            &bounds,
+            &viewport,
+        );
+
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            shader::Primitive::draw(&primitive, &pipeline, &mut pass);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(w * h * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+            },
+            target.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("se lee"));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("la GPU termina");
+        let pixels = buffer.slice(..).get_mapped_range().to_vec();
+        if let Ok(path) = std::env::var("TSUBA_IMAGENES_PNG") {
+            ::image::save_buffer(&path, &pixels, w, h, ::image::ExtendedColorType::Rgba8)
+                .expect("el PNG");
+        }
+        let px = |x: u32, y: u32| {
+            let o = ((y * w + x) * 4) as usize;
+            [pixels[o], pixels[o + 1], pixels[o + 2]]
+        };
+        let (cw, ch) = (metrics.cell_w, metrics.cell_h);
+        // En medio de la mitad de arriba, rojo; en medio de la de abajo, azul; fuera, el fondo.
+        let arriba = px(2 * cw + 4 * cw, ch + ch * 3 / 4);
+        let abajo = px(2 * cw + 4 * cw, ch + ch * 9 / 4);
+        assert!(arriba[0] > 180 && arriba[2] < 80, "arriba: {arriba:?}");
+        assert!(abajo[2] > 180 && abajo[0] < 80, "abajo: {abajo:?}");
+        let fuera = px(w - 2, h - 2);
+        assert!(fuera[0] < 100 && fuera[2] < 100, "fuera: {fuera:?}");
     }
 }
