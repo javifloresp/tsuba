@@ -35,21 +35,6 @@ hl.window_rule({
     no_anim          = true,
 })
 
--- Las reglas no tienen posición: al abrirse, la pila se cuelga arriba a la
--- derecha del monitor, a 14 px de la orilla y bajo la barra. Al crecer,
--- Hyprland deja quieta su esquina de arriba.
-hl.on("window.open", function(win)
-    if not win or win.class ~= "tsuba" or win.title ~= "tsuba-avisos" then return end
-    local mon = win.monitor
-    if not mon then return end
-    local scale = mon.scale or 1
-    local mw = mon.width / scale
-    if (mon.transform or 0) % 2 == 1 then mw = mon.height / scale end
-    local r = mon.reserved
-    local ancho = 360
-    local x = mon.x + mw - r.right - 14 - ancho
-    local y = mon.y + r.top + 14
-    hl.dispatch(hl.dsp.window.move({
-        x = math.floor(x + 0.5), y = math.floor(y + 0.5), window = "address:" .. win.address,
-    }))
-end)
+-- La posición y el alto no son de las reglas: Tsuba se los pide a Hyprland por
+-- su socket al abrir la pila y cada vez que crece (crates/tsuba/src/avisos/
+-- hyprland.rs). Una ventana flotante no puede agrandarse sola en Hyprland.

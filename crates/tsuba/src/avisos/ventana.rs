@@ -1,9 +1,9 @@
 //! La ventana de la pila (`iced::window`): se abre con la primera fila, cuelga arriba a la derecha de la pantalla del
 //! puntero bajo la barra de Kandy, cambia de tamaño con la pila y se cierra cuando la pila queda vacía. En la Mac flota
 //! sobre cualquier app sin activar Tsuba ni recibir el teclado (`nativa.rs`). En Linux, Wayland no deja que una ventana
-//! se ponga sola en un lugar ni encima de las demás: lo hacen las reglas de Hyprland que buscan su título
-//! (`scripts/linux/tsuba.conf`): flotante, fija en todos los escritorios, sin tomar el foco al abrirse y arriba a la
-//! derecha. Al crecer, Hyprland deja quieta su esquina de arriba.
+//! se ponga sola en un lugar ni encima de las demás: las reglas de Hyprland que buscan su título
+//! (`scripts/linux/tsuba.lua`) la hacen flotante, fija en todos los escritorios y sin tomar el foco al abrirse, y
+//! Tsuba le pide a Hyprland por su socket que la cuelgue arriba a la derecha con el alto de la pila (`hyprland.rs`).
 
 use iced::{Point, Size, Task, window};
 
@@ -14,7 +14,7 @@ use crate::layout::Rect;
 /// El ancho de la pila.
 pub const ANCHO: f32 = 360.0;
 /// Lo que la separa de la orilla derecha y de la barra de Kandy.
-const ORILLA: f32 = 14.0;
+pub const ORILLA: f32 = 14.0;
 /// El alto de la barra de Kandy, la de fábrica (`StageTests.swift:9` del repo de Kandy).
 const KANDY: f32 = 40.0;
 /// Entre una fila y la siguiente.
@@ -99,13 +99,15 @@ fn mostrar(id: window::Id) -> Task<Message> {
 }
 
 /// Cambia el tamaño y luego la mueve: en la Mac el tamaño nuevo crece desde la esquina de abajo, y la de arriba es la
-/// que debe quedarse bajo Kandy. En Linux solo cambia el tamaño: Wayland no deja mover ventanas, y Hyprland deja quieta
-/// la esquina de arriba.
+/// que debe quedarse bajo Kandy. En Linux Wayland no deja que la ventana se mueva sola, y Hyprland no deja que una
+/// ventana flotante cambie de tamaño por su cuenta: se lo pide a Hyprland (`hyprland::colocar`).
 fn acomodar<T: Send + 'static>(id: window::Id, pantalla: Rect, alto: f32) -> Task<T> {
     let tamano = window::resize(id, Size::new(ANCHO, alto));
     if cfg!(target_os = "macos") {
         tamano.chain(window::move_to(id, sitio(pantalla, KANDY, alto)))
     } else {
+        #[cfg(target_os = "linux")]
+        let tamano = tamano.chain(Task::perform(super::hyprland::colocar(alto), |()| ()).discard());
         tamano
     }
 }

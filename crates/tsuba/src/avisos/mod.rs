@@ -2,6 +2,8 @@
 //! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
 //! AppKit, en `nativa.rs`), su dibujo, en `vista.rs`, y su sonido, en `sonido.rs`.
 
+#[cfg(target_os = "linux")]
+mod hyprland;
 pub(crate) mod kandy;
 #[cfg(target_os = "macos")]
 mod nativa;
