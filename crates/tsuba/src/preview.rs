@@ -1759,15 +1759,18 @@ pub(crate) mod tests {
         // respaldo y no de otra monoespaciada.
         let suya = crate::font::mono().expect("hay una monoespaciada");
         assert_eq!(grid_font(&FamilyOwned::Monospace), Font::with_name(suya));
-        // La rejilla sigue pidiendo la monoespaciada, con la celda de siempre: el avance de su «M» y 1.2 de alto.
+        // La rejilla sigue pidiendo la monoespaciada, con la celda de siempre: el avance de su «M» y el renglón que
+        // dice la fuente.
         let app = crate::app::tests::app();
         assert_eq!(app.family, FamilyOwned::Monospace);
         let m = app.metrics;
         let avance = crate::font::advance(&FamilyOwned::Monospace, 13.5);
+        let alto = crate::metrics::Metrics::new(&FamilyOwned::Monospace, 13.5, 1.0).cell_h;
         assert_eq!(
             (m.font_px, m.cell_w, m.cell_h),
-            (13.5, avance.round() as u32, 16)
+            (13.5, avance.round() as u32, alto)
         );
+        assert!((14..=27).contains(&m.cell_h), "{m:?}");
         // Y las dos miden lo mismo: lo que se corta con una cabe con la otra.
         let por_nombre = FamilyOwned::Name(suya.into());
         assert_eq!(crate::font::advance(&por_nombre, 13.5), avance);

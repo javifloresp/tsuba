@@ -508,4 +508,71 @@ mod tests {
         let mut guardadas = HashMap::new();
         assert_eq!(monocroma(db, &mut guardadas, "●").as_deref(), Some("Menlo"));
     }
+
+    /// Unos renglones de terminal (texto, negrita y líneas de caja) armados celda por celda con `rasterize`, como los
+    /// pone el atlas: a la izquierda con el renglón de 1.2, a la derecha con el que dice la fuente.
+    #[test]
+    #[ignore = "escribe un PNG para verlo a ojo"]
+    fn paints_terminal_rows() {
+        let path = std::env::var("TSUBA_RENGLONES_PNG").expect("TSUBA_RENGLONES_PNG");
+        let name = std::env::var("TSUBA_RENGLONES_FAMILIA")
+            .unwrap_or_else(|_| "JetBrainsMono Nerd Font Mono".into());
+        let family = FamilyOwned::Name(name.as_str().into());
+        let nuevo = Metrics::new(&family, 11.5, 2.0);
+        let alto_viejo = (nuevo.font_px * 1.2).round() as u32;
+        let viejo = Metrics {
+            cell_h: alto_viejo,
+            baseline: (nuevo.baseline - (nuevo.cell_h as f32 - alto_viejo as f32) / 2.0).round(),
+            ..nuevo
+        };
+        let lineas = [
+            "╭──────────────────────────────╮",
+            "│ Updated: 94 features, 445    │",
+            "│ code.claude.com/docs/en/chan │",
+            "├──────────────────────────────┤",
+            "│ OS: Arch Linux x86_64        │",
+            "│ Kernel: Linux 7.3.9-arch1-1  │",
+            "│ {}[]()<>=>!= ~/Sites $ ls -la│",
+            "╰──────────────────────────────╯",
+        ];
+        let cols = 32u32;
+        let pinta = |m: &Metrics| {
+            let (w, h) = (m.cell_w * cols, m.cell_h * lineas.len() as u32);
+            let mut img = vec![[31u8, 31, 40, 255]; (w * h) as usize];
+            for (fila, linea) in lineas.iter().enumerate() {
+                for (col, c) in linea.chars().enumerate() {
+                    let mut k = key(&c.to_string(), 1, m);
+                    k.bold = fila == 1;
+                    let Some(b) = rasterize(&k, m, &family) else {
+                        continue;
+                    };
+                    for y in 0..b.h.min(m.cell_h) {
+                        for x in 0..b.w.min(m.cell_w) {
+                            let a = u32::from(alpha(&b, x, y));
+                            let (px, py) = (col as u32 * m.cell_w + x, fila as u32 * m.cell_h + y);
+                            let p = &mut img[(py * w + px) as usize];
+                            for (ch, fg) in p.iter_mut().zip([220u32, 215, 186]) {
+                                *ch = ((fg * a + u32::from(*ch) * (255 - a)) / 255) as u8;
+                            }
+                        }
+                    }
+                }
+            }
+            (w, h, img)
+        };
+        let (a, b) = (pinta(&viejo), pinta(&nuevo));
+        let sep = 40;
+        let (w, h) = (a.0 + sep + b.0, a.1.max(b.1));
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for (dx, (iw, ih, img)) in [(0, &a), (a.0 + sep, &b)] {
+            for y in 0..*ih {
+                for x in 0..*iw {
+                    let o = (((y * w) + dx + x) * 4) as usize;
+                    out[o..o + 4].copy_from_slice(&img[(y * iw + x) as usize]);
+                }
+            }
+        }
+        eprintln!("1.2: {viejo:?}\nfuente: {nuevo:?}");
+        ::image::save_buffer(&path, &out, w, h, ::image::ExtendedColorType::Rgba8).expect("el PNG");
+    }
 }
