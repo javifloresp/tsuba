@@ -150,6 +150,10 @@ pub enum Message {
     AjustesFiltroPegado(String),
     /// Volvió la lista de temas, leída fuera del hilo de la interfaz (`ajustes::temas`).
     TemasLeidos(Vec<Carta>),
+    /// Toca mirar si cambió el archivo del tema puesto (`ajustes::temas::REVISAR_ARCHIVO`).
+    RevisarTema,
+    /// La firma de ese archivo, con el nombre del tema que era el puesto al mirarlo.
+    FirmaDelTema(String, crate::ajustes::temas::Firma),
     /// Un clic en un tema de la galería: se pone, va a las terminales y se guarda.
     ElegirTema(String),
     /// La raya de la opacidad se movió: la placa la sigue, y se guarda al soltarla.
@@ -1299,6 +1303,8 @@ impl App {
                 return self.filtrar_atajos(filtro);
             }
             Message::TemasLeidos(cartas) => return self.temas_leidos(cartas),
+            Message::RevisarTema => return self.revisar_tema(),
+            Message::FirmaDelTema(nombre, f) => return self.firma_del_tema(nombre, f),
             Message::ElegirTema(nombre) => return self.elegir_tema(&nombre),
             Message::Opacidad(opacidad) => self.mover_opacidad(opacidad),
             Message::Desenfoque(blur) => self.mover_desenfoque(blur),
@@ -1630,6 +1636,12 @@ impl App {
             subs.push(time::every(EXPIRE_EVERY).map(|_| Message::Expire));
         }
         subs.push(time::every(CLOCK_EVERY).map(|_| Message::Clock(SystemTime::now())));
+        // El archivo del tema puesto, por si alguien lo reescribe (Ryoku, con cada fondo).
+        if self.vigila_el_tema() {
+            subs.push(
+                time::every(crate::ajustes::temas::REVISAR_ARCHIVO).map(|_| Message::RevisarTema),
+            );
+        }
         // Lo que espera a la shell de un panel nuevo se revisa mientras haya algo.
         if !self.por_escribir.is_empty() {
             subs.push(time::every(crate::tab_life::REVISAR).map(|_| Message::PorEscribir));

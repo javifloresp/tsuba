@@ -4,11 +4,13 @@
 //!
 //! Elegir uno lo pone en la interfaz, se lo manda a las terminales y lo guarda. Con la flecha apretada, cada repetición
 //! solo recolorea la interfaz; las terminales y `tsuba.toml` esperan a que pase `ESPERA` sin otro cambio (T14), o a que
-//! se cierre la ventana o la app. La carpeta se lee al mostrar la sección, en otro hilo (T4).
+//! se cierre la ventana o la app. La carpeta se lee al mostrar la sección, en otro hilo (T4). El archivo del tema puesto
+//! se mira cada `REVISAR_ARCHIVO`, también en otro hilo: si cambia, se vuelve a leer la carpeta y la app va con él. Así
+//! sigue a quien lo reescribe, como Ryoku con cada fondo de pantalla.
 
 use std::ops::RangeInclusive;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path as Trazado};
 use iced::widget::scrollable::{AbsoluteOffset, Direction, Scrollbar};
@@ -39,6 +41,17 @@ use crate::temas::{self, HUESO};
 pub const ID: &str = "temas";
 /// Lo que esperan las terminales y `tsuba.toml` sin otro cambio, con la flecha apretada.
 pub(super) const ESPERA: Duration = Duration::from_millis(150);
+/// Cada cuánto se mira si cambió el archivo del tema puesto.
+pub(crate) const REVISAR_ARCHIVO: Duration = Duration::from_secs(2);
+
+/// Cuándo cambió un archivo por última vez y cuánto mide, siguiendo los enlaces; `None` si no está.
+pub type Firma = Option<(SystemTime, u64)>;
+
+/// La firma de `path`. Lee el disco: nunca en el hilo de la interfaz.
+fn firma(path: &Path) -> Firma {
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((m.modified().ok()?, m.len()))
+}
 
 // Las medidas del boceto, apretadas a los 620 px de la ventana (§7c). `[tamaño, espacio arriba]` en los textos.
 
@@ -146,6 +159,8 @@ pub struct Temas {
     desenfoque_espera: bool,
     /// El número del último cambio con la flecha apretada: el plazo de uno anterior no cuenta.
     pedido: u64,
+    /// La última firma vista del archivo del tema puesto, con su nombre.
+    archivo: Option<(String, Firma)>,
 }
 
 impl Default for Temas {
@@ -157,6 +172,7 @@ impl Default for Temas {
             opacidad_espera: false,
             desenfoque_espera: false,
             pedido: 0,
+            archivo: None,
         }
     }
 }
@@ -227,6 +243,41 @@ impl App {
         Task::future(async move { tokio::task::spawn_blocking(move || leer(&dir)).await }).then(
             |leidas| leidas.map_or_else(|_| Task::none(), |c| Task::done(Message::TemasLeidos(c))),
         )
+    }
+
+    /// Si se mira el archivo del tema puesto: todos menos hueso, que no tiene archivo. Uno de la app sin archivo de la
+    /// persona se mira igual, por si ella pone uno con su nombre.
+    pub(crate) fn vigila_el_tema(&self) -> bool {
+        let elegido = &self.ajustes.temas.elegido;
+        !elegido.is_empty() && elegido != HUESO
+    }
+
+    /// Mira en otro hilo el archivo del tema puesto; vuelve con `Message::FirmaDelTema`.
+    pub(crate) fn revisar_tema(&self) -> Task<Message> {
+        let nombre = self.ajustes.temas.elegido.clone();
+        let path = self.temas_dir.join(format!("{nombre}.toml"));
+        Task::future(async move { tokio::task::spawn_blocking(move || firma(&path)).await }).then(
+            move |f| {
+                f.map_or_else(
+                    |_| Task::none(),
+                    |f| Task::done(Message::FirmaDelTema(nombre.clone(), f)),
+                )
+            },
+        )
+    }
+
+    /// Llegó la firma del archivo de `nombre`. La primera de un tema solo se anota; si cambia (reescrito, nuevo o
+    /// borrado), se vuelve a leer la carpeta y `temas_leidos` pone lo que haya. La de un tema que ya no es el puesto no
+    /// cuenta.
+    pub(crate) fn firma_del_tema(&mut self, nombre: String, f: Firma) -> Task<Message> {
+        let temas = &mut self.ajustes.temas;
+        if nombre != temas.elegido {
+            return Task::none();
+        }
+        match temas.archivo.replace((nombre.clone(), f)) {
+            Some((antes, vista)) if antes == nombre && vista != f => self.leer_temas(),
+            _ => Task::none(),
+        }
     }
 
     pub(crate) fn temas_leidos(&mut self, cartas: Vec<Carta>) -> Task<Message> {
@@ -1463,6 +1514,45 @@ pub(crate) mod tests {
         // El nombre no cambió: no hay nada que guardar, ni ahora ni al cerrar.
         let _ = app.asentar_aspecto();
         assert_eq!(guardado(), []);
+    }
+
+    #[test]
+    fn the_file_of_the_theme_in_use_is_watched() {
+        let dir = carpeta("vigilado", &[("aztlan.toml", AZTLAN)]);
+        let mut app = app();
+        app.temas_dir = dir.clone();
+        app.ajustes.temas.elegido = "aztlan".into();
+        assert!(app.vigila_el_tema());
+        let mirar = |app: &App| match primer_mensaje(app.revisar_tema()) {
+            Some(Message::FirmaDelTema(nombre, f)) => (nombre, f),
+            _ => panic!("sin firma"),
+        };
+        let (nombre, primera) = mirar(&app);
+        assert_eq!(nombre, "aztlan");
+        assert!(primera.is_some());
+        // La primera solo se anota, y la misma otra vez no hace nada.
+        for _ in 0..2 {
+            let task = app.update(Message::FirmaDelTema(nombre.clone(), primera));
+            assert!(primer_mensaje(task).is_none());
+        }
+        // Otro lo reescribe, como Ryoku con cada fondo: se vuelve a leer la carpeta.
+        let claro =
+            "[colors.primary]\nbackground = '#fdf8d8'\nforeground = '#232429'\n# otro fondo\n";
+        std::fs::write(dir.join("aztlan.toml"), claro).unwrap();
+        let (_, segunda) = mirar(&app);
+        assert_ne!(segunda, primera);
+        let task = app.update(Message::FirmaDelTema(nombre.clone(), segunda));
+        assert!(matches!(
+            primer_mensaje(task),
+            Some(Message::TemasLeidos(_))
+        ));
+        // La de otro tema, ya no el puesto, no cuenta.
+        let task = app.update(Message::FirmaDelTema("timbre".into(), None));
+        assert!(primer_mensaje(task).is_none());
+        // Hueso no tiene archivo.
+        app.ajustes.temas.elegido = HUESO.into();
+        assert!(!app.vigila_el_tema());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
