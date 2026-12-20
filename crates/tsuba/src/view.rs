@@ -693,6 +693,13 @@ mod tests {
                 .expect("no hay tal tema");
             app.cambiar_tema(t);
         }
+        // O el de un archivo, como el que Ryoku reescribe con cada fondo: `TSUBA_TEMA_ARCHIVO=…/colors.toml`.
+        if let Ok(path) = std::env::var("TSUBA_TEMA_ARCHIVO") {
+            let texto = std::fs::read_to_string(path).expect("se lee");
+            app.cambiar_tema(crate::tema::Tema::de(
+                &crate::tema::leer(&texto).expect("es un tema"),
+            ));
+        }
         let estados = [
             (100, RunState::Working),
             (101, RunState::Done),

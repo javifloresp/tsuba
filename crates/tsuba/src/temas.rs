@@ -1,7 +1,7 @@
 //! Los temas que se pueden elegir: hueso, el de fábrica; los doce que vienen dentro de la app, y los de la carpeta de
 //! la persona (diseño «Los temas viajan dentro de la app»).
 //!
-//! La carpeta solo se lee, cada vez y sin vigilarla (T4). Un archivo suyo con el nombre de uno de la app gana.
+//! La carpeta solo se lee, cada vez y sin vigilarla (T4); el archivo del tema puesto sí se mira (`ajustes::temas`). Un archivo suyo con el nombre de uno de la app gana.
 
 use std::collections::BTreeMap;
 use std::fs;
