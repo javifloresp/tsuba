@@ -33,6 +33,7 @@ use crate::hojas::Pose;
 use crate::idioma::t;
 use crate::lados::{
     self, Herramienta, Lado, LadoId, Lados, MOSTRAR_CODEX, carpeta, nuevo_id, preparar, reenlazar,
+    sembrar_claude_md,
 };
 use crate::look::{self, DISPLAY_FONT, GHOST_FONT, UI_FONT, UI_SIZE, fade};
 use crate::preview::tilde;
@@ -533,7 +534,7 @@ impl App {
     }
 
     /// «Crear»: en otro hilo se elige su id, que mira el disco para no reusar la carpeta de un lado quitado
-    /// (`nuevo_id`), y se preparan sus carpetas; luego `lado_creado` lo pone en la lista. Sin nombre, o antes de leer
+    /// (`nuevo_id`), y se preparan sus carpetas, con un `CLAUDE.md` que importa el de siempre (`sembrar_claude_md`); luego `lado_creado` lo pone en la lista. Sin nombre, o antes de leer
     /// las listas (`listas_leidas`), nada.
     pub(crate) fn lado_crear(&mut self, nombre: &str, kanji: char) -> Task<Message> {
         let nombre = nombre.trim().to_owned();
@@ -547,7 +548,7 @@ impl App {
         let crea = move || {
             let id = nuevo_id(&nombre, &lista, &base);
             let hecho = preparar(&base, &id, &claude, &codex)
-                .map(drop)
+                .and_then(|_| sembrar_claude_md(&base, &id, &claude))
                 .map_err(|err| err.to_string());
             (Lado { id, nombre, kanji }, hecho)
         };
@@ -1684,7 +1685,12 @@ mod tests {
         );
         let nueva = carpeta(&c.base, &LadoId("personal-2".into())).join("claude");
         assert!(nueva.is_dir());
-        assert!(!nueva.join("CLAUDE.md").exists());
+        // El nuevo no hereda el CLAUDE.md del quitado: el suyo importa el de siempre.
+        let suyo = fs::read_to_string(nueva.join("CLAUDE.md")).unwrap();
+        assert!(
+            suyo.starts_with('@') && suyo.ends_with("/CLAUDE.md\n"),
+            "{suyo:?}"
+        );
     }
 
     #[test]
