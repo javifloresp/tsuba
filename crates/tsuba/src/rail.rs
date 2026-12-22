@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::sync::LazyLock;
 
 use iced::alignment::Vertical;
-use iced::widget::canvas::{self, Path, Stroke};
+use iced::widget::canvas;
 use iced::widget::text::{Alignment, IntoFragment, Wrapping};
 use iced::widget::tooltip::Position;
 use iced::widget::{
@@ -32,9 +32,10 @@ use crate::caras::{self, FACE_PX, Fuente, Tramada, kanji_generico};
 use crate::chrome::{Chrome, RAIL};
 use crate::font::ui_advance;
 use crate::header::{STATE_DOT, state_dot, urgent};
+use crate::icons::{CAMPANA, Propio, propio};
 use crate::idioma::t;
 use crate::layout::Rect;
-use crate::look::{self, ICON_W, UI_FONT, UI_SIZE};
+use crate::look::{self, UI_FONT, UI_SIZE};
 use crate::proyecto::ProyectoId;
 use crate::proyectos::Proyecto;
 use crate::tocable::{self, Tocable};
@@ -408,13 +409,12 @@ fn bell_tip(esperan: usize, lang: &'static str) -> String {
 /// mostrar (`Message::AbrirAvisos`), con la mano, y responde como un ícono (`tocable::icono`); si no, es solo dibujo:
 /// sin mano, sin fondo y sin apagarse.
 fn bell<'a>(esperan: usize, abre: bool, lang: &'static str, reducir: bool) -> Element<'a, Message> {
-    let mut cell = stack![
-        canvas_widget(Glyph::Bell {
-            espera: esperan > 0
-        })
-        .width(CELL)
-        .height(CELL)
-    ];
+    let tono = if esperan > 0 {
+        look::tinta()
+    } else {
+        look::tenue()
+    };
+    let mut cell = stack![en_su_celda(CAMPANA, tono)];
     if esperan > 0 {
         cell = cell.push(
             container(
@@ -445,17 +445,14 @@ fn bell<'a>(esperan: usize, abre: bool, lang: &'static str, reducir: bool) -> El
 /// Un ícono que manda `press` con un clic, con su `tooltip`: el engrane del pie. Responde como un ícono
 /// (`tocable::icono`).
 pub fn boton<'a>(
-    glyph: Glyph,
+    icono: Propio,
     tip: &'static str,
     press: Message,
     reducir: bool,
 ) -> Element<'a, Message> {
-    let icono = Tocable::new(
-        canvas_widget(glyph).width(CELL).height(CELL),
-        tocable::icono(),
-    )
-    .on_press(Some(press))
-    .reducir(reducir);
+    let icono = Tocable::new(en_su_celda(icono, look::tenue()), tocable::icono())
+        .on_press(Some(press))
+        .reducir(reducir);
     hint(Element::new(icono), tip, Position::Right)
 }
 
@@ -609,75 +606,9 @@ impl canvas::Program<Message> for Meta {
     }
 }
 
-/// Los íconos del riel y el del pie, con los trazos del boceto en su cuadro de 18 px, centrado en la celda.
-#[derive(Clone, Copy)]
-pub enum Glyph {
-    /// La campana: `M5 12V8a4 4 0 0 1 8 0v4l1.5 2h-11z` y el badajo, `M7.5 16h3`. Con algo que `espera`, en la tinta.
-    Bell { espera: bool },
-    /// El engrane de los ajustes: un círculo de radio 2.5 y ocho rayos.
-    Gear,
-}
-
-impl canvas::Program<Message> for Glyph {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        // La constante de un cuarto de círculo en Bézier cúbica, por el radio 4 de la campana.
-        const K: f32 = 4.0 * 0.552_284_8;
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let origin = Vector::new((bounds.width - ICON) / 2.0, (bounds.height - ICON) / 2.0);
-        let p = |x: f32, y: f32| Point::new(x, y) + origin;
-        let path = match self {
-            // El arco va en dos cuartos de Bézier y no con `arc`, que empieza un trazo nuevo: así la campana es
-            // de una pieza y `close` vuelve a (5, 12), como en el SVG.
-            Glyph::Bell { .. } => Path::new(|b| {
-                b.move_to(p(5.0, 12.0));
-                b.line_to(p(5.0, 8.0));
-                b.bezier_curve_to(p(5.0, 8.0 - K), p(9.0 - K, 4.0), p(9.0, 4.0));
-                b.bezier_curve_to(p(9.0 + K, 4.0), p(13.0, 8.0 - K), p(13.0, 8.0));
-                b.line_to(p(13.0, 12.0));
-                b.line_to(p(14.5, 14.0));
-                b.line_to(p(3.5, 14.0));
-                b.close();
-                b.move_to(p(7.5, 16.0));
-                b.line_to(p(10.5, 16.0));
-            }),
-            Glyph::Gear => Path::new(|b| {
-                b.circle(p(9.0, 9.0), 2.5);
-                // `M9 2v2.5M9 13.5V16M2 9h2.5M13.5 9H16M4 4l1.8 1.8M12.2 12.2L14 14M4 14l1.8-1.8M12.2 5.8L14 4`.
-                let rays = [
-                    ((9.0, 2.0), (9.0, 4.5)),
-                    ((9.0, 13.5), (9.0, 16.0)),
-                    ((2.0, 9.0), (4.5, 9.0)),
-                    ((13.5, 9.0), (16.0, 9.0)),
-                    ((4.0, 4.0), (5.8, 5.8)),
-                    ((12.2, 12.2), (14.0, 14.0)),
-                    ((4.0, 14.0), (5.8, 12.2)),
-                    ((12.2, 5.8), (14.0, 4.0)),
-                ];
-                for ((x0, y0), (x1, y1)) in rays {
-                    b.move_to(p(x0, y0));
-                    b.line_to(p(x1, y1));
-                }
-            }),
-        };
-        let color = match self {
-            Glyph::Bell { espera: true } => look::tinta(),
-            Glyph::Bell { espera: false } | Glyph::Gear => look::tenue(),
-        };
-        frame.stroke(
-            &path,
-            Stroke::default().with_width(ICON_W).with_color(color),
-        );
-        vec![frame.into_geometry()]
-    }
+/// El ícono del riel o del pie, centrado en su celda.
+fn en_su_celda<'a>(cual: Propio, color: Color) -> Element<'a, Message> {
+    container(propio(cual, ICON, color)).center(CELL).into()
 }
 
 #[cfg(test)]
@@ -1591,7 +1522,12 @@ mod tests {
         };
 
         responde(
-            boton(Glyph::Gear, "Ajustes", Message::AbrirAjustes, false),
+            boton(
+                crate::icons::ENGRANE,
+                "Ajustes",
+                Message::AbrirAjustes,
+                false,
+            ),
             "engrane",
         );
         responde(bell(2, true, "es", false), "campana");

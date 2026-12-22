@@ -522,7 +522,7 @@ fn barra<'a>(
         ..Padding::ZERO
     });
 
-    // La «×» (`.ctl`, pieza 9), en la caja de la barra. Su ícono es un `canvas`: no toma la letra del estado y va en la
+    // La «×» (`.ctl`, pieza 9), en la caja de la barra. Su ícono lleva su color: no toma la letra del estado y va en la
     // de reposo, fundido con la hoja.
     let estilo = tocable::ctl();
     let x = Element::new(
@@ -579,8 +579,8 @@ fn pestanas_ancho(tabs: &[Tab], c: &Ctx<'_>) -> f32 {
 
 /// El grupo de pestañas (`.seg`): segmentos con borde de 1 px y la activa rellena de hueso con letra negra, sin clic ni
 /// mano. Las otras se encienden como una `opcion` (letra `apagado`, `suave` encima), con las esquinas de `RADIO - 1` en
-/// las cuatro, y un clic la pide al plugin; su texto va sin color y toma la letra del estado (el ícono, un `canvas`, va
-/// en la de reposo). La del foco del teclado (`Partida::foco`) lleva el anillo común por fuera, que cambia de golpe:
+/// las cuatro, y un clic la pide al plugin; su texto va sin color y toma la letra del estado (el ícono lleva su
+/// color, el de reposo). La del foco del teclado (`Partida::foco`) lleva el anillo común por fuera, que cambia de golpe:
 /// `Tocable::anillo`, y en la activa, que no es `Tocable`, `tocable::Anillo`. Mientras la capa se va, no responden.
 fn pestanas<'a>(tabs: &'a [Tab], foco: Option<usize>, c: &Ctx<'a>) -> Element<'a, Message> {
     if tabs.is_empty() {
@@ -1397,7 +1397,7 @@ fn botones<'a>(
 
 /// Un botón: el principal (`.btn.lleno`) o el secundario (`.btn`), con ícono opcional y texto, que manda `clic`. Sin
 /// `clic`, apagado: al 40 %. `inerte` (el esqueleto, la capa que no está arriba), no responde. El texto va sin color:
-/// toma la letra del estado. El ícono, que es un `canvas`, no la recibe: va en la letra de reposo, fundido con `a` y al
+/// toma la letra del estado. El ícono, que lleva su color, no la recibe: va en la letra de reposo, fundido con `a` y al
 /// 40 % si está apagado.
 fn boton_de<'a>(
     t: &str,

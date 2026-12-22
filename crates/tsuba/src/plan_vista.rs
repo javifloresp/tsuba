@@ -21,7 +21,7 @@ use crate::dossier::{
 use crate::grabados::Grabado;
 use crate::grid::PaneId;
 use crate::header::{cells, cortar, text_width};
-use crate::icons::{girado, icon};
+use crate::icons::{caret, icon};
 use crate::idioma::t;
 use crate::layers::Layer;
 use crate::layout::Rect;
@@ -937,8 +937,7 @@ fn los_agentes<'a>(app: &'a App, card: &'a PlanCard, agentes: Agentes) -> Elemen
         }
     };
     // Media vuelta: de abajo, cerrada, a arriba, abierta.
-    let flecha = girado(
-        "caret-down",
+    let flecha = caret(
         CHECK_ICONO,
         look::apagado(),
         agentes.t * std::f32::consts::PI,

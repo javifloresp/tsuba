@@ -563,7 +563,9 @@ pub(crate) mod tests {
         }
 
         fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
-            self.0.push((text.to_owned(), bounds));
+            if !crate::icons::tests::es_icono(text) {
+                self.0.push((text.to_owned(), bounds));
+            }
         }
     }
 

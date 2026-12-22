@@ -360,7 +360,12 @@ impl canvas::Program<Message> for Plate {
         if let Some(tinta) = self.tinta
             && let Some(forma) = camino_de_la_ficha(size, self.tab, self.pagina)
         {
-            capas.extend(brillo::pintar(renderer, size, &forma, tinta));
+            capas.extend(brillo::pintar(
+                renderer,
+                Rectangle::with_size(size),
+                &forma,
+                tinta,
+            ));
         }
         let mut borde = canvas::Frame::new(renderer, size);
         borde.stroke(

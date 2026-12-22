@@ -5,14 +5,12 @@
 //! Las fichas que nacen o se van (`motion::Grow`) ocupan en la fila la parte de su ancho que se ve, y la misma parte
 //! de la separación: las de su derecha se corren poco a poco y nada salta cuando una termina de irse.
 
-use iced::widget::canvas::{self, Path, Stroke};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     canvas as canvas_widget, container, mouse_area, pin, row, space, stack, text, text_input,
 };
 use iced::{
-    Background, Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Renderer, Theme,
-    mouse,
+    Background, Border, Center, Color, Element, Fill, Padding, Point, Rectangle, Size, mouse,
 };
 use tsuba_plugin::RunState;
 use unicode_segmentation::UnicodeSegmentation;
@@ -23,6 +21,7 @@ use crate::app::Message;
 use crate::brillo::{Tinta, Tintas};
 use crate::chrome::{AXIS, Chrome, INSET};
 use crate::grid::PaneId;
+use crate::icons::{SAMURAI_MASCARA, SAMURAI_TINTA, propio};
 use crate::layout::Rect;
 use crate::look::{self, UI_FONT, UI_SIZE, fade};
 use crate::motion::Grow;
@@ -65,17 +64,6 @@ const NEW_PAD_Y: f32 = 3.0;
 
 /// Lado del samurái de la marca.
 const SAMURAI: f32 = 24.0;
-/// La mitad izquierda del samurái (boceto `icono-v4.html`), en trazos de SVG sobre un cuadro de 100 (`trazo`); la otra es
-/// su reflejo. Los cuernos, el casco y los colmillos van en tinta, la máscara en el acento, y los ojos y la boca son huecos
-/// de ella.
-const TINTA: [&str; 3] = [
-    "M 50 31 C 43 29 39 21 37 9 L 31 6 Q 29 12 24 5 L 5 1 C 17 12 18 27 30 35 Q 39 39 50 39 Z",
-    "M 50 45 Q 34 45 21 50 L 4 43 L 2 62 L 14 66 L 12 86 L 24 82 L 23 59 Q 36 53 50 53 Z",
-    "M 36 81 L 40 92 L 45 84 Z",
-];
-const MASCARA: &str = "M 50 57 Q 38 57 28 61 L 29 80 Q 34 94 50 99 Z \
-    M 30 63 L 47 71 L 44 77 Q 32 76 30 63 Z \
-    M 50 84 Q 41 84 33 80 Q 36 94 50 94 Z";
 /// Entre el samurái y «TSUBA».
 const BRAND_GAP: f32 = 9.0;
 /// Después de «TSUBA», hasta la línea vertical que cierra la marca.
@@ -436,7 +424,7 @@ pub struct HeaderState<'a> {
 }
 
 /// El encabezado: un `stack` del tamaño de `chrome.header` con la marca, las fichas y el `+`, cada uno en su x de
-/// `state.layout`, debajo de ellas la tinta de las que la llevan (`brillo::Tintas`, cada una en su lienzo) y encima la
+/// `state.layout`, debajo de ellas la tinta de las que la llevan (`brillo::Tintas`, todas en un lienzo) y encima la
 /// línea de la marca. La forma de la activa va en la placa, que es parte de la terminal. Lo que dibuja no le pide
 /// prestado nada a `state`: la fila se calcula en cada vista y no vive tanto como ella.
 ///
@@ -553,9 +541,9 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
         .align_y(Center))
     .position(at(brand_x));
 
-    // Cada tinta en su lienzo, del tamaño de lo que se ve de su ficha: lo que la levantada tapa de una ficha tampoco
-    // se tiñe. El lienzo no recorta lo que dibuja; la recorta a él `brillo::pintar`, igual en wgpu y en tiny-skia.
-    let tintas: Vec<Element<'a, Message>> = geometry
+    // Todas las tintas en un lienzo, cada una recortada a lo que se ve de su ficha: lo que la levantada tapa de una ficha
+    // tampoco se tiñe. Un lienzo por ficha sería una capa, y una pasada de la GPU, por ficha.
+    let tintas = geometry
         .xs
         .iter()
         .zip(&geometry.widths)
@@ -569,35 +557,28 @@ pub fn header<'a>(state: HeaderState<'_>) -> Element<'a, Message> {
                 }
                 _ => (x, x + width),
             };
-            if x1 <= x0 {
-                return None;
-            }
-            let r = Rectangle {
-                x: x - x0,
-                y: 0.0,
-                width,
-                height: PILL_H,
-            };
-            Some(
-                pin(canvas_widget(Tintas(vec![(r, tinta)]))
-                    .width(x1 - x0)
-                    .height(PILL_H))
-                .position(at(x0))
-                .into(),
-            )
+            let rect = |x0: f32, x1: f32| Rectangle::new(at(x0), Size::new(x1 - x0, PILL_H));
+            (x1 > x0).then(|| (rect(x0, x1), rect(x, x + width), tinta))
         })
         .collect();
-    let lines = Lines {
-        brand_end: brand_x + brand_w - header.x,
-    };
+    // La línea vertical que cierra la marca. No hay línea base: el tono separa el encabezado de la terminal
+    // (`frame::Plate`).
+    let linea = container(space())
+        .width(1)
+        .height(PILL_H - 2.0 * BRAND_LINE_INSET)
+        .style(|_| container::Style::default().background(look::linea_suave()));
+    let linea = pin(linea).position(Point::new(
+        brand_x + brand_w - header.x - 1.0,
+        PILL_Y + BRAND_LINE_INSET,
+    ));
     // El tamaño va en el `stack` mismo: si no, lo toma de su primera capa, la marca, y las de encima (las
     // tintas, las fichas, el `+` y la línea) quedan recortadas al final de ella. Las tintas van debajo de las fichas:
     // el texto y la × quedan encima.
     stack![
         items,
-        stack(tintas).width(Fill).height(Fill),
+        canvas_widget(Tintas(tintas)).width(Fill).height(Fill),
         stack(fichas).width(Fill).height(Fill),
-        canvas_widget(lines).width(Fill).height(Fill),
+        linea,
     ]
     .width(header.w)
     .height(header.h)
@@ -621,7 +602,11 @@ fn a_la_vista(ficha: (f32, f32), tapa: (f32, f32)) -> (f32, f32) {
 fn brand<'a>(width: f32, advance: f32) -> Element<'a, Message> {
     container(
         row![
-            canvas_widget(Samurai).width(SAMURAI).height(SAMURAI),
+            // Los cuernos, el casco y los colmillos en tinta; la máscara en el acento, con los ojos y la boca huecos.
+            stack![
+                propio(SAMURAI_MASCARA, SAMURAI, look::acento()),
+                propio(SAMURAI_TINTA, SAMURAI, look::tinta()),
+            ],
             text(BRAND)
                 .font(UI_FONT)
                 .size(UI_SIZE)
@@ -884,99 +869,6 @@ fn label_text<'a>(label: &str, room: f32, color: Color) -> Element<'a, Message> 
     .into()
 }
 
-/// La línea vertical que cierra la marca, en px del encabezado, a medio px de un px entero: se ve nítida a escala 1 y
-/// 2. No hay línea base: el tono separa el encabezado de la terminal (`frame::Plate`).
-struct Lines {
-    /// Donde termina el bloque de marca.
-    brand_end: f32,
-}
-
-impl canvas::Program<Message> for Lines {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let soft = Stroke::default()
-            .with_width(1.0)
-            .with_color(look::linea_suave());
-        let x = self.brand_end - 0.5;
-        frame.stroke(
-            &Path::line(
-                Point::new(x, PILL_Y + BRAND_LINE_INSET),
-                Point::new(x, PILL_Y + PILL_H - BRAND_LINE_INSET),
-            ),
-            soft,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-/// El samurái de la marca, en los colores del tema.
-struct Samurai;
-
-impl canvas::Program<Message> for Samurai {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let k = bounds.width / 100.0;
-        let mitades = [|x: f32| x, |x: f32| 100.0 - x];
-        for de in mitades {
-            frame.fill(
-                &Path::new(|b| trazo(b, MASCARA, |x, y| Point::new(de(x) * k, y * k))),
-                canvas::Fill {
-                    rule: canvas::fill::Rule::EvenOdd,
-                    ..look::acento().into()
-                },
-            );
-            for d in TINTA {
-                let pieza = Path::new(|b| trazo(b, d, |x, y| Point::new(de(x) * k, y * k)));
-                frame.fill(&pieza, look::tinta());
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-/// Agrega a `b` el trazo de SVG `d`, con cada punto donde diga `en`. Solo entiende `M`, `L`, `Q`, `C` y `Z`, absolutos y
-/// con todo separado por espacios: es para los trazos de este archivo.
-fn trazo(b: &mut canvas::path::Builder, d: &str, en: impl Fn(f32, f32) -> Point) {
-    let mut piezas = d.split_whitespace();
-    while let Some(orden) = piezas.next() {
-        let mut punto = || {
-            let mut n = || {
-                piezas
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .expect("un número")
-            };
-            en(n(), n())
-        };
-        match orden {
-            "M" => b.move_to(punto()),
-            "L" => b.line_to(punto()),
-            "Q" => b.quadratic_curve_to(punto(), punto()),
-            "C" => b.bezier_curve_to(punto(), punto(), punto()),
-            "Z" => b.close(),
-            otra => unreachable!("{otra}"),
-        }
-    }
-}
-
 /// El «+», que abre una pestaña: un texto en la letra de la × de las fichas, que se mueve como ella (`tocable::cruz`, D5):
 /// sin caja, en `tenue` en reposo, en tinta encima, con tiempo, y en `suave` y encogido al presionarlo.
 fn mas<'a>(reducir: bool) -> Element<'a, Message> {
@@ -1001,6 +893,8 @@ pub(crate) mod tests {
     use iced::Size;
     use iced::advanced::widget::Tree;
     use proptest::prelude::*;
+
+    use iced::{Renderer, Theme};
 
     use super::*;
     use crate::bindings::Os;
