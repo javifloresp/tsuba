@@ -126,6 +126,10 @@ size = 13.5         # de 6 a 72
 [look]
 theme = "hueso"     # el de fábrica, o uno de ~/.config/raccoon/themes
 opacity = 0.86      # de 0.55 a 1
+
+[cajon]
+vim = false         # true: el cajón de proyectos abre en modo vista (j k g G l; i o / busca; Esc regresa)
+pestanas = false    # true: bajo cada proyecto van sus pestañas, no sus worktrees
 ```
 
 Los plugins que arrancan van en `[plugins]`; sin esa sección, `tsuba-agentes` y `tsuba-github`.

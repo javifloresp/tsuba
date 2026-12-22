@@ -318,6 +318,10 @@ pub enum Message {
     CajonBuscarPegado(String),
     /// ↑ (−1) o ↓ (+1) en el cajón: elige otro renglón, dando la vuelta.
     CajonMover(i32),
+    /// `i` o `/` en el modo vista del cajón: a escribir en su buscador.
+    CajonInsertar,
+    /// Esc al escribir en el cajón con `[cajon] vim`: vuelve al modo vista.
+    CajonVista,
     /// Enter o un clic en el renglón con este lugar en el cajón (`cajon::renglones`).
     CajonElegir(usize),
     /// Lo escrito en el campo «Rama» de «+ nuevo worktree».
@@ -708,6 +712,10 @@ pub struct App {
     pub palette: Palette,
     /// El cajón de proyectos: lo que se busca, el renglón elegido y lo que se leyó al abrirlo (`cajon.rs`).
     pub(crate) cajon: Cajon,
+    /// `[cajon] vim`: el cajón abre en modo vista.
+    pub(crate) cajon_vim: bool,
+    /// `[cajon] pestanas`: el cajón lleva las pestañas de cada proyecto, no sus worktrees.
+    pub(crate) cajon_pestanas: bool,
     /// La hoja «Nombre y cara»: lo que se edita. Se queda al cerrarla, para dibujarla mientras se funde.
     pub(crate) edicion: Option<Edicion>,
     /// Las vistas previas de ⌘+clic que se ven: la de arriba y las que se van.
@@ -1014,6 +1022,8 @@ impl App {
             layers: Layers::default(),
             palette: Palette::default(),
             cajon: Cajon::default(),
+            cajon_vim: cfg.cajon.vim,
+            cajon_pestanas: cfg.cajon.pestanas,
             edicion: None,
             previews: Previews::default(),
             eaten: None,
@@ -1485,6 +1495,8 @@ impl App {
                 self.cajon_buscar(buscar)
             }
             Message::CajonMover(step) => return self.cajon_mover(step),
+            Message::CajonInsertar => return self.cajon_insertar(),
+            Message::CajonVista => return self.cajon_vista(),
             Message::CajonElegir(i) => return self.cajon_elegir(i),
             Message::CajonQuitar(id) => self.cajon_quitar(id),
             Message::CajonRama(rama)

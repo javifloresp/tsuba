@@ -19,6 +19,23 @@ pub struct Config {
     pub plugins: PluginsConfig,
     pub look: LookConfig,
     pub avisos: AvisosConfig,
+    pub cajon: CajonConfig,
+}
+
+/// `[cajon]`: el cajón de proyectos.
+///
+/// ```toml
+/// [cajon]
+/// vim = true
+/// pestanas = true
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CajonConfig {
+    /// Si abre en modo vista, con las teclas de vim (`cajon::Cajon::vista`), y no escribiendo en su buscador.
+    pub vim: bool,
+    /// Si bajo cada proyecto abierto van sus pestañas y no sus worktrees, que siguen en «Worktrees del proyecto».
+    pub pestanas: bool,
 }
 
 /// `[plugins]`: los que arrancan con la app.

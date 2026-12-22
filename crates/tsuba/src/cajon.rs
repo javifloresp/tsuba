@@ -110,6 +110,10 @@ fn linea_en_pastilla() -> Color {
 }
 const MARCA: &str = "//";
 const PLACEHOLDER: &str = "Ir a proyecto o worktree";
+/// El mismo, con las pestañas de cada proyecto (`Cajon::pestanas`).
+const PLACEHOLDER_PESTANAS: &str = "Ir a proyecto o pestaña";
+/// Lo que dice el buscador en modo vista.
+const PLACEHOLDER_VISTA: &str = "i para buscar";
 const NUEVO: &str = "+ nuevo worktree";
 const ABRIR: &str = "+ abrir carpeta…";
 /// La × de un proyecto de «Todos», y lo que dice su renglón entre la primera vez y la segunda.
@@ -132,6 +136,8 @@ pub enum Fila {
         worktrees: Vec<Worktree>,
     },
     NuevoWorktree(ProyectoId),
+    /// Una pestaña del proyecto de arriba, por su `Tab::serie` (`Cajon::pestanas`).
+    Pestana(u64),
     /// Uno de la lista sin pestañas: cuándo se usó y si sigue en el disco (mientras no se sabe, sí).
     Todo {
         id: ProyectoId,
@@ -170,6 +176,10 @@ pub struct Cajon {
     pub rama: Option<(ProyectoId, String)>,
     /// El proyecto de «Todos» que se pidió quitar de la lista: la segunda vez se quita.
     pub quitar: Option<ProyectoId>,
+    /// El modo vista (`[cajon] vim`): las letras mueven, como en vim, y no escriben (`App::cajon_vim_key`).
+    pub vista: bool,
+    /// Bajo cada proyecto abierto van sus pestañas (`[cajon] pestanas`), y no sus worktrees.
+    pub pestanas: bool,
 }
 
 /// Un renglón que se elige: su fila en `filas` y, si es uno de sus worktrees, cuál.
@@ -213,11 +223,36 @@ pub fn filas(app: &App, buscar: &str) -> Vec<Fila> {
         abiertos.insert(0, id);
     }
     let mut filas = Vec::new();
+    // Las pestañas de `id` que se encuentran por su nombre, su rama o su carpeta, o todas si se encontró él.
+    let pestanas = |id: &ProyectoId, propio: bool| -> Vec<Fila> {
+        app.tabs
+            .iter()
+            .filter(|t| &t.proyecto == id)
+            .filter(|t| {
+                propio
+                    || hay(&app.label_of(t))
+                    || t.rama.as_deref().is_some_and(&hay)
+                    || carpeta(app, t).is_some_and(|d| hay(&d.to_string_lossy()))
+            })
+            .map(|t| Fila::Pestana(t.serie))
+            .collect()
+    };
     for id in &abiertos {
         let ProyectoId::Repo(root) = id else {
             continue;
         };
         let propio = hay(&app.proyectos.nombre(id)) || hay(&root.to_string_lossy());
+        if app.cajon.pestanas {
+            let suyas = pestanas(id, propio);
+            if propio || !suyas.is_empty() {
+                filas.push(Fila::Abierto {
+                    id: id.clone(),
+                    worktrees: Vec::new(),
+                });
+                filas.extend(suyas);
+            }
+            continue;
+        }
         let worktrees: Vec<Worktree> = leidos
             .and_then(|l| l.worktrees.get(id))
             .into_iter()
@@ -251,6 +286,10 @@ pub fn filas(app: &App, buscar: &str) -> Vec<Fila> {
             }))
     {
         filas.push(Fila::Sueltas(n));
+        if app.cajon.pestanas {
+            let id = ProyectoId::Sueltas;
+            filas.extend(pestanas(&id, hay(&app.proyectos.nombre(&id))));
+        }
     }
     let ahora = ahora();
     for p in app.proyectos.recientes() {
@@ -355,11 +394,11 @@ fn lineas_de(filas: &[Fila], renglones: &[Renglon], cargando: bool) -> Vec<Linea
         Fila::Todo { .. } => 2,
         _ => 1,
     };
-    // «+ nuevo worktree» no es un proyecto.
+    // «+ nuevo worktree» y las pestañas no son proyectos.
     let cuantos = |n: u8| {
         filas
             .iter()
-            .filter(|f| grupo(f) == n && !matches!(f, Fila::NuevoWorktree(_)))
+            .filter(|f| grupo(f) == n && !matches!(f, Fila::NuevoWorktree(_) | Fila::Pestana(_)))
             .count()
     };
     let mut lineas = Vec::new();
@@ -387,7 +426,7 @@ fn alto(l: &Linea, filas: &[Fila], renglones: &[Renglon]) -> f32 {
         Linea::Grupo { .. } => GRUPO_H,
         Linea::Cargando => WT_H,
         Linea::Renglon(k) => match (&filas[renglones[*k].0], renglones[*k].1) {
-            (Fila::Abierto { .. }, Some(_)) => WT_H,
+            (Fila::Abierto { .. }, Some(_)) | (Fila::Pestana(_), _) => WT_H,
             (Fila::NuevoWorktree(_), _) => MAS_H,
             _ => OP_H,
         },
@@ -578,15 +617,18 @@ impl App {
         let pedido = self.cajon.pedido + 1;
         self.cajon = Cajon {
             pedido,
+            // Con un proyecto arriba se pidieron sus worktrees.
+            pestanas: self.cajon_pestanas && arriba.is_none(),
             arriba,
+            vista: self.cajon_vim,
             ..Cajon::default()
         };
         self.layers.open(Layer::Cajon, self.now);
-        // Los mismos abiertos que muestra `filas`.
+        // Los mismos abiertos que muestra `filas`; con sus pestañas, no hay worktrees que leer.
         let abiertos: Vec<ProyectoId> = caras_del_riel(self)
             .into_iter()
             .map(|c| c.id)
-            .filter(|id| matches!(id, ProyectoId::Repo(_)))
+            .filter(|id| matches!(id, ProyectoId::Repo(_)) && !self.cajon.pestanas)
             .collect();
         let lista: Vec<ProyectoId> = self.proyectos.todos.iter().map(|p| p.id.clone()).collect();
         // Primero la lista, tan pronto como la da git; luego, con el mismo pedido, cuántos cambios tiene cada worktree.
@@ -611,7 +653,67 @@ impl App {
                 move |leidos| Message::WorktreesListos(pedido, leidos),
             ))
         });
+        if self.cajon.vista {
+            return lectura;
+        }
         Task::batch([operation::focus(CAMPO), lectura])
+    }
+
+    /// Si el cajón está en modo vista y las letras mueven: con el campo «Rama» abierto, se escriben en él.
+    fn cajon_en_vista(&self) -> bool {
+        self.cajon_open() && self.cajon.vista && self.cajon.rama.is_none()
+    }
+
+    /// Si con `[cajon] vim` se está escribiendo en el cajón, en su buscador o en «Rama»: Esc vuelve a la vista.
+    pub(crate) fn cajon_escribiendo(&self) -> bool {
+        self.cajon_open() && self.cajon_vim && !self.cajon_en_vista()
+    }
+
+    /// Las teclas del modo vista, por el carácter que dan (`/` pide ⇧ en muchos teclados): `j` y `k` mueven, `g` y `G`
+    /// van al primero y al último, `l` elige, como Enter, e `i` o `/` pasan a buscar. Las demás no hacen nada, y por
+    /// eso `:i` también busca.
+    pub(crate) fn cajon_vim_key(&self, key: &Key, modifiers: Modifiers) -> Option<Message> {
+        if !self.cajon_en_vista() || !(modifiers - Modifiers::SHIFT).is_empty() {
+            return None;
+        }
+        let Key::Character(c) = key else {
+            return None;
+        };
+        let en = self.cajon.chosen as i32;
+        match c.as_str() {
+            "j" => Some(Message::CajonMover(1)),
+            "k" => Some(Message::CajonMover(-1)),
+            "g" => Some(Message::CajonMover(-en)),
+            "G" => {
+                let n = renglones(&filas(self, &self.cajon.buscar)).len() as i32;
+                Some(Message::CajonMover(n - 1 - en))
+            }
+            "l" => Some(Message::CajonElegir(self.cajon.chosen)),
+            "i" | "/" => Some(Message::CajonInsertar),
+            _ => None,
+        }
+    }
+
+    /// Del modo vista a escribir en el buscador, tras lo que ya se buscaba.
+    pub(crate) fn cajon_insertar(&mut self) -> Task<Message> {
+        if !self.cajon_en_vista() {
+            return Task::none();
+        }
+        self.cajon.vista = false;
+        Task::batch([
+            operation::focus(CAMPO),
+            operation::move_cursor_to_end(CAMPO),
+        ])
+    }
+
+    /// De escribir al modo vista: lo buscado sigue filtrando y el elegido no cambia. El campo «Rama» se cierra.
+    pub(crate) fn cajon_vista(&mut self) -> Task<Message> {
+        if !self.cajon_escribiendo() {
+            return Task::none();
+        }
+        self.cajon.vista = true;
+        self.cajon.rama = None;
+        self.suelta_el_foco_de_la_capa()
     }
 
     fn cajon_open(&self) -> bool {
@@ -640,13 +742,30 @@ impl App {
         }
     }
 
-    /// Lo escrito: vuelve a filtrar y elige el primero.
+    /// El renglón que se elige al buscar: el primero o, si su proyecto solo salió por una pestaña suya, esa pestaña.
+    fn cajon_primero(&self) -> usize {
+        let filas = filas(self, &self.cajon.buscar);
+        let id = match filas.first() {
+            Some(Fila::Abierto { id, .. }) => id.clone(),
+            Some(Fila::Sueltas(_)) => ProyectoId::Sueltas,
+            _ => return 0,
+        };
+        let pedido = plano(self.cajon.buscar.trim());
+        let ruta = match &id {
+            ProyectoId::Repo(root) => plano(&root.to_string_lossy()),
+            ProyectoId::Sueltas => String::new(),
+        };
+        let propio = plano(&self.proyectos.nombre(&id)).contains(&pedido) || ruta.contains(&pedido);
+        usize::from(!propio && matches!(filas.get(1), Some(Fila::Pestana(_))))
+    }
+
+    /// Lo escrito: vuelve a filtrar y elige el primero (`cajon_primero`).
     pub(crate) fn cajon_buscar(&mut self, buscar: String) {
         if !self.cajon_open() {
             return;
         }
         self.cajon.buscar = buscar;
-        self.cajon.chosen = 0;
+        self.cajon.chosen = self.cajon_primero();
         self.cajon.rama = None;
         self.cajon.quitar = None;
     }
@@ -728,8 +847,25 @@ impl App {
                 _ => self.abrir_en(root.clone(), None),
             },
             (Fila::Sueltas(_), _) => self.elegir_proyecto(ProyectoId::Sueltas),
+            (Fila::Pestana(serie), _) => {
+                self.ir_a_la_pestana(*serie);
+                Task::none()
+            }
             (Fila::AbrirCarpeta, _) => elegir_carpeta(),
             (Fila::Todo { .. } | Fila::NuevoWorktree(_), _) => Task::none(),
+        }
+    }
+
+    /// Va a la pestaña `serie`. Si es de otro proyecto, la fila cambia a él, y como se pidió, se toca en la lista.
+    fn ir_a_la_pestana(&mut self, serie: u64) {
+        let Some(t) = self.tabs.iter().position(|t| t.serie == serie) else {
+            return;
+        };
+        let id = self.tabs[t].proyecto.clone();
+        let otro = id != self.proyecto_activo;
+        self.activar(t);
+        if otro {
+            self.tocar(&id, None);
         }
     }
 
@@ -870,6 +1006,12 @@ impl App {
             Fila::Abierto { id, .. } | Fila::NuevoWorktree(id) | Fila::Todo { id, .. } => {
                 Some(id.clone())
             }
+            Fila::Pestana(serie) => self
+                .tabs
+                .iter()
+                .find(|t| t.serie == *serie)
+                .map(|t| t.proyecto.clone())
+                .filter(|id| matches!(id, ProyectoId::Repo(_))),
             Fila::Sueltas(_) | Fila::AbrirCarpeta => None,
         }
     }
@@ -894,6 +1036,10 @@ impl App {
         if !self.cajon_open() || modifiers.logo() {
             return None;
         }
+        // En modo vista las letras no escriben.
+        if self.cajon_en_vista() {
+            return Some(Task::none());
+        }
         if matches!(key, Key::Named(Named::Backspace)) {
             let palabra = match self.os {
                 Os::Mac => modifiers.alt(),
@@ -916,7 +1062,7 @@ impl App {
     /// ⌘V con el foco en un renglón del cajón: lo copiado va al final de su campo, como una letra (`cajon_escribe`), y
     /// sin lo de control (saltos de línea, tabs), como lo pega el campo.
     pub(crate) fn cajon_pegado(&mut self, pegado: Option<String>) -> Task<Message> {
-        if !self.cajon_open() {
+        if !self.cajon_open() || self.cajon_en_vista() {
             return Task::none();
         }
         let pegado = pegado.unwrap_or_default();
@@ -940,7 +1086,10 @@ impl App {
     /// Un clic en el cajón fuera de un campo le quita el foco: se le devuelve al que está, para que lo que se escriba
     /// siga llegando al cajón.
     pub(crate) fn keep_cajon_focus(&self) -> Task<Message> {
-        if !self.cajon_open() || !contains(&self.cajon_rect(), self.pointer) {
+        if !self.cajon_open()
+            || self.cajon_en_vista()
+            || !contains(&self.cajon_rect(), self.pointer)
+        {
             return Task::none();
         }
         operation::focus(if self.cajon.rama.is_some() {
@@ -954,7 +1103,11 @@ impl App {
     fn armado(&self) -> (Vec<Fila>, Vec<Renglon>, Vec<Linea>) {
         let filas = filas(self, &self.cajon.buscar);
         let renglones = renglones(&filas);
-        let lineas = lineas_de(&filas, &renglones, self.cajon.leidos.is_none());
+        let lineas = lineas_de(
+            &filas,
+            &renglones,
+            self.cajon.leidos.is_none() && !self.cajon.pestanas,
+        );
         (filas, renglones, lineas)
     }
 
@@ -1027,8 +1180,14 @@ impl App {
     /// como texto.
     fn campo(&self, alpha: f32, open: bool) -> Element<'_, Message> {
         let buscar = &self.cajon.buscar;
-        let field: Element<'_, Message> = if open && self.cajon.rama.is_none() {
-            text_input(PLACEHOLDER, buscar)
+        let vista = self.cajon.vista;
+        let placeholder = if self.cajon.pestanas {
+            PLACEHOLDER_PESTANAS
+        } else {
+            PLACEHOLDER
+        };
+        let field: Element<'_, Message> = if open && self.cajon.rama.is_none() && !vista {
+            text_input(placeholder, buscar)
                 .id(CAMPO)
                 .on_input(Message::CajonBuscar)
                 .on_paste(Message::CajonBuscarPegado)
@@ -1039,7 +1198,12 @@ impl App {
                 .style(move |_, _| campo_estilo(alpha))
                 .into()
         } else if buscar.is_empty() {
-            letra(PLACEHOLDER, UI_FONT, FIELD_SIZE, fade(look::tenue(), alpha)).into()
+            let dice = if vista {
+                PLACEHOLDER_VISTA
+            } else {
+                placeholder
+            };
+            letra(dice, UI_FONT, FIELD_SIZE, fade(look::tenue(), alpha)).into()
         } else {
             letra(
                 buscar.as_str(),
@@ -1117,6 +1281,14 @@ impl App {
                 let (rama, valor) = self.partes_wt(id, worktrees, w, ancho);
                 sangria(toca(
                     self.wt(rama, valor, elegido, alpha),
+                    WT_H,
+                    op_apagado(),
+                ))
+            }
+            (Fila::Pestana(serie), _) => {
+                let (nombre, valor) = self.partes_pestana(*serie, ancho);
+                sangria(toca(
+                    self.wt(nombre, valor, elegido, alpha),
                     WT_H,
                     op_apagado(),
                 ))
@@ -1257,6 +1429,26 @@ impl App {
             r = r.push(valor_vista(v, elegido, alpha));
         }
         r.into()
+    }
+
+    /// El nombre de la pestaña `serie`, el de su ficha, y su valor en un cajón de `ancho`: «aquí» si es la activa; si
+    /// no, el estado más urgente de sus agentes. El nombre se corta como la rama de un worktree (`partes_wt`).
+    fn partes_pestana(&self, serie: u64, ancho: f32) -> (String, Option<Valor>) {
+        let Some(i) = self.tabs.iter().position(|t| t.serie == serie) else {
+            return (String::new(), None);
+        };
+        let tab = &self.tabs[i];
+        let estado = urgent(
+            tab.root
+                .leaves()
+                .into_iter()
+                .filter_map(|pane| self.badges.get(&pane).map(|(_, state)| *state)),
+        );
+        let valor = valor_wt(i == self.active, estado, None);
+        let valor_w = valor.as_ref().map_or(0.0, |v| self.valor_w(v));
+        let room = ancho - WT_X - OP_PAD - 2.0 * GAP - WT_LINEA_MIN - valor_w;
+        let advance = crate::font::advance(&self.family, WT_SIZE);
+        (cortar(&self.label_of(tab), advance, room), valor)
     }
 
     /// La rama del worktree `w` de `id` y su valor (`valor_wt`) en un cajón de `ancho`: el valor se queda entero y la
@@ -2470,6 +2662,134 @@ mod tests {
         app.en_os(Os::Linux);
         chord(&mut app, "o", Code::KeyO, ctrl | shift);
         assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+    }
+
+    #[test]
+    fn the_drawer_lists_the_tabs_of_each_project() {
+        let (a, b) = (repo_id("a"), repo_id("b"));
+        let s = ProyectoId::Sueltas;
+        let mut app = with_projects(&[("uno", &a), ("dos", &b), ("tres", &b), ("logs", &s)], 0);
+        app.cajon_pestanas = true;
+        let _ = app.action(Action::Cajon);
+        let serie = |app: &App, i: usize| Fila::Pestana(app.tabs[i].serie);
+        let todas = filas(&app, "");
+        // Cada proyecto con las suyas, y «Sueltas»; sin worktrees ni «+ nuevo worktree», ni «…» mientras se lee.
+        assert!(!todas.iter().any(|f| matches!(f, Fila::NuevoWorktree(_))));
+        assert!(!app.lineas().iter().any(|l| matches!(l, Linea::Cargando)));
+        let tras = |id: &ProyectoId| {
+            let i = todas
+                .iter()
+                .position(|f| *f == abierto(id, vec![]))
+                .unwrap();
+            todas[i + 1..]
+                .iter()
+                .take_while(|f| matches!(f, Fila::Pestana(_)))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tras(&a), [serie(&app, 0)]);
+        assert_eq!(tras(&b), [serie(&app, 1), serie(&app, 2)]);
+        assert!(
+            todas
+                .windows(2)
+                .any(|f| f == [Fila::Sueltas(1), serie(&app, 3)])
+        );
+        assert_eq!(secciones(&app)[0], "01 ABIERTOS 3");
+        // Al buscar una pestaña sale con su proyecto, y ya está elegida: Enter va a ella.
+        let _ = app.update(Message::CajonBuscarPegado("tres".into()));
+        assert_eq!(filas(&app, "tres"), [abierto(&b, vec![]), serie(&app, 2)]);
+        assert_eq!(app.cajon.chosen, 1);
+        named(&mut app, Named::Enter, Code::Enter);
+        assert_eq!((app.active, &app.proyecto_activo), (2, &b));
+        assert_eq!(app.layers.top(), None);
+        // Una suelta, igual.
+        let _ = app.action(Action::Cajon);
+        let _ = app.update(Message::CajonBuscarPegado("logs".into()));
+        assert_eq!(app.cajon.chosen, 1);
+        named(&mut app, Named::Enter, Code::Enter);
+        assert_eq!((app.active, &app.proyecto_activo), (3, &s));
+        // «Worktrees del proyecto» sigue con los worktrees.
+        let _ = app.action(Action::Worktrees);
+        assert!(!app.cajon.pestanas);
+        assert!(
+            !filas(&app, "")
+                .iter()
+                .any(|f| matches!(f, Fila::Pestana(_)))
+        );
+    }
+
+    /// Una letra sin modificadores, como llega del teclado: con ⇧, `modified` es otra.
+    fn vim(app: &mut App, ui: &mut Ui, key: &str, modified: &str) {
+        let m = if key == modified {
+            Modifiers::empty()
+        } else {
+            Modifiers::SHIFT
+        };
+        let ch = |s: &str| Key::Character(s.into());
+        let t = app.now;
+        let task = app.update(tecla(ch(key), ch(modified), Some(modified), m));
+        let _ = app.update(Message::Frame(t));
+        ui.hace(app, task);
+    }
+
+    #[test]
+    fn vim_mode_moves_with_letters_and_searches_with_i() {
+        crate::palette::tests::space_mono();
+        let mut app = drawn();
+        app.reducir = true;
+        app.layers.close(app.now);
+        app.cajon_vim = true;
+        let _ = app.action(Action::Cajon);
+        let mut ui = Ui::new(&app);
+        ahora_mismo(&mut ui, &mut app);
+        let n = renglones(&filas(&app, "")).len();
+        assert!(app.cajon.vista && n > 2);
+        assert!(!ui.focused(&app, CAMPO));
+        // j y k mueven, dando la vuelta; G y g, al último y al primero. Nada se escribe.
+        for (key, modified, en) in [
+            ("j", "j", 1),
+            ("k", "k", 0),
+            ("k", "k", n - 1),
+            ("g", "g", 0),
+            ("g", "G", n - 1),
+            ("g", "g", 0),
+            ("x", "x", 0),
+        ] {
+            vim(&mut app, &mut ui, key, modified);
+            assert_eq!(
+                (app.cajon.chosen, app.cajon.buscar.as_str()),
+                (en, ""),
+                "{modified}"
+            );
+        }
+        // «:i» pasa a buscar, sin escribirse, y ahí las letras escriben.
+        vim(&mut app, &mut ui, ".", ":");
+        assert!(app.cajon.vista);
+        vim(&mut app, &mut ui, "i", "i");
+        assert!(!app.cajon.vista && app.cajon.buscar.is_empty());
+        assert!(ui.focused(&app, CAMPO));
+        let _ = app.update(Message::CajonBuscarPegado("ts".into()));
+        let _ = app.update(Message::CajonMover(1));
+        // Esc, que se queda el campo, vuelve a la vista con lo buscado y el mismo renglón.
+        let task = app.update(Message::Escape);
+        ui.hace(&app, task);
+        assert_eq!(app.layers.top(), Some(&Layer::Cajon));
+        assert!(app.cajon.vista && !ui.focused(&app, CAMPO));
+        assert_eq!((app.cajon.buscar.as_str(), app.cajon.chosen), ("ts", 1));
+        // «/», en ⇧7, también busca.
+        vim(&mut app, &mut ui, "7", "/");
+        assert!(ui.focused(&app, CAMPO));
+        let _ = app.update(Message::CajonBuscarPegado(String::new()));
+        let _ = app.update(Message::Escape);
+        // l elige: «+ nuevo worktree» se vuelve campo, y Esc lo deja sin cerrar el cajón.
+        app.cajon.chosen = renglon(&app, |f, _| matches!(f, Fila::NuevoWorktree(_)));
+        vim(&mut app, &mut ui, "l", "l");
+        assert!(rama(&app).is_some() && ui.focused(&app, RAMA));
+        let _ = app.update(Message::Escape);
+        assert!(rama(&app).is_none() && app.cajon.vista);
+        // En la vista, Esc cierra.
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.layers.top(), None);
     }
 
     /// Tab (⇧Tab con `atras`) en la principal, como llega del teclado, y lo que pide sobre la interfaz. El reloj de la
