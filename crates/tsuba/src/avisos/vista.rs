@@ -1004,7 +1004,11 @@ impl App {
         self.ir_al_agente(pane);
         #[cfg(target_os = "macos")]
         super::nativa::traer_al_frente();
-        self.window_id.map_or_else(Task::none, window::gain_focus)
+        let foco = self.window_id.map_or_else(Task::none, window::gain_focus);
+        // En Wayland `gain_focus` es solo una petición, y Hyprland no la atendió: se lo pide por su socket.
+        #[cfg(target_os = "linux")]
+        let foco = foco.chain(Task::perform(super::hyprland::traer_al_frente(), |()| ()).discard());
+        foco
     }
 }
 

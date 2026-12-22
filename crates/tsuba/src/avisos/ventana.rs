@@ -53,6 +53,13 @@ fn nueva(alto: f32) -> window::Settings {
         transparent: true,
         level: window::Level::AlwaysOnTop,
         exit_on_close_request: false,
+        // En Linux la clase es la que buscan las reglas de Hyprland (`scripts/linux/tsuba.lua`): sin ella la pila no
+        // flota ni se fija, y Hyprland la pone en medio de la pantalla.
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "tsuba".into(),
+            ..Default::default()
+        },
         ..window::Settings::default()
     }
 }

@@ -46,6 +46,39 @@ pub async fn colocar(alto: f32) {
     .await;
 }
 
+/// Trae al frente la ventana principal de este proceso, aunque esté en otro escritorio: al
+/// hacer clic en un aviso. Con otro compositor no pasa nada.
+pub async fn traer_al_frente() {
+    let Some(socket) = socket() else {
+        return;
+    };
+    let orden = orden_de_foco(std::process::id());
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(respuesta) = mandar(&socket, &orden) {
+            if respuesta.trim() != "ok" {
+                eprintln!(
+                    "tsuba: Hyprland no trajo Tsuba al frente: {}",
+                    respuesta.trim()
+                );
+            }
+        }
+    })
+    .await;
+}
+
+/// La orden para Hyprland: enfoca la ventana principal de `pid`, la de título `view::TITULO` (no la pila ni Ajustes).
+fn orden_de_foco(pid: u32) -> String {
+    let principal = crate::view::TITULO;
+    format!(
+        "dispatch function() \
+local w; for _, c in ipairs(hl.get_windows()) do \
+if c.pid == {pid} and c.title == \"{principal}\" then w = c end end; \
+if not w then error(\"{SIN_VENTANA}\") end; \
+hl.dispatch(hl.dsp.focus({{ window = \"address:\" .. w.address }})) \
+end"
+    )
+}
+
 /// El socket de órdenes del Hyprland de esta sesión, si la sesión es de Hyprland.
 fn socket() -> Option<PathBuf> {
     let firma = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
@@ -104,6 +137,16 @@ mod tests {
         assert!(o.contains("x = 360, y = 212, exact = true"));
         assert!(o.contains("- 14 - 360"));
         // Una sola línea: el socket lee la orden entera.
+        assert!(!o.contains('\n'));
+    }
+
+    #[test]
+    fn the_focus_order_looks_for_this_process_main_window() {
+        let o = orden_de_foco(4242);
+        assert!(o.starts_with("dispatch function() "));
+        assert!(o.ends_with(" end"));
+        assert!(o.contains("c.pid == 4242 and c.title == \"Tsuba\""));
+        assert!(o.contains("hl.dsp.focus({ window = \"address:\" .. w.address })"));
         assert!(!o.contains('\n'));
     }
 }
