@@ -81,7 +81,9 @@ impl App {
                 }
                 // Con el cajón arriba, igual: ↑, ↓ y Enter son suyos.
                 if self.layers.top() == Some(&Layer::Cajon)
-                    && let Some(next) = self.cajon_key(key, *modifiers)
+                    && let Some(next) = self
+                        .cajon_key(key, *modifiers)
+                        .or_else(|| self.cajon_vim_key(modified_key, *modifiers))
                 {
                     self.bindings.let_go();
                     return self.handle(next);

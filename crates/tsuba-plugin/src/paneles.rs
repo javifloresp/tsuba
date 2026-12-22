@@ -21,13 +21,15 @@ pub const CLAUDE_MINIMO: (u32, u32, u32) = (2, 1, 280);
 /// El plugin, dentro de `paneles/`.
 const PLUGIN: &str = "tsuba";
 
-/// La carpeta `paneles` de esta build: `<bin>/../Resources/paneles` (dentro de `Tsuba.app`) o `<bin>/../../paneles`
-/// (una build de `cargo` en el repo, `target/<perfil>`), la primera que tenga `tsuba/.claude-plugin/plugin.json`.
-/// `bin` es la carpeta del binario. Lee el disco.
+/// La carpeta `paneles` de esta build: `<bin>/../Resources/paneles` (dentro de `Tsuba.app`), `<bin>/paneles` (en Linux,
+/// junto a los binarios instalados, como `~/.local/lib/tsuba`) o `<bin>/../../paneles` (una build de `cargo` en el repo,
+/// `target/<perfil>`), la primera que tenga `tsuba/.claude-plugin/plugin.json`. `bin` es la carpeta del binario. Lee el
+/// disco.
 pub fn paneles(bin: &Path) -> Option<PathBuf> {
     let arriba = bin.parent()?;
     [
         Some(arriba.join("Resources").join("paneles")),
+        Some(bin.join("paneles")),
         arriba.parent().map(|repo| repo.join("paneles")),
     ]
     .into_iter()
@@ -101,6 +103,15 @@ mod tests {
         let repo = t.join("repo").join("paneles");
         con_plugin(&repo);
         assert_eq!(paneles(&release), Some(repo));
+
+        // Instalada en Linux: ~/.local/lib/tsuba/{tsuba, paneles}.
+        let t = carpeta("linux");
+        let lib = t.join("lib").join("tsuba");
+        std::fs::create_dir_all(&lib).unwrap();
+        assert_eq!(paneles(&lib), None, "sin plugin.json");
+        let junto = lib.join("paneles");
+        con_plugin(&junto);
+        assert_eq!(paneles(&lib), Some(junto));
 
         // Sin carpeta de arriba no hay nada que buscar.
         assert_eq!(paneles(Path::new("/")), None);

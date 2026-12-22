@@ -126,6 +126,10 @@ size = 13.5         # 6 to 72
 [look]
 theme = "hueso"     # the built-in one, or one from ~/.config/raccoon/themes
 opacity = 0.86      # 0.55 to 1
+
+[cajon]
+vim = false         # true: the project drawer opens in normal mode (j k g G l; i or / searches; Esc goes back)
+pestanas = false    # true: each project lists its tabs instead of its worktrees
 ```
 
 Plugins to start go in `[plugins]`; without that section, `tsuba-agentes` and `tsuba-github`.

@@ -407,6 +407,30 @@ pub fn preparar(
     })
 }
 
+/// La línea que lleva el `CLAUDE.md` de un lado recién creado: importa el de la carpeta de siempre (`origen_claude`),
+/// así lo que hay ahí (como el bloque de Ryoku) también llega a sus sesiones y, si cambia, el cambio llega solo.
+fn importar_claude_md(origen_claude: &Path) -> String {
+    format!("@{}\n", origen_claude.join("CLAUDE.md").display())
+}
+
+/// Al crear un lado, después de `preparar`: escribe en su carpeta de Claude un `CLAUDE.md` que importa el de siempre
+/// (`importar_claude_md`). Con `CLAUDE_CONFIG_DIR` puesto, Claude Code solo lee el de esa carpeta, y el `CLAUDE.md`
+/// no se enlaza porque es de cada cuenta: así cada una puede añadir lo suyo debajo. Si ya hay uno, se deja como está.
+/// Lee y escribe el disco: nunca en el hilo de la interfaz.
+pub fn sembrar_claude_md(base: &Path, id: &LadoId, origen_claude: &Path) -> io::Result<()> {
+    let destino = carpeta(base, id).join("claude").join("CLAUDE.md");
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&destino)
+    {
+        Ok(mut f) => f.write_all(importar_claude_md(origen_claude).as_bytes()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Lo que se hace al conectar la app, en el hilo que lee `proyectos.json`: la lista de `<state>/lados.json` y, para
 /// cada lado, sus carpetas con lo que se comparte enlazado (`preparar`). Un lado que no se puede preparar se dice en
 /// la consola y se salta: sus terminales reciben sus variables igual. Lo que dejó de compartirse no se guarda; Ajustes
@@ -1075,6 +1099,31 @@ mod tests {
             std::fs::read_link(base.join("personal/codex/config.toml")).unwrap(),
             codex.join("config.toml")
         );
+    }
+
+    #[test]
+    fn a_new_side_imports_the_usual_claude_md_once() {
+        let dir = scratch("sembrar-claude-md");
+        let claude = origen(&dir, &["settings.json"]);
+        let base = dir.join("base");
+        let id = personal().id;
+        preparar(&base, &id, &claude, &claude).unwrap();
+        sembrar_claude_md(&base, &id, &claude).unwrap();
+        let destino = base.join("personal/claude/CLAUDE.md");
+        assert_eq!(
+            std::fs::read_to_string(&destino).unwrap(),
+            format!("@{}/CLAUDE.md\n", claude.display())
+        );
+        let meta = std::fs::symlink_metadata(&destino).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+            0o600
+        );
+        // Lo que la cuenta ya escribió no se pisa.
+        std::fs::write(&destino, "mío\n").unwrap();
+        sembrar_claude_md(&base, &id, &claude).unwrap();
+        assert_eq!(std::fs::read_to_string(&destino).unwrap(), "mío\n");
     }
 
     #[test]

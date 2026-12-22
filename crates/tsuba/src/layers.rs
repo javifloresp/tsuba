@@ -232,6 +232,8 @@ impl App {
             Some(Message::PanelRamaCerrar)
         } else if let Some(cerrar) = self.partida_menu_abierto() {
             Some(cerrar)
+        } else if self.cajon_escribiendo() {
+            Some(Message::CajonVista)
         } else if self.layers.top().is_some() {
             Some(Message::CloseLayer)
         } else if self.aviso_abierto() {
