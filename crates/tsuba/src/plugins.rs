@@ -995,6 +995,13 @@ impl App {
                         Some(state) => _ = self.badges.insert(id, (name, state)),
                         None => _ = self.badges.remove(&id),
                     }
+                    // Terminó a la vista de la persona: el plugin sabe así que ya lo vio.
+                    if state == Some(tsuba_plugin::RunState::Done)
+                        && self.window_focused
+                        && self.focused == Some(id)
+                    {
+                        self.focus_moved(id);
+                    }
                 }
             }
             FromPlugin::Status { pane, fields } => {
@@ -1886,6 +1893,39 @@ done
         // El que no salió se termina.
         // SAFETY: `kill` con la señal 0 solo pregunta si el proceso existe.
         assert!(eventually(|| unsafe { libc::kill(pid, 0) } != 0));
+    }
+
+    /// Lo que ve la persona llega como `focus`, aunque el foco no se mueva: así el plugin sabe qué ya se vio.
+    #[test]
+    fn what_the_person_sees_is_told_as_focus() {
+        let mut app = with_tabs(&["a", "b"], 0);
+        let focos = |app: &App| -> Vec<PaneRef> {
+            let sent = app.plugins.sent.borrow();
+            let foco = |m: &ToPlugin| match m {
+                ToPlugin::Focus { pane } => Some(pane.clone()),
+                _ => None,
+            };
+            sent.iter().filter_map(|(_, m)| foco(m)).collect()
+        };
+        let termina = |app: &mut App, id: PaneId| {
+            let m = FromPlugin::Badge {
+                pane: app.pane_ref(id),
+                state: Some(RunState::Done),
+            };
+            let _ = app.update(Message::Plugin("agentes".into(), m));
+        };
+        let _ = app.update(Message::Window(iced::window::Event::Unfocused));
+        let antes = focos(&app).len();
+        // Sin la ventana al frente, terminar no es verlo; volver a ella, sí.
+        termina(&mut app, 100);
+        assert_eq!(focos(&app).len(), antes);
+        let _ = app.update(Message::Window(iced::window::Event::Focused));
+        assert_eq!(focos(&app)[antes..], [app.pane_ref(100)]);
+        // Al frente, terminar en el panel con foco es verlo; en otra pestaña, no.
+        termina(&mut app, 101);
+        assert_eq!(focos(&app).len(), antes + 1);
+        termina(&mut app, 100);
+        assert_eq!(focos(&app)[antes + 1..], [app.pane_ref(100)]);
     }
 
     #[test]

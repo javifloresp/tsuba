@@ -997,7 +997,11 @@ impl App {
 
     /// Suelta la pregunta a la terminal con `soltar`, si lo hay, va al panel y trae Tsuba al frente, con la ventana
     /// principal enfocada.
-    fn llevar_al_panel(&mut self, pane: &str, soltar: Option<ButtonId>) -> Task<Message> {
+    pub(crate) fn llevar_al_panel(
+        &mut self,
+        pane: &str,
+        soltar: Option<ButtonId>,
+    ) -> Task<Message> {
         if let Some(button) = soltar {
             self.al_plugin_de_avisos(button);
         }

@@ -20,6 +20,7 @@ const MAX_RESPUESTA: usize = 4 * 1024 * 1024;
 /// Los textos del comando, en español y en inglés.
 pub struct Textos {
     pub uso: &'static str,
+    uso_ir: &'static str,
     fuera: &'static str,
     cerrada: &'static str,
     sin_permiso: &'static str,
@@ -39,6 +40,7 @@ const ES: Textos = Textos {
   <dirección>: con https:// o http://, o un servidor de esta Mac, como localhost:3000
   captura: imprime la ruta de un PNG con lo que se ve; con --a, lo copia ahí
   texto y consola: imprimen lo que se lee en la página y lo que escribió en su consola",
+    uso_ir: "uso: tsuba-agentes ir <panel>\n  trae Tsuba al frente en ese panel, como 4127-3",
     fuera: "solo funciona dentro de un panel de Tsuba: falta TSUBA_PANE. Dale a la persona la ruta o la dirección",
     cerrada: "Tsuba no está abierta, o es de antes de este comando. Dale a la persona la ruta o la dirección",
     sin_permiso: "el sistema no me deja hablarle a Tsuba: casi siempre es el sandbox del agente. Pide permiso para correr \
@@ -59,6 +61,7 @@ const EN: Textos = Textos {
   <address>: with https:// or http://, or a server on this Mac, like localhost:3000
   captura: prints the path of a PNG of what is in view; with --a, copies it there
   texto and consola: print what the page reads and what it wrote to its console",
+    uso_ir: "usage: tsuba-agentes ir <pane>\n  brings Tsuba to the front at that pane, like 4127-3",
     fuera: "it only works inside a Tsuba pane: TSUBA_PANE is missing. Give the person the path or the address",
     cerrada: "Tsuba is not open, or is older than this command. Give the person the path or the address",
     sin_permiso: "the system does not let me talk to Tsuba: it is usually the agent's sandbox. Ask for permission to run \
@@ -115,6 +118,39 @@ fn pedir(sock: &Path, pedido: &Pedido, t: &'static Textos) -> Result<Respuesta, 
         .ok_or(t.sin_respuesta)
 }
 
+/// `pedir` en otro hilo: hasta conectarse puede esperar, y el comando no se queda colgado por nada.
+fn pedir_a_tiempo(
+    state_dir: &Path,
+    pedido: Pedido,
+    t: &'static Textos,
+) -> Result<Respuesta, &'static str> {
+    let sock = state_dir.join(tsuba_plugin::pagina::SOCK);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(pedir(&sock, &pedido, t));
+    });
+    rx.recv_timeout(ESPERA).unwrap_or(Err(t.sin_respuesta))
+}
+
+/// `tsuba-agentes ir <panel>`: trae Tsuba al frente en ese panel. Sale con los códigos de `pagina`.
+pub fn ir(args: &[OsString], state_dir: &Path, t: &'static Textos) -> i32 {
+    let [pane] = args else {
+        eprintln!("{}", t.uso_ir);
+        return 2;
+    };
+    let pedido = Pedido {
+        pane: pane.to_string_lossy().into_owned(),
+        que: Que::Ir,
+    };
+    let por = match pedir_a_tiempo(state_dir, pedido, t) {
+        Ok(Respuesta::No { por }) => por,
+        Ok(_) => return 0,
+        Err(por) => por.to_owned(),
+    };
+    eprintln!("tsuba-agentes ir: {por}");
+    1
+}
+
 /// Corre el comando. Da con qué código sale: 2 si no se entiende lo que se pide y 1 si no se pudo.
 pub fn pagina(
     args: &[OsString],
@@ -134,19 +170,9 @@ pub fn pagina(
     let Some(pane) = pane.filter(|p| !p.is_empty()) else {
         return falla(t.fuera);
     };
-    let (sock, pedido) = (
-        state_dir.join(tsuba_plugin::pagina::SOCK),
-        Pedido { pane, que },
-    );
-    // En otro hilo: hasta conectarse puede esperar, y el comando no se queda colgado por nada.
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(pedir(&sock, &pedido, t));
-    });
-    let respuesta = match rx.recv_timeout(ESPERA) {
-        Ok(Ok(respuesta)) => respuesta,
-        Ok(Err(por)) => return falla(por),
-        Err(_) => return falla(t.sin_respuesta),
+    let respuesta = match pedir_a_tiempo(state_dir, Pedido { pane, que }, t) {
+        Ok(respuesta) => respuesta,
+        Err(por) => return falla(por),
     };
     match respuesta {
         Respuesta::Listo { dice } => println!("{dice}"),

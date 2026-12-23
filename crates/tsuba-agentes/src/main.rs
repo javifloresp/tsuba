@@ -28,6 +28,7 @@ mod antes;
 mod avance;
 mod avisar;
 mod avisos;
+mod barra;
 mod claude;
 mod codex;
 mod consumo;
@@ -68,6 +69,7 @@ use tsuba_plugin::{
 use crate::ajustes::Rutas;
 use crate::ajustes_permisos::{Permisos, QUITAR_ANTES, Vistas};
 use crate::avance::{Lector, Plan};
+use crate::barra::{Barra, Sabe};
 use crate::codex::{CodexEvent, Follower, POLL};
 use crate::consumo::{Index, Session, Usage};
 use crate::cuadrilla::{Dentro, Fichas, Metas, Tokens};
@@ -94,6 +96,7 @@ fn main() {
         Some(cmd) if cmd == "avance" => std::process::exit(avance(args)),
         Some(cmd) if cmd == "taisho" => std::process::exit(taisho(args)),
         Some(cmd) if cmd == "pagina" => std::process::exit(pagina(args)),
+        Some(cmd) if cmd == "ir" => std::process::exit(ir(args)),
         Some(cmd) if cmd == "instalar" => std::process::exit(instalar()),
         Some(cmd) if cmd == "desinstalar" => std::process::exit(desinstalar()),
         Some(_) => {
@@ -476,6 +479,16 @@ fn pagina(args: impl Iterator<Item = OsString>) -> i32 {
     )
 }
 
+/// `tsuba-agentes ir <panel>`: la persona eligió ese panel fuera de Tsuba, como en la barra del escritorio (pagina.rs).
+fn ir(args: impl Iterator<Item = OsString>) -> i32 {
+    let args: Vec<OsString> = args.collect();
+    pagina::ir(
+        &args,
+        &pane_state_dir(),
+        pagina::textos(|v| env::var(v).ok()),
+    )
+}
+
 /// El idioma de la línea de comandos: el de `LANG`.
 fn lang_env() -> &'static str {
     idioma::del_hello(&env::var("LANG").unwrap_or_default())
@@ -733,6 +746,8 @@ enum Input {
     /// «Uso» de un proyecto (`FromPlugin::ProjectSection`) o una sección de los ajustes
     /// (`FromPlugin::SettingsSection`), tal cual se manda.
     Section(FromPlugin),
+    /// Este plugin es el que escucha los permisos en su carpeta de estado.
+    Escucha,
     /// Una pregunta de permiso, o que su hook se fue.
     Pide(permisos::Event),
     /// Una pregunta que el aviso puede contestar, o que su hook se fue.
@@ -857,6 +872,7 @@ fn run(
     let mut sitios = Sitios::default();
     // La carpeta de estado del `hello`, y la última elección que guardó este plugin en cada mando.
     let mut estado = PathBuf::new();
+    let mut barra = Barra::new(rutas.me.clone());
     let mut elecciones = BTreeMap::new();
     for got in rx {
         let now = SystemTime::now();
@@ -909,9 +925,12 @@ fn run(
                 if let Some((tx, settings)) = pide_tx.take() {
                     let sock = state_dir.join(permisos::SOCK);
                     thread::spawn(move || match permisos::bind(&sock) {
-                        Ok(listener) => permisos::listen(listener, settings, move |e| {
-                            tx.send(Input::Pide(e)).is_ok()
-                        }),
+                        Ok(listener) => {
+                            let _ = tx.send(Input::Escucha);
+                            permisos::listen(listener, settings, move |e| {
+                                tx.send(Input::Pide(e)).is_ok()
+                            });
+                        }
                         Err(err) => {
                             eprintln!("agentes: no puedo escuchar en {}: {err}", sock.display());
                         }
@@ -980,6 +999,9 @@ fn run(
                 }
                 if let ToPlugin::PaneClosed { pane } = &msg {
                     vistas.cerrado(pane);
+                }
+                if let ToPlugin::Focus { pane } = &msg {
+                    barra.visto(pane, &panes);
                 }
                 let open = panel.open_pane().map(str::to_owned);
                 let mut out = panes.apply(&msg, now);
@@ -1130,6 +1152,10 @@ fn run(
             }
             Input::Gasto(pane, g, leido) => panes.poner_gasto(&pane, g, leido, now),
             Input::Section(section) => vec![section],
+            Input::Escucha => {
+                barra.manda(&estado);
+                Vec::new()
+            }
             Input::Avance(nuevos) => {
                 avances = nuevos;
                 recordar(&mut avances, &elecciones);
@@ -1168,6 +1194,13 @@ fn run(
             avisos: avisos.clone(),
         });
         avisados = avisos;
+        barra.al_dia(&Sabe {
+            panes: &panes,
+            avisos: &avisados,
+            planes: &dichas,
+            sesiones: &avances.sesiones,
+            relanzar: &relaunches,
+        });
         let replies = replies
             .into_iter()
             .chain(cambios)
@@ -1192,6 +1225,7 @@ fn run(
             read = follow;
         }
     }
+    barra.adios();
     Ok(())
 }
 

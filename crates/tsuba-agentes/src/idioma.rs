@@ -513,7 +513,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     (
         "uso-comandos",
         "uso: tsuba-agentes [linea -- '<comando>' | claude <args…> | pide | pregunta | contestada | dentro | inicio | \
-         avance --plan <id> | taisho --mando <id> | pagina <qué> | desinstalar]
+         avance --plan <id> | taisho --mando <id> | pagina <qué> | ir <panel> | desinstalar]
   sin argumentos corre como el plugin «agentes» de Tsuba (lo arranca la app)
   linea: envuelve la línea de estado de Claude Code; guarda su uso y corre el comando con el mismo stdin; sin comando,
     corre la línea que tendría Claude Code sin Tsuba (la del proyecto o la de la carpeta de Claude)
@@ -527,10 +527,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
   avance: dice en qué va un plan; `tsuba-agentes avance` solo explica cómo
   taisho: dice quién dirige unos planes y pasa el mando; `tsuba-agentes taisho` solo explica cómo
   pagina: abre un archivo o una dirección en el explorador de tu pestaña; `tsuba-agentes pagina` solo explica cómo
+  ir: trae Tsuba al frente en ese panel; es para la barra del escritorio
   desinstalar: quita lo de antes fuera de Tsuba (la línea de estado envuelta, los hooks, los skills y la copia de
     ~/.local/bin), como «Quitar lo de antes» en los ajustes; muestra lo que quita y pregunta",
         "usage: tsuba-agentes [linea -- '<command>' | claude <args…> | pide | pregunta | contestada | dentro | inicio \
-         | avance --plan <id> | taisho --mando <id> | pagina <what> | desinstalar]
+         | avance --plan <id> | taisho --mando <id> | pagina <what> | ir <pane> | desinstalar]
   with no arguments it runs as Tsuba's «agentes» plugin (the app starts it)
   linea: wraps Claude Code's status line; saves its usage and runs the command with the same stdin; with no command,
     runs the line Claude Code would have without Tsuba (the project's or the one in Claude's folder)
@@ -544,6 +545,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
   avance: says how a plan is going; `tsuba-agentes avance` alone explains how
   taisho: says who leads some plans and hands over command; `tsuba-agentes taisho` alone explains how
   pagina: opens a file or an address in your tab's browser; `tsuba-agentes pagina` alone explains how
+  ir: brings Tsuba to the front at that pane; it is for the desktop's bar
   desinstalar: removes the old setup outside Tsuba (the wrapped status line, the hooks, the skills and the copy in
     ~/.local/bin), like “Remove the old setup” in Settings; shows what it removes and asks",
     ),

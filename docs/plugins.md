@@ -180,7 +180,8 @@ si cambió. Tras reiniciar un plugin, la app le vuelve a mandar el de cada panel
 {"t":"foreground","pane":"4127-3","program":"codex"}
 ```
 
-**`focus`.** Otro panel tomó el foco.
+**`focus`.** Otro panel tomó el foco. Se repite con el mismo panel cuando la ventana lo recupera, y cuando su agente
+termina con la persona viéndolo.
 
 ```json
 {"t":"focus","pane":"4127-3"}
@@ -944,6 +945,26 @@ de Claude, este se hace a un lado y lo guarda el de antes: nada se guarda dos ve
   plan: 2026-12-12-corte · tarea: 4
   Cuenta el efectivo al cerrar la caja…
   ```
+
+**Los agentes de ahora.** El plugin deja en qué anda cada agente para lo que se dibuja fuera de Tsuba, como una barra del
+escritorio (la lee el módulo de Tsuba de Kizami). **La ruta y la forma son un contrato con ella.**
+
+- **Ruta:** `<carpeta de estado>/agentes/ahora.json`, 0600, escrito entero o nada y solo si algo cambió. Con dos Tsubas
+  abiertas en la misma carpeta, lo escribe la primera. Al cerrarse Tsuba queda con `agentes` vacío; si se cae, queda como
+  estaba hasta que se vuelva a abrir.
+- **Forma:** `comando` es el `tsuba-agentes` de esa app, o `null`. Cada agente trae su `pane`; `nombre`, el de su
+  carpeta; `agente`, `"claude"` o `"codex"`; `estado` y `desde` cuándo, en segundos desde la época; `dice`, en un renglón
+  de hasta 200 bytes, lo que espera, lo que hace o lo último que dijo; `contexto`, de 0 a 100 o `null`; y el `plan` que
+  lleva, o `null`.
+
+  ```json
+  {"comando":"/home/ana/.local/lib/tsuba/tsuba-agentes","agentes":[{"pane":"4127-3","nombre":"kiosko","agente":"claude","estado":"trabaja","desde":1797001381,"dice":"corre cargo test","contexto":34,"plan":{"nombre":"Corte de caja","hechas":2,"total":7}}]}
+  ```
+
+- **`estado`:** `espera` (pide permiso o pregunta), `error`, `trabaja`, `listo` (terminó y la persona no lo ha visto) o
+  `reposo`. `listo` y `error` pasan a `reposo` cuando la persona ve ese panel.
+- **Ir a uno:** `tsuba-agentes ir <pane>` trae Tsuba al frente en ese panel, por `pagina.sock`. Es para el clic de la
+  persona: a diferencia de `pagina`, sí cambia de pestaña. Sale con 1 si Tsuba no está abierta o el panel ya se cerró.
 
 **Una página.** `tsuba-agentes pagina` abre algo en el explorador de la pestaña del agente y le enseña cómo quedó. El skill
 `tsuba:pagina` del plugin le dice cuándo usarlo. No da clics ni escribe en la página.

@@ -360,6 +360,10 @@ impl App {
                 self.se_ve = true;
                 self.cursor_on = true;
                 self.send_to(self.focused, Cmd::Focus(true));
+                // Para los plugins también: la persona volvió a ver ese panel.
+                if let Some(id) = self.focused {
+                    self.focus_moved(id);
+                }
             }
             window::Event::Unfocused => {
                 self.window_focused = false;

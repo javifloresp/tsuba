@@ -44,9 +44,14 @@ impl Casa {
     }
 
     fn comando(&self, args: &[&str]) -> Command {
+        let mut c = self.agentes("pagina");
+        c.args(args);
+        c
+    }
+
+    fn agentes(&self, sub: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tsuba-agentes"));
-        c.arg("pagina")
-            .args(args)
+        c.arg(sub)
             .current_dir(&self.0)
             .env_clear()
             .env("LANG", "es_MX.UTF-8")
@@ -82,6 +87,27 @@ fn it_asks_for_its_own_pane_from_where_it_runs() {
     };
     let pane = "7-1".to_owned();
     assert_eq!(app.join().unwrap(), Pedido { pane, que });
+}
+
+/// `ir` pide el panel que se le dice, no el suyo: lo corre la barra del escritorio, fuera de Tsuba.
+#[test]
+fn going_to_a_pane_asks_for_that_pane() {
+    let casa = Casa::nueva();
+    let ir = |args: &[&str]| {
+        casa.agentes("ir")
+            .env_remove("TSUBA_PANE")
+            .args(args)
+            .output()
+    };
+    assert_eq!(ir(&[]).unwrap().status.code(), Some(2));
+    // Tsuba cerrada.
+    assert_eq!(ir(&["9-4"]).unwrap().status.code(), Some(1));
+    let app = casa.contesta(Some(Respuesta::Listo { dice: "ya".into() }));
+    let salio = ir(&["9-4"]).unwrap();
+    assert!(salio.status.success());
+    assert_eq!(texto(&salio.stdout), "");
+    let pane = "9-4".to_owned();
+    assert_eq!(app.join().unwrap(), Pedido { pane, que: Que::Ir });
 }
 
 #[test]
