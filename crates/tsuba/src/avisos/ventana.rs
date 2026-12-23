@@ -222,10 +222,13 @@ impl App {
     }
 
     /// La ventana `id` ya flota, con el puntero en `pantalla`: se acomoda ahí y se muestra. Se queda en esa pantalla
-    /// mientras se vea. Si no se pudo hacer flotante, los avisos se apagan y sus preguntas vuelven a la terminal.
+    /// mientras se vea. Si no se pudo hacer flotante, los avisos se apagan y sus preguntas vuelven a la terminal. Si ya
+    /// no es la de la pila, se cierra.
     pub(crate) fn avisos_lista(&mut self, id: window::Id, pantalla: Option<Rect>) -> Task<Message> {
+        // La pila se vació mientras esta se abría. Aquel cierre se perdió, porque iced no cierra una ventana que todavía
+        // no existe: sin este se quedaría suelta, dibujando la vista principal en chico.
         if self.avisos_ventana != Some(id) {
-            return Task::none();
+            return window::close(id);
         }
         // La vuelta que sigue a este mensaje la cierra.
         let Some(pantalla) = pantalla else {
@@ -427,6 +430,36 @@ mod tests {
         let _ = app.update(Message::VentanaCerrada(id));
         let otra = app.avisos_ventana.expect("se abrió otra");
         assert_ne!(otra, id);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_window_that_opens_after_the_stack_emptied_is_closed() {
+        let mut app = with_tabs(&["a"], 0);
+        let _ = app.update(Message::Window(window::Event::Unfocused));
+        let permiso = aviso(&app, Clase::Permiso, 0, None);
+        let _ = poner(&mut app, vec![permiso.clone()]);
+        let tarde = app.avisos_ventana.expect("se abrió");
+        // La pila se vacía antes de que la ventana exista: ese cierre iced lo pierde.
+        let _ = poner(&mut app, Vec::new());
+        assert_eq!(app.avisos_ventana, None);
+        // Y un aviso nuevo abre otra mientras tanto.
+        let _ = poner(&mut app, vec![permiso]);
+        let otra = app.avisos_ventana.expect("se abrió otra");
+        assert_ne!(otra, tarde);
+        // La primera termina de abrirse: se cierra esa, y la de ahora sigue.
+        let pantalla = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+        let hechas = acciones(app.update(Message::AvisosLista(tarde, Some(pantalla))));
+        assert!(
+            matches!(hechas.as_slice(), [Hace::Window(Accion::Close(i))] if *i == tarde),
+            "{hechas:?}"
+        );
+        assert_eq!(app.avisos_ventana, Some(otra));
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
