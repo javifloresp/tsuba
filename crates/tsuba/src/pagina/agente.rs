@@ -2,7 +2,8 @@
 //! socket de la app, y siempre se le contesta.
 //!
 //! - **No le quita nada a la persona:** abre sin tomar el foco ni cambiar de pestaña, y si ella usa esa página, o lee en
-//!   ella un sitio suyo, no se la cambia (`App::ocupada`).
+//!   ella un sitio suyo, no se la cambia (`App::ocupada`). Solo `tsuba-agentes ir` cambia de pestaña: es el clic de la
+//!   persona en la barra del escritorio.
 //! - **No ve lo que es de ella** (`destino::Permiso`): solo lo que abrió un agente en esa pestaña, o lo de esta Mac, y solo
 //!   mientras en esa página la persona no haya llegado a otro sitio, abierto uno de fuera, ni escrito en uno. Lo de fuera
 //!   lo abre en una página nueva, sin cookies. Entrar a una cuenta sin teclear (un código QR, una llave de acceso) no se
@@ -333,6 +334,10 @@ impl App {
                     let hallado = hallado.unwrap_or(Err("agente-no-existe"));
                     Message::Pagina(Aviso::AgenteAbre(serie, hallado, contesta))
                 });
+            }
+            Que::Ir => {
+                contesta.di(self.listo("agente-fue"));
+                return self.llevar_al_panel(&pedido.pane, None);
             }
             Que::Captura => Mira::Captura,
             Que::Texto => Mira::Texto,

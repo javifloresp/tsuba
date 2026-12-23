@@ -177,6 +177,13 @@ fn an_agent_sees_what_it_opened_and_only_in_its_tab() {
     assert_eq!(rx.try_recv().unwrap(), no("agente-sin-panel"));
 }
 
+#[test]
+fn the_desktops_bar_goes_to_a_pane_in_another_tab() {
+    let mut app = with_tabs(&["a", "b"], 0);
+    assert_eq!(mira(&mut app, 1, Que::Ir), listo("agente-fue"));
+    assert_eq!(app.active, 1);
+}
+
 /// Las tres maneras de ver una página contestan que es de la persona.
 fn no_ve_nada(app: &mut App, tab: usize, cuando: &str) {
     for que in [Que::Captura, Que::Texto, Que::Consola] {

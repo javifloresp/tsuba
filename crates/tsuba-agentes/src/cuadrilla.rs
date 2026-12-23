@@ -335,6 +335,24 @@ fn de_la_etiqueta<'a>(planes: &'a [Plan], id: &str, n: u32) -> Option<&'a Plan> 
     }
 }
 
+/// Lo que hace un agente, en una línea: «corre cargo test».
+pub fn hace(h: &Hace, lang: &str) -> String {
+    let clave = match h.verbo {
+        Verbo::Corre => "verbo-corre",
+        Verbo::Lee => "verbo-lee",
+        Verbo::Escribe => "verbo-escribe",
+        Verbo::Busca => "verbo-busca",
+        Verbo::Encarga => "verbo-encarga",
+        Verbo::Manda => "verbo-manda",
+        Verbo::Entrega => "verbo-entrega",
+        Verbo::Usa => "verbo-usa",
+    };
+    t(lang, clave)
+        .replace("{arg}", &h.arg)
+        .trim_end()
+        .to_string()
+}
+
 /// El papel de un subagente: su tipo; si es el genérico, su descripción; si no hay ninguna, «agente».
 pub fn papel(tipo: &str, description: &str, lang: &str) -> String {
     if !tipo.is_empty() && tipo != "general-purpose" {
@@ -501,25 +519,8 @@ impl<'a> Dentro<'a> {
         }
     }
 
-    /// Lo que hace, en una línea: «corre cargo test».
-    fn hace(&self, hace: Option<&Hace>) -> String {
-        let Some(h) = hace else {
-            return String::new();
-        };
-        let clave = match h.verbo {
-            Verbo::Corre => "verbo-corre",
-            Verbo::Lee => "verbo-lee",
-            Verbo::Escribe => "verbo-escribe",
-            Verbo::Busca => "verbo-busca",
-            Verbo::Encarga => "verbo-encarga",
-            Verbo::Manda => "verbo-manda",
-            Verbo::Entrega => "verbo-entrega",
-            Verbo::Usa => "verbo-usa",
-        };
-        t(self.lang, clave)
-            .replace("{arg}", &h.arg)
-            .trim_end()
-            .to_string()
+    fn hace(&self, h: Option<&Hace>) -> String {
+        h.map(|h| hace(h, self.lang)).unwrap_or_default()
     }
 
     /// Lo que espera, si su herramienta sigue abierta: «espera cargo test».

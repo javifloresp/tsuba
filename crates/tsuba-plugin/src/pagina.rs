@@ -36,6 +36,8 @@ pub enum Que {
     Captura,
     Texto,
     Consola,
+    /// Trae la app al frente en el panel `pane`. No es de una página: es el clic de la persona en la barra del escritorio.
+    Ir,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

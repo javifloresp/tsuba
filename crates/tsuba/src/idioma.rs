@@ -215,6 +215,11 @@ const CATALOGO: &[(&str, &str, &str)] = &[
         "That pane is unknown: its tab was closed, or it belongs to another Tsuba. Run the command in an open pane.",
     ),
     (
+        "agente-fue",
+        "Tsuba está en ese panel.",
+        "Tsuba is at that pane.",
+    ),
+    (
         "agente-ocupada",
         "La persona está usando el explorador de esta pestaña, y no se lo cambio. No insistas: dale la ruta o la dirección para que la abra con ⌘+clic.",
         "The person is using this tab's browser, so it was left alone. Do not insist: give them the path or address to open with ⌘+click.",
