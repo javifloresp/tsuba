@@ -120,6 +120,12 @@ pub enum Message {
     AvisosVista(window::Id),
     /// Un botón, «Ir ›», «–», «×» o «+N» de la pila de avisos (`avisos/vista.rs`).
     EnAviso(crate::avisos::vista::Toque),
+    /// Lo que pasó con los avisos en el escritorio (`avisos/escritorio.rs`).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "solo Linux los saca al escritorio")
+    )]
+    Escritorio(crate::avisos::escritorio::Suceso),
     /// Un clic en la campana del riel: vuelve a mostrar los avisos que esperan (`Pila::mostrar_los_que_esperan`).
     AbrirAvisos,
     /// Lo que pide Kandy, la app de la barra de menús (`avisos/kandy.rs`).
@@ -824,6 +830,10 @@ pub struct App {
     pub(crate) avisos_cfg: config::AvisosConfig,
     /// La ventana de la pila no se pudo hacer flotante: los avisos quedan apagados hasta reiniciar.
     pub(crate) avisos_rota: bool,
+    /// Los avisos como notificaciones del escritorio (`[avisos] escritorio`).
+    pub(crate) avisos_escritorio: crate::avisos::escritorio::Escritorio,
+    /// No hay quien dibuje las notificaciones: los avisos van en su ventana mientras tanto.
+    pub(crate) avisos_sin_escritorio: bool,
     /// Cuándo despierta la app para soltar el primero que vence (`Pila::vence_primero`), si ya lo pidió.
     pub(crate) avisos_despierta: Option<Instant>,
     /// Lo último que se le dijo a Kandy (`avisos/kandy.rs`): sin cambios no se repite.
@@ -1095,6 +1105,8 @@ impl App {
             avisos_lugar: None,
             avisos_cfg: cfg.avisos.clone(),
             avisos_rota: false,
+            avisos_escritorio: Default::default(),
+            avisos_sin_escritorio: false,
             avisos_despierta: None,
             kandy_dicho: None,
             vistas_de_plan: HashMap::new(),
@@ -1290,6 +1302,7 @@ impl App {
             Message::AvisosLista(id, pantalla) => return self.avisos_lista(id, pantalla),
             Message::AvisosVista(id) => self.avisos_vista(id),
             Message::EnAviso(toque) => return self.en_aviso(toque),
+            Message::Escritorio(suceso) => return self.en_escritorio(suceso),
             Message::Kandy(pide) => return self.en_kandy(pide),
             Message::AbrirAvisos => self.avisos.mostrar_los_que_esperan(),
             Message::AbrirAjustes => return self.abrir_ajustes(),
@@ -1631,6 +1644,8 @@ impl App {
             Subscription::run(crate::input::si_se_ve),
             #[cfg(target_os = "macos")]
             Subscription::run(crate::avisos::kandy::pedidos).map(Message::Kandy),
+            #[cfg(target_os = "linux")]
+            Subscription::run(crate::avisos::escritorio::sucesos).map(Message::Escritorio),
         ];
         if self.blinks() {
             subs.push(time::every(BLINK).map(|_| Message::BlinkTick));

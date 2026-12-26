@@ -1,7 +1,9 @@
 //! La pila de avisos flotantes: qué se ve, en qué orden y cuándo cuenta un clic. Esto es puro: aquí solo la lista del
 //! plugin (`FromPlugin::Avisos`) y lo que Javier hizo con ella. La ventana que la muestra está en `ventana.rs` (y lo de
-//! AppKit, en `nativa.rs`), su dibujo, en `vista.rs`, y su sonido, en `sonido.rs`.
+//! AppKit, en `nativa.rs`), su dibujo, en `vista.rs`, y su sonido, en `sonido.rs`. En Linux también pueden ir como
+//! notificaciones del escritorio (`escritorio.rs`).
 
+pub(crate) mod escritorio;
 #[cfg(target_os = "linux")]
 mod hyprland;
 pub(crate) mod kandy;

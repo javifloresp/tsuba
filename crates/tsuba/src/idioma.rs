@@ -722,6 +722,7 @@ const CATALOGO: &[(&str, &str, &str)] = &[
     ("pregunta-rotulo", "PREGUNTA", "QUESTION"),
     ("termino-rotulo", "TERMINÓ", "FINISHED"),
     ("ir", "Ir", "Go"),
+    ("ir-al-panel", "Ir al panel", "Go to pane"),
     ("mas-permiso", "+{n} permiso", "+{n} permission"),
     ("mas-permisos", "+{n} permisos", "+{n} permissions"),
     ("mas-pregunta", "+{n} pregunta", "+{n} question"),

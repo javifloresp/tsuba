@@ -1419,6 +1419,7 @@ impl App {
             session.detach();
         }
         self.plugins.bye();
+        crate::avisos::escritorio::quitar_todas();
         // La única excepción aceptada a «el hilo de la interfaz no toca el disco» (Ruling R41): al salir, este hilo
         // espera hasta `SAVE_WAIT` a que los hilos del acomodo, de la lista de proyectos y de `tsuba.toml` escriban lo
         // último. Lo escriben aquellos hilos, no este, pero se espera al disco porque la ventana ya se va: sin esperar,

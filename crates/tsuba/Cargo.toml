@@ -91,3 +91,8 @@ objc2-foundation = { version = "0.2.2", features = ["block2", "NSArray", "NSBund
 objc2-quartz-core = { version = "0.2.2", features = ["CALayer"] }
 # La página de una pestaña (`pagina/nativa.rs`): el único crate nuevo del lock. WebKit es del sistema.
 objc2-web-kit = { version = "0.2.2", features = ["block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
+
+# La que ya trae iced en Linux (mundy, para el tema del sistema): los avisos como notificaciones del escritorio
+# (`avisos/escritorio.rs`). No entra ningún crate nuevo al lock.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"

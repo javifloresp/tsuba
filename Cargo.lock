@@ -3866,6 +3866,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "winit",
+ "zbus",
 ]
 
 [[package]]

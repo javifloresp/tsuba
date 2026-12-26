@@ -687,7 +687,7 @@ mandara `avisos`, la suya reemplazaría a la de `agentes` entera, y los clics ir
 - `botones`: cada uno con `texto`, `id`, `aprueba` (aprueba lo que dice `detalle`: la app lo quita si el detalle no cabe
   entero) y `relleno` (el único con relleno: «Sí», «Aprobar» o la opción recomendada);
 - `soltar`: el id que suelta la pregunta a la terminal, o `null`. La app lo manda como `clicked` con `layer: "avisos"`
-  cuando se pulsa «Ir ›», cuando la persona se pone a ver ese panel (la ventana y el panel con el foco) y cuando no puede
+  cuando se pulsa «Ir ›» (o «Ir al panel», con `[avisos] escritorio`), cuando la persona se pone a ver ese panel (la ventana y el panel con el foco) y cuando no puede
   mostrar los avisos (apagados en `tsuba.toml`, en Linux o sin la ventana flotante). El plugin entonces deja que la
   pregunta vuelva a la terminal;
 - `vence`: el id que la suelta a la terminal si no se contesta desde el aviso, o `null`. La app lo manda igual cuando

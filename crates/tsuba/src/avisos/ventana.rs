@@ -7,6 +7,8 @@
 
 use iced::{Point, Size, Task, window};
 
+use super::escritorio::{self, Suceso};
+use super::vista::Toque;
 use super::{Fila, Mirando, sonido, vista};
 use crate::app::{App, Message};
 use crate::layout::Rect;
@@ -128,6 +130,11 @@ impl App {
             && !self.avisos_rota
     }
 
+    /// Los avisos van como notificaciones del escritorio, y no en su ventana.
+    pub(crate) fn avisos_al_escritorio(&self) -> bool {
+        cfg!(target_os = "linux") && self.avisos_cfg.escritorio && !self.avisos_sin_escritorio
+    }
+
     /// Lo que Javier ve: la ventana principal con el foco y el panel enfocado. Con Ajustes al frente, nada.
     fn mirando(&self) -> Mirando {
         Mirando {
@@ -149,7 +156,11 @@ impl App {
         }
         // Las filas salen de la misma llamada que apunta dónde quedó cada aviso: lo que se dibuja es lo que el candado
         // de los clics cree que se ve.
-        self.avisos_filas = if activos {
+        self.avisos_filas = if activos && self.avisos_al_escritorio() {
+            // El escritorio acomoda las suyas: van todas, sin «+N».
+            self.avisos.desplegar();
+            self.avisos.filas(&mirando, escritorio::cabe, self.now)
+        } else if activos {
             let (celda, advance) = (self.celda_de_avisos(), self.ui_advance);
             self.avisos.filas(
                 &mirando,
@@ -173,7 +184,55 @@ impl App {
             sonido::tocar(clase);
         }
         self.avisos_grabados.repartir(&self.avisos_filas, self.hora);
+        self.sacar_al_escritorio();
         Task::batch([self.despertar_avisos(), self.acomodar_avisos()])
+    }
+
+    /// Manda al escritorio las filas, si van ahí y cambiaron; si no van, quita las que haya.
+    fn sacar_al_escritorio(&mut self) {
+        let cartas = if self.avisos_al_escritorio() {
+            escritorio::cartas(
+                &self.avisos_filas,
+                |aviso| self.proyecto_de(aviso),
+                self.lang,
+            )
+        } else {
+            Vec::new()
+        };
+        if self.avisos_escritorio.poner(cartas) {
+            escritorio::dibujar(&self.avisos_escritorio.cartas);
+        }
+    }
+
+    /// Lo que pasó en el escritorio (`Message::Escritorio`). Un clic pasa por el mismo candado que en la ventana.
+    pub(crate) fn en_escritorio(&mut self, suceso: Suceso) -> Task<Message> {
+        match suceso {
+            Suceso::Boton(id, boton) => {
+                let ir = [escritorio::IR, escritorio::DEFECTO].contains(&boton.as_str());
+                let cuenta = if ir {
+                    self.avisos.quieto(&id, self.now)
+                } else {
+                    self.avisos.clic(&id, &boton, self.now).is_some()
+                };
+                if !cuenta {
+                    return Task::none();
+                }
+                self.avisos_escritorio.contestado(&id);
+                self.en_aviso(if ir {
+                    Toque::Ir(id)
+                } else {
+                    Toque::Boton(id, boton)
+                })
+            }
+            Suceso::Cerrada(id) => {
+                self.avisos_escritorio.cerrada(&mut self.avisos, &id);
+                Task::none()
+            }
+            Suceso::Hay(hay) => {
+                self.avisos_sin_escritorio = !hay;
+                Task::none()
+            }
+        }
     }
 
     /// Pide despertar cuando vence el primero que espera, se vea o no: un solo temporizador, otro si cambia la hora.
@@ -195,8 +254,9 @@ impl App {
     /// Abre la ventana con la primera fila, la cierra con la pila vacía y, entre tanto, la acomoda a su alto.
     fn acomodar_avisos(&mut self) -> Task<Message> {
         let alto = alto_de_la_pila(&self.avisos_filas, self.celda_de_avisos());
+        let vacia = self.avisos_filas.is_empty() || self.avisos_al_escritorio();
         match self.avisos_ventana {
-            None if self.avisos_filas.is_empty() => Task::none(),
+            None if vacia => Task::none(),
             None => {
                 let (id, abierta) = window::open(nueva(alto));
                 self.avisos_ventana = Some(id);
@@ -205,7 +265,7 @@ impl App {
                     .then(preparar)
                     .map(move |pantalla| Message::AvisosLista(id, pantalla))
             }
-            Some(id) if self.avisos_filas.is_empty() => {
+            Some(id) if vacia => {
                 self.avisos_ventana = None;
                 self.avisos_lugar = None;
                 window::close(id)
