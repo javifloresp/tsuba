@@ -66,6 +66,7 @@ impl PluginsConfig {
 /// mostrar = true
 /// sonido = true
 /// esperar = 60
+/// escritorio = false
 /// ```
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -78,6 +79,9 @@ pub struct AvisosConfig {
     /// como recordatorio. El hook de `tsuba-agentes` lee el mismo.
     #[serde(deserialize_with = "any_number")]
     pub esperar: f32,
+    /// En Linux: van como notificaciones del escritorio, con su aspecto, en vez de en la ventana de Tsuba
+    /// (`avisos/escritorio.rs`).
+    pub escritorio: bool,
 }
 
 impl AvisosConfig {
@@ -93,6 +97,7 @@ impl Default for AvisosConfig {
             mostrar: true,
             sonido: true,
             esperar: tsuba_plugin::ESPERAR,
+            escritorio: false,
         }
     }
 }
@@ -859,6 +864,7 @@ size = 15
                 mostrar: true,
                 sonido: false,
                 esperar: 60.0,
+                escritorio: false,
             }
         );
         assert_eq!(
@@ -867,7 +873,14 @@ size = 15
                 mostrar: true,
                 sonido: true,
                 esperar: 60.0,
+                escritorio: false,
             }
+        );
+        assert!(
+            parse("[avisos]\nescritorio = true")
+                .unwrap()
+                .avisos
+                .escritorio
         );
         assert!(parse("[avisos]\nsonidos = false").is_err());
     }

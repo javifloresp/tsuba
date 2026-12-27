@@ -130,6 +130,9 @@ opacity = 0.86      # 0.55 to 1
 [cajon]
 vim = false         # true: the project drawer opens in normal mode (j k g G l; i or / searches; Esc goes back)
 pestanas = false    # true: each project lists its tabs instead of its worktrees
+
+[avisos]
+escritorio = false  # true, on Linux: agent notices show up as your desktop's own notifications
 ```
 
 Plugins to start go in `[plugins]`; without that section, `tsuba-agentes` and `tsuba-github`.

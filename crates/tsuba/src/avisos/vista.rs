@@ -869,13 +869,18 @@ impl App {
         crate::font::advance(&self.family, DETALLE)
     }
 
+    /// El proyecto de la pestaña del panel de `aviso`, si sigue abierto.
+    pub(super) fn proyecto_de(&self, aviso: &Aviso) -> String {
+        self.our_pane(&aviso.pane)
+            .and_then(|id| self.tabs.iter().find(|t| t.root.leaves().contains(&id)))
+            .map(|tab| self.proyectos.nombre(&tab.proyecto))
+            .unwrap_or_default()
+    }
+
     /// «donde» de `aviso`: el proyecto de la pestaña de su panel y el plan de su tarjeta, si el panel sigue abierto.
     fn donde_de(&self, aviso: &Aviso) -> String {
         let panel = self.our_pane(&aviso.pane);
-        let proyecto = panel
-            .and_then(|id| self.tabs.iter().find(|t| t.root.leaves().contains(&id)))
-            .map(|tab| self.proyectos.nombre(&tab.proyecto))
-            .unwrap_or_default();
+        let proyecto = self.proyecto_de(aviso);
         let plan = panel
             .and_then(|id| self.planes.get(&id))
             .map(|(_, card)| card.name.as_str());
