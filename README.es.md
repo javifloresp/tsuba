@@ -41,7 +41,7 @@ Debajo hay una terminal completa, hecha en Rust sobre Iced y libghostty.
 | | Estado |
 |---|---|
 | **Mac** con chip de Apple | En uso diario |
-| **Linux** con Hyprland | Compila; falta probarla en una máquina de verdad |
+| **Linux** con Hyprland | En uso con Ryoku; se instala [desde el código](#-instalar-en-linux) y le falta el explorador |
 
 ## // Instalar en la Mac
 
@@ -53,6 +53,27 @@ Para Macs con chip de Apple (M1 o posterior).
    de Apple: elige «Listo», sin mandarla a la basura.
 3. En Ajustes del Sistema → Privacidad y seguridad, baja hasta el aviso de Tsuba y elige «Abrir de todos modos». Se hace
    una vez por versión.
+
+## // Instalar en Linux
+
+Todavía no hay paquete: se compila (ver [Compilar](#-compilar)) y se copia. Se usa en Hyprland 0.57, con Ryoku.
+
+```sh
+mkdir -p ~/.local/lib/tsuba ~/.local/bin
+install -m755 target/release/{tsuba,tsuba-sesion,tsuba-agentes,tsuba-github,claude} ~/.local/lib/tsuba/
+cp -r paneles ~/.local/lib/tsuba/
+ln -sf ~/.local/lib/tsuba/tsuba ~/.local/bin/tsuba
+```
+
+- Deja los cinco binarios y `paneles` juntos en esa carpeta. Si copias `claude` a `~/.local/bin`, el de Tsuba puede tapar
+  al tuyo también fuera de Tsuba.
+- **Reglas de Hyprland.** Quitan el borde y hacen flotar los Ajustes y los avisos. Con la configuración en Lua (0.57),
+  pega [`tsuba.lua`](scripts/linux/tsuba.lua) al final de `~/.config/hypr/user.lua`; con la de antes (0.56), usa
+  [`tsuba.conf`](scripts/linux/tsuba.conf), que no trae las de los avisos.
+- **Los agentes en tu barra.** Tsuba deja en un archivo qué hace cada agente, para que lo muestre una barra del escritorio.
+  Ya lo hace Kizami, de [ryoku-bars](https://github.com/javifloresp/ryoku-bars); el formato está en
+  [`docs/plugins.md`](docs/plugins.md).
+- Abrir una carpeta con el selector necesita `zenity` o `kdialog`.
 
 ## // Atajos
 
@@ -124,7 +145,7 @@ family = "JetBrains Mono"
 size = 13.5         # de 6 a 72
 
 [look]
-theme = "hueso"     # el de fábrica, o uno de ~/.config/raccoon/themes
+theme = "hueso"     # el de fábrica, otro de la app o uno tuyo
 opacity = 0.86      # de 0.55 a 1
 
 [cajon]
@@ -134,6 +155,9 @@ pestanas = false    # true: bajo cada proyecto van sus pestañas, no sus worktre
 [avisos]
 escritorio = false  # true, en Linux: los avisos de los agentes salen como notificaciones de tu escritorio
 ```
+
+La app trae doce temas además de hueso. Los tuyos van en `~/.config/tsuba/themes`, un `.toml` por tema con los colores como
+en Alacritty. Si cambia el archivo del tema puesto, Tsuba se recolorea sola: así puede seguir al fondo de pantalla.
 
 Los plugins que arrancan van en `[plugins]`; sin esa sección, `tsuba-agentes` y `tsuba-github`.
 
@@ -151,8 +175,7 @@ scripts/mac/empaquetar.sh es_MX.UTF-8       # el .zip para repartirla
 ```
 
 Los binarios tienen que salir de la misma compilación: si no, las terminales no se conservan al salir. Para Linux
-desde la Mac: `scripts/vt.sh linux` y `cargo zigbuild --release --target x86_64-unknown-linux-gnu --workspace`. Las reglas
-para Hyprland están en [`scripts/linux/tsuba.conf`](scripts/linux/tsuba.conf).
+desde la Mac: `scripts/vt.sh linux` y `cargo zigbuild --release --target x86_64-unknown-linux-gnu --workspace`.
 
 | Crate | Qué hace |
 |---|---|
