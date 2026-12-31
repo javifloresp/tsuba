@@ -598,8 +598,11 @@ pub(crate) mod tests {
                     panes: Vec::new(),
                     next_pane: 0,
                 });
+                // Con el candado tomado: en cuanto la app lee el saludo, la prueba ya puede pedir `tell`.
+                let mut conn = out.lock().unwrap();
                 let _ = write_msg(&mut &stream, &welcome);
-                *out.lock().unwrap() = Some(stream);
+                *conn = Some(stream);
+                drop(conn);
                 let mut open = std::collections::BTreeSet::new();
                 while let Ok(msg) = read_msg::<ToSession>(&mut reader) {
                     match &msg {

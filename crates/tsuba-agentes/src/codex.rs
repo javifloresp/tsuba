@@ -698,6 +698,13 @@ mod tests {
         follower.set(&both[..1]);
         let ra2 = rollout(&sessions, "2026/12/10", "a2", "/r", SystemTime::now());
         append(&ra2, started);
+        // El más nuevo de verdad: escrito en el mismo tic del kernel que el de B, llevaría su misma fecha.
+        File::options()
+            .write(true)
+            .open(&ra2)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(1))
+            .unwrap();
         assert_eq!(follower.tick(), [(a, vec![CodexEvent::TaskStarted])]);
     }
 

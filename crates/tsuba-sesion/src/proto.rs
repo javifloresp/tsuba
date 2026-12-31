@@ -1175,10 +1175,9 @@ mod tests {
             })
             .min()
             .unwrap();
-        assert!(
-            best < Duration::from_secs(1),
-            "100 vueltas tardaron {best:?}"
-        );
+        // Sin optimizar, y en las máquinas chicas de GitHub, tarda varias veces más.
+        let tope = Duration::from_secs(if cfg!(debug_assertions) { 10 } else { 1 });
+        assert!(best < tope, "100 vueltas tardaron {best:?}");
     }
 
     /// Da el encabezado y falla si alguien lee más.

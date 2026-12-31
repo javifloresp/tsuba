@@ -28,12 +28,16 @@ jobs:
       matrix:
         include:
           - { corre: ubuntu-22.04, sistema: linux }
-          - { corre: macos-15, sistema: mac }
+          # macOS 15 mata las copias firmadas de bash con que las pruebas fingen un agente (`como_agente`).
+          - { corre: macos-26, sistema: mac }
     runs-on: ${{ matrix.corre }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # Las pruebas dibujan kanji, y el Ubuntu de GitHub no trae letras japonesas.
+      - if: matrix.sistema == 'linux'
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y zsh fonts-noto-cjk fonts-dejavu-core
       - run: scripts/zig-ci.sh ${{ matrix.sistema }}
       - run: scripts/vt.sh ${{ matrix.sistema }}
       - run: cargo test --workspace --locked --no-fail-fast
@@ -85,11 +89,16 @@ jobs:
           cd listo
           for f in mac-arm64-en.zip mac-arm64-es.zip linux-x86_64.tar.gz; do test -s "Tsuba-$version-$f"; done
           sha256sum Tsuba-* | tee SHA256SUMS
-      - if: ${{ !github.event.repository.private }}
+      # Se pregunta ahora y no al evento: si el repo se abre después, basta repetir esta tarea para firmar lo mismo.
+      - id: repo
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY" --jq '"privado=\(.private)"' >> "$GITHUB_OUTPUT"
+      - if: steps.repo.outputs.privado == 'false'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "listo/*" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           version=${GITHUB_REF_NAME#v}
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
           gh release create "$GITHUB_REF_NAME" listo/* -R "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "Tsuba $version" --notes-file ".github/notas/$version.md"

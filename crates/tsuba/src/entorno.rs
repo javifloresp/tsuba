@@ -652,6 +652,7 @@ print -r -- "path=$PATH"
             "typeset -U path\n\
              path=(~/.local/bin ~/fake/bin $path)\n\
              HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history\n\
+             SAVEHIST=1000 HISTSIZE=1000\n\
              export CLAUDE_CODE_PLUGIN_DIRS=$HOME/mis-plugins\n\
              autoload -Uz add-zsh-hook compinit && compinit -i\n\
              _como_mise() { path=(~/fake/bin $path) }\n\
