@@ -1277,25 +1277,59 @@ mod tests {
         assert!(lista.iter().all(|c| c.imagen.rgba.is_some()));
     }
 
+    /// Lo que el programa del panel recibe de vuelta.
+    fn respuestas(h: &Harness) -> String {
+        let mut out = Vec::new();
+        while let Ok(m) = h.pty.try_recv() {
+            if let ToPty::Reply(bytes) = m {
+                out.extend(bytes);
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
     #[test]
-    fn a_kitty_png_by_path_is_read_from_the_file() {
+    fn a_program_cannot_learn_about_files_through_images() {
+        // Quien escribe en el panel puede ser un servidor al otro lado de un `ssh`. Si pudiera pedir una imagen por
+        // su ruta, el error le diría si ese archivo existe en esta computadora y cuánto mide.
         if !crate::imagenes::compiladas() {
             return;
         }
-        let mut h = visible();
-        let ruta = std::env::temp_dir().join(format!("tsuba-kitty-{}.png", std::process::id()));
-        std::fs::write(&ruta, png(24, 16)).unwrap();
-        // Como fastfetch («kitty-direct»): la ruta, y en cuántas celdas va (c y r).
-        let cuerpo = base64(ruta.to_str().unwrap().as_bytes());
-        h.feed(format!("\x1b_Ga=T,f=100,t=f,c=6,r=2,q=2;{cuerpo}\x1b\\").as_bytes());
-        h.steps();
-        let lista = ultimas(&h.read());
-        let _ = std::fs::remove_file(&ruta);
-        assert_eq!(lista.len(), 1, "{lista:?}");
-        let c = &lista[0];
-        // Seis columnas y dos filas de 8×16.
-        assert_eq!((c.ancho_px, c.alto_px), (48, 32));
-        assert_eq!((c.imagen.ancho, c.imagen.alto), (24, 16));
+        let dir = std::env::temp_dir().join(format!("tsuba-kitty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // El nombre que se pide a los temporales, para que lo único que los detenga sea el medio.
+        let hay = dir.join("tty-graphics-protocol-hay.png");
+        std::fs::write(&hay, png(24, 16)).unwrap();
+        let no_hay = dir.join("tty-graphics-protocol-no-hay.png");
+        for medio in ["f", "t", "s"] {
+            for accion in ["q", "t", "T"] {
+                for formato in ["f=100", "f=24,s=1,v=1", "f=24,s=1,v=1,S=9999999"] {
+                    let pide = |ruta: &std::path::Path| {
+                        let mut h = visible();
+                        let cuerpo = base64(ruta.to_str().unwrap().as_bytes());
+                        h.feed(
+                            format!("\x1b_Ga={accion},i=7,{formato},t={medio};{cuerpo}\x1b\\")
+                                .as_bytes(),
+                        );
+                        h.steps();
+                        let dibujada = h
+                            .read()
+                            .iter()
+                            .any(|f| f.imagenes.as_ref().is_some_and(|i| !i.is_empty()));
+                        (dibujada, respuestas(&h))
+                    };
+                    let (si, no) = (pide(&hay), pide(&no_hay));
+                    let caso = format!("t={medio}, a={accion}, {formato}");
+                    assert!(
+                        !si.0 && si.1.contains("unsupported medium"),
+                        "{caso}: {si:?} si existe y {no:?} si no"
+                    );
+                    assert_eq!(si, no, "{caso}");
+                }
+            }
+        }
+        assert!(hay.exists(), "borró un archivo de la persona");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

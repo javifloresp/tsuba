@@ -1,6 +1,6 @@
 ## 0.4.0
 
-- Terminals show images with the kitty protocol.
+- Terminals show images with the kitty protocol, only when sent in the sequence itself (`t=d`): paths are refused.
 - The drawer can open in view mode with vim keys and list each project's tabs: `vim` and `pestanas` under `[cajon]` in `tsuba.toml`.
 - The theme is read again when its file changes.
 - On Linux, notices can show up as desktop notifications: `escritorio = true` under `[avisos]`.

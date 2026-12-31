@@ -1,5 +1,5 @@
-//! Las imágenes del protocolo de kitty (`ESC _ G … ESC \`). libghostty-vt hace casi todo: lee la secuencia, carga el
-//! archivo o la memoria compartida, descomprime, guarda las imágenes y dice dónde cae cada colocación en la vista. Aquí
+//! Las imágenes del protocolo de kitty (`ESC _ G … ESC \`). libghostty-vt hace casi todo: lee la secuencia,
+//! descomprime, guarda las imágenes y dice dónde cae cada colocación en la vista. Aquí
 //! va lo que le falta: el decodificador de PNG (la biblioteca no trae uno), encender el protocolo en cada terminal y
 //! leer las colocaciones visibles con sus píxeles en RGBA8, listas para la GPU.
 //!
@@ -131,38 +131,37 @@ unsafe extern "C" fn decodificar_png(
     true
 }
 
-/// Enciende el protocolo en `terminal`: el tope de memoria y los medios de transmisión. Archivo y memoria compartida
-/// como en kitty y Ghostty (fastfetch y `kitty +kitten icat` mandan la ruta del archivo); los temporales, solo de la
-/// carpeta temporal del sistema. Devuelve si quedó encendido.
+/// Enciende el protocolo en `terminal`, solo con las imágenes que llegan en la propia secuencia (`t=d`). Devuelve si
+/// quedó encendido.
+///
+/// Por ruta (archivo, temporal o memoria compartida) no se lee nada, a diferencia de kitty y Ghostty: quien escribe en
+/// el panel puede ser un servidor al otro lado de un `ssh`, y la respuesta le diría qué archivos hay en esta
+/// computadora y cuánto miden. Los temporales, además, se borran al leerse. Se apagan aquí aunque la biblioteca ya los
+/// traiga apagados: que no dependa de su valor de fábrica.
 pub(crate) fn encender(terminal: ffi::GhosttyTerminal) -> bool {
     if !compiladas() {
         return false;
     }
     instalar_png();
     let limite = LIMITE_GUARDADO;
-    let si = true;
-    let temporal = std::env::temp_dir();
-    let temporal = temporal.to_string_lossy();
-    let temporal = ffi::GhosttyString {
-        ptr: temporal.as_ptr(),
-        len: temporal.len(),
-    };
+    let no = false;
+    // Primero los medios: si uno no se pudo apagar, el protocolo no se enciende.
     let opciones: [(i32, *const c_void); 4] = [
         (
-            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-            (&raw const limite).cast(),
-        ),
-        (
             ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
-            (&raw const si).cast(),
+            (&raw const no).cast(),
         ),
         (
             ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-            (&raw const temporal).cast(),
+            ptr::null(),
         ),
         (
             ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-            (&raw const si).cast(),
+            (&raw const no).cast(),
+        ),
+        (
+            ffi::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+            (&raw const limite).cast(),
         ),
     ];
     opciones.into_iter().all(|(opcion, valor)| unsafe {

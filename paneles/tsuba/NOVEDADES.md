@@ -1,6 +1,6 @@
 ## 0.4.0
 
-- Las terminales muestran imágenes con el protocolo de kitty.
+- Las terminales muestran imágenes con el protocolo de kitty, solo si van en la propia secuencia (`t=d`): por ruta se rechazan.
 - El cajón puede abrir en modo vista con teclas de vim y listar las pestañas de cada proyecto: `vim` y `pestanas` en `[cajon]`, en `tsuba.toml`.
 - El tema se vuelve a leer si cambia su archivo.
 - En Linux, los avisos pueden salir como notificaciones del escritorio: `escritorio = true` en `[avisos]`.
