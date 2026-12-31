@@ -1,3 +1,11 @@
+## 0.4.0
+
+- Terminals show images with the kitty protocol.
+- The drawer can open in view mode with vim keys and list each project's tabs: `vim` and `pestanas` under `[cajon]` in `tsuba.toml`.
+- The theme is read again when its file changes.
+- On Linux, notices can show up as desktop notifications: `escritorio = true` under `[avisos]`.
+- The agents' state is kept in `agentes/ahora.json`, in the state folder, so a bar can show it.
+
 ## 0.3.0
 
 - Copying through OSC 52 is no longer silent: from the focused pane it shows a notice and ⌘Z undoes it; from another pane it asks for ⌘C.

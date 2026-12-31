@@ -1,3 +1,11 @@
+## 0.4.0
+
+- Las terminales muestran imágenes con el protocolo de kitty.
+- El cajón puede abrir en modo vista con teclas de vim y listar las pestañas de cada proyecto: `vim` y `pestanas` en `[cajon]`, en `tsuba.toml`.
+- El tema se vuelve a leer si cambia su archivo.
+- En Linux, los avisos pueden salir como notificaciones del escritorio: `escritorio = true` en `[avisos]`.
+- El estado de los agentes queda en `agentes/ahora.json`, en la carpeta de estado, para mostrarlo en una barra.
+
 ## 0.3.0
 
 - Copiar por OSC 52 ya no pasa en silencio: desde el panel con foco avisa y ⌘Z deshace; desde otro panel pide ⌘C.

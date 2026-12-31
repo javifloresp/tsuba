@@ -3837,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2 0.5.1",
  "bytemuck",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba-agentes"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -3882,7 +3882,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba-github"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba-plugin"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3900,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba-sesion"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "proptest",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "tsuba-term"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "image",
  "libc",
