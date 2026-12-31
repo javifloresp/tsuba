@@ -41,8 +41,9 @@ jobs:
       - run: scripts/zig-ci.sh ${{ matrix.sistema }}
       - run: scripts/vt.sh ${{ matrix.sistema }}
       - run: cargo test --workspace --locked --no-fail-fast
-        # Con algo de optimización, las de dibujo tardan la sexta parte. Los `debug_assert` siguen puestos.
-        env: { CARGO_PROFILE_DEV_OPT_LEVEL: 1, CARGO_PROFILE_DEV_DEBUG: 0 }
+        # En Linux, con algo de optimización, las de dibujo tardan la sexta parte. En la Mac no: algunas toman la foto con
+        # la capa todavía fundiéndose, y solo pasan si dibujar tarda.
+        env: { CARGO_PROFILE_DEV_OPT_LEVEL: "${{ matrix.sistema == 'linux' && 1 || 0 }}", CARGO_PROFILE_DEV_DEBUG: 0 }
 
   paquetes:
     strategy:
