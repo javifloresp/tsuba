@@ -1,0 +1,95 @@
+# Compila y empaqueta Tsuba para Mac y Linux. En una rama `empaquetar/**` solo deja los paquetes en la corrida; con una
+# etiqueta `vX.Y.Z` además publica el release.
+#
+# Las firmas son de Sigstore, abiertas y sin llaves que guardar: GitHub da fe de que cada archivo salió de este repo y
+# de este commit. Se comprueban con `gh attestation verify <archivo> -R <dueño>/<repo>`. No quitan el aviso de macOS:
+# ese solo lo quita un certificado de Apple. Un repo privado no puede firmar así, y ahí el paso se salta.
+name: versión
+
+on:
+  push:
+    branches: ["empaquetar/**"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { corre: ubuntu-22.04, sistema: linux }
+          - { corre: macos-15, sistema: mac }
+    runs-on: ${{ matrix.corre }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/zig-ci.sh ${{ matrix.sistema }}
+      - run: scripts/vt.sh ${{ matrix.sistema }}
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  paquetes:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { corre: ubuntu-22.04, sistema: linux }
+          - { corre: macos-15, sistema: mac }
+    runs-on: ${{ matrix.corre }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: scripts/zig-ci.sh ${{ matrix.sistema }}
+      - run: scripts/vt.sh ${{ matrix.sistema }}
+      - if: matrix.sistema == 'linux'
+        run: scripts/linux/empaquetar.sh
+      - if: matrix.sistema == 'mac'
+        run: scripts/mac/empaquetar.sh en_US.UTF-8 && scripts/mac/empaquetar.sh es_MX.UTF-8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.sistema }}
+          path: |
+            target/Tsuba-*.zip
+            target/Tsuba-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar:
+    if: github.ref_type == 'tag'
+    needs: [pruebas, paquetes]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: listo, merge-multiple: true }
+      - name: La etiqueta, la versión y los paquetes son los mismos
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" Cargo.toml
+          cd listo
+          for f in mac-arm64-en.zip mac-arm64-es.zip linux-x86_64.tar.gz; do test -s "Tsuba-$version-$f"; done
+          sha256sum Tsuba-* | tee SHA256SUMS
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "listo/*" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          gh release create "$GITHUB_REF_NAME" listo/* -R "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Tsuba $version" --notes-file ".github/notas/$version.md"

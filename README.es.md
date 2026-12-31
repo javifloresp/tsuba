@@ -41,7 +41,8 @@ Debajo hay una terminal completa, hecha en Rust sobre Iced y libghostty.
 | | Estado |
 |---|---|
 | **Mac** con chip de Apple | En uso diario |
-| **Linux** con Hyprland | En uso con Ryoku; se instala [desde el código](#-instalar-en-linux) y le falta el explorador |
+| **Linux** con Hyprland | En uso con Ryoku; se [instala](#-instalar-en-linux) con un `.tar.gz` y le falta el explorador |
+| **Windows** | Todavía no: las terminales dependen de sockets y procesos de Unix |
 
 ## // Instalar en la Mac
 
@@ -56,13 +57,12 @@ Para Macs con chip de Apple (M1 o posterior).
 
 ## // Instalar en Linux
 
-Todavía no hay paquete: se compila (ver [Compilar](#-compilar)) y se copia. Se usa en Hyprland 0.57, con Ryoku.
+Descarga `Tsuba-<versión>-linux-x86_64.tar.gz` de [Releases](../../releases/latest). Necesita glibc 2.35 o posterior (Ubuntu
+22.04 en adelante) y un controlador gráfico con Vulkan u OpenGL. Se usa en Hyprland 0.57, con Ryoku; en otros escritorios no se ha probado.
 
 ```sh
-mkdir -p ~/.local/lib/tsuba ~/.local/bin
-install -m755 target/release/{tsuba,tsuba-sesion,tsuba-agentes,tsuba-github,claude} ~/.local/lib/tsuba/
-cp -r paneles ~/.local/lib/tsuba/
-ln -sf ~/.local/lib/tsuba/tsuba ~/.local/bin/tsuba
+tar -xzf Tsuba-*-linux-x86_64.tar.gz
+Tsuba-*-linux-x86_64/instalar.sh            # en ~/.local, sin sudo; para actualizar, corre el de la versión nueva
 ```
 
 - Deja los cinco binarios y `paneles` juntos en esa carpeta. Si copias `claude` a `~/.local/bin`, el de Tsuba puede tapar
@@ -74,6 +74,15 @@ ln -sf ~/.local/lib/tsuba/tsuba ~/.local/bin/tsuba
   Ya lo hace Kizami, de [ryoku-bars](https://github.com/javifloresp/ryoku-bars); el formato está en
   [`docs/plugins.md`](docs/plugins.md).
 - Abrir una carpeta con el selector necesita `zenity` o `kdialog`.
+
+## // Comprobar una descarga
+
+Desde la 0.4.0, GitHub compila cada versión desde este repo y la firma con [Sigstore](https://www.sigstore.dev), que es de
+código abierto. Para comprobar que un archivo salió de aquí:
+
+```sh
+gh attestation verify Tsuba-*-linux-x86_64.tar.gz -R javifloresp/tsuba
+```
 
 ## // Atajos
 
@@ -172,6 +181,7 @@ target/release/tsuba
 
 scripts/mac/instalar.sh es_MX.UTF-8         # la pone en /Applications
 scripts/mac/empaquetar.sh es_MX.UTF-8       # el .zip para repartirla
+scripts/linux/empaquetar.sh                 # el .tar.gz para repartirla
 ```
 
 Los binarios tienen que salir de la misma compilación: si no, las terminales no se conservan al salir. Para Linux

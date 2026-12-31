@@ -41,7 +41,8 @@ Underneath is a full terminal, written in Rust on Iced and libghostty.
 | | Status |
 |---|---|
 | **Mac** with Apple silicon | In daily use |
-| **Linux** with Hyprland | In use with Ryoku; installed [from source](#-install-on-linux), and the browser is missing |
+| **Linux** with Hyprland | In use with Ryoku; [installed](#-install-on-linux) from a `.tar.gz`, and the browser is missing |
+| **Windows** | Not yet: terminals rely on Unix sockets and processes |
 
 ## // Install on a Mac
 
@@ -56,13 +57,12 @@ For Macs with Apple silicon (M1 or later).
 
 ## // Install on Linux
 
-There is no package yet: you build it (see [Build](#-build)) and copy it. It is used on Hyprland 0.57, with Ryoku.
+Download `Tsuba-<version>-linux-x86_64.tar.gz` from [Releases](../../releases/latest). It needs glibc 2.35 or later (Ubuntu
+22.04 on) and a graphics driver with Vulkan or OpenGL. It is used on Hyprland 0.57, with Ryoku; other desktops are untested.
 
 ```sh
-mkdir -p ~/.local/lib/tsuba ~/.local/bin
-install -m755 target/release/{tsuba,tsuba-sesion,tsuba-agentes,tsuba-github,claude} ~/.local/lib/tsuba/
-cp -r paneles ~/.local/lib/tsuba/
-ln -sf ~/.local/lib/tsuba/tsuba ~/.local/bin/tsuba
+tar -xzf Tsuba-*-linux-x86_64.tar.gz
+Tsuba-*-linux-x86_64/instalar.sh            # into ~/.local, without sudo; run the new one to update
 ```
 
 - Keep the five binaries and `paneles` together in that folder. If you copy `claude` to `~/.local/bin`, Tsuba's can shadow
@@ -74,6 +74,15 @@ ln -sf ~/.local/lib/tsuba/tsuba ~/.local/bin/tsuba
   [ryoku-bars](https://github.com/javifloresp/ryoku-bars), already does; the format is in
   [`docs/plugins.md`](docs/plugins.md) (in Spanish).
 - Opening a folder with the picker needs `zenity` or `kdialog`.
+
+## // Check a download
+
+From 0.4.0 on, GitHub builds each version from this repo and signs it with [Sigstore](https://www.sigstore.dev), which is
+open source. To check that a file came from here:
+
+```sh
+gh attestation verify Tsuba-*-linux-x86_64.tar.gz -R javifloresp/tsuba
+```
 
 ## // Shortcuts
 
@@ -172,6 +181,7 @@ target/release/tsuba
 
 scripts/mac/instalar.sh en_US.UTF-8         # puts it in /Applications
 scripts/mac/empaquetar.sh en_US.UTF-8       # the .zip to hand out
+scripts/linux/empaquetar.sh                 # the .tar.gz to hand out
 ```
 
 All binaries have to come from the same build: otherwise terminals are not kept when you quit. For Linux from a Mac:

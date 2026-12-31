@@ -20,7 +20,7 @@ if [ -n "$sucio" ]; then
 fi
 
 # En su propia carpeta y sin las rutas de esta Mac dentro de los binarios.
-CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/app RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --workspace
+CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/app RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --workspace --locked
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 app=target/Tsuba.app
@@ -37,6 +37,7 @@ cp LICENSE crates/tsuba/assets/fonts/OFL*.txt "$app/Contents/Resources/licencias
 cp crates/tsuba/assets/icons/LICENSE "$app/Contents/Resources/licencias/LICENSE-iconos"
 cp crates/tsuba/assets/icons/agentes/LICENSE "$app/Contents/Resources/licencias/LICENSE-logos"
 cp crates/tsuba/assets/sonidos/CREDITOS.txt "$app/Contents/Resources/licencias/CREDITOS-sonidos.txt"
+python3 scripts/licencias.py aarch64-apple-darwin > "$app/Contents/Resources/licencias/DEPENDENCIAS.txt"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
