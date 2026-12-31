@@ -1,0 +1,51 @@
+# Publica una versión que ya se compiló: toma los paquetes de una corrida de `version.yml` sin volver a hacerlos,
+# comprueba que salieron del commit de la etiqueta y que las pruebas de la Mac pasaron, los firma y saca el release.
+# Para cuando la corrida se quedó sin publicar:
+#
+#     gh workflow run publicar.yml -f corrida=<id> -f etiqueta=vX.Y.Z
+name: publicar lo compilado
+
+on:
+  workflow_dispatch:
+    inputs:
+      corrida: { description: "Id de la corrida que hizo los paquetes", required: true, type: string }
+      etiqueta: { description: "La etiqueta, vX.Y.Z", required: true, type: string }
+
+permissions: {}
+
+jobs:
+  publicar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CORRIDA: ${{ inputs.corrida }}
+      ETIQUETA: ${{ inputs.etiqueta }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, ref: "refs/tags/${{ inputs.etiqueta }}" }
+      - name: La corrida es la de la etiqueta, y sus pruebas y paquetes salieron bien
+        run: |
+          gh run view "$CORRIDA" -R "$GITHUB_REPOSITORY" --json headSha,event,workflowName,jobs > corrida.json
+          jq -e --arg sha "$(git rev-parse HEAD)" '
+            .headSha == $sha and .event == "push" and .workflowName == "versión"
+            and ([.jobs[] | select(.name | startswith("paquetes")) | .conclusion] == ["success", "success"])
+            and ([.jobs[] | select(.name | test("^pruebas.*mac")) | .conclusion] == ["success"])' corrida.json
+          grep -qx "version = \"${ETIQUETA#v}\"" Cargo.toml
+      - name: Los paquetes
+        run: |
+          gh run download "$CORRIDA" -R "$GITHUB_REPOSITORY" -n mac -D listo
+          gh run download "$CORRIDA" -R "$GITHUB_REPOSITORY" -n linux -D listo
+          cd listo
+          for f in mac-arm64-en.zip mac-arm64-es.zip linux-x86_64.tar.gz; do test -s "Tsuba-${ETIQUETA#v}-$f"; done
+          sha256sum Tsuba-* | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "listo/*" }
+      - run: |
+          gh release create "$ETIQUETA" listo/* -R "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Tsuba ${ETIQUETA#v}" --notes-file ".github/notas/${ETIQUETA#v}.md"
