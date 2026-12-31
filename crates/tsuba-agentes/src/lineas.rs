@@ -559,6 +559,10 @@ pub fn ratio(x: f32) -> f32 {
 /// `pane_opened` llega milisegundos después; una de un panel que nunca se abre aquí (el de otra app) deja de leerse.
 const RETRY: Duration = Duration::from_secs(10);
 
+/// Lo que la fecha de un archivo puede ir detrás del reloj: Linux la toma del último tic del kernel (hasta 10 ms, con
+/// `HZ=100`). Sin este margen, una captura escrita justo al arrancar parecería de antes.
+const RELOJ_DE_ARCHIVOS: Duration = Duration::from_millis(10);
+
 /// Revisa la carpeta de capturas: en cada `tick`, las que cambiaron desde la vez anterior (por hora y tamaño). Ruling
 /// R11: las escritas antes de `since` (el arranque del plugin) no se leen. Pudieron ser de otro arranque, donde el
 /// mismo pid nombró otros paneles. Con `tsuba-sesion` también se ignora la de un panel que sobrevivió a la app, con
@@ -574,7 +578,7 @@ impl Watcher {
     pub fn new(dir: PathBuf, since: SystemTime) -> Watcher {
         Watcher {
             dir,
-            since,
+            since: since - RELOJ_DE_ARCHIVOS,
             seen: HashMap::new(),
         }
     }
@@ -1358,6 +1362,8 @@ mod tests {
             })
             .collect();
         models.dedup();
+        // Escritas en el mismo tic del kernel llevan la misma fecha, y entonces el orden no dice nada.
+        models.sort();
         assert_eq!(
             models,
             [("a".into(), "Opus A".into()), ("b".into(), "Opus B".into())]
